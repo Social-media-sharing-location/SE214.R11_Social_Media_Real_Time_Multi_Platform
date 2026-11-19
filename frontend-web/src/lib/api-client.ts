@@ -105,7 +105,7 @@ export class ApiClient {
           this.session = { ...this.session, ...tokens };
           this.persist();
         } catch (error) {
-          if (epoch === this.epoch) this.setSession(null);
+          if (epoch === this.epoch && error instanceof ApiError && (error.status === 401 || error.status === 403)) this.setSession(null);
           throw error;
         } finally {
           if (epoch === this.epoch) this.refreshPromise = null;
