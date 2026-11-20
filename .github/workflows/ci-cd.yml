@@ -39,7 +39,9 @@ jobs:
           python-version: '3.12'
 
       - name: Test PR validation rules
-        run: python .github/scripts/test_validate_pr.py
+        run: |
+          python .github/scripts/test_validate_pr.py -v
+          python .github/scripts/test_merge_pr.py -v
 
       - name: Validate branch, title, commits and linked issue
         env:
