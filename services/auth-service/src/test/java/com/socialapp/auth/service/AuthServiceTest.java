@@ -228,6 +228,21 @@ class AuthServiceTest {
     }
 
     @Test
+    void refresh_bannedAccount_throwsUnauthorizedWithoutIssuingAccessToken() {
+        RefreshToken tokenRow = RefreshToken.builder()
+                .id("rt-1").accountId("acc-1").token("refresh-token")
+                .expiresAt(Instant.now().plusSeconds(3600)).revoked(false).build();
+        Account account = activeAccount("acc-1", "banned@social.app", "hashed");
+        account.setStatus(AccountStatus.BANNED);
+        when(refreshTokenRepository.findByToken("refresh-token")).thenReturn(Optional.of(tokenRow));
+        when(accountRepository.findById("acc-1")).thenReturn(Optional.of(account));
+
+        assertThatThrownBy(() -> authService.refresh(new RefreshRequest("refresh-token")))
+                .isInstanceOf(UnauthorizedException.class);
+        verify(jwtTokenProvider, never()).generateAccessToken(anyString(), anyList());
+    }
+
+    @Test
     void refresh_unknownToken_throwsUnauthorized() {
         when(refreshTokenRepository.findByToken("nope")).thenReturn(Optional.empty());
 

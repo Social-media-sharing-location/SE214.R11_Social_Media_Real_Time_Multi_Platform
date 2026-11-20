@@ -123,12 +123,15 @@ public class AuthService {
         RefreshToken tokenRow = refreshTokenRepository.findByToken(request.refreshToken())
                 .orElseThrow(() -> new UnauthorizedException("Invalid refresh token"));
 
-        if (tokenRow.isRevoked() || tokenRow.getExpiresAt().isBefore(Instant.now())) {
+        if (tokenRow.isRevoked() || !tokenRow.getExpiresAt().isAfter(Instant.now())) {
             throw new UnauthorizedException("Refresh token expired or revoked");
         }
 
         Account account = accountRepository.findById(tokenRow.getAccountId())
                 .orElseThrow(() -> new UnauthorizedException("Account not found"));
+        if (account.getStatus() != AccountStatus.ACTIVE) {
+            throw new UnauthorizedException("Account is not active");
+        }
 
         String accessToken = jwtTokenProvider.generateAccessToken(account.getId(), account.getRoles());
         return new AccessTokenResponse(accessToken);

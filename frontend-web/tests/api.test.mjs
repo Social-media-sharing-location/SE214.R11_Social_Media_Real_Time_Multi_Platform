@@ -59,6 +59,24 @@ test('failed refresh clears the session without retry loops', available, async t
   assert.equal(client.getSession(), null);
   assert.equal(calls.length, 2);
 });
+test('temporary refresh server failure preserves the session for retry', available, async t => {
+  let refreshFails = true;
+  const { client } = await fixture(t, c => {
+    if (c.path === '/api/auth/refresh' && refreshFails) return { status: 503, body: { success: false, message: 'temporarily unavailable' } };
+    if (c.path === '/api/auth/refresh') return { body: { success: true, data: { accessToken: 'access-new' } } };
+    return c.authorization === 'Bearer access-new'
+      ? { body: { success: true, data: 'loaded' } }
+      : { status: 401, body: { success: false, message: 'expired' } };
+  });
+  client.setSession(session);
+
+  await assert.rejects(client.request('/api/feed/me'), error => error instanceof ApiError && error.status === 503);
+  assert.deepEqual(client.getSession(), session);
+
+  refreshFails = false;
+  assert.equal(await client.request('/api/feed/me'), 'loaded');
+  assert.equal(client.getSession().accessToken, 'access-new');
+});
 test('a delayed 401 for an old token uses the token already refreshed by another request', available, async t => {
   let refreshes = 0;
   const { client } = await fixture(t, async c => {
