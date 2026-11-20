@@ -14,6 +14,7 @@ import com.socialapp.auth.repository.AccountRepository;
 import com.socialapp.auth.repository.RefreshTokenRepository;
 import com.socialapp.common.event.KafkaTopics;
 import com.socialapp.common.event.UserRegisteredEvent;
+import com.socialapp.common.exception.BadRequestException;
 import com.socialapp.common.exception.ConflictException;
 import com.socialapp.common.exception.ResourceNotFoundException;
 import com.socialapp.common.exception.UnauthorizedException;
@@ -70,11 +71,15 @@ public class AuthService {
         if (accountRepository.existsByEmail(request.email())) {
             throw new ConflictException("Email already in use");
         }
+        String phone = normalizePhone(request.phone());
+        if (accountRepository.existsByPhoneAndStatus(phone, AccountStatus.ACTIVE)) {
+            throw new ConflictException("Phone number already in use");
+        }
 
         Account account = Account.builder()
                 .email(request.email())
                 .passwordHash(passwordEncoder.encode(request.password()))
-                .phone(request.phone())
+                .phone(phone)
                 .fullName(request.fullName())
                 .status(AccountStatus.ACTIVE)
                 .roles(new ArrayList<>(roles))
@@ -86,6 +91,15 @@ public class AuthService {
         afterCommit(() -> kafkaTemplate.send(KafkaTopics.USER_REGISTERED, event));
 
         return issueTokens(account);
+    }
+
+    /** Keeps digits and a leading '+', so "090 123-4567" and "0901234567" count as the same number. */
+    private static String normalizePhone(String raw) {
+        String phone = raw == null ? "" : raw.trim().replaceAll("[^0-9+]", "");
+        if (!phone.matches("\\+?[0-9]{8,15}")) {
+            throw new BadRequestException("Phone number is required and must be valid");
+        }
+        return phone;
     }
 
     // A failed SERIALIZABLE commit must not publish a user that never existed.
@@ -111,7 +125,7 @@ public class AuthService {
         if (!passwordEncoder.matches(request.password(), account.getPasswordHash())) {
             throw new UnauthorizedException("Invalid credentials");
         }
-        if (account.getStatus() == AccountStatus.BANNED) {
+        if (account.getStatus() != AccountStatus.ACTIVE) {
             throw new UnauthorizedException("Invalid credentials");
         }
 

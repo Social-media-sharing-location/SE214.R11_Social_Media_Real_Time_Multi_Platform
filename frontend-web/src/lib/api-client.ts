@@ -119,7 +119,7 @@ export class ApiClient {
     this.setSession(session);
     return session;
   }
-  async register(input: { email: string; password: string; fullName: string }) {
+  async register(input: { email: string; password: string; fullName: string; phone: string }) {
     const session = await this.request<Session>("/api/auth/register", { method: "POST", body: input, anonymous: true });
     this.setSession(session);
     return session;

@@ -28,7 +28,7 @@ import static org.mockito.Mockito.*;
 
 class AdminBootstrapTest {
     private static final String SECRET = "test-bootstrap-secret-with-at-least-32-bytes";
-    private final RegisterRequest request = new RegisterRequest("admin@example.test", "password", "Admin", null, null, null);
+    private final RegisterRequest request = new RegisterRequest("admin@example.test", "password", "Admin", "0901234567", null, null);
     private AccountRepository accounts;
     private KafkaTemplate<String, Object> kafka;
     private AuthService service;

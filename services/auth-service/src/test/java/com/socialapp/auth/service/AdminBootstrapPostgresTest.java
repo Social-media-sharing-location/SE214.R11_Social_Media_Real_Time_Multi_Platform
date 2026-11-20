@@ -73,7 +73,7 @@ class AdminBootstrapPostgresTest {
 
     private int attempt(String email) {
         try {
-            service.bootstrapAdmin(new RegisterRequest(email, "password", "Admin", null, null, null),
+            service.bootstrapAdmin(new RegisterRequest(email, "password", "Admin", "0901234567", null, null),
                     "postgres-test-bootstrap-secret-at-least-32-bytes");
             return 1;
         } catch (RuntimeException failure) {
