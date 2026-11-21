@@ -4,6 +4,7 @@ import com.socialapp.auth.repository.AccountRepository;
 import com.socialapp.auth.repository.RefreshTokenRepository;
 import com.socialapp.common.exception.ApiException;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
@@ -12,8 +13,13 @@ import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.time.Clock;
 import java.util.Locale;
+import java.time.Instant;
+import java.util.concurrent.RejectedExecutionException;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
+import org.springframework.transaction.support.TransactionTemplate;
 @Service
 @RequiredArgsConstructor
+@Slf4j
 public class PasswordResetService {
     private static final SecureRandom RANDOM=new SecureRandom();
     private final AccountRepository accounts;
@@ -23,23 +29,49 @@ public class PasswordResetService {
     private final PasswordResetPolicy policy;
     private final SmtpOtpDelivery mail;
     private final Clock passwordResetClock;
+    private final ThreadPoolTaskExecutor passwordResetExecutor;
+    private final TransactionTemplate passwordResetTransactions;
+    private final PasswordResetRequestLimiter requestLimiter;
 
-    @Transactional
     public void request(String email) {
         configured();
-        var account=accounts.findByEmailForUpdate(email.trim());
-        if (account.isEmpty() || account.get().getStatus()!=AccountStatus.ACTIVE) return;
+        if (!requestLimiter.allow(email)) return;
+        try {
+            // Account lookup and BCrypt also stay off the HTTP path, including for unknown emails.
+            passwordResetExecutor.execute(() -> {
+                try {
+                    Delivery delivery=passwordResetTransactions.execute(status -> issue(email.trim()));
+                    // TransactionTemplate has completed commit and released the DB connection/lock.
+                    if (delivery!=null) mail.send(delivery.email(),delivery.code(),delivery.expiresAt());
+                } catch (RuntimeException ex) {
+                    // SMTP/SQL exception text may contain credentials, recipient or OTP. Never log it.
+                    log.warn("Password reset background request could not be completed");
+                }
+            });
+        } catch (RejectedExecutionException ex) {
+            // Saturation has the same response for every email and never runs work on the caller.
+            log.debug("Password reset request queue is full");
+        }
+    }
+
+    private Delivery issue(String email) {
+        var account=accounts.findByEmailForUpdate(email);
+        if (account.isEmpty() || account.get().getStatus()!=AccountStatus.ACTIVE) return null;
         String id=account.get().getId();
         var previous=otps.findById(id);
         var now=passwordResetClock.instant();
         // One email per configured validity window; repeat requests cannot reset the failure budget.
-        if (previous.isPresent() && previous.get().getExpiresAt().isAfter(now)) return;
+        if (previous.isPresent() && previous.get().getExpiresAt().isAfter(now)) return null;
         String code=String.format(Locale.ROOT,"%06d",RANDOM.nextInt(1_000_000));
         var row=previous.orElseGet(PasswordResetOtp::new);
         row.setAccountId(id); row.setCodeHash(encoder.encode(code));
         row.setExpiresAt(now.plus(policy.getOtpTtl())); row.setFailedAttempts(0); row.setUsed(false);
         otps.saveAndFlush(row);
-        mail.send(account.get().getEmail(),code,row.getExpiresAt());
+        return new Delivery(account.get().getEmail(),code,row.getExpiresAt());
+    }
+
+    private record Delivery(String email, String code, Instant expiresAt) {
+        @Override public String toString() { return "Delivery[REDACTED]"; }
     }
 
     @Transactional(noRollbackFor=OtpRejectedException.class)

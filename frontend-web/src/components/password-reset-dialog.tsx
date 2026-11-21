@@ -51,7 +51,7 @@ function ResetForm({ initialEmail, close }: { initialEmail: string; close: () =>
       <Input id="reset-email" type="email" autoComplete="email" required maxLength={254} value={email}
         disabled={pending || sent} onChange={e => setEmail(e.target.value)} /></div>
     {sent && <>
-      <p role="status">Nếu tài khoản hợp lệ, mã đã được gửi. Kiểm tra cả thư rác; mã mới chỉ được gửi khi mã trước hết hạn.</p>
+      <p role="status">Nếu tài khoản hợp lệ, yêu cầu gửi mã sẽ được xử lý. Kiểm tra cả thư rác; mã mới chỉ được gửi khi mã trước hết hạn.</p>
       <div className="login-field"><label htmlFor="reset-otp">Mã OTP gồm 6 chữ số</label>
         <Input id="reset-otp" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6}
           required value={otp} disabled={pending} onChange={e => setOtp(e.target.value)} /></div>

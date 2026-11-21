@@ -7,8 +7,12 @@ import org.springframework.mail.SimpleMailMessage;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.stereotype.Component;
 import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 @Component
 public class SmtpOtpDelivery {
+    private static final DateTimeFormatter EXPIRY = DateTimeFormatter.ofPattern("HH:mm:ss dd/MM/uuuu")
+        .withZone(ZoneId.of("Asia/Ho_Chi_Minh"));
     private final ObjectProvider<JavaMailSender> sender;
     private final String host;
     private final String from;
@@ -23,7 +27,7 @@ public class SmtpOtpDelivery {
         var message=new SimpleMailMessage();
         message.setFrom(from); message.setTo(email);
         message.setSubject("Mã đặt lại mật khẩu SE214");
-        message.setText("Mã OTP: "+otp+"\nHết hạn lúc: "+expiresAt+"\nKhông chia sẻ mã này với người khác.");
+        message.setText("Mã OTP: "+otp+"\nHết hạn lúc: "+EXPIRY.format(expiresAt)+" (giờ Việt Nam, UTC+7)\nKhông chia sẻ mã này với người khác.");
         try { sender.getObject().send(message); }
         catch (RuntimeException ex) { throw unavailable(); }
     }

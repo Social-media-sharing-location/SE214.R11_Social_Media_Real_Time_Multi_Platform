@@ -42,7 +42,7 @@ class SmtpOtpDeliveryTest {
                 var message=new jakarta.mail.internet.MimeMessage(jakarta.mail.Session.getInstance(new Properties()),
                     new ByteArrayInputStream(wire.get(10,TimeUnit.SECONDS).getBytes(StandardCharsets.UTF_8)));
                 assertThat(message.getAllRecipients()[0].toString()).isEqualTo("alice@example.test");
-                assertThat(message.getContent().toString()).contains("123456","2026-11-21T00:10:00Z");
+                assertThat(message.getContent().toString()).contains("123456","07:10:00 21/11/2026", "giờ Việt Nam");
             } finally {pool.shutdownNow();}
         }
     }

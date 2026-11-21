@@ -20,19 +20,23 @@ SMTP_STARTTLS = "true"
 
 ## Luồng người dùng và API
 
-Tại màn hình đăng nhập, chọn “Quên mất rồi?”, nhập email, nhận mã, nhập OTP và mật khẩu mới. Giao diện hiển thị lỗi gửi/mã sai/quá lượt, giữ dữ liệu để thử lại, chặn gửi lặp trong lúc đang xử lý và xóa OTP/mật khẩu sau thành công. Form reset không kích hoạt form login bên ngoài. Không lưu OTP/mật khẩu mới trong browser storage.
+Tại màn hình đăng nhập, chọn “Quên mất rồi?”, nhập email, nhận mã, nhập OTP và mật khẩu mới. Giao diện hiển thị lỗi cấu hình/mã sai/quá lượt, giữ dữ liệu để thử lại, chặn gửi lặp trong lúc đang xử lý và xóa OTP/mật khẩu sau thành công. Form reset không kích hoạt form login bên ngoài. Không lưu OTP/mật khẩu mới trong browser storage.
 
-- POST /api/auth/password-reset/request với {"email":"email-da-dang-ky"}: trả 202 với thông báo chung, chỉ gửi mail cho account ACTIVE tồn tại. Email khớp cách đăng ký/đăng nhập hiện hành, không tự đổi chữ hoa/thường riêng reset.
+- POST /api/auth/password-reset/request với {"email":"email-da-dang-ky"}: trả 202 với thông báo chung cho email đúng định dạng, không chờ lookup account, BCrypt hoặc SMTP. Chỉ gửi mail cho account ACTIVE tồn tại. Email khớp cách đăng ký/đăng nhập hiện hành, không tự đổi chữ hoa/thường riêng reset. Thiếu cấu hình toàn chức năng vẫn trả 503 như nhau cho mọi email; lỗi SMTP riêng từng người nhận không đổi phản hồi HTTP.
 - POST /api/auth/password-reset/confirm với {"email":"email-da-dang-ky","otp":"ma-6-chu-so","newPassword":"mat-khau-moi"}: trả 200 khi đổi xong; 400 khi mã sai/hết hạn/đã dùng hoặc input không hợp lệ; 429 khi hết lượt thử.
 - Hai route được mở công khai đúng đường dẫn tại Gateway; vẫn qua rate limiter auth hiện có.
 - Mỗi tài khoản nhận tối đa một email trong một cửa sổ hiệu lực OTP. Xin lại trong thời gian này không cấp mã mới và không reset số lần sai. Sau khi mã hết hạn có thể xin lại.
+- Giới hạn tiếp nhận 3 request/email/phút, áp dụng trước lookup cho cả email không tồn tại và các biến thể chữ hoa/thường. Lưu khóa SHA-256; bản đồ tối đa 10.000 khóa, hết hạn sau 60 giây. Gateway giữ nguyên Redis rate limit theo IP hiện có (mặc định 1 request/giây, burst 5 cho auth). Giới hạn email hiện theo từng auth instance; khi tăng số instance cần dùng Redis chung. Request bị chặn theo email hoặc đầy queue vẫn trả cùng 202 để không tạo kênh dò account.
+- Worker nền có 2 thread và queue tối đa 128; khi đầy không chạy fallback trên HTTP thread. Request đã nhận có thể mất khi tiến trình restart; người dùng có thể xin lại sau khi mã trước hết hạn. Đây là hàng đợi trong RAM, chưa phải cơ chế giao mail bền vững.
 - Mật khẩu mới khác mật khẩu cũ, ít nhất 8 ký tự và tối đa 72 byte UTF-8 phù hợp BCrypt; không tự đăng nhập sau reset.
 
 ## Lưu trữ và tính nhất quán
 
-Bảng password_reset_otps được JPA quản lý theo cơ chế ddl-auto hiện có của auth-service; mỗi account một row, chỉ lưu hash BCrypt, expiresAt, failedAttempts và used. Khóa riêng row account bằng native FOR UPDATE trước khi đọc/ghi OTP. Hai confirm đồng thời chỉ một giao dịch thành công. Counter sai được commit qua exception OTP riêng; lỗi SMTP/DB/encoder vẫn rollback. Gửi SMTP trong transaction: gửi thất bại không để lại OTP khóa người dùng.
+Bảng password_reset_otps được Flyway V3 quản lý tương thích main đã chuyển sang ddl-auto=validate; giữ nguyên row từ runtime cũ nếu bảng đã tồn tại. Cloud-free chạy Flyway và JPA cùng schema sma_auth. Mỗi account một row, chỉ lưu hash BCrypt, expiresAt, failedAttempts và used. Khóa riêng row account bằng native FOR UPDATE trước khi đọc/ghi OTP. Hai confirm đồng thời chỉ một giao dịch thành công. Counter sai được commit qua exception OTP riêng; lỗi DB/encoder khi tạo mã rollback.
 
-Đổi mật khẩu, đánh dấu OTP used và thu hồi refresh token cũ trong cùng transaction. Access JWT đã cấp vẫn theo hạn sống hiện hành; task này không thay cơ chế JWT toàn hệ thống.
+Lookup account, hash BCrypt và lưu OTP chạy trong worker. TransactionTemplate kết thúc transaction, commit và trả connection trước khi gửi SMTP. SMTP lỗi chỉ log thông báo cố định, không log exception/recipient/OTP và không làm response khác nhau. OTP đã commit vẫn giữ nguyên thời hạn/lượt thử; không tự reset ngân sách thử hoặc gửi lại liên tục khi lỗi vận chuyển. Email ghi giờ hết hạn theo Asia/Ho_Chi_Minh, UTC+7.
+
+Đổi mật khẩu, đánh dấu OTP used và thu hồi refresh token cũ trong cùng transaction. **Giới hạn đã biết:** access JWT đã cấp vẫn có hiệu lực đến khi hết hạn theo cấu hình hiện hành; reset chỉ thu hồi refresh token, chưa vô hiệu ngay access token cũ. Task này không thay cơ chế JWT toàn hệ thống.
 
 API không trả OTP/hash/password. Không ghi mã/email body vào log; DTO toString được che; lỗi SMTP/JSON/validation được trả bằng thông báo cố định, mail.debug=false. SMTP mail chỉ gửi code cho email account lấy từ DB.
 
@@ -41,9 +45,9 @@ API không trả OTP/hash/password. Không ghi mã/email body vào log; DTO toSt
 | AC | Bằng chứng |
 |---|---|
 | Đúng tài khoản; mã sai/hết hạn/đã dùng bị chặn | PasswordResetApiTest + PasswordResetPostgresTest: email ACTIVE, account khác, unknown/banned, counter, hết hạn đúng biên, used, lock đồng thời |
-| Login mới được, cũ bị từ chối; không lộ dữ liệu | BCrypt + AuthService.login thật trong test, revoke refresh; MockMvc kiểm response lỗi/thành công; SmtpOtpDeliveryTest gửi SMTP thực qua fixture nội bộ |
+| Login mới được, cũ bị từ chối; không lộ dữ liệu | BCrypt + AuthService.login thật, revoke refresh; MockMvc kiểm SMTP lỗi vẫn 202 giống email không tồn tại; test giữ hash bị block mà request vẫn trả ngay, SMTP chỉ chạy sau commit; fixture SMTP thực kiểm giờ Việt Nam |
 | TTL/lượt thử theo cấu hình | Mặc định 10m/5 được PM xác nhận; test override thành 60s/2; cấu hình thiếu/không hợp lệ không làm hỏng login |
-| Luồng giao diện | 2 unit test API client anonymous/429 và browser test_connected_password_reset: lỗi gửi/retry, mã sai, mã đúng, xóa secret và login bằng mật khẩu mới |
+| Luồng giao diện | 2 unit test API client anonymous/429 và browser test_connected_password_reset: thiếu cấu hình/retry, mã sai, mã đúng, xóa secret và login bằng mật khẩu mới |
 
 ## Chạy kiểm thử
 
