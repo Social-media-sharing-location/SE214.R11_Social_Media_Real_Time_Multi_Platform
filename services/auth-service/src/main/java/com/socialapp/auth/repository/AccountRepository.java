@@ -10,6 +10,9 @@ import java.util.Optional;
 
 public interface AccountRepository extends JpaRepository<Account, String> {
     Optional<Account> findByEmail(String email);
+    // Lock only the account row; eager roles must not cause FOR UPDATE on an outer join.
+    @Query(value="select * from accounts where email=:email for update",nativeQuery=true)
+    Optional<Account> findByEmailForUpdate(@Param("email") String email);
     boolean existsByEmail(String email);
     boolean existsByPhoneAndStatus(String phone, AccountStatus status);
 

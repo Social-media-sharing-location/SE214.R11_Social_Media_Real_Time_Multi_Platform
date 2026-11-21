@@ -44,6 +44,9 @@ public class PostService {
     private final GroupAuthorizationClient groupAuthorizationClient;
     private final FanpageAuthorizationClient fanpageAuthorizationClient;
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.socialapp.post.client.PostRelationshipClient typedRelationships;
+
     public Post createPost(CreatePostRequest request) {
         String authorId = CurrentUserContext.getUserId();
         if (authorId == null || authorId.isBlank()) {
@@ -140,7 +143,8 @@ public class PostService {
     /** Private Feign endpoint used by comment-service to enforce current post privacy. */
     public ContentAccessResponse commentAccess(String id, String viewerId) {
         return postRepository.findById(id)
-                .map(post -> new ContentAccessResponse(true, canView(post, blankToNull(viewerId)), post.getAuthorId()))
+                .map(post -> new ContentAccessResponse(true, !postRepository.isInteractionClosed(id)
+                        && canView(post, blankToNull(viewerId)), post.getAuthorId()))
                 .orElseGet(() -> new ContentAccessResponse(false, false, null));
     }
 
@@ -158,6 +162,9 @@ public class PostService {
         String currentUserId = CurrentUserContext.getUserId();
         if (!post.getAuthorId().equals(currentUserId)) {
             throw new ForbiddenException("Only the author can update this post");
+        }
+        if (postRepository.isPlaceLinked(id)) {
+            throw new PostPayloadFailure(409, "USE_TYPED_PATCH", "Place-linked Posts must be updated through their typed PATCH endpoint");
         }
         if (request.content() != null) {
             rejectIfProfane(request.content());
@@ -216,6 +223,7 @@ public class PostService {
         if (!post.getAuthorId().equals(currentUserId)) {
             throw new ForbiddenException("Only the author can pin this post");
         }
+        if (postRepository.isPlaceLinked(id)) throw new PostPayloadFailure(409, "USE_TYPED_PATCH", "Pinning is only supported for legacy Posts");
         post.setPinned(pinned);
         post.setUpdatedAt(Instant.now());
         return postRepository.save(post);
@@ -230,7 +238,7 @@ public class PostService {
     }
 
     public List<Post> getPostsByIds(List<String> ids) {
-        return postRepository.findByIdIn(ids);
+        return postRepository.findByIdIn(ids).stream().filter(post -> !postRepository.isUnpublished(post.getId())).toList();
     }
 
     /**
@@ -357,6 +365,11 @@ public class PostService {
 
     /** Author always sees their own post regardless of privacy. */
     private boolean canView(Post post, String viewerId) {
+        if (postRepository.isUnpublished(post.getId())) return false;
+        if (viewerId != null && !post.getAuthorId().equals(viewerId) && postRepository.isPlaceLinked(post.getId())) {
+            var relationship = typedRelationships.get(post.getAuthorId(), viewerId);
+            if (relationship == null || relationship.blocked()) return false;
+        }
         boolean privacyAllows = viewerId != null && post.getAuthorId().equals(viewerId)
                 || switch (post.getPrivacy()) {
                     case PUBLIC -> true;

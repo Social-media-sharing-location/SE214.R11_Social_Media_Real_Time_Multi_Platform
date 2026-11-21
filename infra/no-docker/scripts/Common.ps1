@@ -187,6 +187,12 @@ function Get-ServiceProcessEnvironment {
 
     if ($Service.Name -eq 'auth-service') {
         $environment.ADMIN_BOOTSTRAP_TOKEN = [string]$Cloud.ADMIN_BOOTSTRAP_TOKEN
+        foreach ($key in @('SMTP_HOST', 'SMTP_PORT', 'SMTP_USERNAME', 'SMTP_PASSWORD', 'SMTP_AUTH', 'SMTP_STARTTLS',
+                'PASSWORD_RESET_FROM', 'PASSWORD_RESET_OTP_TTL', 'PASSWORD_RESET_MAX_ATTEMPTS')) {
+            if ($Cloud.ContainsKey($key) -and -not [string]::IsNullOrWhiteSpace([string]$Cloud[$key])) {
+                $environment[$key] = [string]$Cloud[$key]
+            }
+        }
     }
 
     if ($Service.Name -eq 'media-service') {
