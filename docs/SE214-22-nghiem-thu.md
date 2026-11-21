@@ -42,4 +42,4 @@ Nhánh theo yêu cầu: SE214-22. Validator CI nhận nhánh mã Jira nếu PR d
 - `ProposalApiTest`: 11 test chạy, 0 failure, 0 error, 0 skip.
 - Quy tắc PR: 5/5; cổng merge: 6/6.
 - Review độc lập: đã sửa và kiểm lại lỗi tên vượt 255 ký tự và media 404 bị circuit breaker bọc; không còn lỗi chặn trong phạm vi đã rà.
-- PostgreSQL thật (12 test proposal, migration/JSONB/concurrency) chạy trên CI; xem tab Checks/Actions của PR để lấy kết quả cho SHA tương ứng. Kết quả tại máy chưa thay thế bước này.
+- PostgreSQL thật (13 test proposal, migration/JSONB/concurrency) chạy trên CI; xem tab Checks/Actions của PR để lấy kết quả cho SHA tương ứng. Kết quả tại máy chưa thay thế bước này.
