@@ -420,7 +420,7 @@ function useSocialState() {
   const releaseObjectURL = useCallback((url: string) => { if (objectURLs.current.delete(url)) URL.revokeObjectURL(url); }, []);
   const clearShareFlight = useCallback((id?: number) => setShareFlight(current => id === undefined || current?.id === id ? null : current), []);
   const login = useCallback(async (email: string, password: string) => { await api.login(email, password); }, []);
-  const register = useCallback(async (input: { email: string; password: string; fullName: string }) => { await api.register(input); }, []);
+  const register = useCallback(async (input: { email: string; password: string; fullName: string; phone: string }) => { await api.register(input); }, []);
   const logout = useCallback(async () => { await api.logout(); }, []);
   const feedPosts = useMemo(() => feedIds.map(id => posts.find(post => post.id === id)).filter((post): post is Post => !!post), [feedIds, posts]);
   return {
