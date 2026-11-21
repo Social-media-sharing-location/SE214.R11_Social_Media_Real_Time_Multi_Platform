@@ -30,6 +30,11 @@ import java.util.UUID;
 @Builder
 public class Post {
 
+    // Typed writes own publication state. Legacy JPA updates must not overwrite it.
+    @org.hibernate.annotations.Formula("publish_status")
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private String publishStatus;
+
     @Id
     @Builder.Default
     private String id = UUID.randomUUID().toString();
@@ -42,7 +47,7 @@ public class Post {
 
     @ElementCollection(fetch = FetchType.EAGER)
     @CollectionTable(name = "post_media_urls", joinColumns = @jakarta.persistence.JoinColumn(name = "post_id"))
-    @Column(name = "media_url")
+    @Column(name = "media_url", length = 1024)
     @Builder.Default
     private List<String> mediaUrls = new ArrayList<>();
 
