@@ -190,6 +190,9 @@ function Get-ServiceProcessEnvironment {
     }
 
     if ($Service.Name -eq 'media-service') {
+        if ($Cloud.ContainsKey('STORAGE_PRIVATE_BUCKET') -and $Cloud.STORAGE_PRIVATE_BUCKET) {
+            $environment.CLOUD_STORAGE_PRIVATE_BUCKET = [string]$Cloud.STORAGE_PRIVATE_BUCKET
+        }
         $environment.CLOUD_STORAGE_S3_ENDPOINT = [string]$Cloud.STORAGE_S3_ENDPOINT
         $environment.CLOUD_STORAGE_PUBLIC_ENDPOINT = ([string]$Cloud.STORAGE_PUBLIC_ENDPOINT).TrimEnd('/')
         $environment.CLOUD_STORAGE_ACCESS_KEY = [string]$Cloud.STORAGE_ACCESS_KEY

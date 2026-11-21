@@ -71,6 +71,25 @@ class PostMigrationPostgresTest {
     }
 
     @Test
+    void mediaQueryCannotUseAnotherAuthorsPublicPostToGrantAccess() throws Exception {
+        inSchema(schema -> {
+            flyway(schema,false).migrate();
+            try(var factory=hibernate(schema,"validate");var session=factory.openSession()) {
+                var tx=session.beginTransaction();
+                String url="/api/media/private-id/content/image.png";
+                session.persist(Post.builder().id("private-post").authorId("alice").privacy(Privacy.FRIENDS).mediaUrls(List.of(url)).build());
+                session.persist(Post.builder().id("forged-public").authorId("mallory").privacy(Privacy.PUBLIC).mediaUrls(List.of(url)).build());
+                tx.commit();session.clear();
+                var repository=new JpaRepositoryFactory(session).getRepository(PostRepository.class);
+                var users=mock(UserServiceClient.class);when(users.getFriendIds("alice")).thenReturn(List.of("friend"));
+                var service=new PostService(repository,null,users,null,null,null);
+                assertThat(service.canReadMedia(url,"alice","stranger")).isFalse();
+                assertThat(service.canReadMedia(url,"alice","friend")).isTrue();
+            }
+        });
+    }
+
+    @Test
     void legacyUpgradePreservesRowsAndViewerRules() throws Exception {
         inSchema(schema -> {
             // Generate the starting schema from the unchanged legacy JPA mapping, not V1 SQL.

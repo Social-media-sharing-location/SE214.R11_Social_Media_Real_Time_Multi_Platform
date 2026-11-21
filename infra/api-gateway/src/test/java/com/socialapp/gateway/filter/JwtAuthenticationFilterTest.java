@@ -129,4 +129,13 @@ class JwtAuthenticationFilterTest {
         assertThat(child.getResponse().getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
         verify(chain, never()).filter(any());
     }
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings={"/api/media/media-1","/api/media/media-1/content/image.png"})
+    void anonymousRequestsCannotUseInternalMetadataExceptionThroughGateway(String path) {
+        var exchange=MockServerWebExchange.from(MockServerHttpRequest.get(path).header("X-User-Id","alice").build());
+        filter.filter(exchange,chain).block();
+        assertThat(exchange.getResponse().getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        verify(chain,never()).filter(any());
+    }
+
 }

@@ -19,6 +19,7 @@ import { Input } from "@/components/ui/input";
 import { useSocial } from "./social-provider";
 import type { Attachment } from "@/lib/types";
 import { assetUrl } from "@/lib/adapters";
+import { SecureImage, SecureVideo } from "./secure-media";
 export function StoryTiles() {
   const { stories, seenStories, setStory } = useSocial();
   return (
@@ -62,7 +63,7 @@ export function MediaGrid({ items }: { items: Attachment[] }) {
         >
           {media.type === "video" ? (
             <>
-              <video
+              <SecureVideo
                 src={media.url}
                 muted
                 preload="metadata"
@@ -73,7 +74,7 @@ export function MediaGrid({ items }: { items: Attachment[] }) {
               </b>
             </>
           ) : (
-            <img src={media.url} alt={media.name} />
+            <SecureImage src={media.url} alt={media.name} />
           )}
           <span>{media.name}</span>
         </motion.button>
@@ -358,7 +359,7 @@ function VideoPreview({
     return () => video?.pause();
   }, []);
   return (
-    <video
+    <SecureVideo
       ref={ref}
       src={media.url}
       controls
@@ -462,7 +463,7 @@ export function Viewers() {
                       onError={() => setFailed(preview.url)}
                     />
                   ) : (
-                    <img src={preview.url} alt={preview.name} />
+                    <SecureImage src={preview.url} alt={preview.name} />
                   )}
                 </motion.div>
               </AnimatePresence>

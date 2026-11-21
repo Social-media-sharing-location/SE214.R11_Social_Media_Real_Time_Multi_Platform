@@ -10,6 +10,10 @@ import java.util.List;
 
 public interface PostRepository extends JpaRepository<Post, String> {
 
+    @org.springframework.data.jpa.repository.Query("select distinct p from Post p join p.mediaUrls url where url=:url and p.authorId=:ownerId")
+    List<Post> findOwnedMediaPosts(@org.springframework.data.repository.query.Param("url") String url,
+            @org.springframework.data.repository.query.Param("ownerId") String ownerId);
+
     // Sort is supplied by the caller (pinned-first for author feeds) rather than
     // baked into the method name via OrderBy.
     Page<Post> findByAuthorId(String authorId, Pageable pageable);

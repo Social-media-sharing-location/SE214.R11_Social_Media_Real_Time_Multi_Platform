@@ -18,6 +18,8 @@ Enable branch/title/commit checks and run native PostgreSQL migration tests.
 Validation: PR validation tests, frontend checks and backend test reports.
 ```
 
+Với công việc theo Jira, branch có thể dùng đúng mã `SE214-<số>`; PR body phải dẫn URL Jira khớp mã trên `edison001002019.atlassian.net`. Nhánh kiểu cũ vẫn giữ yêu cầu GitHub Issue.
+
 ## CI trên PR
 
 - `Validate PR workflow` kiểm tên branch, title, commit subjects và GitHub Issue tồn tại.
