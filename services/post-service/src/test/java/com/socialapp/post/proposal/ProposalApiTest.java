@@ -50,7 +50,7 @@ class ProposalApiTest {
         jdbc.execute("create table place_proposal_secondary_categories(proposal_id varchar references place_proposals(id),category_id varchar references categories(id),primary key(proposal_id,category_id))");
         jdbc.execute("create table post_idempotency(actor_id varchar,operation varchar,request_key varchar,request_hash varchar(128),response_status int,response_body jsonb,primary key(actor_id,operation,request_key))");
         }
-        if (postgres()) jdbc.execute("insert into categories(id,name) values ('cafe','Cà phê'),('food','Ăn uống')");
+        if (postgres()) jdbc.execute("insert into categories(id,name) values ('cafe','Cà phê'),('food','Ăn uống') on conflict (id) do nothing");
         media = mock(ProposalMediaClient.class);
         var proxy=new ProxyFactory(new ProposalService(jdbc,media,new ObjectMapper().findAndRegisterModules(),tx.getTransactionManager()));
         proxy.addAdvice(new TransactionInterceptor(tx.getTransactionManager(),new AnnotationTransactionAttributeSource()));
