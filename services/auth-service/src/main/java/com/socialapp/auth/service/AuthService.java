@@ -1,5 +1,6 @@
 package com.socialapp.auth.service;
 
+import com.socialapp.auth.config.ActivePhoneUniqueIndex;
 import com.socialapp.auth.config.AdminBootstrapToken;
 import com.socialapp.auth.dto.AccessTokenResponse;
 import com.socialapp.auth.dto.AccountResponse;
@@ -21,6 +22,7 @@ import com.socialapp.common.exception.UnauthorizedException;
 import com.socialapp.common.security.JwtTokenProvider;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
@@ -84,7 +86,15 @@ public class AuthService {
                 .status(AccountStatus.ACTIVE)
                 .roles(new ArrayList<>(roles))
                 .build();
-        account = accountRepository.save(account);
+        try {
+            // Flush now so a concurrent registration that passed the check above hits the
+            // partial unique index (ActivePhoneUniqueIndex) here and gets 409, not a 500 at commit.
+            account = accountRepository.saveAndFlush(account);
+        } catch (DataIntegrityViolationException duplicate) {
+            String detail = String.valueOf(duplicate.getMostSpecificCause().getMessage());
+            throw new ConflictException(detail.contains(ActivePhoneUniqueIndex.NAME)
+                    ? "Phone number already in use" : "Email already in use");
+        }
 
         UserRegisteredEvent event = new UserRegisteredEvent(account.getId(), account.getEmail(), account.getFullName(),
                 request.gender(), request.dob(), Instant.now());
@@ -93,10 +103,25 @@ public class AuthService {
         return issueTokens(account);
     }
 
-    /** Keeps digits and a leading '+', so "090 123-4567" and "0901234567" count as the same number. */
-    private static String normalizePhone(String raw) {
-        String phone = raw == null ? "" : raw.trim().replaceAll("[^0-9+]", "");
-        if (!phone.matches("\\+?[0-9]{8,15}")) {
+    /**
+     * Canonical E.164 form with Vietnam as the default country, so every way of writing one number
+     * maps to one stored value: "090 123-4567", "0901234567", "84901234567", "0084901234567" and
+     * "+84 90 123 4567" all become "+84901234567". A number without '+', "00", "0" or "84" in front is
+     * ambiguous and is rejected rather than guessed.
+     */
+    static String normalizePhone(String raw) {
+        String phone = raw == null ? "" : raw.trim().replaceAll("[\\s.()-]", "");
+        if (phone.startsWith("00")) {
+            phone = "+" + phone.substring(2);
+        } else if (phone.startsWith("0")) {
+            phone = "+84" + phone.substring(1);
+        } else if (phone.startsWith("84")) {
+            phone = "+" + phone;
+        }
+        boolean valid = phone.startsWith("+84")
+                ? phone.matches("\\+84[1-9][0-9]{8}")      // Vietnam: 9 digits after the country code
+                : phone.matches("\\+[1-9][0-9]{7,14}");    // other countries: E.164 length
+        if (!valid) {
             throw new BadRequestException("Phone number is required and must be valid");
         }
         return phone;

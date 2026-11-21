@@ -1,5 +1,6 @@
 package com.socialapp.auth.service;
 
+import com.socialapp.auth.config.ActivePhoneUniqueIndex;
 import com.socialapp.auth.config.AdminBootstrapToken;
 import com.socialapp.auth.dto.RegisterRequest;
 import com.socialapp.auth.repository.AccountRepository;
@@ -7,6 +8,7 @@ import com.socialapp.auth.repository.RefreshTokenRepository;
 import com.socialapp.common.event.KafkaTopics;
 import com.socialapp.common.event.UserRegisteredEvent;
 import com.socialapp.common.security.JwtTokenProvider;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -36,7 +38,7 @@ import static org.mockito.Mockito.*;
 })
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @EnabledIfEnvironmentVariable(named = "RUN_NATIVE_POSTGRES_TESTS", matches = "true")
-@Import({AuthService.class, AdminBootstrapToken.class})
+@Import({AuthService.class, AdminBootstrapToken.class, ActivePhoneUniqueIndex.class})
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 class AdminBootstrapPostgresTest {
     @Autowired private AuthService service;
@@ -45,6 +47,12 @@ class AdminBootstrapPostgresTest {
     @MockBean private PasswordEncoder encoder;
     @MockBean private JwtTokenProvider tokens;
     @MockBean private KafkaTemplate<String, Object> kafka;
+
+    @BeforeEach
+    void cleanDatabase() {
+        refreshTokens.deleteAll();
+        accounts.deleteAll();
+    }
 
     @Test
     void concurrentBootstrapCommitsExactlyOneAdminAndPublishesOnlyThatUser() throws Exception {
@@ -60,8 +68,8 @@ class AdminBootstrapPostgresTest {
         when(tokens.generateRefreshToken(anyString())).thenAnswer(invocation -> "refresh-" + invocation.getArgument(0));
         var executor = Executors.newFixedThreadPool(2);
         try {
-            var first = executor.submit(() -> attempt("first@example.test"));
-            var second = executor.submit(() -> attempt("second@example.test"));
+            var first = executor.submit(() -> attempt("first@example.test", "0901234567"));
+            var second = executor.submit(() -> attempt("second@example.test", "0907654321"));
             assertThat(first.get(30, TimeUnit.SECONDS) + second.get(30, TimeUnit.SECONDS)).isEqualTo(1);
             assertThat(accounts.countByRole("ADMIN")).isEqualTo(1);
             assertThat(refreshTokens.count()).isEqualTo(1);
@@ -71,9 +79,9 @@ class AdminBootstrapPostgresTest {
         }
     }
 
-    private int attempt(String email) {
+    private int attempt(String email, String phone) {
         try {
-            service.bootstrapAdmin(new RegisterRequest(email, "password", "Admin", "0901234567", null, null),
+            service.bootstrapAdmin(new RegisterRequest(email, "password", "Admin", phone, null, null),
                     "postgres-test-bootstrap-secret-at-least-32-bytes");
             return 1;
         } catch (RuntimeException failure) {
