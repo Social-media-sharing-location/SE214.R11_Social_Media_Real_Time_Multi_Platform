@@ -8,6 +8,7 @@ public final class KafkaTopics {
     public static final String USER_REGISTERED = "user-registered-events";
     public static final String FRIEND_REQUEST = "friend-request-events";
     public static final String POST_CREATED = "post-created-events";
+    public static final String POST_DISCARDED = "post-discarded-events";
     public static final String COMMENT_CREATED = "comment-created-events";
     public static final String REACTION = "reaction-events";
     public static final String PAGE = "page-events";

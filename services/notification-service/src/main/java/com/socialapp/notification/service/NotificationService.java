@@ -2,6 +2,7 @@ package com.socialapp.notification.service;
 
 import com.socialapp.common.exception.ForbiddenException;
 import com.socialapp.common.exception.ResourceNotFoundException;
+import com.socialapp.common.event.PostDiscardedEvent;
 import com.socialapp.notification.document.Notification;
 import com.socialapp.notification.document.NotificationType;
 import com.socialapp.notification.repository.NotificationRepository;
@@ -20,6 +21,24 @@ public class NotificationService {
 
     private final NotificationRepository notificationRepository;
     private final SimpMessagingTemplate messagingTemplate;
+
+    public Notification notifyPostDiscarded(PostDiscardedEvent event) {
+        String message = event.reason() + (event.retryAt() == null ? "" : ". Có thể tạo REVIEW mới từ " + event.retryAt());
+        String id = "post-discarded:" + event.eventId();
+        Notification saved;
+        try {
+            saved = notificationRepository.insert(Notification.builder().id(id)
+                    .recipientId(event.recipientId()).actorId(event.actorId()).type(NotificationType.POST_DISCARDED)
+                    .targetType("POST").targetId(event.postId()).message(message)
+                    .createdAt(event.occurredAt()).build());
+        } catch (org.springframework.dao.DuplicateKeyException duplicate) {
+            // Keep the existing read flag on redelivery. If websocket delivery failed
+            // after persistence, a retry may push the same notification ID again.
+            saved = notificationRepository.findById(id).orElseThrow(() -> duplicate);
+        }
+        messagingTemplate.convertAndSendToUser(event.recipientId(), "/queue/notifications", saved);
+        return saved;
+    }
 
     public Notification createAndPush(String recipientId, String actorId, NotificationType type,
                                        String targetType, String targetId, String message) {

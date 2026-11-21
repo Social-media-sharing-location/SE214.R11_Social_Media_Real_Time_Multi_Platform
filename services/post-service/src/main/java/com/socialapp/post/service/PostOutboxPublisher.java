@@ -3,6 +3,7 @@ package com.socialapp.post.service;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.socialapp.common.event.KafkaTopics;
 import com.socialapp.common.event.PostCreatedEvent;
+import com.socialapp.common.event.PostDiscardedEvent;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.kafka.core.KafkaTemplate;
@@ -31,11 +32,14 @@ public class PostOutboxPublisher {
     @Scheduled(fixedDelayString = "${post.outbox.delay-ms:5000}")
     @Transactional
     public void publish() throws Exception {
-        var batch = jdbc.queryForList("select event_id,aggregate_id,payload::text as body from " + table
-                + " where published_at is null and event_type='POST_CREATED' order by created_at,event_id limit 20 for update skip locked");
+        var batch = jdbc.queryForList("select event_id,event_type,aggregate_id,payload::text as body from " + table
+                + " where published_at is null and event_type in ('POST_CREATED','POST_DISCARDED') order by created_at,event_id limit 20 for update skip locked");
         for (var row : batch) {
-            var event = mapper.readValue((String) row.get("body"), PostCreatedEvent.class);
-            kafka.send(KafkaTopics.POST_CREATED, (String) row.get("aggregate_id"), event).get(10, TimeUnit.SECONDS);
+            boolean discarded = "POST_DISCARDED".equals(row.get("event_type"));
+            Object event = discarded ? mapper.readValue((String) row.get("body"), PostDiscardedEvent.class)
+                    : mapper.readValue((String) row.get("body"), PostCreatedEvent.class);
+            kafka.send(discarded ? KafkaTopics.POST_DISCARDED : KafkaTopics.POST_CREATED,
+                    (String) row.get("aggregate_id"), event).get(10, TimeUnit.SECONDS);
             jdbc.update("update " + table + " set published_at=current_timestamp where event_id=?", row.get("event_id"));
         }
     }

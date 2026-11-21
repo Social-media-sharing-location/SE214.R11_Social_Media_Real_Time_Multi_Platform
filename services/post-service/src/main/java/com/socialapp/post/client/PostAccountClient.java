@@ -11,5 +11,7 @@ public interface PostAccountClient {
     @GetMapping("/api/auth/me")
     ApiResponse<Account> get(@RequestHeader("X-User-Id") String actor);
 
-    record Account(String id, String status) {}
+    record Account(String id, String status, java.util.List<String> roles) {
+        public Account(String id, String status) { this(id, status, java.util.List.of()); }
+    }
 }
