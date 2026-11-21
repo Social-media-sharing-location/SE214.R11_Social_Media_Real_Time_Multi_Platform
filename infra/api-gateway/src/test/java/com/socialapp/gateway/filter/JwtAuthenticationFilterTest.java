@@ -129,4 +129,50 @@ class JwtAuthenticationFilterTest {
         assertThat(child.getResponse().getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
         verify(chain, never()).filter(any());
     }
+
+    @Test
+    void guestPostDetailStripsForgedIdentity() {
+        var exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/api/posts/post-1")
+                .header("X-User-Id", "author").header("X-User-Roles", "ADMIN").build());
+        filter.filter(exchange, chain).block();
+        var forwarded = org.mockito.ArgumentCaptor.forClass(ServerWebExchange.class);
+        verify(chain).filter(forwarded.capture());
+        assertThat(forwarded.getValue().getRequest().getHeaders()).doesNotContainKeys("X-User-Id", "X-User-Roles");
+    }
+
+    @Test
+    void postDetailValidatesOptionalTokenInsteadOfIgnoringInvalidHeader() {
+        var exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/api/posts/post-1")
+                .header("Authorization", "Bearer " + tokenProvider.generateRefreshToken("author")).build());
+        filter.filter(exchange, chain).block();
+        assertThat(exchange.getResponse().getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        verify(chain, never()).filter(any());
+    }
+
+    @Test
+    void postWritesBatchAndSearchStillRequireAuthentication() {
+        var write = MockServerWebExchange.from(MockServerHttpRequest.post("/api/posts/post-1").build());
+        var batch = MockServerWebExchange.from(MockServerHttpRequest.get("/api/posts/batch").build());
+        var search = MockServerWebExchange.from(MockServerHttpRequest.get("/api/posts/search").build());
+        filter.filter(write, chain).block();
+        filter.filter(batch, chain).block();
+        filter.filter(search, chain).block();
+        assertThat(write.getResponse().getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(batch.getResponse().getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(search.getResponse().getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        verify(chain, never()).filter(any());
+    }
+
+    @Test
+    void corsPreflightAcceptsIdempotencyKeyFromConfiguredOrigin() {
+        var exchange = MockServerWebExchange.from(MockServerHttpRequest.options("http://localhost/api/posts")
+                .header("Origin", "http://localhost:3000")
+                .header("Access-Control-Request-Method", "POST")
+                .header("Access-Control-Request-Headers", "authorization,content-type,idempotency-key").build());
+        new com.socialapp.gateway.config.GatewayConfig().corsWebFilter("http://localhost:3000")
+                .filter(exchange, ignored -> Mono.empty()).block();
+        assertThat(exchange.getResponse().getHeaders().getAccessControlAllowHeaders())
+                .anyMatch(value -> value.equalsIgnoreCase("idempotency-key"));
+        assertThat(exchange.getResponse().getStatusCode()).isNotEqualTo(HttpStatus.FORBIDDEN);
+    }
 }

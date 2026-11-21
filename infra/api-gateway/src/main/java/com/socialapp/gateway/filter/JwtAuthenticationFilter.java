@@ -71,12 +71,16 @@ public class JwtAuthenticationFilter implements GlobalFilter, Ordered {
 
         boolean placeRead = HttpMethod.GET.equals(request.getMethod())
                 && ("/api/places".equals(path) || pathMatcher.match("/api/places/{id}", path));
-        if (placeRead && !request.getHeaders().containsKey(HttpHeaders.AUTHORIZATION)) {
+        boolean postRead = HttpMethod.GET.equals(request.getMethod())
+                && pathMatcher.match("/api/posts/{id}", path)
+                && !List.of("/api/posts/search", "/api/posts/batch").contains(path);
+        boolean optionalRead = placeRead || postRead;
+        if (optionalRead && !request.getHeaders().containsKey(HttpHeaders.AUTHORIZATION)) {
             return chain.filter(exchange);
         }
 
-        // Optional auth on Place reads uses the header only, not the WS query-token fallback.
-        String token = placeRead ? bearerToken(request) : resolveToken(request);
+        // Optional reads use the header only, not the WS query-token fallback.
+        String token = optionalRead ? bearerToken(request) : resolveToken(request);
         if (token == null || !jwtTokenProvider.validateAccessToken(token)) {
             return unauthorized(exchange);
         }

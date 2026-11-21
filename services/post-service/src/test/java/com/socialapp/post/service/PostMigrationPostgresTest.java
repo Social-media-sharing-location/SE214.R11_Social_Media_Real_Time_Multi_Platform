@@ -1,12 +1,16 @@
 package com.socialapp.post.service;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.socialapp.common.exception.GlobalExceptionHandler;
+import com.socialapp.common.security.CurrentUserContext;
+import com.socialapp.post.controller.PostController;
+import org.springframework.http.MediaType;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import com.socialapp.common.enums.Privacy;
 import com.socialapp.common.exception.ResourceNotFoundException;
 import com.socialapp.post.client.UserServiceClient;
 import com.socialapp.post.entity.Post;
 import com.socialapp.post.controller.PlaceController;
-import com.socialapp.common.exception.GlobalExceptionHandler;
-import com.socialapp.common.security.CurrentUserContext;
 import com.socialapp.post.repository.PlaceReadRepository;
 import com.socialapp.post.repository.PostRepository;
 import org.flywaydb.core.Flyway;
@@ -19,7 +23,6 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.data.jpa.repository.support.JpaRepositoryFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
-import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import java.sql.DriverManager;
 import java.sql.SQLException;
@@ -44,7 +47,7 @@ class PostMigrationPostgresTest {
     void cleanDatabaseRunsBothMigrationsAndEnforcesConstraints() throws Exception {
         inSchema(schema -> {
             var flyway = flyway(schema, false);
-            assertThat(flyway.migrate().migrationsExecuted).isEqualTo(3);
+            assertThat(flyway.migrate().migrationsExecuted).isEqualTo(4);
             assertThat(flyway.migrate().migrationsExecuted).isZero();
             var seedJdbc = new JdbcTemplate(new DriverManagerDataSource(url, user, password));
             assertThat(seedJdbc.queryForList("select id from " + schema + ".categories order by id", String.class))
@@ -85,11 +88,12 @@ class PostMigrationPostgresTest {
                 tx.commit();
             }
             assertThatThrownBy(() -> flyway(schema, false).migrate()).isInstanceOf(FlywayException.class);
-            assertThat(flyway(schema, true).migrate().migrationsExecuted).isEqualTo(2);
+            assertThat(flyway(schema, true).migrate().migrationsExecuted).isEqualTo(3);
             assertThat(flyway(schema, false).migrate().migrationsExecuted).isZero();
 
             try (var factory = hibernate(schema, "validate"); var session = factory.openSession()) {
                 var repository = new JpaRepositoryFactory(session).getRepository(PostRepository.class);
+                assertThat(repository.isPlaceLinked("PUBLIC")).isFalse();
                 var users = mock(UserServiceClient.class);
                 when(users.getFriendIds("author")).thenReturn(List.of("friend"));
                 var service = new PostService(repository, null, users, null, null, null);
@@ -216,6 +220,36 @@ class PostMigrationPostgresTest {
                         .andExpect(jsonPath("$.data.name").value("Cafe Renamed"));
             } finally {
                 CurrentUserContext.clearForTests();
+            }
+        });
+    }
+
+    @Test
+    void legacyPutGuardReadsStoredTypeFromPostgres() throws Exception {
+        inSchema(schema -> {
+            flyway(schema, false).migrate();
+            execute(schema, "insert into categories(id,name) values ('food','Food')");
+            execute(schema, "insert into places(id,name,primary_category_id) values ('place','Place','food')");
+            execute(schema, """
+                    insert into posts(id,author_id,privacy,post_type,place_id,publish_status,published_at,version,edit_count)
+                    values ('typed','author','PUBLIC','SHARE','place','PUBLISHED',now(),1,0)
+                    """);
+            try (var factory = hibernate(schema, "validate"); var session = factory.openSession()) {
+                var repository = new JpaRepositoryFactory(session).getRepository(PostRepository.class);
+                assertThat(repository.isPlaceLinked("typed")).isTrue();
+                var service = new PostService(repository, null, null, null, null, null);
+                var mvc = MockMvcBuilders.standaloneSetup(new PostController(service, new ObjectMapper(), null))
+                        .setControllerAdvice(new GlobalExceptionHandler(), new com.socialapp.post.controller.PostPayloadExceptionHandler()).build();
+                var request = org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put("/api/posts/typed")
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"content\":\"Must not persist\"}");
+                try {
+                    CurrentUserContext.setForTests("author", List.of("USER"));
+                    mvc.perform(request).andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isConflict());
+                } finally {
+                    CurrentUserContext.clearForTests();
+                }
+                session.clear();
+                assertThat(repository.findById("typed").orElseThrow().getContent()).isNull();
             }
         });
     }

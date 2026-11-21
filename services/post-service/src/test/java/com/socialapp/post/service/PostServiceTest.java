@@ -77,6 +77,29 @@ class PostServiceTest {
         CurrentUserContext.clearForTests();
     }
 
+    @Test
+    void typedPublicBatchHidesAuthorFromBlockedViewer() {
+        var post = existingPost("typed", "author");
+        when(postRepository.findByIdIn(List.of("typed"))).thenReturn(List.of(post));
+        when(postRepository.isPlaceLinked("typed")).thenReturn(true);
+        var relationships = mock(com.socialapp.post.client.PostRelationshipClient.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(postService, "typedRelationships", relationships);
+        when(relationships.get("author", "blocked"))
+                .thenReturn(new com.socialapp.post.client.PostRelationshipClient.Relationship(true, false));
+        assertThat(postService.getVisiblePostsByIds(List.of("typed"), "blocked")).isEmpty();
+        when(relationships.get("author", "friend"))
+                .thenReturn(new com.socialapp.post.client.PostRelationshipClient.Relationship(false, true));
+        assertThat(postService.getVisiblePostsByIds(List.of("typed"), "friend")).containsExactly(post);
+    }
+
+    @Test
+    void closedTypedPlaceDeniesCommentAndReactionAccessEvenForAuthor() {
+        var post = existingPost("typed", "author");
+        when(postRepository.findById("typed")).thenReturn(Optional.of(post));
+        when(postRepository.isInteractionClosed("typed")).thenReturn(true);
+        assertThat(postService.commentAccess("typed", "author").accessible()).isFalse();
+    }
+
     private Post existingPost(String id, String authorId) {
         return Post.builder()
                 .id(id)
@@ -374,6 +397,20 @@ class PostServiceTest {
         assertThatThrownBy(() -> postService.updatePost("post-1", new UpdatePostRequest("hacked", null, null, null, null)))
                 .isInstanceOf(ForbiddenException.class);
 
+        verify(postRepository, never()).save(any());
+    }
+
+    @Test
+    void updatePost_ownerMustUseTypedPatchWhenStoredPostHasType() {
+        CurrentUserContext.setForTests("author-1", List.of("USER"));
+        Post post = existingPost("post-1", "author-1");
+        String originalContent = post.getContent();
+        when(postRepository.findById("post-1")).thenReturn(Optional.of(post));
+        when(postRepository.isPlaceLinked("post-1")).thenReturn(true);
+
+        assertThatThrownBy(() -> postService.updatePost("post-1", new UpdatePostRequest("edited", null, null, null, null)))
+                .isInstanceOf(PostPayloadFailure.class);
+        assertThat(post.getContent()).isEqualTo(originalContent);
         verify(postRepository, never()).save(any());
     }
 
