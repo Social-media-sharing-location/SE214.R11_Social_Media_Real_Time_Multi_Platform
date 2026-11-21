@@ -1,6 +1,7 @@
 package com.socialapp.auth.repository;
 
 import com.socialapp.auth.entity.Account;
+import com.socialapp.auth.entity.AccountStatus;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -13,6 +14,7 @@ public interface AccountRepository extends JpaRepository<Account, String> {
     @Query(value="select * from accounts where email=:email for update",nativeQuery=true)
     Optional<Account> findByEmailForUpdate(@Param("email") String email);
     boolean existsByEmail(String email);
+    boolean existsByPhoneAndStatus(String phone, AccountStatus status);
 
     @Query("select count(a) from Account a join a.roles accountRole where accountRole = :role")
     long countByRole(@Param("role") String role);

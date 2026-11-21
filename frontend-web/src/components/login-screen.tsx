@@ -29,6 +29,7 @@ export function LoginScreen() {
   const [error, setError] = useState("");
   const [registering, setRegistering] = useState(false);
   const [fullName, setFullName] = useState("");
+  const [phone, setPhone] = useState("");
   const [isPending, setPending] = useState(false);
   const submitting = useRef(false);
   const passwordRef = useRef<HTMLInputElement>(null);
@@ -45,7 +46,7 @@ export function LoginScreen() {
     setPending(true);
     setError("");
     try {
-      if (registering) await register({ email: email.trim(), password, fullName: fullName.trim() });
+      if (registering) await register({ email: email.trim(), password, fullName: fullName.trim(), phone: phone.trim() });
       else await login(email.trim(), password);
       setPassword("");
       router.replace("/");
@@ -159,6 +160,7 @@ export function LoginScreen() {
 
           <form onSubmit={submit} className="login-form" aria-busy={isPending}>
             {registering && <div className="login-field"><label htmlFor="login-full-name">Họ và tên</label><div className="login-input-wrap"><Input id="login-full-name" name="fullName" autoComplete="name" required maxLength={100} value={fullName} disabled={isPending} onChange={(event) => setFullName(event.target.value)} /></div></div>}
+            {registering && <div className="login-field"><label htmlFor="login-phone">Số điện thoại</label><div className="login-input-wrap"><Input id="login-phone" name="phone" type="tel" autoComplete="tel" inputMode="tel" placeholder="0901234567" required pattern="\+?[0-9 .-]{8,20}" maxLength={20} value={phone} disabled={isPending} onChange={(event) => { setPhone(event.target.value); setError(""); }} /></div></div>}
             <div className="login-field">
               <label htmlFor="login-email">Email của bạn</label>
               <div className="login-input-wrap">
