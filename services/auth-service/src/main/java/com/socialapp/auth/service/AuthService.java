@@ -1,6 +1,5 @@
 package com.socialapp.auth.service;
 
-import com.socialapp.auth.config.ActivePhoneUniqueIndex;
 import com.socialapp.auth.config.AdminBootstrapToken;
 import com.socialapp.auth.dto.AccessTokenResponse;
 import com.socialapp.auth.dto.AccountResponse;
@@ -39,6 +38,8 @@ import java.util.List;
 @RequiredArgsConstructor
 @Slf4j
 public class AuthService {
+
+    private static final String ACTIVE_PHONE_UNIQUE_INDEX = "uk_accounts_active_phone";
 
     private final AccountRepository accountRepository;
     private final RefreshTokenRepository refreshTokenRepository;
@@ -92,7 +93,7 @@ public class AuthService {
             account = accountRepository.saveAndFlush(account);
         } catch (DataIntegrityViolationException duplicate) {
             String detail = String.valueOf(duplicate.getMostSpecificCause().getMessage());
-            throw new ConflictException(detail.contains(ActivePhoneUniqueIndex.NAME)
+            throw new ConflictException(detail.contains(ACTIVE_PHONE_UNIQUE_INDEX)
                     ? "Phone number already in use" : "Email already in use");
         }
 

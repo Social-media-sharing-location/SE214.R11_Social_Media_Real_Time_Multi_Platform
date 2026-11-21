@@ -1,6 +1,5 @@
 package com.socialapp.auth.service;
 
-import com.socialapp.auth.config.ActivePhoneUniqueIndex;
 import com.socialapp.auth.config.AdminBootstrapToken;
 import com.socialapp.auth.dto.RegisterRequest;
 import com.socialapp.auth.repository.AccountRepository;
@@ -33,12 +32,12 @@ import static org.mockito.Mockito.*;
 @DataJpaTest(properties = {
         "spring.config.import=",
         "spring.datasource.url=${AUTH_TEST_POSTGRES_URL:jdbc:postgresql://127.0.0.1:5432/auth_bootstrap_test}",
-        "spring.jpa.hibernate.ddl-auto=create-drop",
+        "spring.jpa.hibernate.ddl-auto=validate",
         "security.admin-bootstrap-token=postgres-test-bootstrap-secret-at-least-32-bytes"
 })
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @EnabledIfEnvironmentVariable(named = "RUN_NATIVE_POSTGRES_TESTS", matches = "true")
-@Import({AuthService.class, AdminBootstrapToken.class, ActivePhoneUniqueIndex.class})
+@Import({AuthService.class, AdminBootstrapToken.class})
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 class AdminBootstrapPostgresTest {
     @Autowired private AuthService service;
