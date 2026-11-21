@@ -104,6 +104,10 @@ def discover(root, cloud, pages_origin):
             env["SPRING_PROFILES_ACTIVE"] = "native"
         if name == "auth-service":
             env["ADMIN_BOOTSTRAP_TOKEN"] = str(cloud.get("ADMIN_BOOTSTRAP_TOKEN", ""))
+            for key in ("SMTP_HOST", "SMTP_PORT", "SMTP_USERNAME", "SMTP_PASSWORD", "SMTP_AUTH", "SMTP_STARTTLS",
+                        "PASSWORD_RESET_FROM", "PASSWORD_RESET_OTP_TTL", "PASSWORD_RESET_MAX_ATTEMPTS"):
+                if cloud.get(key):
+                    env[key] = required(cloud, key)
         if name == "media-service":
             for suffix in ("S3_ENDPOINT", "PUBLIC_ENDPOINT", "ACCESS_KEY", "SECRET_KEY", "REGION", "BUCKET"):
                 env["CLOUD_STORAGE_" + suffix] = required(cloud, "STORAGE_" + suffix)

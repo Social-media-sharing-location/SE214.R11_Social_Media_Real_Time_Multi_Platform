@@ -33,6 +33,8 @@ public class JwtAuthenticationFilter implements GlobalFilter, Ordered {
             "/api/auth/register",
             "/api/auth/login",
             "/api/auth/refresh",
+            "/api/auth/password-reset/request",
+            "/api/auth/password-reset/confirm",
             "/actuator/**",
             "/eureka/**",
             // Aggregated Swagger UI (see application.yml's springdoc.swagger-ui.urls)

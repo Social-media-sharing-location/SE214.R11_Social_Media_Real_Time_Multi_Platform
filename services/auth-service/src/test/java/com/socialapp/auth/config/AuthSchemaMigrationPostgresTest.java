@@ -3,6 +3,7 @@ package com.socialapp.auth.config;
 import com.socialapp.auth.entity.Account;
 import com.socialapp.auth.entity.AccountStatus;
 import com.socialapp.auth.entity.RefreshToken;
+import com.socialapp.auth.reset.PasswordResetOtp;
 import org.flywaydb.core.Flyway;
 import org.flywaydb.core.api.FlywayException;
 import org.hibernate.boot.model.naming.CamelCaseToUnderscoresNamingStrategy;
@@ -29,13 +30,14 @@ class AuthSchemaMigrationPostgresTest {
     private final String password = System.getenv().getOrDefault("DB_PASSWORD", "socialapp-ci");
 
     @Test
-    void cleanDatabaseRunsBothMigrationsAndMatchesJpaMappings() throws Exception {
+    void cleanDatabaseRunsMigrationsAndMatchesJpaMappings() throws Exception {
         inSchema(schema -> {
             var flyway = flyway(schema, false);
-            assertThat(flyway.migrate().migrationsExecuted).isEqualTo(2);
+            assertThat(flyway.migrate().migrationsExecuted).isEqualTo(3);
             assertThat(flyway.migrate().migrationsExecuted).isZero();
             try (var factory = hibernate(schema, "validate"); var session = factory.openSession()) {
                 assertThat(session.createQuery("from Account", Account.class).list()).isEmpty();
+                assertThat(session.createQuery("from PasswordResetOtp", PasswordResetOtp.class).list()).isEmpty();
             }
             execute(schema, "insert into accounts(id,email,password_hash,phone,status,full_name,created_at) "
                     + "values ('existing-active','existing-active@example.test','hash','+84901234567','ACTIVE','Existing',now())");
@@ -72,10 +74,12 @@ class AuthSchemaMigrationPostgresTest {
             }
 
             // Simulate the unversioned index created by the previous PR commit.
+            execute(schema, "insert into password_reset_otps(account_id,code_hash,expires_at,failed_attempts,used) "
+                    + "values ('legacy-active','existing-bcrypt-hash',now()+interval '10 minutes',4,false)");
             execute(schema, "create unique index uk_accounts_active_phone on accounts(phone) "
                     + "where status = 'ACTIVE' and phone is not null");
             assertThatThrownBy(() -> flyway(schema, false).migrate()).isInstanceOf(FlywayException.class);
-            assertThat(flyway(schema, true).migrate().migrationsExecuted).isEqualTo(1);
+            assertThat(flyway(schema, true).migrate().migrationsExecuted).isEqualTo(2);
 
             try (var factory = hibernate(schema, "validate"); var session = factory.openSession()) {
                 var migrated = session.createQuery("from Account", Account.class).list();
@@ -83,6 +87,9 @@ class AuthSchemaMigrationPostgresTest {
                 assertThat(migrated).extracting(Account::getPhone).containsOnly("+84901234567");
                 assertThat(migrated).extracting(Account::getEmail)
                         .containsExactlyInAnyOrder("legacy@example.test", "legacy-banned@example.test");
+                var otp=session.find(PasswordResetOtp.class,"legacy-active");
+                assertThat(otp.getFailedAttempts()).isEqualTo(4);
+                assertThat(otp.getCodeHash()).isEqualTo("existing-bcrypt-hash");
             }
             assertPhoneRules(schema);
         });
@@ -102,6 +109,7 @@ class AuthSchemaMigrationPostgresTest {
         return new Configuration()
                 .addAnnotatedClass(Account.class)
                 .addAnnotatedClass(RefreshToken.class)
+                .addAnnotatedClass(PasswordResetOtp.class)
                 .setPhysicalNamingStrategy(new CamelCaseToUnderscoresNamingStrategy())
                 .setProperty("hibernate.connection.url", url)
                 .setProperty("hibernate.connection.username", user)

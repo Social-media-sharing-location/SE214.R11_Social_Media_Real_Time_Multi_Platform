@@ -132,3 +132,20 @@ test('DTO adapters keep stable IDs, remote media URLs, privacy and ownership', {
   assert.equal(post.media[0].url, 'https://cdn.example/a.mp4');
   assert.equal(adapters.privacyToApi('Only Me'), 'PRIVATE');
 });
+
+test('password reset calls are anonymous and never create a session', async t => {
+  const { client, calls } = await fixture(t, c => ({ status: c.path.endsWith('/request') ? 202 : 200 }));
+  await client.requestPasswordReset('one@example.test');
+  await client.confirmPasswordReset('one@example.test', '123456', 'new-password');
+  assert.equal(calls[0].path, '/api/auth/password-reset/request');
+  assert.equal(calls[1].path, '/api/auth/password-reset/confirm');
+  assert.deepEqual(calls[1].body, { email: 'one@example.test', otp: '123456', newPassword: 'new-password' });
+  assert.equal(calls[0].authorization, undefined);
+  assert.equal(client.getSession(), null);
+});
+test('wrong or exhausted OTP stays an error without an auth refresh', async t => {
+  const { client, calls } = await fixture(t, () => ({ status: 429, body: { success: false, message: 'OTP không hợp lệ' } }));
+  await assert.rejects(client.confirmPasswordReset('one@example.test', '123456', 'new-password'), e => e.status === 429);
+  assert.equal(calls.length, 1);
+  assert.equal(client.getSession(), null);
+});

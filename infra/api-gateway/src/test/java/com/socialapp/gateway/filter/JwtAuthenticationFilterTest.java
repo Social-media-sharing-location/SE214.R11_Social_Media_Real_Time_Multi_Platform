@@ -80,6 +80,15 @@ class JwtAuthenticationFilterTest {
         assertThat(exchange.getResponse().getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
         verify(chain, never()).filter(any());
     }
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings={"/api/auth/password-reset/request","/api/auth/password-reset/confirm"})
+    void passwordResetCanBeCalledWithoutJwt(String path) {
+        var exchange=MockServerWebExchange.from(MockServerHttpRequest.post(path).build());
+        filter.filter(exchange,chain).block();
+        verify(chain).filter(any());
+        assertThat(exchange.getResponse().getStatusCode()).isNotEqualTo(HttpStatus.UNAUTHORIZED);
+    }
+
 
     @Test
     void permitsGuestPlaceDetailWithoutForwardingIdentityHeaders() {

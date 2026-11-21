@@ -71,6 +71,18 @@ class DiscoveryTests(unittest.TestCase):
             cloud['MONGODB_'+name+'_URI'] = 'mongodb://example.invalid/'+name.lower()+'_db'
         return cloud
 
+    def test_password_reset_settings_are_forwarded_only_to_auth(self):
+        cloud=self.cloud()
+        settings={'SMTP_HOST':'smtp.example.test','SMTP_PASSWORD':'fixture-secret',
+                  'PASSWORD_RESET_OTP_TTL':'10m','PASSWORD_RESET_MAX_ATTEMPTS':'5',
+                  'PASSWORD_RESET_FROM':'reset@example.test'}
+        cloud.update(settings)
+        services=package.discover(REPO,cloud,'https://example.pages.dev')
+        auth=next(s for s in services if s['name']=='auth-service')
+        for key,value in settings.items():self.assertEqual(auth['env'].get(key),value)
+        for service in services:
+            if service['name']!='auth-service':self.assertNotIn('SMTP_PASSWORD',service['env'])
+
     def test_current_repo_discovers_all_runnable_modules(self):
         services = package.discover(REPO, self.cloud(), 'https://example.pages.dev')
         pom=package.ET.parse(REPO/'pom.xml').getroot()
