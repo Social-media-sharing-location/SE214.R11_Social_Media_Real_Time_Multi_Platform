@@ -114,6 +114,12 @@ export class ApiClient {
     }
     return this.refreshPromise;
   }
+  async requestPasswordReset(email: string) {
+    return this.request<void>("/api/auth/password-reset/request", { method: "POST", anonymous: true, body: { email } });
+  }
+  async confirmPasswordReset(email: string, otp: string, newPassword: string) {
+    return this.request<void>("/api/auth/password-reset/confirm", { method: "POST", anonymous: true, body: { email, otp, newPassword } });
+  }
   async login(email: string, password: string) {
     const session = await this.request<Session>("/api/auth/login", { method: "POST", body: { email, password }, anonymous: true });
     this.setSession(session);

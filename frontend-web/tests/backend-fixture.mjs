@@ -15,6 +15,7 @@ const valid = (condition, message, status = 400) => { if (!condition) throw Obje
 export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399), host = '127.0.0.1' } = {}) {
   const origin = `http://${host}:${port}`;
   let state, failures = [], sequence = 10;
+  let fixturePasswords, resetRequests;
   const sockets = new Set();
   const id = prefix => `${prefix}-${++sequence}`;
   const find = (collection, key) => {
@@ -25,6 +26,8 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
   function reset() {
     for (const socket of sockets) socket.close();
     sequence = 10; failures = [];
+    fixturePasswords = new Map([["son@example.test", "Passw0rd!test"], ["friend@example.test", "Passw0rd!test"]]);
+    resetRequests = new Map();
     const now = stamp();
     const profile = (uid, name) => ({ id: uid, fullName: name, avatarUrl: `${origin}/media/avatar.png`, coverUrl: `${origin}/media/cover.png`, bio: 'Hồ sơ từ backend', location: 'TP. Hồ Chí Minh', workplace: 'UIT', dob: '2000-01-01', gender: 'OTHER', readReceiptsEnabled: true, createdAt: now, updatedAt: now });
     const post = (pid, authorId, content, extra = {}) => ({ id: pid, authorId, content, mediaUrls: [], privacy: 'PUBLIC', customAudienceUserIds: [], taggedUserIds: [], groupId: null, pageId: null, sharedPostId: null, sharedReelId: null, pinned: false, commentCount: 0, reactionCount: 0, shareCount: 0, createdAt: now, updatedAt: now, ...extra });
@@ -232,8 +235,20 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
       entry = { method, path, query: Object.fromEntries(url.searchParams), body, status: 0 }; state.requests.push(entry);
       const failIndex = failures.findIndex(f => f.method === method && f.path === path);
       if (failIndex !== -1) { const failure = failures.splice(failIndex, 1)[0]; throw Object.assign(new Error(failure.message || 'Lỗi backend kiểm thử'), { status: failure.status || 500 }); }
+      if (path === '/api/auth/password-reset/request' && method === 'POST') {
+        if (fixturePasswords.has(body.email) && !resetRequests.has(body.email)) resetRequests.set(body.email, { attempts: 0, used: false });
+        entry.status = 202; reply(202, null); return;
+      }
+      if (path === '/api/auth/password-reset/confirm' && method === 'POST') {
+        const otp = resetRequests.get(body.email);
+        valid(otp && !otp.used, 'OTP không hợp lệ');
+        valid(otp.attempts < 5, 'OTP không hợp lệ', 429);
+        if (body.otp !== '246810') { otp.attempts++; valid(false, 'OTP không hợp lệ', otp.attempts >= 5 ? 429 : 400); }
+        fixturePasswords.set(body.email, body.newPassword); otp.used = true;
+        entry.status = 200; reply(200, null); return;
+      }
       if (path === '/api/auth/login' && method === 'POST') {
-        valid(body.password === 'Passw0rd!test' && ['son@example.test', 'friend@example.test'].includes(body.email), 'Email hoặc mật khẩu không đúng', 401);
+        valid(fixturePasswords.has(body.email) && body.password === fixturePasswords.get(body.email), 'Email hoặc mật khẩu không đúng', 401);
         const accountId = body.email === 'son@example.test' ? own : 'user-2'; entry.status = 200; reply(200, { accountId, email: body.email, accessToken: `access-${accountId}`, refreshToken: `refresh-${accountId}` }); return;
       }
       if (path === '/api/auth/refresh' && method === 'POST') { valid(['refresh-user-1', 'refresh-user-2'].includes(body.refreshToken), 'Invalid refresh token', 401); entry.status = 200; reply(200, { accessToken: body.refreshToken.replace('refresh-', 'access-') }); return; }
