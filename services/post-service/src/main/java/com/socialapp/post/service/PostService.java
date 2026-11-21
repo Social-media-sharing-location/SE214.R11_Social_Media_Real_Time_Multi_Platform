@@ -148,6 +148,11 @@ public class PostService {
                 .orElseGet(() -> new ContentAccessResponse(false, false, null));
     }
 
+    public boolean canReadMedia(String mediaUrl, String ownerId, String viewerId) {
+        if (mediaUrl == null || ownerId == null || viewerId == null || viewerId.isBlank()) return false;
+        return postRepository.findOwnedMediaPosts(mediaUrl,ownerId).stream().anyMatch(post -> canView(post,viewerId));
+    }
+
     private String blankToNull(String value) {
         return value == null || value.isBlank() ? null : value;
     }

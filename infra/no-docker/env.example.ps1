@@ -56,6 +56,8 @@ $CloudEnvironment = @{
     STORAGE_SECRET_KEY = "<supabase-s3-secret-key>"
     STORAGE_REGION = "<supabase-project-region>"
     STORAGE_BUCKET = "social-media"
+    # Dedicated PRIVATE bucket; enable only after legacy Post media migration.
+    STORAGE_PRIVATE_BUCKET = ""
 
     JWT_SECRET = "__GENERATED_JWT_SECRET__"
     # Exact browser origin(s), comma separated. Set to the public HTTPS origin for deployment.

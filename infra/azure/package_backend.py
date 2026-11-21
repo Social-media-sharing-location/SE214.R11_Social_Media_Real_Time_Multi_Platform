@@ -109,6 +109,8 @@ def discover(root, cloud, pages_origin):
                 if cloud.get(key):
                     env[key] = required(cloud, key)
         if name == "media-service":
+            if cloud.get("STORAGE_PRIVATE_BUCKET"):
+                env["CLOUD_STORAGE_PRIVATE_BUCKET"] = required(cloud,"STORAGE_PRIVATE_BUCKET")
             for suffix in ("S3_ENDPOINT", "PUBLIC_ENDPOINT", "ACCESS_KEY", "SECRET_KEY", "REGION", "BUCKET"):
                 env["CLOUD_STORAGE_" + suffix] = required(cloud, "STORAGE_" + suffix)
         stage = extra.get("stage", {"eureka-server": 10, "config-server": 20, "auth-service": 22, "user-service": 23, "api-gateway": 25}.get(name, 30))

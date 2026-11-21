@@ -12,6 +12,10 @@ import java.util.List;
 
 public interface PostRepository extends JpaRepository<Post, String> {
 
+    @org.springframework.data.jpa.repository.Query("select distinct p from Post p join p.mediaUrls url where url=:url and p.authorId=:ownerId")
+    List<Post> findOwnedMediaPosts(@org.springframework.data.repository.query.Param("url") String url,
+            @org.springframework.data.repository.query.Param("ownerId") String ownerId);
+
     @Query(value = "select exists(select 1 from {h-schema}posts where id = :id and post_type is not null)", nativeQuery = true)
     boolean isPlaceLinked(@Param("id") String id);
 

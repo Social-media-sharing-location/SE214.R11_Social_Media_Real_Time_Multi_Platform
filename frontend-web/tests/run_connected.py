@@ -178,8 +178,10 @@ async def main():
                 owned.append((name, process, logfile))
                 await wait_http(url, process)
             print(f'Connected fixture regressions: {BASE_URL}; fixture {FIXTURE_URL} (not live Java)', flush=True)
-            modules = sys.argv[1:] or ['test_connected_posts', 'test_connected_screens', 'test_connected_chat', 'test_connected_password_reset']
-            assert set(modules) <= {'test_connected_posts', 'test_connected_screens', 'test_connected_chat', 'test_connected_password_reset'}, 'Unknown connected test module'
+            supported_modules = ['test_connected_posts', 'test_connected_screens', 'test_connected_chat',
+                                 'test_connected_password_reset', 'test_connected_private_media']
+            modules = sys.argv[1:] or supported_modules
+            assert set(modules) <= set(supported_modules), 'Unknown connected test module'
             for name in modules:
                 control('/__test/reset', {})
                 start = time.monotonic()

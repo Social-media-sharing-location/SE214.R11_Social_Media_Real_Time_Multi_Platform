@@ -784,4 +784,20 @@ class PostServiceTest {
 
         verify(postRepository, never()).save(any());
     }
+    @Test
+    void mediaAccessFollowsCurrentPostPrivacyAndOwnerBinding() {
+        var post=Post.builder().authorId("alice").privacy(Privacy.FRIENDS).build();
+        when(postRepository.findOwnedMediaPosts("/api/media/x/content/x.png","alice")).thenReturn(List.of(post));
+        when(userServiceClient.getFriendIds("alice")).thenReturn(List.of("friend"));
+        assertThat(authenticatedMediaRead("friend")).isTrue();
+        assertThat(authenticatedMediaRead("stranger")).isFalse();
+        post.setPrivacy(Privacy.PRIVATE);
+        assertThat(authenticatedMediaRead("friend")).isFalse();
+        assertThat(authenticatedMediaRead("alice")).isTrue();
+        assertThat(postService.canReadMedia("/api/media/x/content/x.png","mallory","stranger")).isFalse();
+    }
+    private boolean authenticatedMediaRead(String viewer) {
+        return postService.canReadMedia("/api/media/x/content/x.png","alice",viewer);
+    }
+
 }

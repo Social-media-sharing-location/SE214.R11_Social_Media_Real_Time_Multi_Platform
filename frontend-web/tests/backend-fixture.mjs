@@ -201,7 +201,8 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
       valid(images.includes(body.contentType) || videos.includes(body.contentType) || purpose === 'CHAT' && chatFiles.includes(body.contentType), `Unsupported file type: ${body.contentType}`);
       if (['AVATAR', 'COVER', 'PAGE', 'GROUP'].includes(purpose)) { valid(images.includes(body.contentType), `${purpose} must be an image, not a video`); valid(body.sizeBytes <= 10 * 1024 * 1024, `${purpose} image must be 10MB or smaller`); }
       const filename = body.file.replace(/[^a-zA-Z0-9._-]/g, '_');
-      const upload = { id: id('media'), url: `${origin}/media/${purpose}/${actor}/${id('upload')}-${filename}`, purpose, ownerId: actor, contentType: body.contentType, sizeBytes: body.sizeBytes, createdAt: stamp() };
+      const mediaId = id('media');
+      const upload = { id: mediaId, url: purpose === 'POST' ? `/api/media/${mediaId}/content/${filename}` : `${origin}/media/${purpose}/${actor}/${id('upload')}-${filename}`, purpose, ownerId: actor, contentType: body.contentType, sizeBytes: body.sizeBytes, createdAt: stamp() };
       state.uploads.push(upload); return { id: upload.id, url: upload.url };
     }
     if ((match = path.match(/^\/api\/media\/([^/]+)$/))) { const upload = find('uploads', match[1]); if (method === 'GET') return upload; if (method === 'DELETE') { valid(upload.ownerId === actor, 'Owner required', 403); state.uploads = state.uploads.filter(u => u !== upload); return null; } }
@@ -253,6 +254,14 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
       }
       if (path === '/api/auth/refresh' && method === 'POST') { valid(['refresh-user-1', 'refresh-user-2'].includes(body.refreshToken), 'Invalid refresh token', 401); entry.status = 200; reply(200, { accessToken: body.refreshToken.replace('refresh-', 'access-') }); return; }
       const token = req.headers.authorization?.replace(/^Bearer /, ''); valid(['access-user-1', 'access-user-2'].includes(token), 'Missing or invalid access token', 401);
+      const actor = token.replace('access-', '');
+      if (/^\/api\/media\/[^/]+\/content\/[^/]+$/.test(path) && method === 'GET') {
+        const upload = state.uploads.find(item => item.url === path); valid(upload, 'Media not found', 404);
+        const linked = state.posts.filter(post => post.mediaUrls.includes(path));
+        valid(upload.ownerId === actor && !linked.length || linked.some(post => post.authorId === actor || post.privacy === 'PUBLIC' || post.privacy === 'FRIENDS' && friends(actor).includes(post.authorId) || post.privacy === 'CUSTOM' && post.customAudienceUserIds.includes(actor)), 'Media is not visible to this account', 403);
+        entry.status = 200; entry.actor = actor;
+        res.writeHead(200, { 'Content-Type': upload.contentType, 'Cache-Control': 'private, no-store' }); res.end(png); return;
+      }
       if (path === '/api/auth/logout' && method === 'POST') { entry.status = 200; reply(200, null); return; }
       const data = dispatch(method, path, url.searchParams, body, token.replace('access-', ''));
       entry.status = method === 'POST' && ['/api/posts', '/api/comments', '/api/stories', '/api/reels', '/api/groups', '/api/chat/conversations', '/api/moderation/reports'].includes(path) ? 201 : 200;
