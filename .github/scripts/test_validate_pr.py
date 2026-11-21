@@ -11,6 +11,12 @@ class PullRequestRulesTest(unittest.TestCase):
     def test_valid_branch_title_and_issue(self):
         self.assertEqual(validator.validate_metadata("chore/7-ci-validation", "build: configure checks", "Closes #7"), 7)
 
+    def test_jira_branch_requires_matching_jira_link(self):
+        self.assertEqual(validator.validate_metadata("SE214-22", "feat: tạo đề xuất địa điểm", "https://edison001002019.atlassian.net/browse/SE214-22"), "SE214-22")
+        for body in ("SE214-22", "https://edison001002019.atlassian.net/browse/SE214-23", "https://edison001002019.atlassian.net/browse/SE214-220"):
+            with self.subTest(body=body), self.assertRaises(ValueError):
+                validator.validate_metadata("SE214-22", "feat: tạo đề xuất", body)
+
     def test_rejects_bad_branch_title_and_missing_issue(self):
         for branch, title, body in [
             ("work/7-ci", "build: configure checks", "Closes #7"),

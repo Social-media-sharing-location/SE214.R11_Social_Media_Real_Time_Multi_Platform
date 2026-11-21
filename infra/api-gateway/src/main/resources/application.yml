@@ -49,7 +49,7 @@ spring:
         - id: post-service
           uri: lb://POST-SERVICE
           predicates:
-            - Path=/api/posts/**
+            - Path=/api/posts/**,/api/place-proposals/**
           filters:
             - name: RequestRateLimiter
               args:
