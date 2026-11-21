@@ -56,6 +56,28 @@ spring:
                 redis-rate-limiter.replenishRate: ${RATE_LIMIT_REPLENISH:20}
                 redis-rate-limiter.burstCapacity: ${RATE_LIMIT_BURST:40}
                 key-resolver: "#{@userOrIpKeyResolver}"
+        - id: place-read
+          uri: lb://POST-SERVICE
+          predicates:
+            - Path=/api/places,/api/places/{id}
+            - Method=GET
+          filters:
+            - name: RequestRateLimiter
+              args:
+                redis-rate-limiter.replenishRate: ${RATE_LIMIT_REPLENISH:20}
+                redis-rate-limiter.burstCapacity: ${RATE_LIMIT_BURST:40}
+                key-resolver: "#{@userOrIpKeyResolver}"
+        - id: place-update
+          uri: lb://POST-SERVICE
+          predicates:
+            - Path=/api/places/{id}
+            - Method=PATCH
+          filters:
+            - name: RequestRateLimiter
+              args:
+                redis-rate-limiter.replenishRate: ${RATE_LIMIT_REPLENISH:20}
+                redis-rate-limiter.burstCapacity: ${RATE_LIMIT_BURST:40}
+                key-resolver: "#{@userOrIpKeyResolver}"
         - id: comment-service
           uri: lb://COMMENT-SERVICE
           predicates:

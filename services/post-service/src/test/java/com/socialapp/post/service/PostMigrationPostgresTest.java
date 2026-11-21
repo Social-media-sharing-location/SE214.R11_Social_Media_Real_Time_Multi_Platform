@@ -4,6 +4,10 @@ import com.socialapp.common.enums.Privacy;
 import com.socialapp.common.exception.ResourceNotFoundException;
 import com.socialapp.post.client.UserServiceClient;
 import com.socialapp.post.entity.Post;
+import com.socialapp.post.controller.PlaceController;
+import com.socialapp.common.exception.GlobalExceptionHandler;
+import com.socialapp.common.security.CurrentUserContext;
+import com.socialapp.post.repository.PlaceReadRepository;
 import com.socialapp.post.repository.PostRepository;
 import org.flywaydb.core.Flyway;
 import org.flywaydb.core.api.FlywayException;
@@ -13,6 +17,9 @@ import org.hibernate.cfg.Configuration;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.data.jpa.repository.support.JpaRepositoryFactory;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import java.sql.DriverManager;
 import java.sql.SQLException;
@@ -23,6 +30,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 /** Opt-in test against a disposable PostgreSQL database. Each case owns its schema. */
 @EnabledIfEnvironmentVariable(named = "POST_TEST_POSTGRES_URL", matches = "jdbc:postgresql:.*")
@@ -35,8 +44,11 @@ class PostMigrationPostgresTest {
     void cleanDatabaseRunsBothMigrationsAndEnforcesConstraints() throws Exception {
         inSchema(schema -> {
             var flyway = flyway(schema, false);
-            assertThat(flyway.migrate().migrationsExecuted).isEqualTo(2);
+            assertThat(flyway.migrate().migrationsExecuted).isEqualTo(3);
             assertThat(flyway.migrate().migrationsExecuted).isZero();
+            var seedJdbc = new JdbcTemplate(new DriverManagerDataSource(url, user, password));
+            assertThat(seedJdbc.queryForList("select id from " + schema + ".categories order by id", String.class))
+                    .containsExactly("cafe", "fashion-store", "restaurant-food");
             try (var factory = hibernate(schema, "validate"); var session = factory.openSession()) {
                 assertThat(session.createQuery("from Post", Post.class).list()).isEmpty();
             }
@@ -73,7 +85,7 @@ class PostMigrationPostgresTest {
                 tx.commit();
             }
             assertThatThrownBy(() -> flyway(schema, false).migrate()).isInstanceOf(FlywayException.class);
-            assertThat(flyway(schema, true).migrate().migrationsExecuted).isEqualTo(1);
+            assertThat(flyway(schema, true).migrate().migrationsExecuted).isEqualTo(2);
             assertThat(flyway(schema, false).migrate().migrationsExecuted).isZero();
 
             try (var factory = hibernate(schema, "validate"); var session = factory.openSession()) {
@@ -109,6 +121,101 @@ class PostMigrationPostgresTest {
                     assertThat(rows.next()).isTrue();
                     assertThat(rows.getInt(1)).isEqualTo(4);
                 }
+            }
+        });
+    }
+
+    @Test
+    void placeDetailKeepsPhysicalBranchesDistinctAndClosedPlacesReadable() throws Exception {
+        inSchema(schema -> {
+            flyway(schema, false).migrate();
+            execute(schema, "insert into categories(id, name) values ('food','Food'), ('study','Study')");
+            execute(schema, """
+                    insert into places(id, name, primary_category_id, address, latitude, longitude, business_status, record_status)
+                    values ('a','Cafe','food','Address A',10.5,106.5,'ACTIVE','ACTIVE'),
+                           ('b','Cafe','food','Address B',null,null,'PERMANENTLY_CLOSED','ACTIVE'),
+                           ('hidden','Cafe','food','Address C',null,null,'ACTIVE','ARCHIVED')
+                    """);
+            execute(schema, "insert into place_secondary_categories values ('a','study')");
+            execute(schema, "insert into place_secondary_categories values ('b','study')");
+            execute(schema, "insert into places(id, name, primary_category_id, address) values ('literal','Cafe 100%', 'food', 'Percent Street')");
+            var jdbc = new JdbcTemplate(new DriverManagerDataSource(url, user, password));
+            var mvc = MockMvcBuilders.standaloneSetup(new PlaceController(new PlaceQueryService(
+                            new PlaceReadRepository(jdbc, schema)), new com.fasterxml.jackson.databind.ObjectMapper()))
+                    .setControllerAdvice(new GlobalExceptionHandler()).build();
+
+            mvc.perform(get("/api/places/a")).andExpect(status().isOk())
+                    .andExpect(content().json("""
+                            {"success":true,"message":"OK","data":{"id":"a","name":"Cafe","primaryCategoryId":"food",
+                            "secondaryCategoryIds":["study"],"businessStatus":"ACTIVE","recordStatus":"ACTIVE",
+                            "location":{"address":"Address A","latitude":10.5,"longitude":106.5}}}
+                            """));
+            mvc.perform(get("/api/places/b")).andExpect(status().isOk())
+                    .andExpect(content().json("""
+                            {"data":{"id":"b","secondaryCategoryIds":["study"],"businessStatus":"PERMANENTLY_CLOSED",
+                            "location":{"address":"Address B","latitude":null,"longitude":null}}}
+                            """));
+            mvc.perform(get("/api/places/hidden")).andExpect(status().isNotFound());
+            mvc.perform(get("/api/places/missing")).andExpect(status().isNotFound());
+            mvc.perform(get("/api/places").param("q", "Cafe").param("categoryId", "study").param("page", "0").param("size", "1"))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.data.content.length()").value(1))
+                    .andExpect(jsonPath("$.data.content[0].id").value("a"))
+                    .andExpect(jsonPath("$.data.totalElements").value(2))
+                    .andExpect(jsonPath("$.data.page").value(0)).andExpect(jsonPath("$.data.size").value(1));
+            mvc.perform(get("/api/places").param("q", "Cafe").param("categoryId", "study").param("page", "1").param("size", "1"))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.data.content[0].id").value("b"))
+                    .andExpect(jsonPath("$.data.totalPages").value(2)).andExpect(jsonPath("$.data.last").value(true));
+            mvc.perform(get("/api/places").param("q", "%")).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.content.length()").value(1))
+                    .andExpect(jsonPath("$.data.content[0].id").value("literal"));
+            mvc.perform(get("/api/places").param("minRating", "4"))
+                    .andExpect(status().isBadRequest()).andExpect(jsonPath("$.success").value(false));
+            mvc.perform(get("/api/places").param("branch", "district-1")).andExpect(status().isBadRequest());
+            mvc.perform(get("/api/places").param("q", "Cafe").param("q", "Food"))
+                    .andExpect(status().isBadRequest());
+            mvc.perform(get("/api/places").param("page", "0").param("size", "101"))
+                    .andExpect(status().isBadRequest());
+
+            try {
+                CurrentUserContext.setForTests("operator", List.of("ADMIN"));
+                mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch("/api/places/a")
+                                .contentType("application/json").content("""
+                                        {"name":"Cafe Renamed","primaryCategoryId":"food","secondaryCategoryIds":[],
+                                         "businessStatus":"TEMPORARILY_CLOSED","location":{"address":"New Address","latitude":10.6,"longitude":106.6}}
+                                        """))
+                        .andExpect(status().isOk()).andExpect(jsonPath("$.data.name").value("Cafe Renamed"))
+                        .andExpect(jsonPath("$.data.secondaryCategoryIds.length()").value(0))
+                        .andExpect(jsonPath("$.data.businessStatus").value("TEMPORARILY_CLOSED"))
+                        .andExpect(jsonPath("$.data.location.latitude").value(10.6));
+            } finally {
+                CurrentUserContext.clearForTests();
+            }
+            try {
+                CurrentUserContext.setForTests("ordinary-user", List.of("USER"));
+                mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch("/api/places/a")
+                                .contentType("application/json").content("{\"name\":\"Forbidden edit\"}"))
+                        .andExpect(status().isForbidden());
+            } finally {
+                CurrentUserContext.clearForTests();
+            }
+            try {
+                CurrentUserContext.setForTests("operator", List.of("ADMIN"));
+                mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch("/api/places/a")
+                                .contentType("application/json").content("{\"name\":\"Must not persist\",\"businessStatus\":\"RELOCATED\"}"))
+                        .andExpect(status().isBadRequest());
+                mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch("/api/places/a")
+                                .contentType("application/json").content("{\"unknownField\":\"value\"}"))
+                        .andExpect(status().isBadRequest());
+                mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch("/api/places/a")
+                                .contentType("application/json").content("{\"location\":{\"address\":\"A\",\"latitude\":91,\"longitude\":0}}"))
+                        .andExpect(status().isBadRequest());
+                mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch("/api/places/a")
+                                .contentType("application/json").content("{\"secondaryCategoryIds\":[\"food\"]}"))
+                        .andExpect(status().isBadRequest());
+                mvc.perform(get("/api/places/a")).andExpect(status().isOk())
+                        .andExpect(jsonPath("$.data.name").value("Cafe Renamed"));
+            } finally {
+                CurrentUserContext.clearForTests();
             }
         });
     }

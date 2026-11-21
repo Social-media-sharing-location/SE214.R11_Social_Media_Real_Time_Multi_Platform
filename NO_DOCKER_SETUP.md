@@ -136,6 +136,6 @@ Các địa chỉ **local**: Next.js `http://localhost:3000`; Gateway tại `GAT
 
 ## Tình trạng kiểm thử và điều kiện chuyển hướng
 
-- Workflow `.github/workflows/ci-cd.yml` kiểm tra UI Next.js và backend Java; khi đạt, job production deploy UI lên Cloudflare Workers và phát hành backend. Bundle Windows là artifact tùy chọn, chỉ chứa backend.
+- Workflow `.github/workflows/ci-cd.yml` kiểm tra UI Next.js và backend Java; khi đạt, job production deploy UI lên Cloudflare Workers và phát hành backend. Không còn job đóng gói Windows trong Actions; nếu cần thử local, chạy `Build-RuntimeBundle.ps1` thủ công.
 - Thử thật Supabase/Atlas/Storage/Valkey/Grafana và toàn bộ nghiệp vụ theo [ACCEPTANCE_MATRIX.md](infra/no-docker/ACCEPTANCE_MATRIX.md). Những mục này đang pending, không suy ra pass từ test cấu hình. Đặc biệt cần kiểm tra quyền post/feed/search, ADMIN bootstrap, media privacy và Range, STOMP/SockJS và tương thích MongoDB 8. Backend đã có một số kiểm tra quyền và guard STOMP với targeted unit coverage; chúng chưa thay thế acceptance qua Gateway/cloud.
 - Chỉ chuyển sang hướng dẫn cloud sau khi các pha/gate trong [PLAN.md](PLAN.md#8-thứ-tự-thực-hiện-và-cổng-gono-go) có bằng chứng. Bản Windows hiện tại có ích để đối chiếu nhưng không phải giải pháp laptop tắt vẫn phục vụ.

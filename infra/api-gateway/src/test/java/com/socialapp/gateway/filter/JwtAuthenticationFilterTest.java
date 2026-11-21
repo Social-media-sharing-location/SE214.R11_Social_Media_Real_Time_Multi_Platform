@@ -80,4 +80,53 @@ class JwtAuthenticationFilterTest {
         assertThat(exchange.getResponse().getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
         verify(chain, never()).filter(any());
     }
+
+    @Test
+    void permitsGuestPlaceDetailWithoutForwardingIdentityHeaders() {
+        var exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/api/places/branch-a")
+                .header("X-User-Id", "admin").header("X-User-Roles", "ADMIN").build());
+        filter.filter(exchange, chain).block();
+        var forwarded = org.mockito.ArgumentCaptor.forClass(ServerWebExchange.class);
+        verify(chain).filter(forwarded.capture());
+        assertThat(forwarded.getValue().getRequest().getHeaders()).doesNotContainKeys("X-User-Id", "X-User-Roles");
+    }
+
+    @Test
+    void permitsGuestPlaceListWithoutForwardingIdentityHeaders() {
+        var exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/api/places")
+                .header("X-User-Id", "admin").header("X-User-Roles", "ADMIN").build());
+        filter.filter(exchange, chain).block();
+        var forwarded = org.mockito.ArgumentCaptor.forClass(ServerWebExchange.class);
+        verify(chain).filter(forwarded.capture());
+        assertThat(forwarded.getValue().getRequest().getHeaders()).doesNotContainKeys("X-User-Id", "X-User-Roles");
+    }
+
+    @Test
+    void validatesAuthorizationWhenPresentOnPlaceDetail() {
+        var exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/api/places/branch-a")
+                .header("Authorization", "Bearer " + tokenProvider.generateRefreshToken("alice")).build());
+        filter.filter(exchange, chain).block();
+        assertThat(exchange.getResponse().getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        verify(chain, never()).filter(any());
+    }
+
+    @Test
+    void rejectsInvalidOptionalAuthorizationOnPlaceList() {
+        var exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/api/places")
+                .header("Authorization", "Bearer invalid").build());
+        filter.filter(exchange, chain).block();
+        assertThat(exchange.getResponse().getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        verify(chain, never()).filter(any());
+    }
+
+    @Test
+    void optionalAuthDoesNotApplyToPlaceWritesOrChildRoutes() {
+        var write = MockServerWebExchange.from(MockServerHttpRequest.patch("/api/places/branch-a").build());
+        var child = MockServerWebExchange.from(MockServerHttpRequest.get("/api/places/branch-a/posts").build());
+        filter.filter(write, chain).block();
+        filter.filter(child, chain).block();
+        assertThat(write.getResponse().getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(child.getResponse().getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        verify(chain, never()).filter(any());
+    }
 }

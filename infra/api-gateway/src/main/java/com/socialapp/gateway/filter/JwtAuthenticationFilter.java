@@ -69,7 +69,14 @@ public class JwtAuthenticationFilter implements GlobalFilter, Ordered {
             return chain.filter(exchange);
         }
 
-        String token = resolveToken(request);
+        boolean placeRead = HttpMethod.GET.equals(request.getMethod())
+                && ("/api/places".equals(path) || pathMatcher.match("/api/places/{id}", path));
+        if (placeRead && !request.getHeaders().containsKey(HttpHeaders.AUTHORIZATION)) {
+            return chain.filter(exchange);
+        }
+
+        // Optional auth on Place reads uses the header only, not the WS query-token fallback.
+        String token = placeRead ? bearerToken(request) : resolveToken(request);
         if (token == null || !jwtTokenProvider.validateAccessToken(token)) {
             return unauthorized(exchange);
         }
@@ -92,11 +99,14 @@ public class JwtAuthenticationFilter implements GlobalFilter, Ordered {
         return PUBLIC_PATTERNS.stream().anyMatch(pattern -> pathMatcher.match(pattern, path));
     }
 
-    private String resolveToken(ServerHttpRequest request) {
+    private String bearerToken(ServerHttpRequest request) {
         String header = request.getHeaders().getFirst(HttpHeaders.AUTHORIZATION);
-        if (header != null && header.startsWith("Bearer ")) {
-            return header.substring(7);
-        }
+        return header != null && header.startsWith("Bearer ") ? header.substring(7) : null;
+    }
+
+    private String resolveToken(ServerHttpRequest request) {
+        String bearer = bearerToken(request);
+        if (bearer != null) return bearer;
         // WebSocket clients (browser STOMP/SockJS) cannot always set custom headers on
         // the upgrade request, so allow the token as a query parameter too.
         List<String> tokenParam = request.getQueryParams().get("token");

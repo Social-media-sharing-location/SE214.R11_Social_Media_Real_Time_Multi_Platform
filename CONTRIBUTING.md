@@ -49,3 +49,9 @@ python .github/scripts/merge_pr.py --repo Social-media-sharing-location/SE214.R1
 Thay số PR bằng PR cần xét. Lệnh từ chối khi một check thiếu/fail/pending, PR xung đột/draft, hoặc thiếu approval cho SHA hiện tại từ một thành viên khác tác giả. Reviewer yêu cầu chỉnh sửa cũng chặn thao tác. Sau khi lệnh đạt, maintainer thêm `--execute` để Squash Merge bằng đúng SHA đã kiểm tra.
 
 Đây là cổng thực thi của quy trình nhóm. GitHub vẫn cho tài khoản có quyền ghi dùng nút merge hoặc push trực tiếp khi repository chưa có branch protection. Repo Admin cần quản lý quyền ghi và yêu cầu mọi maintainer dùng cổng này, hoặc bật protection khi gói hỗ trợ. Chỉ bật CI chưa tạo được ràng buộc cứng phía GitHub.
+
+### Phạm vi workflow hiện hành
+
+Đề tài hiện tại là mạng xã hội khám phá địa điểm. CI giữ kiểm tra PR, Next.js và backend microservices, bao gồm migration Place/Review của `post-service`. Cloudflare Workers vẫn deploy frontend production; workflow `Publish backend release` vẫn phục vụ Azure VM.
+
+Đã gỡ preview trỏ tới nhánh không còn tồn tại `codex/ui-backend-integration` và job đóng gói Windows tùy chọn. Script chạy local được giữ cho phát triển. Workflow chỉ tự chạy khi push vào `main` hoặc khi có PR vào `main`; có thể chạy CI thủ công bằng `workflow_dispatch`. Check `Validate PR workflow` chỉ chạy cho PR nên hiển thị `Skipped` khi push là đúng. Khi có cập nhật mới cùng ref, lượt cũ bị hủy để ưu tiên mã mới.
