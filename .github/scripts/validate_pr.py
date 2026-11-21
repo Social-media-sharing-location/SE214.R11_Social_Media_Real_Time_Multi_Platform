@@ -19,6 +19,11 @@ def validate_message(message):
 
 
 def validate_metadata(branch, title, body):
+    if re.fullmatch(r"SE214-[1-9][0-9]*", branch):
+        validate_message(title)
+        if not re.search(r"https://edison001002019\.atlassian\.net/browse/" + re.escape(branch) + r"(?![A-Za-z0-9_-])", body):
+            raise ValueError("PR body must link the matching Jira issue")
+        return branch
     match = BRANCH.fullmatch(branch)
     if not match:
         raise ValueError("Branch must be <feature|fix|refactor|chore|docs|test>/<issue>-<description>")
@@ -34,14 +39,15 @@ def main():
     pr = event["pull_request"]
     issue = validate_metadata(pr["head"]["ref"], pr["title"], pr.get("body") or "")
     repository = os.environ["GITHUB_REPOSITORY"]
-    request = urllib.request.Request(
-        f"{os.environ['GITHUB_API_URL']}/repos/{repository}/issues/{issue}",
-        headers={"Authorization": f"Bearer {os.environ['GH_TOKEN']}", "Accept": "application/vnd.github+json"},
-    )
-    with urllib.request.urlopen(request, timeout=20) as response:
-        linked = json.load(response)
-    if "pull_request" in linked:
-        raise ValueError(f"#{issue} is a pull request; link a GitHub issue")
+    if isinstance(issue, int):
+        request = urllib.request.Request(
+            f"{os.environ['GITHUB_API_URL']}/repos/{repository}/issues/{issue}",
+            headers={"Authorization": f"Bearer {os.environ['GH_TOKEN']}", "Accept": "application/vnd.github+json"},
+        )
+        with urllib.request.urlopen(request, timeout=20) as response:
+            linked = json.load(response)
+        if "pull_request" in linked:
+            raise ValueError(f"#{issue} is a pull request; link a GitHub issue")
     # Ignore merge commits from updating the branch with main.
     subjects = subprocess.check_output(
         ["git", "log", "--no-merges", "--format=%s", f"{pr['base']['sha']}..{pr['head']['sha']}"],
