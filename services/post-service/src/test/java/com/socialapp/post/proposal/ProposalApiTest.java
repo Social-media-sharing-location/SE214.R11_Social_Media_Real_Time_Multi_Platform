@@ -8,6 +8,16 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.interceptor.TransactionInterceptor;
+import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
+import org.springframework.aop.framework.ProxyFactory;
+import org.springframework.jdbc.datasource.DelegatingDataSource;
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.lang.reflect.Proxy;
+import java.lang.reflect.InvocationTargetException;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import java.util.*;
@@ -19,8 +29,17 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class ProposalApiTest {
     JdbcTemplate jdbc; ProposalMediaClient media; ProposalService service; MockMvc mvc;
     TransactionTemplate tx;
+    final AtomicInteger selects=new AtomicInteger();
     @BeforeEach void setup() {
-        var ds = dataSource();
+        var ds = new DelegatingDataSource(dataSource()) {
+            @Override public Connection getConnection() throws SQLException {
+                var real=super.getConnection();
+                return (Connection)Proxy.newProxyInstance(Connection.class.getClassLoader(),new Class<?>[]{Connection.class},(proxy,method,args)->{
+                    if(method.getName().equals("prepareStatement") && args[0].toString().stripLeading().toLowerCase(Locale.ROOT).startsWith("select")) selects.incrementAndGet();
+                    try {return method.invoke(real,args);} catch(InvocationTargetException ex) {throw ex.getCause();}
+                });
+            }
+        };
         jdbc = new JdbcTemplate(ds); tx = new TransactionTemplate(new DataSourceTransactionManager(ds));
         if (!postgres()) {
         jdbc.execute("create table categories(id varchar primary key)");
@@ -33,7 +52,9 @@ class ProposalApiTest {
         }
         if (postgres()) jdbc.execute("insert into categories(id,name) values ('cafe','Cà phê'),('food','Ăn uống')");
         media = mock(ProposalMediaClient.class);
-        service = new ProposalService(jdbc,media,new ObjectMapper().findAndRegisterModules());
+        var proxy=new ProxyFactory(new ProposalService(jdbc,media,new ObjectMapper().findAndRegisterModules(),tx.getTransactionManager()));
+        proxy.addAdvice(new TransactionInterceptor(tx.getTransactionManager(),new AnnotationTransactionAttributeSource()));
+        service=(ProposalService)proxy.getProxy();
         mvc = MockMvcBuilders.standaloneSetup(new ProposalController(service)).setControllerAdvice(new ProposalExceptionHandler()).build();
         CurrentUserContext.setForTests("alice",List.of("USER"));
     }
@@ -46,9 +67,9 @@ class ProposalApiTest {
         return new ProposalRequest("Quán A","cafe",List.of("food"),images,address,lat,lon);
     }
     ProposalView create(ProposalRequest request) {
-        return tx.execute(s -> service.create(request, UUID.randomUUID().toString()));
+        return service.create(request, UUID.randomUUID().toString());
     }
-    void image(String owner,String type) { when(media.get("img")).thenReturn(ApiResponse.success(new ProposalMediaClient.Media("img",owner,type))); }
+    void image(String owner,String type) { doReturn(ApiResponse.success(new ProposalMediaClient.Media("img",owner,type))).when(media).get("img"); }
     @Test void persistsPendingWithTraceableImagesAndNoPublicPlace() {
         image("alice","image/jpeg");
         var p=create(request("Địa chỉ",10.7,106.6,List.of("img")));
@@ -127,6 +148,58 @@ class ProposalApiTest {
         when(media.get("img")).thenThrow(new org.springframework.cloud.client.circuitbreaker.NoFallbackAvailableException("wrapped",missing));
         assertThatThrownBy(()->create(request("X",null,null,List.of("img"))))
             .isInstanceOfSatisfying(ProposalFailure.class,e->assertThat(e.status.value()).isEqualTo(422));
+    }
+
+    @Test void verifiesMediaBeforeStartingDatabaseTransactionOrClaimingIdempotencyKey() {
+        when(media.get("img")).thenAnswer(call->{
+            assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+            assertThat(TransactionSynchronizationManager.isSynchronizationActive()).isFalse();
+            assertThat(TransactionSynchronizationManager.hasResource(jdbc.getDataSource())).isFalse();
+            assertThat(jdbc.queryForObject("select count(*) from post_idempotency",Integer.class)).isZero();
+            return ApiResponse.success(new ProposalMediaClient.Media("img","alice","image/jpeg"));
+        });
+        assertThat(create(request("X",null,null,List.of("img"))).status()).isEqualTo("PENDING");
+    }
+
+    @Test void rejectsSecondaryCategoryMatchingPrimaryBeforeWriting() {
+        image("alice","image/jpeg");
+        assertThatThrownBy(()->create(new ProposalRequest("X","cafe",List.of("cafe"),List.of("img"),"X",null,null)))
+            .isInstanceOfSatisfying(ProposalFailure.class,e->assertThat(e.status.value()).isEqualTo(422));
+        assertThat(jdbc.queryForObject("select count(*) from place_proposals",Integer.class)).isZero();
+        assertThat(jdbc.queryForObject("select count(*) from post_idempotency",Integer.class)).isZero();
+    }
+
+    @Test void mediaFailureDoesNotClaimKeyAndTheSameRequestCanRetry() {
+        when(media.get("img")).thenThrow(new IllegalStateException("unavailable"));
+        var req=request("X",null,null,List.of("img"));
+        assertThatThrownBy(()->service.create(req,"retry-after-media-failure"))
+            .isInstanceOfSatisfying(ProposalFailure.class,e->assertThat(e.status.value()).isEqualTo(503));
+        assertThat(jdbc.queryForObject("select count(*) from post_idempotency",Integer.class)).isZero();
+        image("alice","image/jpeg");
+        assertThat(service.create(req,"retry-after-media-failure").status()).isEqualTo("PENDING");
+        assertThat(jdbc.queryForObject("select count(*) from place_proposals",Integer.class)).isEqualTo(1);
+    }
+
+    @Test void databaseValidationFailureRollsBackClaimedKeyAndProposal() {
+        image("alice","image/jpeg");
+        var req=new ProposalRequest("X","missing",null,List.of("img"),"X",null,null);
+        assertThatThrownBy(()->create(req)).isInstanceOfSatisfying(ProposalFailure.class,e->assertThat(e.code).isEqualTo("INVALID_CATEGORY"));
+        assertThat(jdbc.queryForObject("select count(*) from post_idempotency",Integer.class)).isZero();
+        assertThat(jdbc.queryForObject("select count(*) from place_proposals",Integer.class)).isZero();
+    }
+
+    @Test void pendingBatchesChildrenWithConstantQueryCountAsPageGrows() {
+        image("alice","image/jpeg");
+        when(media.get("other")).thenReturn(ApiResponse.success(new ProposalMediaClient.Media("other","alice","image/png")));
+        var first=create(request("First",null,null,List.of("img")));
+        var second=create(new ProposalRequest("Second","food",List.of(),List.of("other"),"Second",null,null));
+        var third=create(request("Third",null,null,List.of("img","other")));
+        CurrentUserContext.setForTests("admin",List.of("ADMIN"));
+        selects.set(0); var small=service.pending(0,1); int smallQueries=selects.get();
+        selects.set(0); var large=service.pending(0,3); int largeQueries=selects.get();
+        assertThat(large).containsExactlyInAnyOrder(first,second,third).containsAll(small);
+        assertThat(largeQueries).isEqualTo(smallQueries).isLessThanOrEqualTo(3);
+        assertThat(service.pending(10,3)).isEmpty();
     }
 
 }

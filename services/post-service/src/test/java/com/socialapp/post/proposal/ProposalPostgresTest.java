@@ -6,6 +6,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import java.util.*;
 import static org.assertj.core.api.Assertions.*;
+import static org.mockito.Mockito.*;
 @EnabledIfEnvironmentVariable(named="POST_TEST_POSTGRES_URL",matches="jdbc:postgresql:.*")
 class ProposalPostgresTest extends ProposalApiTest {
     String schema;
@@ -26,11 +27,11 @@ class ProposalPostgresTest extends ProposalApiTest {
     @Test void retriesReplaySnapshotAndRejectDifferentPayload() {
         image("alice","image/jpeg");
         var req=request("X",null,null,List.of("img"));
-        var first=tx.execute(s->service.create(req,"repeat"));
-        var replay=tx.execute(s->service.create(req,"repeat"));
+        var first=service.create(req,"repeat");
+        var replay=service.create(req,"repeat");
         assertThat(replay).isEqualTo(first);
         assertThat(jdbc.queryForObject("select count(*) from place_proposals",Integer.class)).isEqualTo(1);
-        assertThatThrownBy(()->tx.execute(s->service.create(request("Changed",null,null,List.of("img")),"repeat")))
+        assertThatThrownBy(()->service.create(request("Changed",null,null,List.of("img")),"repeat"))
             .isInstanceOfSatisfying(ProposalFailure.class,e->assertThat(e.status.value()).isEqualTo(409));
     }
     @Test void concurrentRetriesCreateOneProposal() throws Exception {
@@ -42,7 +43,7 @@ class ProposalPostgresTest extends ProposalApiTest {
             java.util.concurrent.Callable<ProposalView> submit=()-> {
                 com.socialapp.common.security.CurrentUserContext.setForTests("alice",List.of("USER"));
                 try { ready.countDown(); start.await();
-                    return tx.execute(s->service.create(request("X",null,null,List.of("img")),"concurrent"));
+                    return service.create(request("X",null,null,List.of("img")),"concurrent");
                 } finally { com.socialapp.common.security.CurrentUserContext.clearForTests(); }
             };
             var a=executor.submit(submit); var b=executor.submit(submit);
@@ -50,6 +51,18 @@ class ProposalPostgresTest extends ProposalApiTest {
             assertThat(a.get(10,java.util.concurrent.TimeUnit.SECONDS)).isEqualTo(b.get(10,java.util.concurrent.TimeUnit.SECONDS));
             assertThat(jdbc.queryForObject("select count(*) from place_proposals",Integer.class)).isEqualTo(1);
         } finally { start.countDown(); executor.shutdownNow(); }
+    }
+
+    @Test void committedReplayAndPayloadConflictDoNotDependOnMediaAvailability() {
+        image("alice","image/jpeg");
+        var req=request("X",null,null,List.of("img"));
+        var first=service.create(req,"committed-replay");
+        reset(media);
+        when(media.get("img")).thenThrow(new IllegalStateException("media offline"));
+        assertThat(service.create(req,"committed-replay")).isEqualTo(first);
+        assertThatThrownBy(()->service.create(request("Changed",null,null,List.of("img")),"committed-replay"))
+            .isInstanceOfSatisfying(ProposalFailure.class,e->assertThat(e.status.value()).isEqualTo(409));
+        verifyNoInteractions(media);
     }
 
 }
