@@ -35,7 +35,19 @@ Gateway được ghi vào rewrites lúc build; thay URL cần build lại. Khôn
 | `NEXT_PUBLIC_API_BASE_URL` | Để trống để dùng cùng origin; chỉ đặt khi API có public origin riêng |
 | `NEXT_PUBLIC_WS_BASE_URL` | Để trống để dùng cùng origin; public origin HTTP(S)/WS(S) riêng nếu cần |
 
-Các biến public chỉ chứa URL, không chứa DB password, token hoặc credential cloud. Session nằm trong sessionStorage theo tab; dữ liệu nghiệp vụ lấy từ server. Tùy chọn/bản nháp lưu local theo account ID; file đang chọn chỉ ở bộ nhớ, không coi blob URL là media đã upload.
+Các biến public chứa cấu hình trình duyệt (URL, Maps key có giới hạn và map ID), không chứa DB password, token hoặc credential cloud. Session nằm trong sessionStorage theo tab; dữ liệu nghiệp vụ lấy từ server. Tùy chọn/bản nháp lưu local theo account ID; file đang chọn chỉ ở bộ nhớ, không coi blob URL là media đã upload.
+
+## Bộ chọn ghim đề xuất độc lập
+
+Đặt `NEXT_PUBLIC_GOOGLE_MAPS_API_KEY` trong `.env.local` trước khi chạy dev/build. Bật **Maps JavaScript API** và billing cho Google Cloud project. Trong Google Cloud Console, giới hạn key theo **Websites (HTTP referrers)** với đúng origin UI local/production (ví dụ `http://localhost:3000/*` và domain HTTPS của nhóm), rồi giới hạn API chỉ cho **Maps JavaScript API**. Key public xuất hiện trong bundle/request trình duyệt; không dùng key server hoặc key không giới hạn. Thay cấu hình `NEXT_PUBLIC_*` cần khởi động lại dev hoặc build lại.
+
+Picker dùng **Advanced Markers**, cần **JavaScript map ID** ở `NEXT_PUBLIC_GOOGLE_MAPS_MAP_ID`. `DEMO_MAP_ID` chỉ dành cho thử nghiệm; đặt map ID của project khi triển khai. Component dùng SDK hoặc Dynamic Library Import bootstrap có sẵn (không cần key riêng cho picker), dùng constructor trả về từ thư viện maps/marker hoặc tải SDK một lần trên trang qua script dùng chung; không nạp Places, không geocode và không xin GPS.
+
+Dùng `ProposalLocationPicker` từ `src/components/proposal-location-picker.tsx` bên trong Client Component, truyền `value: { latitude: number; longitude: number } | null` và `onChange(point)` để cập nhật state của caller ngay khi click/thả ghim. Mount để mở, unmount để đóng và gỡ listener. Tâm ban đầu và thao tác dịch bản đồ không chọn vị trí; nút **Place pin at map center** cho phép chọn ghim đầu bằng bàn phím. Khi bản đồ lỗi, thông báo được đọc qua alert, có nút thử lại và giá trị caller đã chọn vẫn giữ nguyên. Form địa chỉ/ảnh và endpoint proposal thuộc bước tích hợp riêng.
+
+Script và bước khởi tạo thư viện đều có giới hạn 15 giây; lỗi mạng/import tạm thời có thể thử lại, giữ giá trị caller đã chọn. Khi caller không chấp nhận `onChange`, ghim vẫn theo `value` đã commit. Nút thử lại đưa focus về thông báo ổn định. Lỗi xác thực của SDK đã chạy không được sửa bằng nạp script lần nữa: kiểm tra key/billing/referrer/API restrictions, lưu bản nháp địa chỉ/ảnh/ghim rồi tự tải lại trang sau khi sửa cấu hình. Picker không tự tải lại hoặc điều hướng và không hứa khôi phục xác thực ngay trong trang.
+
+Unit tests dùng SDK giả kích hoạt listener thực của picker và kiểm cả component; không cần key hoặc mạng Google. SDK thật và thao tác bàn phím/trình đọc màn hình trên trình duyệt cần kiểm tra riêng ở môi trường tích hợp.
 
 ## Các luồng đã nối
 

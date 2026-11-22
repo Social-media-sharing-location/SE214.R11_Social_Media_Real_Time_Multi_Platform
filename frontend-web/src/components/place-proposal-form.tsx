@@ -1,0 +1,261 @@
+"use client";
+
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
+import { ApiError, SessionChangedError, api } from "@/lib/api-client";
+import { Button } from "@/components/ui/button";
+import { ProposalLocationPicker, type ProposalPoint } from "@/components/proposal-location-picker";
+import {
+  PROPOSAL_CATEGORIES,
+  matchesCreatedProposal,
+  parseProposalView,
+  parseUploadResponse,
+  type CreateProposalBody,
+  type ProposalView,
+} from "@/lib/proposal-contract";
+
+type UploadedMedia = { id: string; url: string };
+type FrozenProposalRequest = { key: string; body: CreateProposalBody };
+const imageTypes = ["image/jpeg", "image/png", "image/gif", "image/webp"];
+
+async function isActualImage(file: File) {
+  if (!imageTypes.includes(file.type) || file.size === 0 || file.size > 10 * 1024 * 1024) return false;
+  const bytes = new Uint8Array(await file.slice(0, 12).arrayBuffer());
+  const signature = file.type === "image/png" ? bytes.length >= 8 && [137, 80, 78, 71, 13, 10, 26, 10].every((value, index) => bytes[index] === value)
+    : file.type === "image/jpeg" ? bytes.length >= 3 && bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255
+    : file.type === "image/gif" ? bytes.length >= 6 && ["GIF87a", "GIF89a"].includes(String.fromCharCode(...bytes.slice(0, 6)))
+    : bytes.length >= 12 && String.fromCharCode(...bytes.slice(0, 4)) === "RIFF" && String.fromCharCode(...bytes.slice(8, 12)) === "WEBP";
+  if (!signature) return false;
+  const bitmap = await createImageBitmap(file);
+  try { return bitmap.width > 0 && bitmap.height > 0; }
+  finally { bitmap.close(); }
+}
+
+export function PlaceProposalForm() {
+  const [name, setName] = useState("");
+  const [primaryCategoryId, setPrimaryCategoryId] = useState("");
+  const [address, setAddress] = useState("");
+  const [coordinates, setCoordinates] = useState<ProposalPoint | null>(null);
+  const [pickerOpen, setPickerOpen] = useState(true);
+  const [file, setFile] = useState<File | null>(null);
+  const [uploadedMedia, setUploadedMedia] = useState<UploadedMedia | null>(null);
+  const [previewUrl, setPreviewUrl] = useState("");
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [uncertain, setUncertain] = useState(false);
+  const imageInput = useRef<HTMLInputElement>(null);
+  const requestId = useRef<string | null>(null);
+  const lastRejectedBody = useRef<string | null>(null);
+  const pendingRequest = useRef<FrozenProposalRequest | null>(null);
+  const latestCoordinates = useRef<ProposalPoint | null>(null);
+  const imageVersion = useRef(0);
+  const imageValidating = useRef(false);
+  const submitting = useRef(false);
+  const alive = useRef(true);
+  const objectUrl = useRef("");
+
+  function selectPoint(point: ProposalPoint | null) {
+    if (submitting.current || pendingRequest.current) return;
+    latestCoordinates.current = point;
+    setCoordinates(point);
+  }
+
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+      URL.revokeObjectURL(objectUrl.current);
+    };
+  }, []);
+
+  function previewImage(selected: File | null) {
+    URL.revokeObjectURL(objectUrl.current);
+    objectUrl.current = selected ? URL.createObjectURL(selected) : "";
+    setPreviewUrl(objectUrl.current);
+  }
+
+  async function selectImage(event: ChangeEvent<HTMLInputElement>) {
+    if (submitting.current || pendingRequest.current) return;
+    const input = event.currentTarget, selected = input.files?.[0] ?? null;
+    const version = ++imageVersion.current;
+    const epoch = api.getVersion();
+    imageValidating.current = !!selected;
+    requestId.current = null;
+    lastRejectedBody.current = null;
+    setError(""); setNotice(""); setUploadedMedia(null); setFile(null); previewImage(null);
+    if (!selected) return;
+    let valid = false;
+    try { valid = await isActualImage(selected); } catch { /* Unreadable files are rejected like invalid images. */ }
+    if (!alive.current || version !== imageVersion.current || api.getVersion() !== epoch) return;
+    imageValidating.current = false;
+    if (!valid) {
+      input.value = "";
+      setError("Select a valid JPEG, PNG, GIF, or WebP image up to 10 MB.");
+      return;
+    }
+    setFile(selected);
+    previewImage(selected);
+  }
+
+  function clearDraft(proposal: ProposalView) {
+    pendingRequest.current = null;
+    lastRejectedBody.current = null;
+    setName(""); setPrimaryCategoryId(""); setAddress(""); setCoordinates(null); latestCoordinates.current = null;
+    setFile(null); setUploadedMedia(null); setUncertain(false); requestId.current = null;
+    previewImage(null);
+    if (imageInput.current) imageInput.current.value = "";
+    setError(""); setNotice("Proposal submitted and confirmed by the server.");
+    return proposal;
+  }
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (submitting.current) return;
+    const existingFrozen = pendingRequest.current;
+    if (!existingFrozen) {
+      if (imageValidating.current) { setError("Validating image. Please submit again once the image is ready."); return; }
+      const point = latestCoordinates.current;
+      const placeName = name.trim(), placeCategory = primaryCategoryId.trim(), placeAddress = address.trim();
+      setError(""); setNotice("");
+      if (!placeName || !placeCategory || !PROPOSAL_CATEGORIES.some(item => item.id === placeCategory)) {
+        setError("Enter a place name and category.");
+        return;
+      }
+      if (file && imageInput.current?.files?.[0] !== file) { setError("The selected image changed. Check the image and submit again."); return; }
+      if (!file && !uploadedMedia) { setError("Select a place image before submitting."); return; }
+      if (!placeAddress && !point) { setError("Enter a street address or select a map pin."); return; }
+    } else {
+      setError(""); setNotice("");
+    }
+
+    submitting.current = true; setBusy(true);
+    const epoch = api.getVersion();
+    const current = () => alive.current && api.getVersion() === epoch;
+    const wasUnresolved = existingFrozen !== null;
+    let creating = false;
+    let activeRequest: FrozenProposalRequest | null = existingFrozen;
+    try {
+      if (!activeRequest) {
+        const point = latestCoordinates.current;
+        const placeName = name.trim(), placeCategory = primaryCategoryId.trim(), placeAddress = address.trim();
+        let media = uploadedMedia;
+        if (!media && file) {
+          const form = new FormData();
+          form.append("file", file);
+          form.append("purpose", "POST");
+          const rawMedia = await api.request<unknown>("/api/media/upload", { method: "POST", body: form });
+          if (!current()) return;
+          const parsedMedia = parseUploadResponse(rawMedia);
+          if (!parsedMedia) throw new Error("Invalid image upload response.");
+          media = parsedMedia;
+          setUploadedMedia(media);
+        }
+        if (!media) throw new Error("Uploaded image was not found. Please select the image again.");
+
+        const body: CreateProposalBody = {
+          name: placeName,
+          primaryCategoryId: placeCategory,
+          imageIds: [media.id],
+          ...(placeAddress ? { address: placeAddress } : {}),
+          ...(point ? { latitude: point.latitude, longitude: point.longitude } : {}),
+        };
+        const serializedBody = JSON.stringify(body);
+        if (lastRejectedBody.current !== null && lastRejectedBody.current !== serializedBody) {
+          requestId.current = null;
+          lastRejectedBody.current = null;
+        }
+        const key = requestId.current ?? (requestId.current = window.crypto.randomUUID());
+        activeRequest = { key, body };
+        pendingRequest.current = activeRequest;
+      }
+
+      creating = true;
+      const rawProposal = await api.request<unknown>("/api/place-proposals", {
+        method: "POST",
+        headers: { "Idempotency-Key": activeRequest.key },
+        body: activeRequest.body,
+      });
+      if (!current()) {
+        pendingRequest.current = existingFrozen;
+        return;
+      }
+      const proposal = parseProposalView(rawProposal);
+      if (!proposal || !matchesCreatedProposal(proposal, activeRequest.body)) {
+        throw new Error("Invalid proposal creation response.");
+      }
+      clearDraft(proposal);
+    } catch (cause) {
+      if (!current() || cause instanceof SessionChangedError) {
+        pendingRequest.current = existingFrozen;
+        return;
+      }
+      if (creating && !wasUnresolved && cause instanceof ApiError && cause.status >= 400 && cause.status < 500 && cause.status !== 409) {
+        pendingRequest.current = null;
+        lastRejectedBody.current = activeRequest ? JSON.stringify(activeRequest.body) : null;
+        setUncertain(false);
+        setError(cause.message);
+      } else if (creating) {
+        setUncertain(true);
+        if (cause instanceof ApiError && cause.status === 409) {
+          setError("Request key was already used with different data; your draft is preserved to avoid duplicate submission.");
+        } else {
+          setError("Submission result is uncertain. Your draft is preserved; retry with the same request key.");
+        }
+      } else {
+        setError(cause instanceof Error ? cause.message : "Unable to submit proposal. Please try again.");
+      }
+    } finally {
+      if (current()) {
+        submitting.current = false;
+        setBusy(false);
+      }
+    }
+  }
+
+  return (
+    <section className="mx-auto w-full max-w-3xl space-y-5 p-4" aria-labelledby="proposal-heading">
+      <header className="space-y-2">
+        <h2 id="proposal-heading" className="sr-only">Suggest a place</h2>
+        <p className="page-intro !mb-1">Share a place with a photo and either a map pin or a street address.</p>
+        <p className="text-sm text-muted-foreground">Proposal form submits to the SE214-22 Place Proposal API with Idempotency-Key protection.</p>
+      </header>
+      <form data-form="place-proposal" className="space-y-5" onSubmit={submit}>
+        <div className="flex flex-col gap-1.5">
+          <label htmlFor="proposal-image" className="!my-0 !block !font-medium">Place image *</label>
+          <input ref={imageInput} id="proposal-image" name="image" type="file" accept="image/jpeg,image/png,image/gif,image/webp" aria-label="Proposal image" aria-invalid={error ? true : undefined} aria-describedby={error ? "proposal-form-error" : undefined} onChange={event => void selectImage(event)} disabled={busy || uncertain} />
+          {previewUrl && <img src={previewUrl} alt="Selected place" className="max-h-64 max-w-full self-start rounded-md object-cover" />}
+        </div>
+        <div className="flex flex-col gap-1.5">
+          <label htmlFor="proposal-name" className="!my-0 !block !font-medium">Place name *</label>
+          <input id="proposal-name" name="name" aria-label="Place name" aria-invalid={error ? true : undefined} aria-describedby={error ? "proposal-form-error" : undefined} className="w-full rounded-md border bg-background px-3 py-2" value={name} onChange={event => { if (!submitting.current && !pendingRequest.current) setName(event.target.value); }} disabled={busy || uncertain} />
+        </div>
+        <div className="flex flex-col gap-1.5">
+          <label htmlFor="proposal-category" className="!my-0 !block !font-medium">Category *</label>
+          <select id="proposal-category" name="primaryCategoryId" aria-label="Category" aria-invalid={error ? true : undefined} aria-describedby={error ? "proposal-form-error" : undefined} className="w-full rounded-md border bg-background px-3 py-2" value={primaryCategoryId} onChange={event => { if (!submitting.current && !pendingRequest.current) setPrimaryCategoryId(event.target.value); }} disabled={busy || uncertain}>
+            <option value="">Select a category</option>
+            {PROPOSAL_CATEGORIES.map(item => (
+              <option key={item.id} value={item.id}>{item.label}</option>
+            ))}
+          </select>
+        </div>
+        <div className="flex flex-col gap-1.5">
+          <label htmlFor="proposal-address" className="!my-0 !block !font-medium">Address (required if no map pin is selected)</label>
+          <input id="proposal-address" name="address" aria-label="Address" aria-invalid={error ? true : undefined} aria-describedby={error ? "proposal-form-error" : undefined} className="w-full rounded-md border bg-background px-3 py-2" value={address} onChange={event => { if (!submitting.current && !pendingRequest.current) setAddress(event.target.value); }} disabled={busy || uncertain} />
+        </div>
+        <Button type="button" variant="outline" data-action="toggle-proposal-map" aria-expanded={pickerOpen} aria-controls="proposal-location" onClick={() => setPickerOpen(open => !open)} disabled={busy || uncertain}>
+          {pickerOpen ? "Hide map" : "Show map"}
+        </Button>
+        <div id="proposal-location" data-selected-location={coordinates ? "true" : "false"}>
+          {pickerOpen && <ProposalLocationPicker value={coordinates} onChange={selectPoint} disabled={busy || uncertain} />}
+          {!pickerOpen && coordinates && <p className="rounded-md border border-border bg-background px-3 py-2 text-sm font-medium">Selected pin: {coordinates.latitude}, {coordinates.longitude}</p>}
+        </div>
+        {error && <p id="proposal-form-error" role="alert" className="text-sm text-destructive">{error}</p>}
+        {uncertain && <p role="status" className="text-sm text-muted-foreground">Draft is temporarily locked to replay the same request key.</p>}
+        {notice && <p role="status" className="text-sm font-medium">{notice}</p>}
+        <Button type="submit" data-action="submit-proposal" disabled={busy}>
+          {busy ? "Sending…" : uncertain ? "Retry with same request key" : "Submit proposal"}
+        </Button>
+      </form>
+    </section>
+  );
+}
