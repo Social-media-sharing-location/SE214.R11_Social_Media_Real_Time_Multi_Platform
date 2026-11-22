@@ -23,16 +23,16 @@ import {
 } from "@/lib/place-contract";
 
 type PrimaryState =
-  | { status: "loading" }
-  | { status: "not_found" }
-  | { status: "error"; message: string }
-  | { status: "ready"; data: PlaceDetailData };
+  | { key: string; status: "loading" }
+  | { key: string; status: "not_found" }
+  | { key: string; status: "error"; message: string }
+  | { key: string; status: "ready"; data: PlaceDetailData };
 
 type SubSectionState<T> =
-  | { status: "loading" }
-  | { status: "unavailable" }
-  | { status: "error"; message: string }
-  | { status: "ready"; data: T };
+  | { key: string; status: "loading" }
+  | { key: string; status: "unavailable" }
+  | { key: string; status: "error"; message: string }
+  | { key: string; status: "ready"; data: T };
 
 function formatPublishedAt(value?: string): string | null {
   if (!value) return null;
@@ -150,9 +150,26 @@ export function PlaceDetail({ id }: { id: string }) {
   const [ratingReload, setRatingReload] = useState(0);
   const [postsReload, setPostsReload] = useState(0);
 
-  const [placeState, setPlaceState] = useState<PrimaryState>({ status: "loading" });
-  const [ratingState, setRatingState] = useState<SubSectionState<PlaceRating>>({ status: "loading" });
-  const [postsState, setPostsState] = useState<SubSectionState<PlacePostPage>>({ status: "loading" });
+  const primaryKey = `${id}:${sessionKey}:${primaryReload}`;
+  const ratingKey = `${id}:${sessionKey}:${ratingReload}`;
+  const postsKey = `${id}:${sessionKey}:${postsReload}`;
+
+  const [rawPlaceState, setPlaceState] = useState<PrimaryState | null>(null);
+  const [rawRatingState, setRatingState] = useState<SubSectionState<PlaceRating> | null>(null);
+  const [rawPostsState, setPostsState] = useState<SubSectionState<PlacePostPage> | null>(null);
+
+  const placeState: PrimaryState =
+    rawPlaceState && rawPlaceState.key === primaryKey
+      ? rawPlaceState
+      : { key: primaryKey, status: "loading" };
+  const ratingState: SubSectionState<PlaceRating> =
+    rawRatingState && rawRatingState.key === ratingKey
+      ? rawRatingState
+      : { key: ratingKey, status: "loading" };
+  const postsState: SubSectionState<PlacePostPage> =
+    rawPostsState && rawPostsState.key === postsKey
+      ? rawPostsState
+      : { key: postsKey, status: "loading" };
 
   useEffect(() => {
     let active = true;
@@ -161,27 +178,26 @@ export function PlaceDetail({ id }: { id: string }) {
     const controller = typeof AbortController === "function" ? new AbortController() : null;
     const encodedId = encodeURIComponent(id);
 
-    setPlaceState({ status: "loading" });
-
     void api
       .request<unknown>(`/api/places/${encodedId}`, controller ? { signal: controller.signal } : undefined)
       .then(raw => {
         if (!active || seq !== requestSeq.current || epoch !== api.getVersion()) return;
         const parsed = parsePlaceDetail(raw);
         if (!parsed || parsed.id !== id) {
-          setPlaceState({ status: "error", message: "Dữ liệu địa điểm từ máy chủ không hợp lệ." });
+          setPlaceState({ key: primaryKey, status: "error", message: "Dữ liệu địa điểm từ máy chủ không hợp lệ." });
           return;
         }
-        setPlaceState({ status: "ready", data: parsed });
+        setPlaceState({ key: primaryKey, status: "ready", data: parsed });
       })
       .catch(error => {
         if (!active || seq !== requestSeq.current || epoch !== api.getVersion()) return;
         if (error instanceof SessionChangedError || isAbortError(error)) return;
         if (error instanceof ApiError && error.status === 404) {
-          setPlaceState({ status: "not_found" });
+          setPlaceState({ key: primaryKey, status: "not_found" });
           return;
         }
         setPlaceState({
+          key: primaryKey,
           status: "error",
           message: error instanceof Error ? error.message : "Không thể tải thông tin địa điểm.",
         });
@@ -191,7 +207,7 @@ export function PlaceDetail({ id }: { id: string }) {
       active = false;
       controller?.abort();
     };
-  }, [id, sessionKey, primaryReload]);
+  }, [id, primaryKey]);
 
   useEffect(() => {
     let active = true;
@@ -200,27 +216,26 @@ export function PlaceDetail({ id }: { id: string }) {
     const controller = typeof AbortController === "function" ? new AbortController() : null;
     const encodedId = encodeURIComponent(id);
 
-    setRatingState({ status: "loading" });
-
     void api
       .request<unknown>(`/api/places/${encodedId}/rating`, controller ? { signal: controller.signal } : undefined)
       .then(raw => {
         if (!active || seq !== ratingSeq.current || epoch !== api.getVersion()) return;
         const parsed = parsePlaceRating(raw);
         if (!parsed || parsed.placeId !== id) {
-          setRatingState({ status: "error", message: "Dữ liệu điểm đánh giá không hợp lệ." });
+          setRatingState({ key: ratingKey, status: "error", message: "Dữ liệu điểm đánh giá không hợp lệ." });
           return;
         }
-        setRatingState({ status: "ready", data: parsed });
+        setRatingState({ key: ratingKey, status: "ready", data: parsed });
       })
       .catch(error => {
         if (!active || seq !== ratingSeq.current || epoch !== api.getVersion()) return;
         if (error instanceof SessionChangedError || isAbortError(error)) return;
         if (error instanceof ApiError && (error.status === 404 || error.status === 501)) {
-          setRatingState({ status: "unavailable" });
+          setRatingState({ key: ratingKey, status: "unavailable" });
           return;
         }
         setRatingState({
+          key: ratingKey,
           status: "error",
           message: error instanceof Error ? error.message : "Không thể tải điểm đánh giá.",
         });
@@ -230,7 +245,7 @@ export function PlaceDetail({ id }: { id: string }) {
       active = false;
       controller?.abort();
     };
-  }, [id, sessionKey, ratingReload]);
+  }, [id, ratingKey]);
 
   useEffect(() => {
     let active = true;
@@ -239,27 +254,26 @@ export function PlaceDetail({ id }: { id: string }) {
     const controller = typeof AbortController === "function" ? new AbortController() : null;
     const encodedId = encodeURIComponent(id);
 
-    setPostsState({ status: "loading" });
-
     void api
       .request<unknown>(`/api/places/${encodedId}/posts?page=0&size=20`, controller ? { signal: controller.signal } : undefined)
       .then(raw => {
         if (!active || seq !== postsSeq.current || epoch !== api.getVersion()) return;
         const parsed = parsePlacePostPage(raw);
         if (!parsed || parsed.content.some(item => item.placeId !== id)) {
-          setPostsState({ status: "error", message: "Dữ liệu bài viết tại địa điểm không hợp lệ." });
+          setPostsState({ key: postsKey, status: "error", message: "Dữ liệu bài viết tại địa điểm không hợp lệ." });
           return;
         }
-        setPostsState({ status: "ready", data: parsed });
+        setPostsState({ key: postsKey, status: "ready", data: parsed });
       })
       .catch(error => {
         if (!active || seq !== postsSeq.current || epoch !== api.getVersion()) return;
         if (error instanceof SessionChangedError || isAbortError(error)) return;
         if (error instanceof ApiError && (error.status === 404 || error.status === 501)) {
-          setPostsState({ status: "unavailable" });
+          setPostsState({ key: postsKey, status: "unavailable" });
           return;
         }
         setPostsState({
+          key: postsKey,
           status: "error",
           message: error instanceof Error ? error.message : "Không thể tải bài viết tại địa điểm.",
         });
@@ -269,7 +283,7 @@ export function PlaceDetail({ id }: { id: string }) {
       active = false;
       controller?.abort();
     };
-  }, [id, sessionKey, postsReload]);
+  }, [id, postsKey]);
 
   if (placeState.status === "loading") {
     return (
