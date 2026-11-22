@@ -138,3 +138,78 @@ test('PlaceMap component renders no-coordinates message without initializing SDK
   assert.equal(created.length, 0);
   assert.match(JSON.stringify(tree), /chưa có tọa độ/i);
 });
+
+test('AT-45: PlaceMap uses Vietnamese visitor error messages (no proposal-draft jargon) and recovers via retry button on transient failure', async () => {
+  const h = mapHarness({ loaded: false });
+  const slots = [];
+  const pendingLayout = [];
+  const pendingEffects = [];
+  const sessions = [];
+  let cursor = 0;
+  const jsx = (type, props) => ({ type, props });
+  const flatten = tree => Array.isArray(tree) ? tree.flatMap(flatten) : tree && typeof tree === 'object' ? [tree, ...flatten(tree.props?.children)] : [];
+  const queueEffect = queue => (cb, deps) => {
+    const i = cursor++, prev = slots[i];
+    if (!prev || !deps || deps.some((d, idx) => !Object.is(d, prev.deps[idx]))) {
+      slots[i] = { deps, cleanup: prev?.cleanup };
+      queue.push(() => { slots[i].cleanup?.(); slots[i].cleanup = cb(); });
+    }
+  };
+  const exports = {};
+  runInNewContext(
+    ts.transpileModule(readFileSync(new URL('../src/components/place-map.tsx', import.meta.url), 'utf8'), {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
+    }).outputText,
+    {
+      exports,
+      process: { env: { NEXT_PUBLIC_GOOGLE_MAPS_API_KEY: 'test-key' } },
+      require: name => name === 'react'
+        ? {
+          useRef: v => (slots[cursor++] ??= { current: v }),
+          useState: v => { const i = cursor++; if (!(i in slots)) slots[i] = v; return [slots[i], x => { slots[i] = typeof x === 'function' ? x(slots[i]) : x; }]; },
+          useId: () => 'place-map-status',
+          useLayoutEffect: queueEffect(pendingLayout),
+          useEffect: queueEffect(pendingEffects),
+        }
+        : name === 'react/jsx-runtime' ? { jsx, jsxs: jsx }
+          : name.includes('ui/button') ? { Button: 'button' }
+            : { createPlaceMap: opts => { const s = createPlaceMap({ ...opts, host: h.host }); sessions.push(s); return s; } },
+    },
+  );
+  const render = () => {
+    cursor = 0;
+    const tree = exports.PlaceMap({ point: POINT_A, placeName: 'Cà phê Góc Sân' });
+    const nodes = flatten(tree);
+    for (const node of nodes) {
+      if (node.props?.ref && !node.props.ref.current) {
+        node.props.ref.current = { replaceChildren() {}, focus() {} };
+      }
+    }
+    for (const q of [pendingLayout, pendingEffects]) for (const fn of q.splice(0)) fn();
+    return nodes;
+  };
+
+  render();
+  assert.equal(h.scripts.length, 1);
+  h.scripts[0].emit('error');
+  await sessions[0].ready;
+  let nodes = render();
+  const alertNode = nodes.find(n => n.props?.role === 'alert');
+  assert.ok(alertNode);
+  assert.match(alertNode.props.children, /Google Maps/);
+  assert.doesNotMatch(alertNode.props.children, /street address|save your draft/i);
+  const retryBtn = nodes.find(n => n.type === 'button' && n.props?.children === 'Thử tải lại bản đồ');
+  assert.ok(retryBtn);
+
+  retryBtn.props.onClick();
+  render();
+  assert.equal(h.scripts.length, 2);
+  h.host.google = { maps: { importLibrary: async n => n === 'maps' ? { Map: class { constructor(_, o) { this.options = o; h.maps.push(this); } setCenter(c) { this.center = c; } } } : { AdvancedMarkerElement: class { constructor(o) { Object.assign(this, o); h.markers.push(this); } } } } };
+  h.scripts[1].emit('load');
+  await sessions[1].ready;
+  nodes = render();
+  assert.equal(nodes.find(n => n.props?.role === 'alert'), undefined);
+  assert.equal(nodes.find(n => n.type === 'button' && n.props?.children === 'Thử tải lại bản đồ'), undefined);
+  assert.deepEqual(h.markers.at(-1).position, { lat: 10.7735, lng: 106.659 });
+  for (const slot of slots) slot?.cleanup?.();
+});

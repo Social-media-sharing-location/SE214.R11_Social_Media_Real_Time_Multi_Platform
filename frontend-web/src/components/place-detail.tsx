@@ -141,7 +141,7 @@ function renderPlacePostCard(post: PlacePostRead, authenticated: boolean) {
 export function PlaceDetail({ id }: { id: string }) {
   const { session } = useSocial();
   const authenticated = Boolean(session);
-  const sessionKey = session ? `${session.accountId}:${session.accessToken}` : "guest";
+  const sessionKey = `${session?.accountId ?? "guest"}:${api.getVersion()}`;
   const requestSeq = useRef(0);
   const ratingSeq = useRef(0);
   const postsSeq = useRef(0);

@@ -1,6 +1,4 @@
 import {
-  MAPS_AUTH_MESSAGE,
-  MAPS_LOAD_MESSAGE,
   MAPS_MISSING_KEY_MESSAGE,
   isGoogleMapsAuthFailed,
   loadGoogleMaps,
@@ -14,6 +12,13 @@ import {
 } from "./google-maps-loader.ts";
 
 export type { GeoPoint, MapStatus } from "./google-maps-loader.ts";
+
+const PLACE_MAPS_AUTH_MESSAGE =
+  "Không thể xác thực Google Maps. Bạn vẫn có thể xem địa chỉ và dùng nút Chỉ đường.";
+const PLACE_MAPS_LOAD_MESSAGE =
+  "Không thể tải Google Maps. Bạn vẫn có thể xem địa chỉ, dùng nút Chỉ đường hoặc thử tải lại bản đồ.";
+const PLACE_MAPS_MISSING_KEY_MESSAGE =
+  "Google Maps chưa được cấu hình. Bạn vẫn có thể xem địa chỉ và dùng nút Chỉ đường.";
 
 export function createPlaceMap({
   element,
@@ -56,7 +61,7 @@ export function createPlaceMap({
     onStatus({ phase: "error", message, retryable });
   };
 
-  const unwatch = watchGoogleMapsAuth(host, () => fail(MAPS_AUTH_MESSAGE, false));
+  const unwatch = watchGoogleMapsAuth(host, () => fail(PLACE_MAPS_AUTH_MESSAGE, false));
 
   const syncPosition = () => {
     if (!map || !marker || !active || failure !== "none") return;
@@ -111,10 +116,10 @@ export function createPlaceMap({
       const missingKey = error instanceof Error && error.message === MAPS_MISSING_KEY_MESSAGE;
       fail(
         authFailed
-          ? MAPS_AUTH_MESSAGE
+          ? PLACE_MAPS_AUTH_MESSAGE
           : missingKey
-            ? MAPS_MISSING_KEY_MESSAGE
-            : MAPS_LOAD_MESSAGE,
+            ? PLACE_MAPS_MISSING_KEY_MESSAGE
+            : PLACE_MAPS_LOAD_MESSAGE,
         !authFailed && !missingKey,
       );
     }

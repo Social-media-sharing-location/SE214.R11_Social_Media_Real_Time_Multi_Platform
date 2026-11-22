@@ -60,6 +60,7 @@ function mountPlaceDetail({ responder, session = null }) {
   return {
     calls, ApiError,
     bumpVersion: () => { version++; },
+    setSession: next => { session = next; },
     render(id) {
       cursor = 0;
       const tree = exports.PlaceDetail({ id });
@@ -143,4 +144,150 @@ test('Review Focus #3: stale Place A response resolving after switching to Place
   const text = JSON.stringify(m.render('place-b'));
   assert.ok(text.includes('Quán B Mới'));
   assert.equal(text.includes('Quán A Cũ'), false);
+});
+
+test('silent JWT token rotation preserves loaded PlaceDetail without re-fetching or flashing loading state', async () => {
+  const m = mountPlaceDetail({
+    session: { accountId: 'user-1', email: 'son@example.test', accessToken: 'tok-1', refreshToken: 'ref-1' },
+    responder: async path => {
+      if (path === '/api/places/place-1') return { ...PLACE_A, id: 'place-1' };
+      if (path === '/api/places/place-1/rating') return { placeId: 'place-1', rating: 4.5, nReview: 2, summaryVersion: 1 };
+      if (path.startsWith('/api/places/place-1/posts')) return { content: [], page: 0, size: 20, totalElements: 0, totalPages: 0, last: true };
+      throw new m.ApiError('Not found', 404);
+    },
+  });
+  m.render('place-1');
+  await tick();
+  const before = m.render('place-1');
+  assert.ok(JSON.stringify(before).includes('Cà phê Góc Sân'));
+  const callsBefore = m.calls.length;
+
+  // Simulate ApiClient.refresh(): new accessToken, same accountId, unchanged api.getVersion()
+  m.setSession({ accountId: 'user-1', email: 'son@example.test', accessToken: 'tok-2', refreshToken: 'ref-1' });
+  const after = m.render('place-1');
+  assert.ok(JSON.stringify(after).includes('Cà phê Góc Sân'));
+  assert.equal(JSON.stringify(after).includes('Đang tải thông tin địa điểm'), false);
+  assert.equal(m.calls.length, callsBefore);
+});
+
+test('Review Focus #3: mid-flight session epoch change (bumpVersion) and stale /rating or /posts never overwrite current Place', async () => {
+  let resolvePlaceA, resolveRatingA, resolvePostsA;
+  const m = mountPlaceDetail({
+    responder: async path => {
+      if (path === '/api/places/place-a') return new Promise(r => { resolvePlaceA = r; });
+      if (path === '/api/places/place-a/rating') return new Promise(r => { resolveRatingA = r; });
+      if (path.startsWith('/api/places/place-a/posts')) return new Promise(r => { resolvePostsA = r; });
+      if (path === '/api/places/place-b') return { ...PLACE_A, id: 'place-b', name: 'Quán B' };
+      if (path === '/api/places/place-b/rating') return { placeId: 'place-b', rating: 3.5, nReview: 1, summaryVersion: 1 };
+      if (path.startsWith('/api/places/place-b/posts')) return { content: [], page: 0, size: 20, totalElements: 0, totalPages: 0, last: true };
+      throw new m.ApiError('Not found', 404);
+    },
+  });
+  m.render('place-a');
+  m.bumpVersion();
+  resolvePlaceA({ ...PLACE_A, id: 'place-a', name: 'Stale Epoch A' });
+  await tick();
+  assert.equal(JSON.stringify(m.render('place-a')).includes('Stale Epoch A'), false);
+
+  m.render('place-b');
+  await tick();
+  resolveRatingA({ placeId: 'place-a', rating: 5, nReview: 99, summaryVersion: 1 });
+  resolvePostsA({
+    content: [{
+      postId: 'stale-post', postType: 'REVIEW', visibility: 'FRIENDS', placeId: 'place-a',
+      accessMode: 'ANONYMOUS_READ_ONLY', author: null, authorDisplay: 'Người dùng ẩn danh',
+      content: 'Stale review A', publishStatus: 'PUBLISHED',
+      permissions: { canViewAuthor: false, canReact: false, canComment: false, canRate: false },
+    }],
+    page: 0, size: 20, totalElements: 1, totalPages: 1, last: true,
+  });
+  await tick();
+  const text = JSON.stringify(m.render('place-b'));
+  assert.ok(text.includes('Quán B'));
+  assert.ok(text.includes('3.5'));
+  assert.equal(text.includes('Stale review A'), false);
+  assert.equal(text.includes('99 đánh giá'), false);
+});
+
+test('Review Focus #1 & #5: rejects mismatched place id/placeId and leaky ANONYMOUS_READ_ONLY posts', async () => {
+  const mMismatch = mountPlaceDetail({
+    responder: async path => {
+      if (path === '/api/places/place-1') return { ...PLACE_A, id: 'wrong-id' };
+      throw new mMismatch.ApiError('Not found', 404);
+    },
+  });
+  mMismatch.render('place-1');
+  await tick();
+  const mismatchNodes = mMismatch.render('place-1');
+  assert.ok(mismatchNodes.some(n => n.props?.role === 'alert'));
+  assert.equal(JSON.stringify(mismatchNodes).includes('Cà phê Góc Sân'), false);
+
+  const mLeaky = mountPlaceDetail({
+    responder: async path => {
+      if (path === '/api/places/place-1') return { ...PLACE_A, id: 'place-1' };
+      if (path === '/api/places/place-1/rating') return { placeId: 'wrong-id', rating: 5, nReview: 1, summaryVersion: 1 };
+      if (path.startsWith('/api/places/place-1/posts')) {
+        return {
+          content: [{
+            postId: 'leaky-1', postType: 'REVIEW', visibility: 'FRIENDS', placeId: 'place-1',
+            accessMode: 'ANONYMOUS_READ_ONLY', author: { id: 'u-secret' }, authorDisplay: 'Người dùng ẩn danh',
+            content: 'Should be rejected', publishStatus: 'PUBLISHED',
+            permissions: { canViewAuthor: false, canReact: false, canComment: false, canRate: false },
+          }],
+          page: 0, size: 20, totalElements: 1, totalPages: 1, last: true,
+        };
+      }
+      throw new mLeaky.ApiError('Not found', 404);
+    },
+  });
+  mLeaky.render('place-1');
+  await tick();
+  const leakyNodes = mLeaky.render('place-1');
+  const leakyText = JSON.stringify(leakyNodes);
+  assert.ok(leakyText.includes('Cà phê Góc Sân'));
+  assert.equal(leakyText.includes('u-secret'), false);
+  assert.equal(leakyText.includes('Should be rejected'), false);
+  assert.ok(leakyNodes.filter(n => n.props?.role === 'alert').length >= 2);
+});
+
+test('FULL cards render /profile/, /post/, and SecureImage for authenticated users while Guests strip /api/media/ and links', async () => {
+  const fullPost = {
+    postId: 'p-1', postType: 'REVIEW', visibility: 'PUBLIC', placeId: 'place-1',
+    accessMode: 'FULL', author: { id: 'user-2', displayName: 'Bạn Kiểm Thử' },
+    content: 'Ảnh đẹp', publishedAt: '2026-11-22T10:00:00Z',
+    mediaUrls: ['/api/media/m1/content/a.png', 'https://cdn.example.test/public.jpg'],
+    publishStatus: 'PUBLISHED',
+    permissions: { canViewAuthor: true, canReact: true, canComment: true, canRate: true },
+    review: { authorScore: 5 },
+  };
+  const makeResponder = apiErr => async path => {
+    if (path === '/api/places/place-1') return { ...PLACE_A, id: 'place-1' };
+    if (path === '/api/places/place-1/rating') return { placeId: 'place-1', rating: 5, nReview: 1, summaryVersion: 1 };
+    if (path.startsWith('/api/places/place-1/posts')) return { content: [fullPost], page: 0, size: 20, totalElements: 1, totalPages: 1, last: true };
+    throw new apiErr('Not found', 404);
+  };
+
+  const auth = mountPlaceDetail({
+    session: { accountId: 'user-1', email: 'son@example.test', accessToken: 'tok-1', refreshToken: 'ref-1' },
+    responder: async path => makeResponder(auth.ApiError)(path),
+  });
+  auth.render('place-1');
+  await tick();
+  const authNodes = auth.render('place-1');
+  assert.ok(authNodes.some(n => n.props?.href === '/profile/user-2'));
+  assert.ok(authNodes.some(n => n.props?.href === '/post/p-1'));
+  assert.ok(authNodes.some(n => n.type === 'SecureImage' && n.props?.src === '/api/media/m1/content/a.png'));
+  assert.ok(authNodes.some(n => n.type === 'img' && n.props?.src === 'https://cdn.example.test/public.jpg'));
+
+  const guest = mountPlaceDetail({
+    session: null,
+    responder: async path => makeResponder(guest.ApiError)(path),
+  });
+  guest.render('place-1');
+  await tick();
+  const guestNodes = guest.render('place-1');
+  assert.equal(guestNodes.some(n => n.props?.href?.startsWith('/profile/')), false);
+  assert.equal(guestNodes.some(n => n.props?.href?.startsWith('/post/')), false);
+  assert.equal(guestNodes.some(n => n.type === 'SecureImage'), false);
+  assert.ok(guestNodes.some(n => n.type === 'img' && n.props?.src === 'https://cdn.example.test/public.jpg'));
 });

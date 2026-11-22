@@ -204,3 +204,38 @@ async def run(browser):
             "document.body.innerText.includes('Không tìm thấy địa điểm')",
             "Missing place renders clean not-found empty state",
         )
+
+    # Scenario 5: Coordinate-less legacy place (latitude: null, longitude: null)
+    control(
+        "/__test/seed-place",
+        {
+            "place": {
+                "id": "place-no-pin",
+                "name": "Quán Cũ Chưa Ghim",
+                "primaryCategoryId": "restaurant-food",
+                "secondaryCategoryIds": [],
+                "businessStatus": "ACTIVE",
+                "recordStatus": "ACTIVE",
+                "location": {
+                    "address": "12 Lê Lợi, Q.1, TP.HCM",
+                    "latitude": None,
+                    "longitude": None,
+                },
+            },
+            "posts": [],
+            "rating": {"placeId": "place-no-pin", "rating": None, "nReview": 0, "summaryVersion": 1},
+        },
+    )
+    async with chrome() as legacy_browser:
+        await legacy_browser.send("Page.addScriptToEvaluateOnNewDocument", {"source": GEO_COUNTER_SCRIPT})
+        await navigate(legacy_browser, "/places/place-no-pin", "#mainContent")
+        await poll(
+            legacy_browser,
+            "document.body.innerText.includes('Quán Cũ Chưa Ghim') && document.body.innerText.includes('chưa có tọa độ')",
+            "Coordinate-less legacy place renders address and no-pin notice",
+        )
+        await check(
+            legacy_browser,
+            "document.querySelector('[data-testid=\"place-directions-link\"]') === null && document.querySelector('[role=\"alert\"]') === null && window.__geoCalls === 0",
+            "Coordinate-less place omits Directions link, emits zero alerts, and makes zero geolocation calls",
+        )
