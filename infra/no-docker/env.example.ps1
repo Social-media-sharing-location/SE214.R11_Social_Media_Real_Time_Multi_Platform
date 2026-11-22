@@ -27,18 +27,12 @@ $CloudEnvironment = @{
     SUPABASE_COMMENT_PASSWORD = ""
     SUPABASE_REACTION_USER = ""
     SUPABASE_REACTION_PASSWORD = ""
-    SUPABASE_GROUP_USER = ""
-    SUPABASE_GROUP_PASSWORD = ""
     SUPABASE_FANPAGE_USER = ""
     SUPABASE_FANPAGE_PASSWORD = ""
-    SUPABASE_DATING_USER = ""
-    SUPABASE_DATING_PASSWORD = ""
     SUPABASE_MODERATION_USER = ""
     SUPABASE_MODERATION_PASSWORD = ""
 
-    # One Atlas free cluster can host all four logical databases.
-    MONGODB_STORY_URI = "mongodb+srv://<user>:<password>@<cluster>/story_db?retryWrites=true&w=majority"
-    MONGODB_REELS_URI = "mongodb+srv://<user>:<password>@<cluster>/reels_db?retryWrites=true&w=majority"
+    # One Atlas free cluster can host both logical databases.
     MONGODB_CHAT_URI = "mongodb+srv://<user>:<password>@<cluster>/chat_db?retryWrites=true&w=majority"
     MONGODB_NOTIFICATION_URI = "mongodb+srv://<user>:<password>@<cluster>/notification_db?retryWrites=true&w=majority"
 

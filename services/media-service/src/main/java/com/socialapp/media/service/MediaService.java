@@ -54,14 +54,18 @@ public class MediaService {
             "application/x-zip-compressed",
             "text/plain");
     private static final long IMAGE_MAX_BYTES = 10L * 1024 * 1024;
-    // Profile/page/group art is always a still image and small — everything else
-    // (post/story/reel/chat) may legitimately be video, bounded only by the
+    // Profile/page art is always a still image and small — everything else
+    // (post/chat) may legitimately be video, bounded only by the
     // existing servlet-level max-file-size (50MB).
     private static final Set<MediaPurpose> IMAGE_ONLY_PURPOSES =
             EnumSet.of(MediaPurpose.AVATAR, MediaPurpose.COVER, MediaPurpose.PAGE, MediaPurpose.GROUP);
     // Voice clips and file attachments only make sense as chat messages —
-    // posts/stories/reels stay image-or-video, same as before this change.
+    // posts stay image-or-video, same as before this change.
     private static final Set<MediaPurpose> ATTACHMENT_PURPOSES = EnumSet.of(MediaPurpose.CHAT);
+    // Stories, Reels and Groups were removed from the SE214 P0 scope. The enum
+    // values stay so existing media rows still load; new uploads are refused.
+    private static final Set<MediaPurpose> RETIRED_PURPOSES =
+            EnumSet.of(MediaPurpose.STORY, MediaPurpose.REEL, MediaPurpose.GROUP);
 
     private final ObjectStorageClient objectStorageClient;
     private final MediaFileRepository mediaFileRepository;
@@ -178,11 +182,16 @@ public class MediaService {
         if (raw == null || raw.isBlank()) {
             throw new BadRequestException("purpose is required");
         }
+        MediaPurpose purpose;
         try {
-            return MediaPurpose.valueOf(raw.trim().toUpperCase());
+            purpose = MediaPurpose.valueOf(raw.trim().toUpperCase());
         } catch (IllegalArgumentException e) {
             throw new BadRequestException("Invalid purpose: " + raw);
         }
+        if (RETIRED_PURPOSES.contains(purpose)) {
+            throw new BadRequestException("Purpose is no longer supported: " + purpose);
+        }
+        return purpose;
     }
 
     private void validateFile(MultipartFile file, MediaPurpose purpose) {

@@ -19,7 +19,7 @@ Control routes chỉ tồn tại trong fixture, không thêm vào ứng dụng:
 
 - POST `/__test/reset`, body `{}`: xóa mutation, đóng socket cũ, khôi phục seed.
 - POST `/__test/fail-next`, body `{path:"/api/posts",method:"POST",status:500,message:"Please retry"}`: lần gọi khớp tiếp theo thất bại và không đổi dữ liệu. STOMP dùng `method:"STOMP",path:"/app/chat.send"`.
-- GET `/__test/state`: trả các array `profiles,posts,comments,reactions,saved,friendships,follows,groups,members,stories,reels,conversations,messages,notifications,reports,uploads` và `requests:[{method,path,query,body,status}]` để assert request thật. Đừng dùng `profiles[userId]`; tìm phần tử theo `id`.
+- GET `/__test/state`: trả các array `profiles,posts,comments,reactions,saved,friendships,follows,conversations,messages,notifications,reports,uploads` và `requests:[{method,path,query,body,status}]` để assert request thật. Đừng dùng `profiles[userId]`; tìm phần tử theo `id`.
 
 Runner reset fixture và mở Chrome profile mới cho từng module. Mỗi module export `async run(browser)` và đăng nhập qua UI; không seed session hay state React. HTTP resource creation trả 201 như backend Java, mutation còn lại thường 200; kiểm tra thành công bằng khoảng `200 <= status < 300`.
 

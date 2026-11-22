@@ -20,16 +20,11 @@ $script:ServiceDefinitions = @(
     [pscustomobject]@{ Name = 'post-service';        Port = 8084; Module = 'services\post-service';           Stage = 30; Store = 'postgres'; Schema = 'sma_post';       EnvPrefix = 'POST' },
     [pscustomobject]@{ Name = 'comment-service';     Port = 8085; Module = 'services\comment-service';        Stage = 30; Store = 'postgres'; Schema = 'sma_comment';    EnvPrefix = 'COMMENT' },
     [pscustomobject]@{ Name = 'reaction-service';    Port = 8086; Module = 'services\reaction-service';       Stage = 30; Store = 'postgres'; Schema = 'sma_reaction';   EnvPrefix = 'REACTION' },
-    [pscustomobject]@{ Name = 'story-service';       Port = 8087; Module = 'services\story-service';          Stage = 30; Store = 'mongo';    MongoKey = 'MONGODB_STORY_URI' },
-    [pscustomobject]@{ Name = 'reels-service';       Port = 8088; Module = 'services\reels-service';          Stage = 30; Store = 'mongo';    MongoKey = 'MONGODB_REELS_URI' },
-    [pscustomobject]@{ Name = 'group-service';       Port = 8089; Module = 'services\group-service';          Stage = 30; Store = 'postgres'; Schema = 'sma_group';      EnvPrefix = 'GROUP' },
     [pscustomobject]@{ Name = 'fanpage-service';     Port = 8090; Module = 'services\fanpage-service';        Stage = 30; Store = 'postgres'; Schema = 'sma_fanpage';    EnvPrefix = 'FANPAGE' },
-    [pscustomobject]@{ Name = 'dating-service';      Port = 8091; Module = 'services\dating-service';         Stage = 30; Store = 'postgres'; Schema = 'sma_dating';     EnvPrefix = 'DATING' },
     [pscustomobject]@{ Name = 'chat-service';        Port = 8092; Module = 'services\chat-service';           Stage = 30; Store = 'mongo';    MongoKey = 'MONGODB_CHAT_URI' },
     [pscustomobject]@{ Name = 'notification-service'; Port = 8093; Module = 'services\notification-service'; Stage = 30; Store = 'mongo';    MongoKey = 'MONGODB_NOTIFICATION_URI' },
     [pscustomobject]@{ Name = 'feed-service';        Port = 8094; Module = 'services\feed-service';           Stage = 30; Store = '' },
     [pscustomobject]@{ Name = 'moderation-service';  Port = 8095; Module = 'services\moderation-service';     Stage = 30; Store = 'postgres'; Schema = 'sma_moderation'; EnvPrefix = 'MODERATION' },
-    [pscustomobject]@{ Name = 'search-service';      Port = 8096; Module = 'services\search-service';         Stage = 30; Store = '' },
     [pscustomobject]@{ Name = 'api-gateway';         Port = 8080; Module = 'infra\api-gateway';               Stage = 25; Store = '' }
 )
 

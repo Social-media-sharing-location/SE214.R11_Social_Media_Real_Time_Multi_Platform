@@ -7,8 +7,16 @@
 
 Backend Java/Kafka chạy native trên máy backend; Next.js gọi HTTPS/WSS gateway origin được cấu hình lúc build. URL Worker production sẽ xuất hiện trong job deploy của GitHub Actions.
 
-Backend microservice cho một mạng xã hội kiểu Facebook: post, avatar, story, reels, comment,
-reaction, block, group, fanpage, dating và nhắn tin real-time. Web client gọi REST API + WebSocket.
+Backend microservice cho mạng xã hội chia sẻ trải nghiệm gắn với Place (SE214): post SHARE/REVIEW,
+Place, avatar, comment, reaction, block, fanpage, kiểm duyệt và nhắn tin real-time. Web client gọi
+REST API + WebSocket.
+
+> **Phạm vi P0 (SRS v1.4):** runtime gồm 14 ứng dụng Java — Eureka, Config Server, API Gateway và
+> 11 business service bên dưới. `story-service`, `reels-service`, `group-service`, `dating-service`
+> và `search-service` đã được gỡ vì nằm ngoài P0. Tìm Place theo tên/địa chỉ (FR-07) thuộc
+> `GET /api/places` của `post-service`, không phải tìm kiếm tổng hợp. Dữ liệu cũ của các tính năng đã
+> gỡ không bị xóa; bài nhóm cũ chỉ tác giả còn đọc được. Các mục "Đã hoàn thiện thêm" phía dưới là
+> nhật ký lịch sử, có thể nhắc tới service đã gỡ.
 
 ## Kiến trúc
 
@@ -27,21 +35,16 @@ Next.js Web client
         ├── post-service (8084)          Postgres: post_db
         ├── comment-service (8085)       Postgres: comment_db
         ├── reaction-service (8086)      Postgres: reaction_db
-        ├── story-service (8087)         MongoDB: story_db
-        ├── reels-service (8088)         MongoDB: reels_db
-        ├── group-service (8089)         Postgres: group_db
         ├── fanpage-service (8090)       Postgres: fanpage_db
-        ├── dating-service (8091)        Postgres: dating_db
         ├── chat-service (8092)          MongoDB: chat_db + Redis (presence) — WebSocket /ws
         ├── notification-service (8093)  MongoDB: notification_db — WebSocket /ws
         ├── feed-service (8094)          Redis (sorted set fanout)
-        ├── moderation-service (8095)    Postgres: moderation_db — user report + admin review queue
-        └── search-service (8096)        Không có DB riêng — tổng hợp qua Feign (user/group/fanpage/post)
+        └── moderation-service (8095)    Postgres: moderation_db — user report + admin review queue
 
   frontend-web (3000) — Next.js, gọi API Gateway qua HTTPS/WebSocket proxy
 
   Config Server (8888) — cấp config tập trung (native, đọc từ ./config-repo)
-  Kafka — giao tiếp bất đồng bộ giữa các service (post/comment/reaction/group/page/match/message events)
+  Kafka — giao tiếp bất đồng bộ giữa các service (post/comment/reaction/page/message events)
 
   Observability: Grafana Alloy (tùy chọn) gửi metrics/logs/traces tới Grafana Cloud
 ```

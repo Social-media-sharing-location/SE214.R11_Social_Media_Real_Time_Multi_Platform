@@ -11,9 +11,7 @@ import com.socialapp.common.exception.ResourceNotFoundException;
 import com.socialapp.common.exception.UnauthorizedException;
 import com.socialapp.common.moderation.ProfanityFilter;
 import com.socialapp.common.security.CurrentUserContext;
-import com.socialapp.post.client.ReelClient;
 import com.socialapp.post.client.FanpageAuthorizationClient;
-import com.socialapp.post.client.GroupAuthorizationClient;
 import com.socialapp.post.client.UserServiceClient;
 import com.socialapp.post.dto.CreatePostRequest;
 import com.socialapp.post.dto.ShareRequest;
@@ -40,8 +38,6 @@ public class PostService {
     private final PostRepository postRepository;
     private final KafkaTemplate<String, Object> kafkaTemplate;
     private final UserServiceClient userServiceClient;
-    private final ReelClient reelClient;
-    private final GroupAuthorizationClient groupAuthorizationClient;
     private final FanpageAuthorizationClient fanpageAuthorizationClient;
 
     @org.springframework.beans.factory.annotation.Autowired
@@ -52,13 +48,13 @@ public class PostService {
         if (authorId == null || authorId.isBlank()) {
             throw new UnauthorizedException("Authentication required");
         }
-        if (request.groupId() != null && request.groupId().isBlank()
-                || request.pageId() != null && request.pageId().isBlank()) {
-            throw new BadRequestException("Container id cannot be blank");
+        // Groups are outside the SE214 P0 scope (group-service was removed);
+        // new group-targeted posts are rejected instead of silently going public.
+        if (request.groupId() != null) {
+            throw new BadRequestException("Group posts are no longer supported");
         }
-        if (request.groupId() != null && !request.groupId().isBlank()
-                && request.pageId() != null && !request.pageId().isBlank()) {
-            throw new BadRequestException("A post cannot target both a group and a page");
+        if (request.pageId() != null && request.pageId().isBlank()) {
+            throw new BadRequestException("Container id cannot be blank");
         }
         boolean hasContent = request.content() != null && !request.content().isBlank();
         boolean hasMedia = request.mediaUrls() != null && !request.mediaUrls().isEmpty();
@@ -78,7 +74,6 @@ public class PostService {
                 .privacy(privacy)
                 .customAudienceUserIds(request.customAudienceUserIds() != null ? request.customAudienceUserIds() : Collections.emptyList())
                 .taggedUserIds(request.taggedUserIds() != null ? request.taggedUserIds() : Collections.emptyList())
-                .groupId(request.groupId())
                 .pageId(request.pageId())
                 .build();
 
@@ -97,10 +92,6 @@ public class PostService {
     }
 
     private void authorizeContainerPost(CreatePostRequest request, String authorId) {
-        if (request.groupId() != null && !request.groupId().isBlank()
-                && !groupAuthorizationClient.isApprovedMember(request.groupId(), authorId)) {
-            throw new ForbiddenException("Only an approved group member may create a group post");
-        }
         if (request.pageId() != null && !request.pageId().isBlank()
                 && !fanpageAuthorizationClient.canManagePosts(request.pageId(), authorId)) {
             throw new ForbiddenException("Only a current page manager may create a page post");
@@ -115,7 +106,7 @@ public class PostService {
      * (X-User-Id is only set by api-gateway, not propagated across Feign calls),
      * so enforcing privacy here would incorrectly block them. Visibility is
      * instead enforced on the human-browsing list endpoints below
-     * (getPostsByAuthor/ByGroup/ByPage) and in sharePost, which are never
+     * (getPostsByAuthor/ByPage) and in sharePost, which are never
      * Feign-called by another service.
      */
     public Post getPost(String id) {
@@ -229,10 +220,6 @@ public class PostService {
         return postRepository.save(post);
     }
 
-    public Page<Post> getPostsByGroup(String groupId, Pageable pageable) {
-        return filterVisible(postRepository.findByGroupIdOrderByCreatedAtDesc(groupId, pageable), CurrentUserContext.getUserId());
-    }
-
     public Page<Post> getPostsByPage(String pageId, Pageable pageable) {
         return filterVisible(postRepository.findByPageIdOrderByCreatedAtDesc(pageId, pageable), CurrentUserContext.getUserId());
     }
@@ -244,17 +231,14 @@ public class PostService {
     /**
      * Global content search — deliberately PUBLIC-only. A viewer-aware search
      * (FRIENDS/CUSTOM posts included when the searcher may see them) would need
-     * the same privacy-check machinery as filterVisible, but this endpoint is
-     * also meant to be called by search-service via Feign (no viewer identity
-     * propagated), so scoping to PUBLIC keeps the result correct for every caller
-     * without needing that plumbing yet.
+     * the same privacy-check machinery as filterVisible, so scoping to PUBLIC
+     * keeps the result anonymous-safe without needing that plumbing yet.
      */
     public Page<Post> searchPublicPosts(String query, Pageable pageable) {
         if (query == null || query.isBlank()) {
             throw new BadRequestException("Search query must not be blank");
         }
-        // PUBLIC post privacy does not make a private group's content public.
-        // Search-service does not propagate a viewer, so this route remains anonymous-safe.
+        // PUBLIC post privacy does not make legacy group content public (see canView).
         return filterVisible(postRepository.findByContentContainingIgnoreCaseAndPrivacy(
                 query, Privacy.PUBLIC, pageable), null);
     }
@@ -285,38 +269,6 @@ public class PostService {
 
         original.setShareCount(original.getShareCount() + 1);
         postRepository.save(original);
-
-        PostCreatedEvent event = new PostCreatedEvent(
-                saved.getId(), saved.getAuthorId(), saved.getGroupId(), saved.getPageId(),
-                saved.getPrivacy().name(), Instant.now());
-        kafkaTemplate.send(KafkaTopics.POST_CREATED, saved.getId(), event);
-
-        return saved;
-    }
-
-    /** Share/repost a reel as a new post — reels have no privacy concept (see
-     * reels-service's ReelController: every reel is public), so unlike
-     * sharePost there's no canView gate here. */
-    public Post shareReel(String reelId, ShareRequest request) {
-        if (reelId == null || reelId.isBlank()) {
-            throw new BadRequestException("reelId is required");
-        }
-        String currentUserId = CurrentUserContext.getUserId();
-        if (request.content() != null) {
-            rejectIfProfane(request.content());
-        }
-        Privacy privacy = request.privacy() != null ? request.privacy() : Privacy.PUBLIC;
-        validatePrivacyAudience(privacy, Collections.emptyList());
-
-        Post share = Post.builder()
-                .authorId(currentUserId)
-                .content(request.content())
-                .privacy(privacy)
-                .sharedReelId(reelId)
-                .build();
-        Post saved = postRepository.save(share);
-
-        reelClient.incrementShareCount(reelId);
 
         PostCreatedEvent event = new PostCreatedEvent(
                 saved.getId(), saved.getAuthorId(), saved.getGroupId(), saved.getPageId(),
@@ -380,14 +332,17 @@ public class PostService {
         if (!privacyAllows) {
             return false;
         }
+        // Legacy group posts: group-service (and with it group membership/visibility)
+        // was removed from SE214 P0, so membership can no longer be verified.
+        // Fail closed — only the author keeps read access; the row is preserved.
         return post.getGroupId() == null || post.getGroupId().isBlank()
-                || groupAuthorizationClient.canViewContent(post.getGroupId(), viewerId == null ? "" : viewerId);
+                || viewerId != null && post.getAuthorId().equals(viewerId);
     }
 
     /**
      * Filters a page down to what the viewer may see. totalElements is kept from
      * the original (pre-filter) page rather than recomputed — same trade-off the
-     * codebase already accepts elsewhere (myGroups/myManagedPages): a page may
+     * codebase already accepts elsewhere (myManagedPages): a page may
      * come back with fewer items than its reported size, but pagination stays
      * simple and doesn't require a second privacy-aware count query.
      */

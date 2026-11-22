@@ -284,7 +284,7 @@ class PlaceLinkedPostPostgresTest {
                 .buildSessionFactory(); var session = factory.openSession()) {
             var repository = new org.springframework.data.jpa.repository.support.JpaRepositoryFactory(session)
                     .getRepository(com.socialapp.post.repository.PostRepository.class);
-            var legacy = new PostService(repository, null, null, null, null, null);
+            var legacy = new PostService(repository, null, null, null);
             assertThatThrownBy(() -> legacy.getVisiblePost(id, "actor"))
                     .isInstanceOf(com.socialapp.common.exception.ResourceNotFoundException.class);
             assertThat(legacy.getVisiblePostsByIds(List.of(id), "actor")).isEmpty();

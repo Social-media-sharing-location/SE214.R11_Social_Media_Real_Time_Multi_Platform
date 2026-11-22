@@ -69,6 +69,8 @@ public class Post {
     @Builder.Default
     private List<String> taggedUserIds = new ArrayList<>();
 
+    // Legacy column kept for existing rows only: groups were removed from the
+    // SE214 P0 scope. New posts never set it; see PostService.canView.
     private String groupId;
 
     private String pageId;
@@ -77,9 +79,9 @@ public class Post {
     // is fetched separately (GET /api/posts/{sharedPostId}) rather than embedded.
     private String sharedPostId;
 
-    // Non-null when this post is a share/repost of a reel instead — mutually
-    // exclusive with sharedPostId. Fetched separately from reels-service
-    // (GET /api/reels/{sharedReelId}), same reasoning as sharedPostId above.
+    // Legacy column kept for existing rows only: non-null on old shares of a
+    // reel. Reels were removed from the SE214 P0 scope, so the reel itself can
+    // no longer be fetched; the sharing post's own content stays readable.
     private String sharedReelId;
 
     @Builder.Default
