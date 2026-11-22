@@ -85,7 +85,7 @@ class PostMigrationPostgresTest {
                 tx.commit();session.clear();
                 var repository=new JpaRepositoryFactory(session).getRepository(PostRepository.class);
                 var users=mock(UserServiceClient.class);when(users.getFriendIds("alice")).thenReturn(List.of("friend"));
-                var service=new PostService(repository,null,users,null,null,null);
+                var service=new PostService(repository, null, users, null);
                 assertThat(service.canReadMedia(url,"alice","stranger")).isFalse();
                 assertThat(service.canReadMedia(url,"alice","friend")).isTrue();
             }
@@ -115,7 +115,7 @@ class PostMigrationPostgresTest {
                 assertThat(repository.isPlaceLinked("PUBLIC")).isFalse();
                 var users = mock(UserServiceClient.class);
                 when(users.getFriendIds("author")).thenReturn(List.of("friend"));
-                var service = new PostService(repository, null, users, null, null, null);
+                var service = new PostService(repository, null, users, null);
                 assertThat(repository.count()).isEqualTo(4);
                 for (var privacy : Privacy.values()) {
                     var post = service.getVisiblePost(privacy.name(), "author");
@@ -256,7 +256,7 @@ class PostMigrationPostgresTest {
             try (var factory = hibernate(schema, "validate"); var session = factory.openSession()) {
                 var repository = new JpaRepositoryFactory(session).getRepository(PostRepository.class);
                 assertThat(repository.isPlaceLinked("typed")).isTrue();
-                var service = new PostService(repository, null, null, null, null, null);
+                var service = new PostService(repository, null, null, null);
                 var mvc = MockMvcBuilders.standaloneSetup(new PostController(service, new ObjectMapper(), null))
                         .setControllerAdvice(new GlobalExceptionHandler(), new com.socialapp.post.controller.PostPayloadExceptionHandler()).build();
                 var request = org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put("/api/posts/typed")

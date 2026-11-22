@@ -31,9 +31,6 @@ public interface PostRepository extends JpaRepository<Post, String> {
     @Query("select p from Post p where p.authorId = :authorId and (p.publishStatus is null or p.publishStatus = 'PUBLISHED')")
     Page<Post> findByAuthorId(@Param("authorId") String authorId, Pageable pageable);
 
-    @Query("select p from Post p where p.groupId = :groupId and (p.publishStatus is null or p.publishStatus = 'PUBLISHED') order by p.createdAt desc")
-    Page<Post> findByGroupIdOrderByCreatedAtDesc(@Param("groupId") String groupId, Pageable pageable);
-
     @Query("select p from Post p where p.pageId = :pageId and (p.publishStatus is null or p.publishStatus = 'PUBLISHED') order by p.createdAt desc")
     Page<Post> findByPageIdOrderByCreatedAtDesc(@Param("pageId") String pageId, Pageable pageable);
 

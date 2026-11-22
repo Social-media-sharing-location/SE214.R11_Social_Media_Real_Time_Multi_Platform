@@ -42,12 +42,12 @@ Các biến public chỉ chứa URL, không chứa DB password, token hoặc cre
 - Auth register/login/restore/refresh/logout; profile, tìm người, friend requests, follow.
 - Feed, post detail/CRUD, ảnh/video multipart, bình luận/reply/edit/delete, reaction, saved và report.
 - Chat theo conversation ID qua native WebSocket/STOMP; đợi server echo, chống trùng message ID, read state và reconnect; share post bằng URL nội bộ có thể bấm.
-- Notification IDs/read từ server; stories/feed/view/react/reply/upload.
-- Explore dùng group→post→comment; title/body thảo luận ghép trong post content theo `title + "\n\n" + body`.
+- Notification IDs/read từ server.
+- Stories và Explore (thảo luận theo Group) đã gỡ khỏi UI vì nằm ngoài phạm vi P0 của SE214.
 
 Location của composer chỉ là bản nháp vì backend Post chưa có trường đó. Theme, popup preference và draft là tùy chọn trình duyệt. Danh sách following hiển thị các tài khoản đã tải và kiểm tra trạng thái, vì backend chưa có endpoint list-following. Đây không phải nguồn dữ liệu giả thay thế backend.
 
-Upload POST/STORY nhận MIME image/video theo backend; tệp dưới50MiB có chừa overhead multipart. Document/audio chỉ thuộc hợp đồng CHAT. Avatar/media từ backend dùng URL thật, không ghép URL HTTPS vào `/assets/`.
+Upload POST nhận MIME image/video theo backend; tệp dưới50MiB có chừa overhead multipart. Document/audio chỉ thuộc hợp đồng CHAT. Avatar/media từ backend dùng URL thật, không ghép URL HTTPS vào `/assets/`.
 
 ## Kiểm tra
 

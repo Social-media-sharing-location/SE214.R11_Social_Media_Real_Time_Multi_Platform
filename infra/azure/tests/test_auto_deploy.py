@@ -67,7 +67,7 @@ class DiscoveryTests(unittest.TestCase):
                 'STORAGE_PUBLIC_ENDPOINT','STORAGE_ACCESS_KEY','STORAGE_SECRET_KEY','STORAGE_REGION','STORAGE_BUCKET']
         cloud = dict.fromkeys(keys, 'test-value')
         cloud['SUPABASE_JDBC_BASE'] = 'jdbc:postgresql://example.invalid:5432/postgres?sslmode=require'
-        for name in ('STORY','REELS','CHAT','NOTIFICATION'):
+        for name in ('CHAT','NOTIFICATION'):
             cloud['MONGODB_'+name+'_URI'] = 'mongodb://example.invalid/'+name.lower()+'_db'
         return cloud
 
@@ -92,6 +92,8 @@ class DiscoveryTests(unittest.TestCase):
             if any(node.text=='spring-boot-maven-plugin' for node in child.findall('m:build/m:plugins/m:plugin/m:artifactId',package.NS)):
                 expected.add(module.text)
         self.assertEqual(expected,{service['module'] for service in services})
+        # SE214 P0: 3 infra apps (Eureka, Config Server, Gateway) + 11 business services.
+        self.assertEqual(14,len(services))
         self.assertEqual(len(services),len({service['port'] for service in services}))
 
     def test_new_module_is_discovered_and_duplicate_port_is_rejected(self):

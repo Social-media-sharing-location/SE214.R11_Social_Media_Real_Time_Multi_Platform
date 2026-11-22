@@ -9,8 +9,6 @@ import com.socialapp.common.exception.ForbiddenException;
 import com.socialapp.common.exception.ResourceNotFoundException;
 import com.socialapp.common.security.CurrentUserContext;
 import com.socialapp.post.client.FanpageAuthorizationClient;
-import com.socialapp.post.client.GroupAuthorizationClient;
-import com.socialapp.post.client.ReelClient;
 import com.socialapp.post.client.UserServiceClient;
 import com.socialapp.post.dto.CreatePostRequest;
 import com.socialapp.post.dto.ShareRequest;
@@ -56,10 +54,6 @@ class PostServiceTest {
     @Mock
     private UserServiceClient userServiceClient;
     @Mock
-    private ReelClient reelClient;
-    @Mock
-    private GroupAuthorizationClient groupAuthorizationClient;
-    @Mock
     private FanpageAuthorizationClient fanpageAuthorizationClient;
 
     private KafkaTemplate<String, Object> kafkaTemplate;
@@ -68,8 +62,8 @@ class PostServiceTest {
     @BeforeEach
     void setUp() {
         kafkaTemplate = mock(KafkaTemplate.class);
-        postService = new PostService(postRepository, kafkaTemplate, userServiceClient, reelClient,
-                groupAuthorizationClient, fanpageAuthorizationClient);
+        postService = new PostService(postRepository, kafkaTemplate, userServiceClient,
+                fanpageAuthorizationClient);
     }
 
     @AfterEach
@@ -209,29 +203,37 @@ class PostServiceTest {
     }
 
     @Test
-    void createPost_approvedGroupMember_isAuthorizedAndEmitsPostEvent() {
+    void createPost_groupTarget_isRejectedBecauseGroupsAreNotInP0() {
         CurrentUserContext.setForTests("member-1", List.of("USER"));
-        when(groupAuthorizationClient.isApprovedMember("group-1", "member-1")).thenReturn(true);
-        when(postRepository.save(any(Post.class))).thenAnswer(inv -> inv.getArgument(0));
-
-        Post saved = postService.createPost(new CreatePostRequest("group post", null, Privacy.PUBLIC,
-                "group-1", null, null, null));
-
-        assertThat(saved.getGroupId()).isEqualTo("group-1");
-        verify(postRepository).save(any(Post.class));
-        verify(kafkaTemplate).send(eq(KafkaTopics.POST_CREATED), eq(saved.getId()), any(PostCreatedEvent.class));
-    }
-
-    @Test
-    void createPost_nonMemberGroupAuthor_isRejectedBeforePostOrEvent() {
-        CurrentUserContext.setForTests("outsider", List.of("USER"));
-        when(groupAuthorizationClient.isApprovedMember("group-1", "outsider")).thenReturn(false);
 
         assertThatThrownBy(() -> postService.createPost(new CreatePostRequest("group post", null, Privacy.PUBLIC,
-                "group-1", null, null, null))).isInstanceOf(ForbiddenException.class);
+                "group-1", null, null, null))).isInstanceOf(BadRequestException.class);
 
         verify(postRepository, never()).save(any());
         verify(kafkaTemplate, never()).send(any(), any(), any());
+    }
+
+    @Test
+    void getVisiblePost_legacyGroupPost_onlyAuthorCanStillRead() {
+        Post legacy = existingPost("legacy-group", "author-1");
+        legacy.setGroupId("group-1");
+        when(postRepository.findById("legacy-group")).thenReturn(Optional.of(legacy));
+
+        assertThat(postService.getVisiblePost("legacy-group", "author-1")).isSameAs(legacy);
+        assertThatThrownBy(() -> postService.getVisiblePost("legacy-group", "member-1"))
+                .isInstanceOf(ResourceNotFoundException.class);
+        assertThatThrownBy(() -> postService.getVisiblePost("legacy-group", null))
+                .isInstanceOf(ResourceNotFoundException.class);
+        assertThat(postService.commentAccess("legacy-group", "member-1").accessible()).isFalse();
+    }
+
+    @Test
+    void getVisiblePost_legacyReelShare_remainsReadableUnderNormalPrivacy() {
+        Post legacy = existingPost("legacy-reel-share", "author-1");
+        legacy.setSharedReelId("reel-1");
+        when(postRepository.findById("legacy-reel-share")).thenReturn(Optional.of(legacy));
+
+        assertThat(postService.getVisiblePost("legacy-reel-share", "viewer-1")).isSameAs(legacy);
     }
 
     @Test
@@ -266,7 +268,6 @@ class PostServiceTest {
         assertThatThrownBy(() -> postService.createPost(new CreatePostRequest("invalid", null, Privacy.PUBLIC,
                 "group-1", "page-1", null, null))).isInstanceOf(BadRequestException.class);
 
-        verify(groupAuthorizationClient, never()).isApprovedMember(any(), any());
         verify(fanpageAuthorizationClient, never()).canManagePosts(any(), any());
         verify(postRepository, never()).save(any());
         verify(kafkaTemplate, never()).send(any(), any(), any());
@@ -699,7 +700,6 @@ class PostServiceTest {
         privateGroupPost.setGroupId("private-group");
         when(postRepository.findByContentContainingIgnoreCaseAndPrivacy("hello", Privacy.PUBLIC, pageable))
                 .thenReturn(new PageImpl<>(List.of(publicPost, privateGroupPost)));
-        when(groupAuthorizationClient.canViewContent("private-group", "")).thenReturn(false);
 
         assertThat(postService.searchPublicPosts("hello", pageable).getContent()).containsExactly(publicPost);
     }
@@ -735,55 +735,6 @@ class PostServiceTest {
         assertThat(shared.getPrivacy()).isEqualTo(Privacy.PUBLIC);
     }
 
-    // ---------- shareReel ----------
-
-    @Test
-    void shareReel_savesShareBumpsReelShareCountAndPublishesEvent() {
-        CurrentUserContext.setForTests("sharer-1", List.of("USER"));
-        when(postRepository.save(any(Post.class))).thenAnswer(inv -> inv.getArgument(0));
-
-        Post shared = postService.shareReel("reel-1", new ShareRequest("check this reel out", Privacy.PUBLIC));
-
-        assertThat(shared.getAuthorId()).isEqualTo("sharer-1");
-        assertThat(shared.getSharedReelId()).isEqualTo("reel-1");
-        assertThat(shared.getContent()).isEqualTo("check this reel out");
-        verify(reelClient).incrementShareCount("reel-1");
-
-        ArgumentCaptor<PostCreatedEvent> captor = ArgumentCaptor.forClass(PostCreatedEvent.class);
-        verify(kafkaTemplate).send(eq(KafkaTopics.POST_CREATED), eq(shared.getId()), captor.capture());
-        assertThat(captor.getValue().authorId()).isEqualTo("sharer-1");
-    }
-
-    @Test
-    void shareReel_noPrivacySpecified_defaultsToPublic() {
-        CurrentUserContext.setForTests("sharer-1", List.of("USER"));
-        when(postRepository.save(any(Post.class))).thenAnswer(inv -> inv.getArgument(0));
-
-        Post shared = postService.shareReel("reel-1", new ShareRequest(null, null));
-
-        assertThat(shared.getPrivacy()).isEqualTo(Privacy.PUBLIC);
-    }
-
-    @Test
-    void shareReel_profaneComment_throwsBadRequestAndNeverSaves() {
-        CurrentUserContext.setForTests("sharer-1", List.of("USER"));
-
-        assertThatThrownBy(() -> postService.shareReel("reel-1", new ShareRequest("you bitch", Privacy.PUBLIC)))
-                .isInstanceOf(BadRequestException.class);
-
-        verify(postRepository, never()).save(any());
-        verify(reelClient, never()).incrementShareCount(any());
-    }
-
-    @Test
-    void shareReel_blankReelId_throwsBadRequest() {
-        CurrentUserContext.setForTests("sharer-1", List.of("USER"));
-
-        assertThatThrownBy(() -> postService.shareReel("  ", new ShareRequest(null, Privacy.PUBLIC)))
-                .isInstanceOf(BadRequestException.class);
-
-        verify(postRepository, never()).save(any());
-    }
     @Test
     void mediaAccessFollowsCurrentPostPrivacyAndOwnerBinding() {
         var post=Post.builder().authorId("alice").privacy(Privacy.FRIENDS).build();

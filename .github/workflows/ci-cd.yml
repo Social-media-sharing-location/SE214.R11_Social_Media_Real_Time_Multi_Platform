@@ -124,7 +124,6 @@ jobs:
           sudo apt-get install --no-install-recommends -y postgresql
           sudo systemctl start postgresql
           sudo -u postgres psql -c "ALTER USER postgres WITH PASSWORD 'socialapp-ci'"
-          sudo -u postgres createdb group_db
           sudo -u postgres createdb auth_bootstrap_test
           sudo -u postgres createdb post_migration_test
 
