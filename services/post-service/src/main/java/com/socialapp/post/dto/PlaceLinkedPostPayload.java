@@ -3,6 +3,7 @@ package com.socialapp.post.dto;
 import com.fasterxml.jackson.databind.JsonNode;
 
 import java.util.HashSet;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 
@@ -11,6 +12,9 @@ public final class PlaceLinkedPostPayload {
             "postType", "placeId", "placeProposalId", "visibility", "review", "mediaIds");
     private static final Set<String> FIELDS = Set.of(
             "postType", "placeId", "placeProposalId", "visibility", "review", "mediaIds", "content");
+    private static final Set<String> REVIEW_PATCH_FIELDS = Set.of(
+            "expectedVersion", "content", "authorScore", "attributes", "review",
+            "postType", "placeId", "placeProposalId", "visibility");
 
     private PlaceLinkedPostPayload() {}
 
@@ -42,6 +46,59 @@ public final class PlaceLinkedPostPayload {
         }
         if (!validScore(review.path("authorScore"))) return Optional.of("INVALID_REVIEW_SCORE");
         if (review.has("attributes") && !validAttributes(review.path("attributes"))) return Optional.of("INVALID_ATTRIBUTE");
+        return Optional.empty();
+    }
+
+    public static Optional<String> validationReviewPatchError(
+            JsonNode body, String currentPostType, String currentPlaceId, String currentPlaceProposalId, String currentVisibility) {
+        if (!body.isObject() || !onlyFields(body, REVIEW_PATCH_FIELDS)) {
+            return Optional.of("INVALID_POST_PAYLOAD");
+        }
+        if (body.has("postType") && !Objects.equals(body.path("postType").textValue(), currentPostType)) {
+            return Optional.of("IMMUTABLE_FIELD");
+        }
+        if (body.has("placeId") && !Objects.equals(body.path("placeId").textValue(), currentPlaceId)) {
+            return Optional.of("IMMUTABLE_FIELD");
+        }
+        if (body.has("placeProposalId") && !Objects.equals(body.path("placeProposalId").textValue(), currentPlaceProposalId)) {
+            return Optional.of("IMMUTABLE_FIELD");
+        }
+        if (body.has("visibility") && !Objects.equals(body.path("visibility").textValue(), currentVisibility)) {
+            return Optional.of("IMMUTABLE_FIELD");
+        }
+        if (!body.has("expectedVersion")) {
+            return Optional.of("INVALID_POST_PAYLOAD");
+        }
+        JsonNode ver = body.get("expectedVersion");
+        if (!ver.isNumber() || !ver.canConvertToExactIntegral() || !ver.canConvertToInt() || ver.intValue() < 1) {
+            return Optional.of("INVALID_POST_PAYLOAD");
+        }
+        if (body.has("content") && !nonblank(body.path("content"))) {
+            return Optional.of("INVALID_POST_PAYLOAD");
+        }
+
+        JsonNode review = body.path("review");
+        if (body.has("review")) {
+            if (!review.isObject() || !onlyFields(review, Set.of("authorScore", "attributes"))) {
+                return Optional.of("INVALID_POST_PAYLOAD");
+            }
+        }
+
+        JsonNode scoreNode = body.has("authorScore") ? body.path("authorScore") : review.path("authorScore");
+        if (!scoreNode.isMissingNode() && !validScore(scoreNode)) {
+            return Optional.of("INVALID_REVIEW_SCORE");
+        }
+
+        JsonNode attrNode = body.has("attributes") ? body.path("attributes") : review.path("attributes");
+        if (!attrNode.isMissingNode() && !validAttributes(attrNode)) {
+            return Optional.of("INVALID_ATTRIBUTE");
+        }
+
+        boolean hasEditField = body.has("content") || body.has("authorScore") || body.has("attributes")
+                || (body.has("review") && (review.has("authorScore") || review.has("attributes")));
+        if (!hasEditField) {
+            return Optional.of("INVALID_POST_PAYLOAD");
+        }
         return Optional.empty();
     }
 

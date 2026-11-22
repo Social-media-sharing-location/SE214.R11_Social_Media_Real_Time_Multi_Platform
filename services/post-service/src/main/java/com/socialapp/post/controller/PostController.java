@@ -85,8 +85,18 @@ public class PostController {
     }
 
     @PutMapping("/{id}")
-    public ResponseEntity<ApiResponse<Post>> updatePost(@PathVariable String id, @RequestBody JsonNode body) {
+    public ResponseEntity<?> updatePost(
+            @PathVariable String id,
+            @RequestBody JsonNode body,
+            @RequestHeader(name = "Idempotency-Key", required = false) String key) {
         rejectActorFields(body);
+        if (placeLinkedPosts != null && placeLinkedPosts.isTyped(id)) {
+            if ("REVIEW".equals(placeLinkedPosts.postType(id)) && key != null && PlaceLinkedPostPayload.isTyped(body)) {
+                if (!CurrentUserContext.isAuthenticated()) throw new UnauthorizedException("Authentication required");
+                return ResponseEntity.ok(ApiResponse.success("Post updated", placeLinkedPosts.updateReview(id, body, key)));
+            }
+            throw new com.socialapp.post.service.PostPayloadFailure(409, "USE_TYPED_PATCH", "Place-linked Posts must be updated through their typed PATCH endpoint");
+        }
         if (PlaceLinkedPostPayload.isTyped(body)) throw new BadRequestException("Legacy PUT cannot change place-linked Post fields");
         return ResponseEntity.ok(ApiResponse.success("Post updated", postService.updatePost(id, bindLegacy(body, UpdatePostRequest.class))));
     }

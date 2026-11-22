@@ -72,7 +72,9 @@ class PlaceLinkedPostPostgresTest {
         transactions = new DataSourceTransactionManager(dataSource);
         proxy.addAdvice(new TransactionInterceptor(transactions, new AnnotationTransactionAttributeSource()));
         service = (PlaceLinkedPostService) proxy.getProxy();
-        mvc = MockMvcBuilders.standaloneSetup(new PostController(mock(PostService.class), mapper, service))
+        mvc = MockMvcBuilders.standaloneSetup(
+                new PostController(mock(PostService.class), mapper, service),
+                new com.socialapp.post.controller.ReviewController(service))
                 .setControllerAdvice(new PostPayloadExceptionHandler(), new com.socialapp.common.exception.GlobalExceptionHandler()).build();
         jdbc.update("insert into places(id,name,primary_category_id) values ('place','Cafe','cafe')");
         jdbc.update("insert into place_proposals(id,proposer_id,name,primary_category_id) values ('proposal','actor','Cafe','cafe')");
@@ -323,6 +325,245 @@ class PlaceLinkedPostPostgresTest {
         publisher.publish();
         assertThat(jdbc.queryForObject("select count(*) from post_outbox where published_at is null", Long.class)).isZero();
         verify(kafka, times(2)).send(anyString(), anyString(), any());
+    }
+
+    @Test
+    void cooldownAllowsDifferentPlacesAndAuthors() throws Exception {
+        jdbc.update("insert into places(id,name,primary_category_id) values ('place2','Cafe 2','cafe')");
+        var review1 = body("REVIEW", false);
+        var review2 = mapper.readTree("{\"postType\":\"REVIEW\",\"visibility\":\"FRIENDS\",\"placeId\":\"place2\",\"content\":\"Place 2\",\"review\":{\"authorScore\":4}}");
+
+        // Same author creates review at place 1 -> success
+        assertThat(service.create(review1, "cd-p1").path("publishStatus").asText()).isEqualTo("PUBLISHED");
+
+        // Same author creates review at place 2 on same day -> success (different place)
+        assertThat(service.create(review2, "cd-p2").path("publishStatus").asText()).isEqualTo("PUBLISHED");
+
+        // Different author creates review at place 1 on same day -> success (different author)
+        CurrentUserContext.setForTests("author2", List.of("USER"));
+        when(accounts.get("author2")).thenReturn(ApiResponse.success(new PostAccountClient.Account("author2", "ACTIVE")));
+        assertThat(service.create(review1, "cd-a2").path("publishStatus").asText()).isEqualTo("PUBLISHED");
+
+        assertThat(count("review_creation_ledger")).isEqualTo(3);
+    }
+
+    @Test
+    void reviewEditLimitMaxTwoEditsAndAuditHistory() throws Exception {
+        jdbc.update("insert into attribute_definitions(id,name) values ('quality','Quality')");
+        jdbc.update("insert into category_attributes(category_id,attribute_id) values ('cafe','quality')");
+
+        String id = service.create(body("REVIEW", false), "create-rev").path("postId").asText();
+        assertThat(count("review_revision_history")).isZero();
+
+        // Edit 1: content and authorScore
+        var patch1 = mapper.readTree("{\"expectedVersion\":1,\"content\":\"Better coffee\",\"authorScore\":4}");
+        var res1 = service.updateReview(id, patch1, "edit-1");
+        assertThat(res1.path("editCount").asInt()).isEqualTo(1);
+        assertThat(res1.path("remainingEdits").asInt()).isEqualTo(1);
+        assertThat(res1.path("version").asInt()).isEqualTo(2);
+        assertThat(res1.path("ratingRecalculation").asText()).isEqualTo("NOT_NEEDED");
+
+        assertThat(count("review_revision_history")).isEqualTo(1);
+        var rev1 = jdbc.queryForMap("select * from review_revision_history where post_id=? and revision_no=1", id);
+        assertThat(rev1.get("changed_fields")).isEqualTo("content,authorScore");
+        assertThat(rev1.get("actor_id")).isEqualTo("actor");
+
+        // Edit 2: attributes
+        var patch2 = mapper.readTree("{\"expectedVersion\":2,\"attributes\":[{\"attributeId\":\"quality\",\"score\":4}]}");
+        var res2 = service.updateReview(id, patch2, "edit-2");
+        assertThat(res2.path("editCount").asInt()).isEqualTo(2);
+        assertThat(res2.path("remainingEdits").asInt()).isZero();
+        assertThat(res2.path("version").asInt()).isEqualTo(3);
+        assertThat(res2.path("ratingRecalculation").asText()).isEqualTo("NOT_NEEDED");
+
+        assertThat(count("review_revision_history")).isEqualTo(2);
+        var rev2 = jdbc.queryForMap("select * from review_revision_history where post_id=? and revision_no=2", id);
+        assertThat(rev2.get("changed_fields")).isEqualTo("attributes");
+
+        // Edit 3: rejected with REVIEW_EDIT_LIMIT_REACHED
+        var patch3 = mapper.readTree("{\"expectedVersion\":3,\"content\":\"Third edit attempt\"}");
+        assertCode(() -> service.updateReview(id, patch3, "edit-3"), "REVIEW_EDIT_LIMIT_REACHED");
+
+        assertThat(count("review_revision_history")).isEqualTo(2);
+        assertThat(jdbc.queryForObject("select edit_count from review_data where post_id=?", Integer.class, id)).isEqualTo(2);
+
+        // Verify read contains updated data
+        JsonNode read = service.read(id, "actor").orElseThrow();
+        assertThat(read.path("content").asText()).isEqualTo("Better coffee");
+        assertThat(read.path("review").path("authorScore").asInt()).isEqualTo(4);
+        assertThat(read.path("review").path("attributes").get(0).path("attributeId").asText()).isEqualTo("quality");
+        assertThat(read.path("review").path("attributes").get(0).path("score").asInt()).isEqualTo(4);
+        assertThat(read.path("editCount").asInt()).isEqualTo(2);
+    }
+
+    @Test
+    void reviewNoOpEditDoesNotConsumeEditLimit() throws Exception {
+        String id = service.create(body("REVIEW", false), "create-noop").path("postId").asText();
+
+        // No-op edit: same content and same authorScore
+        var noop = mapper.readTree("{\"expectedVersion\":1,\"content\":\"Nice cafe\",\"authorScore\":5}");
+        var resNoop = service.updateReview(id, noop, "noop-1");
+        assertThat(resNoop.path("editCount").asInt()).isZero();
+        assertThat(resNoop.path("remainingEdits").asInt()).isEqualTo(2);
+        assertThat(resNoop.path("version").asInt()).isEqualTo(1);
+        assertThat(resNoop.path("ratingRecalculation").asText()).isEqualTo("NOT_NEEDED");
+
+        assertThat(count("review_revision_history")).isZero();
+        assertThat(jdbc.queryForObject("select edit_count from review_data where post_id=?", Integer.class, id)).isZero();
+
+        // 2 real edits are still allowed
+        var edit1 = mapper.readTree("{\"expectedVersion\":1,\"content\":\"Edit 1\"}");
+        assertThat(service.updateReview(id, edit1, "real-1").path("editCount").asInt()).isEqualTo(1);
+
+        var edit2 = mapper.readTree("{\"expectedVersion\":2,\"content\":\"Edit 2\"}");
+        assertThat(service.updateReview(id, edit2, "real-2").path("editCount").asInt()).isEqualTo(2);
+
+        // 3rd real edit is rejected
+        var edit3 = mapper.readTree("{\"expectedVersion\":3,\"content\":\"Edit 3\"}");
+        assertCode(() -> service.updateReview(id, edit3, "real-3"), "REVIEW_EDIT_LIMIT_REACHED");
+    }
+
+    @Test
+    void reviewEditReplayAndReusedKey() throws Exception {
+        String id = service.create(body("REVIEW", false), "create-idemp").path("postId").asText();
+        var patch = mapper.readTree("{\"expectedVersion\":1,\"content\":\"Edited once\"}");
+
+        var first = service.updateReview(id, patch, "key-update");
+        assertThat(first.path("editCount").asInt()).isEqualTo(1);
+
+        // Same key + same payload -> cached response, no new edit counted
+        var replay = service.updateReview(id, patch, "key-update");
+        assertThat(replay).isEqualTo(first);
+        assertThat(count("review_revision_history")).isEqualTo(1);
+
+        // Same key + different payload -> 409 IDEMPOTENCY_KEY_REUSED
+        var different = mapper.readTree("{\"expectedVersion\":1,\"content\":\"Different payload\"}");
+        assertCode(() -> service.updateReview(id, different, "key-update"), "IDEMPOTENCY_KEY_REUSED");
+
+        // Same key + same payload but different review -> 409 IDEMPOTENCY_KEY_REUSED
+        jdbc.update("insert into places(id,name,primary_category_id) values ('place-idemp-2','Cafe 2','cafe')");
+        var body2 = mapper.readTree("{\"postType\":\"REVIEW\",\"visibility\":\"FRIENDS\",\"placeId\":\"place-idemp-2\",\"content\":\"Nice cafe 2\",\"review\":{\"authorScore\":5}}");
+        String id2 = service.create(body2, "create-idemp-2").path("postId").asText();
+        assertCode(() -> service.updateReview(id2, patch, "key-update"), "IDEMPOTENCY_KEY_REUSED");
+    }
+
+    @Test
+    void reviewEditSecurityAndImmutabilityChecks() throws Exception {
+        String id = service.create(body("REVIEW", false), "create-sec").path("postId").asText();
+
+        // 0. Missing expectedVersion is rejected per OpenAPI PB-02
+        var noVer = mapper.readTree("{\"content\":\"Missing expectedVersion\"}");
+        assertCode(() -> service.updateReview(id, noVer, "sec-no-ver"), "INVALID_POST_PAYLOAD");
+
+        // 0.1 mediaIds is forbidden on review patch per OpenAPI PB-02
+        var withMedia = mapper.readTree("{\"expectedVersion\":1,\"content\":\"Edit\",\"mediaIds\":[\"m1\"]}");
+        assertCode(() -> service.updateReview(id, withMedia, "sec-media"), "INVALID_POST_PAYLOAD");
+
+        // 1. Foreign user cannot edit
+        CurrentUserContext.setForTests("hacker", List.of("USER"));
+        when(accounts.get("hacker")).thenReturn(ApiResponse.success(new PostAccountClient.Account("hacker", "ACTIVE")));
+        var patch = mapper.readTree("{\"expectedVersion\":1,\"content\":\"Hacked\"}");
+        assertCode(() -> service.updateReview(id, patch, "sec-foreign"), "PERMISSION_DENIED");
+        CurrentUserContext.setForTests("actor", List.of("USER"));
+
+        // 2. Immutable placeId
+        var changePlace = mapper.readTree("{\"expectedVersion\":1,\"placeId\":\"other-place\",\"content\":\"Changed place\"}");
+        assertCode(() -> service.updateReview(id, changePlace, "sec-place"), "IMMUTABLE_FIELD");
+
+        // 3. Immutable postType
+        var changeType = mapper.readTree("{\"expectedVersion\":1,\"postType\":\"SHARE\",\"content\":\"Changed type\"}");
+        assertCode(() -> service.updateReview(id, changeType, "sec-type"), "IMMUTABLE_FIELD");
+
+        // 4. Immutable visibility
+        var changeVis = mapper.readTree("{\"expectedVersion\":1,\"visibility\":\"PUBLIC\",\"content\":\"Changed visibility\"}");
+        assertCode(() -> service.updateReview(id, changeVis, "sec-vis"), "IMMUTABLE_FIELD");
+
+        // 5. Inactive author
+        when(accounts.get("actor")).thenReturn(ApiResponse.success(new PostAccountClient.Account("actor", "BANNED")));
+        assertCode(() -> service.updateReview(id, patch, "sec-banned"), "PERMISSION_DENIED");
+        when(accounts.get("actor")).thenReturn(ApiResponse.success(new PostAccountClient.Account("actor", "ACTIVE")));
+
+        // 6. Stale version (concurrency)
+        var staleVer = mapper.readTree("{\"expectedVersion\":999,\"content\":\"Stale\"}");
+        assertCode(() -> service.updateReview(id, staleVer, "sec-ver"), "CONCURRENT_MODIFICATION");
+
+        // 7. Invalid scores
+        for (int invalidScore : new int[]{0, 6, -1}) {
+            var badScore = mapper.readTree("{\"expectedVersion\":1,\"authorScore\":" + invalidScore + "}");
+            assertCode(() -> service.updateReview(id, badScore, "sec-score-" + invalidScore), "INVALID_REVIEW_SCORE");
+        }
+
+        // 8. Invalid attribute (not in category)
+        var badAttr = mapper.readTree("{\"expectedVersion\":1,\"attributes\":[{\"attributeId\":\"nonexistent\",\"score\":4}]}");
+        assertCode(() -> service.updateReview(id, badAttr, "sec-attr"), "INVALID_ATTRIBUTE");
+
+        // 9. Closed place
+        jdbc.update("update places set business_status='PERMANENTLY_CLOSED'");
+        assertCode(() -> service.updateReview(id, patch, "sec-closed"), "PLACE_CLOSED");
+        jdbc.update("update places set business_status='ACTIVE'");
+
+        // 10. Archived place
+        jdbc.update("update places set record_status='ARCHIVED'");
+        assertCode(() -> service.updateReview(id, patch, "sec-archived"), "PLACE_NOT_FOUND");
+    }
+
+    @Test
+    void reviewConcurrentSecondEditRaceCondition() throws Exception {
+        String id = service.create(body("REVIEW", false), "create-conc").path("postId").asText();
+        // Consume 1st edit
+        service.updateReview(id, mapper.readTree("{\"expectedVersion\":1,\"content\":\"Edit 1\"}"), "k-1");
+        assertThat(jdbc.queryForObject("select edit_count from review_data where post_id=?", Integer.class, id)).isEqualTo(1);
+
+        var ready = new CountDownLatch(2);
+        var executor = Executors.newFixedThreadPool(2);
+        try {
+            java.util.function.Function<String, java.util.concurrent.Callable<Integer>> attempt = key -> () -> {
+                CurrentUserContext.setForTests("actor", List.of("USER"));
+                try {
+                    ready.countDown();
+                    if (!ready.await(10, TimeUnit.SECONDS)) throw new IllegalStateException("Concurrent test did not start");
+                    service.updateReview(id, mapper.readTree("{\"expectedVersion\":2,\"content\":\"Concurrent edit " + key + "\"}"), key);
+                    return 1;
+                } catch (PostPayloadFailure failure) {
+                    assertThat(failure.code()).isIn("REVIEW_EDIT_LIMIT_REACHED", "CONCURRENT_MODIFICATION");
+                    return 0;
+                } finally { CurrentUserContext.clearForTests(); }
+            };
+            var first = executor.submit(attempt.apply("c-first"));
+            var second = executor.submit(attempt.apply("c-second"));
+            assertThat(first.get(20, TimeUnit.SECONDS) + second.get(20, TimeUnit.SECONDS)).isEqualTo(1);
+            assertThat(jdbc.queryForObject("select edit_count from review_data where post_id=?", Integer.class, id)).isEqualTo(2);
+            assertThat(count("review_revision_history")).isEqualTo(2);
+        } finally { executor.shutdownNow(); }
+    }
+
+    @Test
+    void httpReviewPatchEndpoint() throws Exception {
+        String id = service.create(body("REVIEW", false), "http-rev-create").path("postId").asText();
+
+        // Successful PATCH /api/reviews/{id}
+        mvc.perform(patch("/api/reviews/" + id)
+                        .header("Idempotency-Key", "http-patch-1")
+                        .contentType("application/json")
+                        .content("{\"expectedVersion\":1,\"content\":\"Updated via HTTP\",\"authorScore\":4}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.editCount").value(1))
+                .andExpect(jsonPath("$.data.remainingEdits").value(1))
+                .andExpect(jsonPath("$.data.ratingRecalculation").value("NOT_NEEDED"));
+
+        // Missing Idempotency-Key -> 400
+        mvc.perform(patch("/api/reviews/" + id)
+                        .contentType("application/json")
+                        .content("{\"content\":\"No key\"}"))
+                .andExpect(status().isBadRequest());
+
+        // Unauthenticated -> 401
+        CurrentUserContext.clearForTests();
+        mvc.perform(patch("/api/reviews/" + id)
+                        .header("Idempotency-Key", "http-patch-unauth")
+                        .contentType("application/json")
+                        .content("{\"content\":\"Unauth\"}"))
+                .andExpect(status().isUnauthorized());
     }
 
     private long count(String table) { return jdbc.queryForObject("select count(*) from " + table, Long.class); }
