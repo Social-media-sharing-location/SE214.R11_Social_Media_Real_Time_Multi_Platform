@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ExternalLink, MapPin, Star } from "lucide-react";
 import { api, ApiError, SessionChangedError } from "@/lib/api-client";
 import { useSocial } from "@/components/social-provider";
@@ -60,7 +60,10 @@ function renderPlacePostCard(post: PlacePostRead, authenticated: boolean) {
     );
   }
 
-  const authorLabel = post.author.displayName || post.author.id;
+  const canViewAuthor = post.permissions.canViewAuthor;
+  const authorLabel = canViewAuthor
+    ? post.author.displayName || post.author.id
+    : "Người dùng ẩn danh";
   const publishedLabel = formatPublishedAt(post.publishedAt);
   const visibleMedia = (post.mediaUrls ?? []).filter(url =>
     url.startsWith("/api/media/") ? authenticated : /^https?:\/\//.test(url),
@@ -70,7 +73,7 @@ function renderPlacePostCard(post: PlacePostRead, authenticated: boolean) {
     <article key={post.postId} className="space-y-3 rounded-lg border border-border bg-card p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
-          {authenticated ? (
+          {authenticated && canViewAuthor ? (
             <Link
               href={`/profile/${encodeURIComponent(post.author.id)}`}
               className="font-medium text-foreground hover:underline"
@@ -138,10 +141,19 @@ function renderPlacePostCard(post: PlacePostRead, authenticated: boolean) {
   );
 }
 
+const subscribeVersion = (listener: () => void) => api.subscribe(listener);
+const getVersionSnapshot = () => api.getVersion();
+const getServerVersionSnapshot = () => -1;
+
 export function PlaceDetail({ id }: { id: string }) {
   const { session } = useSocial();
   const authenticated = Boolean(session);
-  const sessionKey = `${session?.accountId ?? "guest"}:${api.getVersion()}`;
+  const version = useSyncExternalStore(
+    subscribeVersion,
+    getVersionSnapshot,
+    getServerVersionSnapshot,
+  );
+  const sessionKey = `${session?.accountId ?? "guest"}:${version}`;
   const requestSeq = useRef(0);
   const ratingSeq = useRef(0);
   const postsSeq = useRef(0);
@@ -179,7 +191,12 @@ export function PlaceDetail({ id }: { id: string }) {
     const encodedId = encodeURIComponent(id);
 
     void api
-      .request<unknown>(`/api/places/${encodedId}`, controller ? { signal: controller.signal } : undefined)
+      .request<unknown>(
+        `/api/places/${encodedId}`,
+        controller
+          ? { signal: controller.signal, anonymous: !authenticated }
+          : { anonymous: !authenticated },
+      )
       .then(raw => {
         if (!active || seq !== requestSeq.current || epoch !== api.getVersion()) return;
         const parsed = parsePlaceDetail(raw);
@@ -207,7 +224,7 @@ export function PlaceDetail({ id }: { id: string }) {
       active = false;
       controller?.abort();
     };
-  }, [id, primaryKey]);
+  }, [id, primaryKey, authenticated]);
 
   useEffect(() => {
     let active = true;
@@ -217,7 +234,12 @@ export function PlaceDetail({ id }: { id: string }) {
     const encodedId = encodeURIComponent(id);
 
     void api
-      .request<unknown>(`/api/places/${encodedId}/rating`, controller ? { signal: controller.signal } : undefined)
+      .request<unknown>(
+        `/api/places/${encodedId}/rating`,
+        controller
+          ? { signal: controller.signal, anonymous: !authenticated }
+          : { anonymous: !authenticated },
+      )
       .then(raw => {
         if (!active || seq !== ratingSeq.current || epoch !== api.getVersion()) return;
         const parsed = parsePlaceRating(raw);
@@ -230,7 +252,10 @@ export function PlaceDetail({ id }: { id: string }) {
       .catch(error => {
         if (!active || seq !== ratingSeq.current || epoch !== api.getVersion()) return;
         if (error instanceof SessionChangedError || isAbortError(error)) return;
-        if (error instanceof ApiError && (error.status === 404 || error.status === 501)) {
+        if (
+          error instanceof ApiError &&
+          (error.status === 404 || error.status === 501 || (!authenticated && error.status === 401))
+        ) {
           setRatingState({ key: ratingKey, status: "unavailable" });
           return;
         }
@@ -245,7 +270,7 @@ export function PlaceDetail({ id }: { id: string }) {
       active = false;
       controller?.abort();
     };
-  }, [id, ratingKey]);
+  }, [id, ratingKey, authenticated]);
 
   useEffect(() => {
     let active = true;
@@ -255,7 +280,12 @@ export function PlaceDetail({ id }: { id: string }) {
     const encodedId = encodeURIComponent(id);
 
     void api
-      .request<unknown>(`/api/places/${encodedId}/posts?page=0&size=20`, controller ? { signal: controller.signal } : undefined)
+      .request<unknown>(
+        `/api/places/${encodedId}/posts?page=0&size=20`,
+        controller
+          ? { signal: controller.signal, anonymous: !authenticated }
+          : { anonymous: !authenticated },
+      )
       .then(raw => {
         if (!active || seq !== postsSeq.current || epoch !== api.getVersion()) return;
         const parsed = parsePlacePostPage(raw);
@@ -268,7 +298,10 @@ export function PlaceDetail({ id }: { id: string }) {
       .catch(error => {
         if (!active || seq !== postsSeq.current || epoch !== api.getVersion()) return;
         if (error instanceof SessionChangedError || isAbortError(error)) return;
-        if (error instanceof ApiError && (error.status === 404 || error.status === 501)) {
+        if (
+          error instanceof ApiError &&
+          (error.status === 404 || error.status === 501 || (!authenticated && error.status === 401))
+        ) {
           setPostsState({ key: postsKey, status: "unavailable" });
           return;
         }
@@ -283,7 +316,7 @@ export function PlaceDetail({ id }: { id: string }) {
       active = false;
       controller?.abort();
     };
-  }, [id, postsKey]);
+  }, [id, postsKey, authenticated]);
 
   if (placeState.status === "loading") {
     return (
@@ -305,7 +338,15 @@ export function PlaceDetail({ id }: { id: string }) {
     return (
       <section className="empty-state space-y-3" role="alert">
         <p>{placeState.message}</p>
-        <Button type="button" variant="outline" onClick={() => setPrimaryReload(c => c + 1)}>
+        <Button
+          type="button"
+          variant="outline"
+          onClick={() => {
+            setPrimaryReload(c => c + 1);
+            if (ratingState.status === "error") setRatingReload(c => c + 1);
+            if (postsState.status === "error") setPostsReload(c => c + 1);
+          }}
+        >
           Thử tải lại
         </Button>
       </section>
@@ -407,7 +448,7 @@ export function PlaceDetail({ id }: { id: string }) {
           )}
         </div>
 
-        <PlaceMap point={mapPoint} placeName={place.name} />
+        <PlaceMap key={place.id} point={mapPoint} placeName={place.name} />
       </section>
 
       <section className="space-y-3" aria-label="Bài viết và đánh giá">

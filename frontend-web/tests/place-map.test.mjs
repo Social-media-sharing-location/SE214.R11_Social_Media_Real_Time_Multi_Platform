@@ -17,10 +17,11 @@ function mapHarness({ loaded = true } = {}) {
     constructor(element, options) {
       if (settings.mapError) throw new Error('map init failed');
       this.element = element; this.options = options; this.center = options.center;
+      this.setCenterCalls = 0;
       maps.push(this);
       if (settings.authInConstructor) host.gm_authFailure();
     }
-    setCenter(center) { this.center = center; }
+    setCenter(center) { this.setCenterCalls++; this.center = center; }
   }
   class FakeMarker {
     constructor(options) {
@@ -212,4 +213,31 @@ test('AT-45: PlaceMap uses Vietnamese visitor error messages (no proposal-draft 
   assert.equal(nodes.find(n => n.type === 'button' && n.props?.children === 'Thử tải lại bản đồ'), undefined);
   assert.deepEqual(h.markers.at(-1).position, { lat: 10.7735, lng: 106.659 });
   for (const slot of slots) slot?.cleanup?.();
+});
+
+test('update() with a fresh point having identical coordinates does not call map.setCenter again', async () => {
+  const h = mapHarness({ loaded: true });
+  const session = createPlaceMap({
+    element: { replaceChildren() {} }, point: POINT_A, title: 'Cà phê Góc Sân',
+    onStatus: () => {}, apiKey: 'k', mapId: 'm', host: h.host,
+  });
+  await session.ready;
+  assert.equal(h.maps[0].setCenterCalls, 0);
+
+  // Fresh object with same coordinates and same title
+  session.update({ latitude: POINT_A.latitude, longitude: POINT_A.longitude }, 'Cà phê Góc Sân');
+  assert.equal(h.maps[0].setCenterCalls, 0);
+
+  // Fresh object with same coordinates and updated title updates title without re-centering
+  session.update({ latitude: POINT_A.latitude, longitude: POINT_A.longitude }, 'Tên Cập Nhật');
+  assert.equal(h.maps[0].setCenterCalls, 0);
+  assert.equal(h.markers[0].title, 'Tên Cập Nhật');
+
+  // Different coordinates re-centers map and moves marker
+  session.update(POINT_B, 'Tên Cập Nhật');
+  assert.equal(h.maps[0].setCenterCalls, 1);
+  assert.deepEqual(h.maps[0].center, { lat: POINT_B.latitude, lng: POINT_B.longitude });
+  assert.deepEqual(h.markers[0].position, { lat: POINT_B.latitude, lng: POINT_B.longitude });
+
+  session.dispose();
 });

@@ -251,7 +251,7 @@ function parsePermissions(value: unknown): PostPermissions | null {
 function parseReviewDetail(value: unknown): PlaceReviewDetail | null {
   if (!isPlainObject(value)) return null;
   const { authorScore, attributes } = value;
-  if (typeof authorScore !== "number" || !Number.isFinite(authorScore) || authorScore < 1 || authorScore > 5) {
+  if (typeof authorScore !== "number" || !Number.isSafeInteger(authorScore) || authorScore < 1 || authorScore > 5) {
     return null;
   }
   const result: PlaceReviewDetail = { authorScore };
@@ -260,7 +260,7 @@ function parseReviewDetail(value: unknown): PlaceReviewDetail | null {
     const parsedAttrs: PlaceReviewAttribute[] = [];
     for (const item of attributes) {
       if (!isPlainObject(item) || !isNonBlankString(item.attributeId)) return null;
-      if (typeof item.score !== "number" || !Number.isFinite(item.score) || item.score < 1 || item.score > 5) {
+      if (typeof item.score !== "number" || !Number.isSafeInteger(item.score) || item.score < 1 || item.score > 5) {
         return null;
       }
       parsedAttrs.push({ attributeId: item.attributeId, score: item.score });

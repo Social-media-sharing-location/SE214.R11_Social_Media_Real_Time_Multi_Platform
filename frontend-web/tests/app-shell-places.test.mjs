@@ -57,11 +57,17 @@ test('isPublicPlacePath allows only single-segment /places/:id routes', () => {
   assert.equal(exports.isPublicPlacePath('/profile/user-2'), false);
 });
 
-test('Guest on /places/place-1 renders place content with login link and zero redirect', () => {
+test('Guest on /places/place-1 renders place content with login link, accessible h1, word-wrap main, and zero redirect', () => {
   const { nodes, redirects } = renderShell({ pathname: '/places/place-1', session: null, ready: true });
   assert.deepEqual(redirects, []);
   assert.ok(nodes.some(n => n.props?.['data-testid'] === 'place-child'));
   assert.ok(nodes.some(n => n.props?.href === '/login'));
+  const main = nodes.find(n => n.type === 'main');
+  assert.ok(main);
+  assert.match(String(main.props?.className ?? ''), /\bbreak-words\b/);
+  assert.match(String(main.props?.className ?? ''), /\[overflow-wrap:anywhere\]/);
+  const h1 = nodes.find(n => n.type === 'h1');
+  assert.equal(h1?.props?.children, 'Địa điểm');
 });
 
 test('Guest on /places or /profile/user-2 still redirects to /login', () => {

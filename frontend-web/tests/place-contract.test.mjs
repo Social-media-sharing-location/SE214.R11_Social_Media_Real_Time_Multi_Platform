@@ -83,6 +83,11 @@ test('parsePlacePostRead enforces strict PostFull vs ANONYMOUS_READ_ONLY privacy
   assert.deepEqual(parsePlacePostRead(fullReview), fullReview);
   assert.equal(parsePlacePostRead({ ...fullReview, review: undefined }), null);
   assert.equal(parsePlacePostRead({ ...fullReview, postType: 'SHARE' }), null);
+  assert.equal(parsePlacePostRead({ ...fullReview, review: { authorScore: 4.5 } }), null);
+  assert.equal(
+    parsePlacePostRead({ ...fullReview, review: { authorScore: 5, attributes: [{ attributeId: 'drink-quality', score: 4.5 }] } }),
+    null,
+  );
 
   const page = parsePlacePostPage({ content: [anon, fullReview], page: 0, size: 20, totalElements: 2, totalPages: 1, last: true });
   assert.equal(page?.content.length, 2);

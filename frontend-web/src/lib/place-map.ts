@@ -63,14 +63,6 @@ export function createPlaceMap({
 
   const unwatch = watchGoogleMapsAuth(host, () => fail(PLACE_MAPS_AUTH_MESSAGE, false));
 
-  const syncPosition = () => {
-    if (!map || !marker || !active || failure !== "none") return;
-    const position = { lat: currentPoint.latitude, lng: currentPoint.longitude };
-    map.setCenter?.(position);
-    marker.position = position;
-    marker.title = currentTitle;
-  };
-
   onStatus({ phase: "loading", message: "Đang tải bản đồ…" });
 
   const ready = (async () => {
@@ -128,9 +120,21 @@ export function createPlaceMap({
   return {
     ready,
     update(nextPoint: GeoPoint, nextTitle: string) {
+      const samePosition =
+        currentPoint.latitude === nextPoint.latitude &&
+        currentPoint.longitude === nextPoint.longitude;
+      const sameTitle = currentTitle === nextTitle;
       currentPoint = nextPoint;
       currentTitle = nextTitle;
-      syncPosition();
+      if (!map || !marker || !active || failure !== "none") return;
+      if (!samePosition) {
+        const position = { lat: currentPoint.latitude, lng: currentPoint.longitude };
+        map.setCenter?.(position);
+        marker.position = position;
+      }
+      if (!sameTitle) {
+        marker.title = currentTitle;
+      }
     },
     dispose() {
       active = false;

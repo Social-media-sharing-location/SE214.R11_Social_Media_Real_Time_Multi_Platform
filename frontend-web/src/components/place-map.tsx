@@ -22,13 +22,16 @@ export function PlaceMap({
   });
   const descriptionId = useId();
   const hasPoint = point !== null;
+  const latitude = point?.latitude ?? null;
+  const longitude = point?.longitude ?? null;
 
   useLayoutEffect(() => {
-    latest.current = { point, placeName };
-    if (point) {
-      mapSession.current?.update(point, placeName);
+    const nextPoint = latitude !== null && longitude !== null ? { latitude, longitude } : null;
+    latest.current = { point: nextPoint, placeName };
+    if (nextPoint) {
+      mapSession.current?.update(nextPoint, placeName);
     }
-  }, [point, placeName]);
+  }, [latitude, longitude, placeName]);
 
   useEffect(() => {
     if (!hasPoint || !mapElement.current || !latest.current.point) return;

@@ -325,8 +325,9 @@ export function AppShell({ children }: { children: ReactNode }) {
             ref={mainRef}
             id="mainContent"
             tabIndex={-1}
-            className="feed-column without-composer"
+            className="feed-column without-composer break-words [overflow-wrap:anywhere]"
           >
+            <h1 className="sr-only">Địa điểm</h1>
             {children}
           </main>
         </div>

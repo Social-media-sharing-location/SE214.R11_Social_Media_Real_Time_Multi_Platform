@@ -11,7 +11,7 @@ const flatten = tree => Array.isArray(tree) ? tree.flatMap(flatten) : tree && ty
 const tick = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
 
 function mountPlaceDetail({ responder, session = null }) {
-  const slots = [], pendingEffects = [], calls = [];
+  const slots = [], pendingEffects = [], calls = [], requests = [], listeners = new Set();
   let cursor = 0, version = 1;
   const hooks = {
     useRef: v => (slots[cursor++] ??= { current: v }),
@@ -19,6 +19,13 @@ function mountPlaceDetail({ responder, session = null }) {
       const i = cursor++;
       if (!(i in slots)) slots[i] = typeof v === 'function' ? v() : v;
       return [slots[i], next => { slots[i] = typeof next === 'function' ? next(slots[i]) : next; }];
+    },
+    useSyncExternalStore: (subscribe, getSnapshot) => {
+      const i = cursor++;
+      if (!(i in slots)) {
+        slots[i] = { unsub: subscribe(() => {}) };
+      }
+      return getSnapshot();
     },
     useEffect: (cb, deps) => {
       const i = cursor++, prev = slots[i];
@@ -33,7 +40,12 @@ function mountPlaceDetail({ responder, session = null }) {
   const api = {
     getVersion: () => version,
     getSession: () => session,
-    request: async path => { calls.push(path); return responder(path); },
+    subscribe: listener => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+    request: async (path, options) => {
+      calls.push(path);
+      requests.push({ path, options });
+      return responder(path, options);
+    },
   };
   const exports = {};
   runInNewContext(
@@ -58,8 +70,9 @@ function mountPlaceDetail({ responder, session = null }) {
     },
   );
   return {
-    calls, ApiError,
-    bumpVersion: () => { version++; },
+    calls, requests, ApiError,
+    get subscriberCount() { return listeners.size; },
+    bumpVersion: () => { version++; listeners.forEach(fn => fn()); },
     setSession: next => { session = next; },
     render(id) {
       cursor = 0;
@@ -250,12 +263,17 @@ test('Review Focus #1 & #5: rejects mismatched place id/placeId and leaky ANONYM
   assert.ok(leakyNodes.filter(n => n.props?.role === 'alert').length >= 2);
 });
 
-test('FULL cards render /profile/, /post/, and SecureImage for authenticated users while Guests strip /api/media/ and links', async () => {
+test('FULL cards render /profile/, /post/, and SecureImage for authenticated users while Guests strip /api/media/, links, and dangerous media URLs', async () => {
   const fullPost = {
     postId: 'p-1', postType: 'REVIEW', visibility: 'PUBLIC', placeId: 'place-1',
     accessMode: 'FULL', author: { id: 'user-2', displayName: 'Bạn Kiểm Thử' },
     content: 'Ảnh đẹp', publishedAt: '2026-11-22T10:00:00Z',
-    mediaUrls: ['/api/media/m1/content/a.png', 'https://cdn.example.test/public.jpg'],
+    mediaUrls: [
+      '/api/media/m1/content/a.png',
+      'https://cdn.example.test/public.jpg',
+      'javascript:alert(1)',
+      'data:image/svg+xml,<svg onload=alert(1)>',
+    ],
     publishStatus: 'PUBLISHED',
     permissions: { canViewAuthor: true, canReact: true, canComment: true, canRate: true },
     review: { authorScore: 5 },
@@ -278,6 +296,10 @@ test('FULL cards render /profile/, /post/, and SecureImage for authenticated use
   assert.ok(authNodes.some(n => n.props?.href === '/post/p-1'));
   assert.ok(authNodes.some(n => n.type === 'SecureImage' && n.props?.src === '/api/media/m1/content/a.png'));
   assert.ok(authNodes.some(n => n.type === 'img' && n.props?.src === 'https://cdn.example.test/public.jpg'));
+  assert.equal(authNodes.some(n => String(n.props?.src ?? '').startsWith('javascript:')), false);
+  assert.equal(authNodes.some(n => String(n.props?.src ?? '').startsWith('data:')), false);
+  assert.equal(JSON.stringify(authNodes).includes('javascript:alert(1)'), false);
+  assert.equal(JSON.stringify(authNodes).includes('data:image/svg+xml'), false);
 
   const guest = mountPlaceDetail({
     session: null,
@@ -290,4 +312,129 @@ test('FULL cards render /profile/, /post/, and SecureImage for authenticated use
   assert.equal(guestNodes.some(n => n.props?.href?.startsWith('/post/')), false);
   assert.equal(guestNodes.some(n => n.type === 'SecureImage'), false);
   assert.ok(guestNodes.some(n => n.type === 'img' && n.props?.src === 'https://cdn.example.test/public.jpg'));
+  assert.equal(guestNodes.some(n => String(n.props?.src ?? '').startsWith('javascript:')), false);
+  assert.equal(guestNodes.some(n => String(n.props?.src ?? '').startsWith('data:')), false);
+  assert.equal(JSON.stringify(guestNodes).includes('javascript:alert(1)'), false);
+  assert.equal(JSON.stringify(guestNodes).includes('data:image/svg+xml'), false);
+});
+
+test('Guest passes anonymous: true on all three calls and handles 401 on /rating and /posts before /places resolves without deadlocking', async () => {
+  let resolvePlace;
+  const m = mountPlaceDetail({
+    session: null,
+    responder: async (path, options) => {
+      if (path === '/api/places/place-1') {
+        return new Promise(r => { resolvePlace = r; });
+      }
+      if (!options?.anonymous) {
+        // Mirror ApiClient.request: non-anonymous 401 bumps epoch via setSession(null)
+        m.bumpVersion();
+      }
+      throw new m.ApiError('Unauthorized', 401);
+    },
+  });
+  m.render('place-1');
+  assert.equal(m.subscriberCount, 1);
+  assert.equal(m.requests.length, 3);
+  for (const req of m.requests) {
+    assert.equal(req.options?.anonymous, true, `expected anonymous: true for ${req.path}`);
+  }
+  // Let /rating and /posts reject with 401 BEFORE /api/places/place-1 resolves
+  await tick();
+  resolvePlace({ ...PLACE_A, id: 'place-1' });
+  await tick();
+  const nodes = m.render('place-1');
+  const text = JSON.stringify(nodes);
+  assert.ok(text.includes('Cà phê Góc Sân'));
+  assert.ok(text.includes('Chưa có dữ liệu điểm đánh giá'));
+  assert.ok(text.includes('Chưa có bài viết nào tại địa điểm này.'));
+  assert.equal(text.includes('Đang tải thông tin địa điểm'), false);
+  assert.equal(nodes.some(n => n.props?.role === 'alert'), false);
+
+  // Authenticated 401 on /rating and /posts stays as error (not unavailable) and passes anonymous: false
+  const auth = mountPlaceDetail({
+    session: { accountId: 'user-1', email: 'son@example.test', accessToken: 'tok-1', refreshToken: 'ref-1' },
+    responder: async path => {
+      if (path === '/api/places/place-1') return { ...PLACE_A, id: 'place-1' };
+      throw new auth.ApiError('Unauthorized', 401);
+    },
+  });
+  auth.render('place-1');
+  assert.equal(auth.requests.length, 3);
+  for (const req of auth.requests) {
+    assert.equal(req.options?.anonymous, false, `expected anonymous: false for ${req.path}`);
+  }
+  await tick();
+  const authNodes = auth.render('place-1');
+  assert.equal(authNodes.filter(n => n.props?.role === 'alert').length, 2);
+});
+
+test('clicking page-level retry recovers primary Place as well as previously errored /rating and /posts', async () => {
+  let failAll = true;
+  const m = mountPlaceDetail({
+    session: { accountId: 'user-1', email: 'son@example.test', accessToken: 'tok-1', refreshToken: 'ref-1' },
+    responder: async path => {
+      if (failAll) throw new m.ApiError('Service unavailable', 503);
+      if (path === '/api/places/place-1') return { ...PLACE_A, id: 'place-1' };
+      if (path === '/api/places/place-1/rating') return { placeId: 'place-1', rating: 4.8, nReview: 5, summaryVersion: 2 };
+      if (path.startsWith('/api/places/place-1/posts')) {
+        return {
+          content: [{
+            postId: 'p-recovered', postType: 'SHARE', visibility: 'PUBLIC', placeId: 'place-1',
+            accessMode: 'FULL', author: { id: 'u-1', displayName: 'An' },
+            content: 'Đã tải lại thành công', publishStatus: 'PUBLISHED',
+            permissions: { canViewAuthor: true, canReact: true, canComment: true, canRate: false },
+          }],
+          page: 0, size: 20, totalElements: 1, totalPages: 1, last: true,
+        };
+      }
+      throw new m.ApiError('Not found', 404);
+    },
+  });
+
+  m.render('place-1');
+  await tick();
+  const errNodes = m.render('place-1');
+  const retryBtn = errNodes.find(n => n.type === 'button' && n.props?.children === 'Thử tải lại');
+  assert.ok(retryBtn);
+
+  failAll = false;
+  retryBtn.props.onClick();
+  m.render('place-1');
+  await tick();
+  const recovered = m.render('place-1');
+  const text = JSON.stringify(recovered);
+  assert.ok(text.includes('Cà phê Góc Sân'));
+  assert.ok(text.includes('4.8 / 5 (5 đánh giá)'));
+  assert.ok(text.includes('Đã tải lại thành công'));
+  assert.equal(recovered.some(n => n.props?.role === 'alert'), false);
+});
+
+test('FULL post with canViewAuthor: false renders Người dùng ẩn danh without /profile/ link even when authenticated', async () => {
+  const restrictedPost = {
+    postId: 'p-hidden-author', postType: 'REVIEW', visibility: 'PUBLIC', placeId: 'place-1',
+    accessMode: 'FULL', author: { id: 'secret-user', displayName: 'Tên Bị Ẩn' },
+    content: 'Nội dung công khai', publishedAt: '2026-11-22T10:00:00Z',
+    mediaUrls: ['https://cdn.example.test/photo.jpg'],
+    publishStatus: 'PUBLISHED',
+    permissions: { canViewAuthor: false, canReact: true, canComment: true, canRate: true },
+    review: { authorScore: 4 },
+  };
+  const m = mountPlaceDetail({
+    session: { accountId: 'user-1', email: 'son@example.test', accessToken: 'tok-1', refreshToken: 'ref-1' },
+    responder: async path => {
+      if (path === '/api/places/place-1') return { ...PLACE_A, id: 'place-1' };
+      if (path === '/api/places/place-1/rating') return { placeId: 'place-1', rating: 4, nReview: 1, summaryVersion: 1 };
+      if (path.startsWith('/api/places/place-1/posts')) return { content: [restrictedPost], page: 0, size: 20, totalElements: 1, totalPages: 1, last: true };
+      throw new m.ApiError('Not found', 404);
+    },
+  });
+  m.render('place-1');
+  await tick();
+  const nodes = m.render('place-1');
+  const text = JSON.stringify(nodes);
+  assert.ok(text.includes('Người dùng ẩn danh'));
+  assert.equal(text.includes('Tên Bị Ẩn'), false);
+  assert.equal(text.includes('secret-user'), false);
+  assert.equal(nodes.some(n => n.props?.href?.startsWith('/profile/')), false);
 });
