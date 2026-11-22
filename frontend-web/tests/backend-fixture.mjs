@@ -61,7 +61,7 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
     state = {
       requests: [], wsEvents: [], profiles: [profile(own, 'Thiên Sơn'), profile('user-2', 'Bạn Kiểm Thử'), profile('user-3', 'Người gửi lời mời'), profile('admin-1', 'Fixture Admin')],
       posts: [post('post-1', 'user-2', 'Bài viết từ backend'), post('post-2', own, 'Bài viết của Thiên Sơn')],
-      comments: [], reactions: [], saved: [], reports: [], uploads: [], placeProposals: [], places: [], proposalIdempotency: Object.create(null),
+      comments: [], reactions: [], saved: [], reports: [], uploads: [], placeProposals: [], places: [], placePosts: [], placeRatings: Object.create(null), proposalIdempotency: Object.create(null),
       friendships: [{ id: 'friendship-1', requesterId: 'user-3', addresseeId: own, status: 'PENDING', createdAt: now, respondedAt: null }, { id: 'friendship-2', requesterId: 'user-2', addresseeId: own, status: 'ACCEPTED', createdAt: now, respondedAt: now }],
       follows: [{ followerId: own, followeeId: 'user-2' }, { followerId: 'user-2', followeeId: own }], blocks: [], dismissed: [],
       conversations: [{ id: 'conversation-1', type: 'PRIVATE', participantIds: [own, 'user-2'], lastMessagePreview: 'Tin nhắn từ backend', lastMessageAt: now, createdAt: now }],
@@ -76,6 +76,51 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
   };
   const friendship = (actor, target) => state.friendships.find(f => [f.requesterId, f.addresseeId].includes(actor) && [f.requesterId, f.addresseeId].includes(target));
   const friends = actor => state.friendships.filter(f => f.status === 'ACCEPTED' && [f.requesterId, f.addresseeId].includes(actor)).map(f => f.requesterId === actor ? f.addresseeId : f.requesterId);
+  const placeView = p => ({
+    id: p.id,
+    name: p.name,
+    primaryCategoryId: p.primaryCategoryId,
+    secondaryCategoryIds: [...(p.secondaryCategoryIds || [])],
+    businessStatus: p.businessStatus || 'ACTIVE',
+    recordStatus: p.recordStatus || 'ACTIVE',
+    location: p.location
+      ? { address: p.location.address, latitude: p.location.latitude ?? null, longitude: p.location.longitude ?? null }
+      : { address: p.address, latitude: p.latitude ?? null, longitude: p.longitude ?? null },
+  });
+  const placePostView = (post, actor) => {
+    const canSeeFull = post.visibility === 'PUBLIC' || (actor && (actor === post.authorId || friends(actor).includes(post.authorId)));
+    if (!canSeeFull) {
+      if (post.postType !== 'REVIEW') return null;
+      return {
+        postId: post.postId,
+        postType: 'REVIEW',
+        visibility: 'FRIENDS',
+        placeId: post.placeId,
+        publishStatus: 'PUBLISHED',
+        accessMode: 'ANONYMOUS_READ_ONLY',
+        author: null,
+        authorDisplay: 'Người dùng ẩn danh',
+        ...(post.content !== undefined ? { content: post.content } : {}),
+        permissions: { canViewAuthor: false, canReact: false, canComment: false, canRate: false },
+      };
+    }
+    const authorProfile = state.profiles.find(item => item.id === post.authorId);
+    const canInteract = Boolean(actor);
+    return {
+      postId: post.postId,
+      postType: post.postType,
+      visibility: post.visibility,
+      placeId: post.placeId,
+      publishStatus: 'PUBLISHED',
+      accessMode: 'FULL',
+      author: { id: post.authorId, ...(authorProfile?.fullName ? { displayName: authorProfile.fullName } : {}) },
+      ...(post.content !== undefined ? { content: post.content } : {}),
+      ...(post.publishedAt !== undefined ? { publishedAt: post.publishedAt } : {}),
+      ...(post.mediaUrls !== undefined ? { mediaUrls: [...post.mediaUrls] } : {}),
+      ...(post.review !== undefined ? { review: post.review } : {}),
+      permissions: { canViewAuthor: true, canReact: canInteract, canComment: canInteract, canRate: canInteract },
+    };
+  };
   const isAdmin = uid => accounts.find(item => item.id === uid)?.role === 'ADMIN';
   const canViewPost = (post, uid) => post.authorId === uid || post.privacy === 'PUBLIC' || post.privacy === 'FRIENDS' && friends(uid).includes(post.authorId) || post.privacy === 'CUSTOM' && post.customAudienceUserIds.includes(uid);
   const canViewProposalMedia = (uploadId, uid) => state.placeProposals.some(p => p.imageIds.includes(uploadId) && (p.proposerId === uid || isAdmin(uid)));
@@ -415,6 +460,18 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
         body = { multipart: true, purpose: url.searchParams.get('purpose') || parts.find(part => /name="purpose"/.test(part))?.split('\r\n\r\n')[1]?.trim(), file: /filename="([^"]*)"/.exec(file)?.[1], contentType, sizeBytes: bytes.length, requestSize: raw.length, imageSignature };
       }
       if (path === '/__test/reset' && method === 'POST') { reset(); reply(200, { reset: true }); return; }
+      if (path === '/__test/seed-place' && method === 'POST') {
+        valid(body?.place?.id, 'place.id required');
+        state.places = state.places.filter(item => item.id !== body.place.id);
+        state.places.push(body.place);
+        if (Array.isArray(body.posts)) {
+          state.placePosts = state.placePosts.filter(item => item.placeId !== body.place.id);
+          state.placePosts.push(...body.posts);
+        }
+        if (body.rating) state.placeRatings[body.place.id] = body.rating;
+        reply(200, { seeded: body.place.id });
+        return;
+      }
       if (path === '/__test/fail-next' && method === 'POST') {
         valid(body.path && body.method, 'path and method required');
         if (body.phase === 'after-write') {
@@ -454,6 +511,35 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
         entry.status = 200; reply(200, { accountId: account.id, email: account.email, accessToken: `access-${account.id}`, refreshToken: `refresh-${account.id}` }); return;
       }
       if (path === '/api/auth/refresh' && method === 'POST') { valid(refreshTokens.includes(body?.refreshToken), 'Invalid refresh token', 401); entry.status = 200; reply(200, { accessToken: body.refreshToken.replace('refresh-', 'access-') }); return; }
+      if (method === 'GET' && (path === '/api/places' || /^\/api\/places\/[^/]+(?:\/(rating|posts))?$/.test(path))) {
+        let actor = null;
+        if (req.headers.authorization) {
+          const optToken = /^Bearer (.+)$/.exec(req.headers.authorization)?.[1];
+          valid(accessTokens.includes(optToken), 'Missing or invalid access token', 401, 'UNAUTHENTICATED');
+          actor = optToken.replace('access-', '');
+        }
+        entry.actor = actor;
+        if (path === '/api/places') {
+          entry.status = 200;
+          reply(200, page(state.places.map(placeView), url.searchParams));
+          return;
+        }
+        const placeMatch = path.match(/^\/api\/places\/([^/]+)(?:\/(rating|posts))?$/);
+        let placeId;
+        try { placeId = decodeURIComponent(placeMatch[1]); } catch { placeId = placeMatch[1]; }
+        const place = state.places.find(item => item.id === placeId);
+        valid(place, 'Không tìm thấy địa điểm', 404, 'PLACE_NOT_FOUND');
+        let data;
+        if (!placeMatch[2]) data = placeView(place);
+        else if (placeMatch[2] === 'rating') data = state.placeRatings[placeId] || { placeId, rating: null, nReview: 0, summaryVersion: 1 };
+        else {
+          const visiblePosts = state.placePosts.filter(item => item.placeId === placeId).map(item => placePostView(item, actor)).filter(Boolean);
+          data = page(visiblePosts, url.searchParams);
+        }
+        entry.status = 200;
+        reply(200, data);
+        return;
+      }
       const token = /^Bearer (.+)$/.exec(req.headers.authorization || '')?.[1]; valid(accessTokens.includes(token), 'Missing or invalid access token', 401, path.startsWith('/api/place-proposals') ? 'UNAUTHENTICATED' : undefined);
       const actor = token.replace('access-', '');
       if (/^\/api\/media\/[^/]+\/content\/[^/]+$/.test(path) && method === 'GET') {
