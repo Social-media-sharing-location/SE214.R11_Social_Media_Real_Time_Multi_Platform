@@ -524,3 +524,25 @@ test('Admin queue buttons wrap safely on narrow screens, highlight active item, 
     assert.equal(input.props['aria-describedby'], undefined);
   }
 });
+
+test('Admin accepts valid scientific-notation coordinates prefilled by String(number) while rejecting invalid exponents', async () => {
+  const h = review(path => path.endsWith('/proposal-1') ? proposal({ latitude: 1e-7, longitude: -1e-8 }) : undefined);
+  await h.open();
+  assert.equal(h.node(n => n.props?.name === 'latitude').props.value, '1e-7');
+  assert.equal(h.node(n => n.props?.name === 'longitude').props.value, '-1e-8');
+  await h.submit('proposal-decision'); h.render();
+  const post = h.calls.find(call => call.method === 'POST');
+  assert.ok(post);
+  assert.deepEqual(copy(post.body), {
+    decision: 'APPROVE',
+    location: { address: '42 Sample Road', latitude: 1e-7, longitude: -1e-8 },
+  });
+  assert.match(h.text('status'), /APPROVED.*place-1/);
+
+  for (const [lat, lon] of [['1e', '34'], ['1e+', '34'], ['e-7', '34'], ['1e400', '34'], ['-1e400', '34'], ['Infinity', '34']]) {
+    const bad = review(); await bad.open();
+    bad.set('latitude', lat); bad.set('longitude', lon);
+    await bad.submit('proposal-decision');
+    assert.equal(bad.calls.filter(call => call.method === 'POST').length, 0);
+  }
+});

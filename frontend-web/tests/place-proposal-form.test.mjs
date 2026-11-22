@@ -21,9 +21,22 @@ const proposal = (body = {}) => ({
   ...body,
 });
 function deferred() { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; }
+function memoryStorage() {
+  const data = new Map();
+  return {
+    getItem: key => data.get(key) ?? null,
+    setItem: (key, value) => data.set(key, String(value)),
+    removeItem: key => data.delete(key),
+    size: () => data.size,
+  };
+}
 
 // Execute the production component's handlers with explicit React render boundaries.
-function formHarness(respond, decode = async () => ({ width: 1, height: 1, close() {} })) {
+function formHarness(
+  respond,
+  decode = async () => ({ width: 1, height: 1, close() {} }),
+  { accountId = 'user-1', sessionStorage = memoryStorage() } = {},
+) {
   const slots = [], effects = [], calls = [], inputs = new Map(), createdUrls = [];
   let cursor = 0, nodes = [], uuidSeq = 0, version = 1;
   const hooks = {
@@ -39,6 +52,7 @@ function formHarness(respond, decode = async () => ({ width: 1, height: 1, close
   };
   const api = {
     getVersion: () => version,
+    getSession: () => (accountId ? { accountId } : null),
     async request(path, options = {}) {
       calls.push({ path, ...options });
       if (respond) { const result = await respond(path, options); if (result !== undefined) return result; }
@@ -50,7 +64,7 @@ function formHarness(respond, decode = async () => ({ width: 1, height: 1, close
   runInNewContext(ts.transpileModule(readFileSync(new URL('../src/components/place-proposal-form.tsx', import.meta.url), 'utf8'),
     { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText, {
     exports, Error, createImageBitmap: decode, URL: { createObjectURL: file => { const url = 'blob:' + file.name; createdUrls.push(url); return url; }, revokeObjectURL() {} }, Uint8Array, FormData,
-    window: { crypto: { randomUUID: () => `draft-${++uuidSeq}` } },
+    window: { crypto: { randomUUID: () => `draft-${++uuidSeq}` }, sessionStorage },
     require: name => name === 'react' ? hooks
       : name === 'react/jsx-runtime' ? { jsx, jsxs: jsx }
       : name.includes('api-client') ? { api, ApiError, SessionChangedError }
@@ -62,6 +76,7 @@ function formHarness(respond, decode = async () => ({ width: 1, height: 1, close
   const h = {
     calls,
     createdUrls,
+    sessionStorage,
     changeIdentity() { version++; },
     close() { for (const slot of slots) slot?.cleanup?.(); },
     render() {
@@ -89,7 +104,7 @@ function formHarness(respond, decode = async () => ({ width: 1, height: 1, close
       h.select(new File([PNG], 'tiny.png', { type: 'image/png' })); await tick(); h.render();
     },
   };
-  h.render(); return h;
+  h.render(); h.render(); return h;
 }
 
 test('form submits the latest B pin with flat payload, POST upload purpose, Idempotency-Key, and local preview', async () => {
@@ -506,4 +521,96 @@ test('form hides duplicate h2, uses flex gap-1.5 field spacing, wires aria-inval
   await h.submit(); h.render();
   assert.equal(h.node(node => node.props?.['data-action'] === 'toggle-proposal-map').props.disabled, false);
   assert.equal(h.node(node => node.type === 'picker').props.disabled, false);
+});
+
+test('pending create key/body persists in sessionStorage per account across reload, clears on 201 or 422, and ignores corrupted storage', async () => {
+  const storage = memoryStorage();
+  const gate = deferred();
+  const first = formHarness(async path => {
+    if (path === '/api/place-proposals') {
+      assert.ok(storage.getItem('vibesocial.proposal.pending.user-1'), 'frozen key/body must be persisted BEFORE POST');
+      await gate.promise;
+      throw new ApiError('Lost connection', 0);
+    }
+  }, undefined, { accountId: 'user-1', sessionStorage: storage });
+  await first.fill(); first.pin({ latitude: 0, longitude: 0 }); first.render();
+  const inFlight = first.submit();
+  await tick();
+  const savedBeforeResponse = JSON.parse(storage.getItem('vibesocial.proposal.pending.user-1'));
+  assert.equal(savedBeforeResponse.key, 'draft-1');
+  assert.deepEqual(savedBeforeResponse.body, {
+    name: 'Branch B',
+    primaryCategoryId: 'cafe',
+    imageIds: ['media-1'],
+    address: 'Street address for B',
+    latitude: 0,
+    longitude: 0,
+  });
+
+  // Simulated reload for same account restores frozen key/body/locks and replays exact POST without re-upload
+  const reloaded = formHarness(undefined, undefined, { accountId: 'user-1', sessionStorage: storage });
+  await tick(); reloaded.render();
+  assert.equal(reloaded.node(node => node.props?.name === 'name').props.value, 'Branch B');
+  assert.equal(reloaded.node(node => node.props?.name === 'primaryCategoryId').props.value, 'cafe');
+  assert.equal(reloaded.node(node => node.props?.name === 'address').props.value, 'Street address for B');
+  assert.deepEqual(copy(reloaded.node(node => node.type === 'picker').props.value), { latitude: 0, longitude: 0 });
+  assert.equal(reloaded.node(node => node.props?.['data-preserved-media'] === 'media-1') !== undefined, true);
+  assert.equal(reloaded.node(node => node.props?.name === 'name').props.disabled, true);
+  assert.match(reloaded.text('status'), /temporarily locked/);
+
+  // Different account on same tab does not see user-1 pending draft
+  const otherUser = formHarness(undefined, undefined, { accountId: 'user-2', sessionStorage: storage });
+  await tick(); otherUser.render();
+  assert.equal(otherUser.node(node => node.props?.name === 'name').props.value, '');
+  assert.equal(otherUser.node(node => node.props?.name === 'name').props.disabled, false);
+
+  await reloaded.submit(); reloaded.render();
+  assert.equal(reloaded.calls.filter(call => call.path === '/api/media/upload').length, 0);
+  const replay = reloaded.calls.find(call => call.path === '/api/place-proposals');
+  assert.equal(replay.headers['Idempotency-Key'], 'draft-1');
+  assert.deepEqual(copy(replay.body), savedBeforeResponse.body);
+  assert.equal(storage.getItem('vibesocial.proposal.pending.user-1'), null);
+  assert.match(reloaded.text('status'), /Proposal submitted/);
+
+  gate.resolve(); await inFlight;
+  // Deterministic 422 clears persisted pending key so reload does not lock rejected input
+  const rejected = formHarness(path => {
+    if (path === '/api/place-proposals') throw new ApiError('Invalid field', 422);
+  }, undefined, { accountId: 'user-1', sessionStorage: storage });
+  await rejected.fill(); await rejected.submit(); rejected.render();
+  assert.equal(storage.getItem('vibesocial.proposal.pending.user-1'), null);
+
+  // Corrupted storage entry is discarded safely
+  storage.setItem('vibesocial.proposal.pending.user-1', '{bad json');
+  const recovered = formHarness(undefined, undefined, { accountId: 'user-1', sessionStorage: storage });
+  await tick(); recovered.render();
+  assert.equal(storage.getItem('vibesocial.proposal.pending.user-1'), null);
+  assert.equal(recovered.node(node => node.props?.name === 'name').props.value, '');
+});
+
+test('Remove pin clears selected coordinates in both open and hidden map states so address-only omits lat/lng', async () => {
+  const h = formHarness();
+  await h.fill({ address: '42 Sample Road' });
+  assert.equal(h.node(node => node.props?.['data-action'] === 'remove-proposal-pin'), undefined);
+
+  // Place pin (0, 0), hide map -> Remove pin remains available and clears pin
+  h.pin({ latitude: 0, longitude: 0 }); h.render();
+  assert.ok(h.node(node => node.props?.['data-action'] === 'remove-proposal-pin'));
+  h.node(node => node.props?.['data-action'] === 'toggle-proposal-map').props.onClick(); h.render();
+  assert.equal(h.node(node => node.type === 'picker'), undefined);
+  const removeHidden = h.node(node => node.props?.['data-action'] === 'remove-proposal-pin');
+  assert.equal(removeHidden.props.disabled, false);
+  removeHidden.props.onClick(); h.render();
+  assert.equal(h.node(node => node.props?.['data-action'] === 'remove-proposal-pin'), undefined);
+  assert.equal(h.node(node => node.props?.['data-selected-location'] !== undefined).props['data-selected-location'], 'false');
+
+  // Reopen map, place pin A, then Remove pin while map is open and submit immediately
+  h.node(node => node.props?.['data-action'] === 'toggle-proposal-map').props.onClick(); h.render();
+  h.pin(A); h.render();
+  h.node(node => node.props?.['data-action'] === 'remove-proposal-pin').props.onClick();
+  await h.submit();
+  const sentBody = copy(h.calls.find(call => call.path === '/api/place-proposals').body);
+  assert.equal(sentBody.address, '42 Sample Road');
+  assert.equal('latitude' in sentBody, false);
+  assert.equal('longitude' in sentBody, false);
 });

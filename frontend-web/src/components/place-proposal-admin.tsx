@@ -15,7 +15,7 @@ import {
 import { useProposalAdminAccess } from "./proposal-admin-access";
 
 const pathFor = (id: string) => `/api/place-proposals/${encodeURIComponent(id)}`;
-const decimalCoordinatePattern = /^[+-]?(?:\d+\.?\d*|\.\d+)$/;
+const coordinatePattern = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
 
 export function PlaceProposalAdmin() {
   const access = useProposalAdminAccess();
@@ -170,13 +170,15 @@ export function AdminProposalReview({ version }: { version: number }) {
     const verifiedAddress = latestLocation.current.address.trim();
     const latitudeText = latestLocation.current.latitude.trim();
     const longitudeText = latestLocation.current.longitude.trim();
-    const latitude = Number(latitudeText);
-    const longitude = Number(longitudeText);
+    const rawLatitude = Number(latitudeText);
+    const rawLongitude = Number(longitudeText);
+    const latitude = rawLatitude === 0 ? 0 : rawLatitude;
+    const longitude = rawLongitude === 0 ? 0 : rawLongitude;
     setError(""); setNotice("");
     if (
       !verifiedAddress ||
-      !decimalCoordinatePattern.test(latitudeText) ||
-      !decimalCoordinatePattern.test(longitudeText) ||
+      !coordinatePattern.test(latitudeText) ||
+      !coordinatePattern.test(longitudeText) ||
       !isValidCoordinatePair(latitude, longitude)
     ) {
       setError("Enter a non-empty address and both latitude and longitude as finite numbers in [-90,90] and [-180,180].");

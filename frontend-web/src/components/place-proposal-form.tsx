@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { ProposalLocationPicker, type ProposalPoint } from "@/components/proposal-location-picker";
 import {
   PROPOSAL_CATEGORIES,
+  isValidCoordinatePair,
   matchesCreatedProposal,
   parseProposalView,
   parseUploadResponse,
@@ -16,6 +17,74 @@ import {
 type UploadedMedia = { id: string; url: string };
 type FrozenProposalRequest = { key: string; body: CreateProposalBody };
 const imageTypes = ["image/jpeg", "image/png", "image/gif", "image/webp"];
+const pendingStorageKey = (accountId: string) => `vibesocial.proposal.pending.${accountId}`;
+
+function getSessionStorage(): Storage | undefined {
+  try {
+    return typeof window === "undefined" ? undefined : window.sessionStorage;
+  } catch {
+    return undefined;
+  }
+}
+
+function currentAccountId(): string | undefined {
+  if (typeof api.getSession !== "function") return undefined;
+  const accountId = api.getSession()?.accountId;
+  return typeof accountId === "string" && accountId.trim() ? accountId : undefined;
+}
+
+function parseFrozenRequest(raw: string | null): FrozenProposalRequest | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const { key, body } = parsed as { key?: unknown; body?: unknown };
+    if (typeof key !== "string" || key.trim().length === 0 || key.length > 128) return null;
+    if (!body || typeof body !== "object" || Array.isArray(body)) return null;
+    const { name, primaryCategoryId, imageIds, address, latitude, longitude } = body as Record<string, unknown>;
+    if (typeof name !== "string" || !name.trim() || name.trim().length > 255) return null;
+    if (typeof primaryCategoryId !== "string" || !PROPOSAL_CATEGORIES.some(item => item.id === primaryCategoryId)) return null;
+    if (
+      !Array.isArray(imageIds) ||
+      imageIds.length < 1 ||
+      imageIds.length > 20 ||
+      !imageIds.every(id => typeof id === "string" && id.trim().length > 0) ||
+      new Set(imageIds).size !== imageIds.length
+    ) {
+      return null;
+    }
+    if (address !== undefined && (typeof address !== "string" || !address.trim())) return null;
+    const hasLat = latitude !== undefined;
+    const hasLon = longitude !== undefined;
+    if (hasLat !== hasLon) return null;
+    if (hasLat && !isValidCoordinatePair(latitude, longitude)) return null;
+    if (address === undefined && !hasLat) return null;
+    const normalizedBody: CreateProposalBody = {
+      name: name.trim(),
+      primaryCategoryId,
+      imageIds: [...imageIds],
+      ...(address !== undefined ? { address: address.trim() } : {}),
+      ...(hasLat ? { latitude: latitude as number, longitude: longitude as number } : {}),
+    };
+    return { key, body: normalizedBody };
+  } catch {
+    return null;
+  }
+}
+
+function savePendingRequest(accountId: string | undefined, frozen: FrozenProposalRequest) {
+  if (!accountId) return;
+  try {
+    getSessionStorage()?.setItem(pendingStorageKey(accountId), JSON.stringify(frozen));
+  } catch { /* Memory pendingRequest still protects the active page when storage is unavailable. */ }
+}
+
+function clearPendingRequest(accountId: string | undefined) {
+  if (!accountId) return;
+  try {
+    getSessionStorage()?.removeItem(pendingStorageKey(accountId));
+  } catch { /* Best-effort cleanup. */ }
+}
 
 async function isActualImage(file: File) {
   if (!imageTypes.includes(file.type) || file.size === 0 || file.size > 10 * 1024 * 1024) return false;
@@ -62,7 +131,34 @@ export function PlaceProposalForm() {
 
   useEffect(() => {
     alive.current = true;
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (!active || !alive.current || submitting.current || pendingRequest.current) return;
+      const accountId = currentAccountId();
+      const storage = getSessionStorage();
+      if (!accountId || !storage) return;
+      const raw = storage.getItem(pendingStorageKey(accountId));
+      const restored = parseFrozenRequest(raw);
+      if (restored) {
+        pendingRequest.current = restored;
+        requestId.current = restored.key;
+        latestCoordinates.current =
+          restored.body.latitude !== undefined && restored.body.longitude !== undefined
+            ? { latitude: restored.body.latitude, longitude: restored.body.longitude }
+            : null;
+        setName(restored.body.name);
+        setPrimaryCategoryId(restored.body.primaryCategoryId);
+        setAddress(restored.body.address ?? "");
+        setCoordinates(latestCoordinates.current);
+        setUploadedMedia({ id: restored.body.imageIds[0], url: "" });
+        setUncertain(true);
+        setError("Submission result is uncertain. Your draft is preserved; retry with the same request key.");
+      } else if (raw !== null) {
+        clearPendingRequest(accountId);
+      }
+    });
     return () => {
+      active = false;
       alive.current = false;
       URL.revokeObjectURL(objectUrl.current);
     };
@@ -97,9 +193,10 @@ export function PlaceProposalForm() {
     previewImage(selected);
   }
 
-  function clearDraft(proposal: ProposalView) {
+  function clearDraft(proposal: ProposalView, accountId: string | undefined) {
     pendingRequest.current = null;
     lastRejectedBody.current = null;
+    clearPendingRequest(accountId);
     setName(""); setPrimaryCategoryId(""); setAddress(""); setCoordinates(null); latestCoordinates.current = null;
     setFile(null); setUploadedMedia(null); setUncertain(false); requestId.current = null;
     previewImage(null);
@@ -130,6 +227,7 @@ export function PlaceProposalForm() {
 
     submitting.current = true; setBusy(true);
     const epoch = api.getVersion();
+    const accountId = currentAccountId();
     const current = () => alive.current && api.getVersion() === epoch;
     const wasUnresolved = existingFrozen !== null;
     let creating = false;
@@ -167,6 +265,7 @@ export function PlaceProposalForm() {
         const key = requestId.current ?? (requestId.current = window.crypto.randomUUID());
         activeRequest = { key, body };
         pendingRequest.current = activeRequest;
+        savePendingRequest(accountId, activeRequest);
       }
 
       creating = true;
@@ -183,7 +282,7 @@ export function PlaceProposalForm() {
       if (!proposal || !matchesCreatedProposal(proposal, activeRequest.body)) {
         throw new Error("Invalid proposal creation response.");
       }
-      clearDraft(proposal);
+      clearDraft(proposal, accountId);
     } catch (cause) {
       if (!current() || cause instanceof SessionChangedError) {
         pendingRequest.current = existingFrozen;
@@ -191,6 +290,7 @@ export function PlaceProposalForm() {
       }
       if (creating && !wasUnresolved && cause instanceof ApiError && cause.status >= 400 && cause.status < 500 && cause.status !== 409) {
         pendingRequest.current = null;
+        clearPendingRequest(accountId);
         lastRejectedBody.current = activeRequest ? JSON.stringify(activeRequest.body) : null;
         setUncertain(false);
         setError(cause.message);
@@ -224,6 +324,9 @@ export function PlaceProposalForm() {
           <label htmlFor="proposal-image" className="!my-0 !block !font-medium">Place image *</label>
           <input ref={imageInput} id="proposal-image" name="image" type="file" accept="image/jpeg,image/png,image/gif,image/webp" aria-label="Proposal image" aria-invalid={error ? true : undefined} aria-describedby={error ? "proposal-form-error" : undefined} onChange={event => void selectImage(event)} disabled={busy || uncertain} />
           {previewUrl && <img src={previewUrl} alt="Selected place" className="max-h-64 max-w-full self-start rounded-md object-cover" />}
+          {!previewUrl && uncertain && uploadedMedia && (
+            <p data-preserved-media={uploadedMedia.id} className="text-sm text-muted-foreground">Uploaded image preserved ({uploadedMedia.id}).</p>
+          )}
         </div>
         <div className="flex flex-col gap-1.5">
           <label htmlFor="proposal-name" className="!my-0 !block !font-medium">Place name *</label>
@@ -242,9 +345,16 @@ export function PlaceProposalForm() {
           <label htmlFor="proposal-address" className="!my-0 !block !font-medium">Address (required if no map pin is selected)</label>
           <input id="proposal-address" name="address" aria-label="Address" aria-invalid={error ? true : undefined} aria-describedby={error ? "proposal-form-error" : undefined} className="w-full rounded-md border bg-background px-3 py-2" value={address} onChange={event => { if (!submitting.current && !pendingRequest.current) setAddress(event.target.value); }} disabled={busy || uncertain} />
         </div>
-        <Button type="button" variant="outline" data-action="toggle-proposal-map" aria-expanded={pickerOpen} aria-controls="proposal-location" onClick={() => setPickerOpen(open => !open)} disabled={busy || uncertain}>
-          {pickerOpen ? "Hide map" : "Show map"}
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          <Button type="button" variant="outline" data-action="toggle-proposal-map" aria-expanded={pickerOpen} aria-controls="proposal-location" onClick={() => setPickerOpen(open => !open)} disabled={busy || uncertain}>
+            {pickerOpen ? "Hide map" : "Show map"}
+          </Button>
+          {coordinates && (
+            <Button type="button" variant="outline" data-action="remove-proposal-pin" onClick={() => selectPoint(null)} disabled={busy || uncertain}>
+              Remove pin
+            </Button>
+          )}
+        </div>
         <div id="proposal-location" data-selected-location={coordinates ? "true" : "false"}>
           {pickerOpen && <ProposalLocationPicker value={coordinates} onChange={selectPoint} disabled={busy || uncertain} />}
           {!pickerOpen && coordinates && <p className="rounded-md border border-border bg-background px-3 py-2 text-sm font-medium">Selected pin: {coordinates.latitude}, {coordinates.longitude}</p>}

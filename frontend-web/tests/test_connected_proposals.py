@@ -357,9 +357,25 @@ async def run(browser):
         assert conflict_key_resp["status"] == 409, conflict_key_resp
         assert len(control("/__test/state")["placeProposals"]) == count_before_409, "409 idempotency conflict must not mutate state"
 
+        # Page reload preserves pending Idempotency-Key & payload per account in sessionStorage without duplicating on resubmit.
+        assert json.loads(await browser.evaluate('window.sessionStorage.getItem("vibesocial.proposal.pending.user-1")'))["key"] == frozen_key
+        previous_origin = await browser.evaluate("performance.timeOrigin")
+        await browser.send("Page.reload")
+        await poll(
+            browser,
+            f'''performance.timeOrigin !== {json.dumps(previous_origin)} && document.querySelector('[name="name"]')?.value === "Uncertain preview"''',
+            "page reload restores pending proposal draft and Idempotency-Key from sessionStorage",
+        )
+        await check(
+            browser,
+            f'''document.querySelector('[name="primaryCategoryId"]').value === "cafe" && document.querySelector('[name="address"]').value === "Known local address" && ['name', 'primaryCategoryId', 'address', 'image'].every(n => document.querySelector('[name="' + n + '"]').disabled) && !document.querySelector('[data-action="submit-proposal"]').disabled && document.querySelector('[data-action="submit-proposal"]').textContent === "Retry with same request key" && document.querySelector('[data-preserved-media]')?.dataset.preservedMedia === {json.dumps(frozen_body["imageIds"][0])}''',
+            "reloaded uncertain draft preserves locked inputs, Retry label, and uploaded media reference",
+        )
+
         # Next explicit submit replays exact frozen Idempotency-Key & body -> backend returns cached 201 snapshot and clears draft!
         await submit(browser, '[data-form="place-proposal"]')
         await poll(browser, '''document.querySelector('[name="name"]').value === "" && !document.querySelector('[name="name"]').disabled''', "idempotent replay confirms cached 201 and clears draft")
+        await check(browser, 'window.sessionStorage.getItem("vibesocial.proposal.pending.user-1") === null', "confirmed create clears pending request storage")
         state = control("/__test/state")
         assert not any(r["path"] == "/api/place-proposals/mine" for r in state["requests"]), "NO /mine calls allowed"
         uncertain_reqs = [r for r in state["requests"] if r["method"] == "POST" and r["path"] == "/api/place-proposals" and r["body"].get("name") == "Uncertain preview"]
@@ -371,6 +387,45 @@ async def run(browser):
         assert uncertain_read["status"] == 200
         uncertain_view = uncertain_read["payload"]["data"]
         assert_flat_pending_view(uncertain_view, frozen_body)
+
+        # Remove pin works both when map is hidden and after map error, omitting cleared coordinates on address-only submit.
+        await poll(browser, 'Boolean(window.__proposalFakeMarker)', "fake Maps ready after reload")
+        await browser.evaluate('window.__proposalFakeMap.emit("click", { latLng: { lat: () => 10.75, lng: () => 106.66 } })')
+        await poll(browser, 'document.querySelector("[data-selected-location]").textContent.includes("10.75, 106.66") && Boolean(document.querySelector(\'[data-action="remove-proposal-pin"]\'))', "Remove pin appears once pin is placed")
+        await click(browser, '[data-action="toggle-proposal-map"]')
+        await check(browser, '''!document.querySelector('[aria-label="Proposal location map"]') && Boolean(document.querySelector('[data-action="remove-proposal-pin"]'))''', "Remove pin remains available when map is hidden")
+        await click(browser, '[data-action="remove-proposal-pin"]')
+        await poll(browser, '''document.querySelector("[data-selected-location]").dataset.selectedLocation === "false" && !document.querySelector('[data-action="remove-proposal-pin"]')''', "Remove pin clears coordinates while map is hidden")
+        await click(browser, '[data-action="toggle-proposal-map"]')
+        await poll(browser, '''document.querySelector('[aria-label="Proposal location map"]')?.getAttribute("aria-busy") === "false"''', "map reopens ready")
+        await browser.evaluate('window.__proposalFakeMap.emit("click", { latLng: { lat: () => 10.75, lng: () => 106.66 } })')
+        await poll(browser, 'document.querySelector("[data-selected-location]").textContent.includes("10.75, 106.66")', "second pin committed before map error")
+        await browser.evaluate('window.gm_authFailure()')
+        await poll(browser, '''document.querySelector('[aria-label="Proposal location picker"] [role="alert"]')?.textContent.includes("authentication") && Boolean(document.querySelector('[data-action="remove-proposal-pin"]'))''', "Remove pin stays available after Maps error")
+        await click(browser, '[data-action="remove-proposal-pin"]')
+        await poll(browser, '''document.querySelector("[data-selected-location]").dataset.selectedLocation === "false"''', "Remove pin clears stale pin after Maps error")
+        await fill(browser, image, "Pin removed after error", "99 Fallback Ave")
+        await submit(browser, '[data-form="place-proposal"]')
+        state = await server_check(lambda s: any(p["name"] == "Pin removed after error" for p in s["placeProposals"]), "pin-removed address-only proposal created")
+        removed_req = next(r["body"] for r in state["requests"] if r["method"] == "POST" and r["path"] == "/api/place-proposals" and r["body"].get("name") == "Pin removed after error")
+        assert_flat_payload(removed_req)
+        assert "latitude" not in removed_req and "longitude" not in removed_req and removed_req["address"] == "99 Fallback Ave", removed_req
+        removed_pin_view = (await authenticated_http(browser, "/api/place-proposals/" + next(p["id"] for p in state["placeProposals"] if p["name"] == "Pin removed after error")))["payload"]["data"]
+        tiny_coord_create = await authenticated_http(
+            browser,
+            "/api/place-proposals",
+            {
+                "name": "Tiny coord place",
+                "primaryCategoryId": "cafe",
+                "imageIds": list(uncertain_view["imageIds"]),
+                "address": "1e-7 Corner",
+                "latitude": 1e-7,
+                "longitude": -1e-8,
+            },
+            headers={"Idempotency-Key": "tiny-coord-prefill"},
+        )
+        assert tiny_coord_create["status"] == 201, tiny_coord_create
+        tiny_coord_view = tiny_coord_create["payload"]["data"]
 
         # AT-41 pin-only (12, 34): blank address -> payload and saved proposal OMIT address, preserve exact latitude: 12, longitude: 34.
         async with chrome() as pin_only:
@@ -624,6 +679,27 @@ async def run(browser):
                 assert len(decisions(control("/__test/state"), conflict["id"])) == 2, "recovered APPROVED never repeats POST"
                 await admin.capture(SCREENSHOTS / "connected_proposals_admin_conflict_approved.png")
 
+                # Approve pin-removed proposal after verifying cleared coordinates remained omitted.
+                await open_admin(admin, removed_pin_view)
+                await input_text(admin, '[name="latitude"]', "10.75")
+                await input_text(admin, '[name="longitude"]', "106.66")
+                await submit(admin, '[data-form="proposal-decision"]')
+                await approved(admin, removed_pin_view, {"address": "99 Fallback Ave", "latitude": 10.75, "longitude": 106.66})
+
+                # Admin accepts prefilled scientific-notation coordinates (1e-7, -1e-8) without re-typing.
+                await input_text(admin, '[name="proposalId"]', tiny_coord_view["id"])
+                await submit(admin, '[data-form="proposal-lookup"]')
+                await poll(admin, 'document.querySelector("[data-proposal-id]")?.dataset.proposalId === ' + json.dumps(tiny_coord_view["id"]), "Admin opens scientific-notation proposal")
+                await check(
+                    admin,
+                    'document.querySelector(\'[name="latitude"]\').value === "1e-7" && document.querySelector(\'[name="longitude"]\').value === "-1e-8"',
+                    "Admin prefills scientific-notation coordinates cleanly",
+                )
+                await submit(admin, '[data-form="proposal-decision"]')
+                await poll(admin, 'document.querySelector(\'[data-field="status"]\')?.textContent === "APPROVED" && document.querySelector(\'[data-field="placeId"]\')?.textContent.startsWith("place-")', "Admin approves prefilled scientific-notation coordinates without re-typing")
+                tiny_saved = (await authenticated_http(admin, "/api/place-proposals/" + tiny_coord_view["id"]))["payload"]["data"]
+                assert tiny_saved["status"] == "APPROVED" and tiny_saved["latitude"] == 1e-7 and tiny_saved["longitude"] == -1e-8, tiny_saved
+
         state = control("/__test/state")
         proposals = state["placeProposals"]
         places = state["places"]
@@ -646,8 +722,8 @@ async def run(browser):
             "places": places,
             "requests": requests,
         }, ensure_ascii=False), flush=True)
-        assert len(proposals) == 6, proposals
-        assert sum(1 for p in proposals if p.get("status") == "APPROVED") == 5, proposals
+        assert len(proposals) == 8, proposals
+        assert sum(1 for p in proposals if p.get("status") == "APPROVED") == 7, proposals
         assert [p.get("id") for p in proposals if p.get("status") == "PENDING"] == [long_name_create["payload"]["data"]["id"]], proposals
-        assert len(places) == 5, places
+        assert len(places) == 7, places
         assert not any(r.get("path") == "/api/place-proposals/mine" for r in requests), "NO /mine calls allowed across full suite"
