@@ -5,13 +5,40 @@ import { pathToFileURL } from 'node:url';
 
 const require = createRequire(import.meta.url);
 const { WebSocketServer } = require('next/dist/compiled/ws');
+const sharp = require('sharp');
 const stamp = () => new Date().toISOString();
 const own = 'user-1';
+const accounts = [
+  { email: 'son@example.test', id: own, role: 'USER' },
+  { email: 'friend@example.test', id: 'user-2', role: 'USER' },
+  { email: 'admin@example.test', id: 'admin-1', role: 'ADMIN' },
+];
+const accessTokens = accounts.map(account => `access-${account.id}`);
+const refreshTokens = accounts.map(account => `refresh-${account.id}`);
 const images = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'];
 const videos = ['video/mp4', 'video/webm', 'video/quicktime'];
 const chatFiles = ['audio/webm', 'audio/ogg', 'audio/mpeg', 'audio/mp4', 'audio/wav', 'audio/x-wav', 'application/pdf', 'application/msword', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/vnd.ms-excel', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'application/vnd.ms-powerpoint', 'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'application/zip', 'application/x-zip-compressed', 'text/plain'];
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=', 'base64');
-const valid = (condition, message, status = 400) => { if (!condition) throw Object.assign(new Error(message), { status }); };
+const valid = (condition, message, status = 400, code) => { if (!condition) throw Object.assign(new Error(message), { status, ...(code ? { code } : {}) }); };
+const mediaPurposes = ['AVATAR', 'COVER', 'POST', 'CHAT', 'PAGE'];
+const validCategories = ['cafe', 'restaurant-food', 'fashion-store'];
+const uniqueNonBlankStrings = items => Array.isArray(items) && items.every(item => typeof item === 'string' && item.trim().length > 0) && new Set(items).size === items.length;
+const validAxis = (value, max) => typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= max;
+const normalizeZero = value => (value === 0 ? 0 : value);
+const proposalView = p => ({
+  id: p.id,
+  status: p.status,
+  name: p.name,
+  primaryCategoryId: p.primaryCategoryId,
+  secondaryCategoryIds: [...p.secondaryCategoryIds],
+  imageIds: [...p.imageIds],
+  ...(p.address != null ? { address: p.address } : {}),
+  ...(p.latitude != null ? { latitude: p.latitude } : {}),
+  ...(p.longitude != null ? { longitude: p.longitude } : {}),
+  createdAt: p.createdAt,
+  ...(p.placeId != null ? { placeId: p.placeId } : {}),
+  ...(p.rejectionReason != null ? { rejectionReason: p.rejectionReason } : {}),
+});
 export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399), host = '127.0.0.1' } = {}) {
   const origin = `http://${host}:${port}`;
   let state, failures = [], sequence = 10;
@@ -26,15 +53,15 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
   function reset() {
     for (const socket of sockets) socket.close();
     sequence = 10; failures = [];
-    fixturePasswords = new Map([["son@example.test", "Passw0rd!test"], ["friend@example.test", "Passw0rd!test"]]);
+    fixturePasswords = new Map(accounts.map(account => [account.email, 'Passw0rd!test']));
     resetRequests = new Map();
     const now = stamp();
     const profile = (uid, name) => ({ id: uid, fullName: name, avatarUrl: `${origin}/media/avatar.png`, coverUrl: `${origin}/media/cover.png`, bio: 'Hồ sơ từ backend', location: 'TP. Hồ Chí Minh', workplace: 'UIT', dob: '2000-01-01', gender: 'OTHER', readReceiptsEnabled: true, createdAt: now, updatedAt: now });
     const post = (pid, authorId, content, extra = {}) => ({ id: pid, authorId, content, mediaUrls: [], privacy: 'PUBLIC', customAudienceUserIds: [], taggedUserIds: [], groupId: null, pageId: null, sharedPostId: null, sharedReelId: null, pinned: false, commentCount: 0, reactionCount: 0, shareCount: 0, createdAt: now, updatedAt: now, ...extra });
     state = {
-      requests: [], wsEvents: [], profiles: [profile(own, 'Thiên Sơn'), profile('user-2', 'Bạn Kiểm Thử'), profile('user-3', 'Người gửi lời mời')],
+      requests: [], wsEvents: [], profiles: [profile(own, 'Thiên Sơn'), profile('user-2', 'Bạn Kiểm Thử'), profile('user-3', 'Người gửi lời mời'), profile('admin-1', 'Fixture Admin')],
       posts: [post('post-1', 'user-2', 'Bài viết từ backend'), post('post-2', own, 'Bài viết của Thiên Sơn')],
-      comments: [], reactions: [], saved: [], reports: [], uploads: [],
+      comments: [], reactions: [], saved: [], reports: [], uploads: [], placeProposals: [], places: [], proposalIdempotency: Object.create(null),
       friendships: [{ id: 'friendship-1', requesterId: 'user-3', addresseeId: own, status: 'PENDING', createdAt: now, respondedAt: null }, { id: 'friendship-2', requesterId: 'user-2', addresseeId: own, status: 'ACCEPTED', createdAt: now, respondedAt: now }],
       follows: [{ followerId: own, followeeId: 'user-2' }, { followerId: 'user-2', followeeId: own }], blocks: [], dismissed: [],
       conversations: [{ id: 'conversation-1', type: 'PRIVATE', participantIds: [own, 'user-2'], lastMessagePreview: 'Tin nhắn từ backend', lastMessageAt: now, createdAt: now }],
@@ -49,6 +76,13 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
   };
   const friendship = (actor, target) => state.friendships.find(f => [f.requesterId, f.addresseeId].includes(actor) && [f.requesterId, f.addresseeId].includes(target));
   const friends = actor => state.friendships.filter(f => f.status === 'ACCEPTED' && [f.requesterId, f.addresseeId].includes(actor)).map(f => f.requesterId === actor ? f.addresseeId : f.requesterId);
+  const isAdmin = uid => accounts.find(item => item.id === uid)?.role === 'ADMIN';
+  const canViewPost = (post, uid) => post.authorId === uid || post.privacy === 'PUBLIC' || post.privacy === 'FRIENDS' && friends(uid).includes(post.authorId) || post.privacy === 'CUSTOM' && post.customAudienceUserIds.includes(uid);
+  const canViewProposalMedia = (uploadId, uid) => state.placeProposals.some(p => p.imageIds.includes(uploadId) && (p.proposerId === uid || isAdmin(uid)));
+  const requireIdempotencyKey = key => {
+    valid(typeof key === 'string' && key.trim().length > 0 && key.length <= 128, 'Idempotency-Key phải dài 1–128 ký tự', 400, 'INVALID_REQUEST');
+    return key;
+  };
   function target(type, key) {
     return find(({ POST: 'posts', COMMENT: 'comments' })[type] || '', key);
   }
@@ -56,10 +90,10 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
     const item = target(type, key);
     item.reactionCount = state.reactions.filter(r => r.targetType === type && r.targetId === key).length;
   }
-  function dispatch(method, path, query, body, actor) {
+  async function dispatch(method, path, query, body, actor, mediaBytes, headers = {}) {
     let match;
     const pair = item => item.targetType === (body.targetType || query.get('targetType')) && item.targetId === (body.targetId || query.get('targetId')) && item.userId === actor;
-    if (path === '/api/auth/me' && method === 'GET') return { id: actor, email: actor === own ? 'son@example.test' : 'friend@example.test', roles: ['USER'], status: 'ACTIVE' };
+    if (path === '/api/auth/me' && method === 'GET') { const account = accounts.find(item => item.id === actor); return { id: actor, email: account.email, roles: [account.role], status: 'ACTIVE' }; }
     if (path === '/api/users/me' && method === 'GET') return find('profiles', actor);
     if (path === '/api/users/me' && method === 'PUT') {
       const item = find('profiles', actor);
@@ -169,39 +203,228 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
       if (match[2] && method === 'PUT') { n.read = true; return n; }
       if (!match[2] && method === 'DELETE') { state.notifications = state.notifications.filter(item => item !== n); return null; }
     }
+    if (path === '/api/place-proposals' && method === 'GET') {
+      valid(isAdmin(actor), 'Chỉ Admin được xem hàng chờ', 403, 'FORBIDDEN');
+      const rawPage = query.has('page') ? query.get('page') : '0';
+      const rawSize = query.has('size') ? query.get('size') : '20';
+      valid(/^-?\d+$/.test(rawPage) && /^-?\d+$/.test(rawSize), 'Phân trang không hợp lệ', 400, 'INVALID_REQUEST');
+      const pageNum = Number(rawPage), sizeNum = Number(rawSize);
+      valid(Number.isSafeInteger(pageNum) && Number.isSafeInteger(sizeNum) && pageNum >= 0 && sizeNum >= 1 && sizeNum <= 100, 'Phân trang không hợp lệ', 400, 'INVALID_REQUEST');
+      return state.placeProposals
+        .filter(item => item.status === 'PENDING')
+        .toSorted((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))
+        .slice(pageNum * sizeNum, (pageNum + 1) * sizeNum)
+        .map(proposalView);
+    }
+    if ((match = path.match(/^\/api\/place-proposals\/([^/]+)(\/decision)?$/))) {
+      if (method === 'GET' && !match[2]) {
+        const proposal = state.placeProposals.find(item => item.id === match[1]);
+        valid(proposal && (proposal.proposerId === actor || isAdmin(actor)), 'Không tìm thấy đề xuất', 404, 'PROPOSAL_NOT_FOUND');
+        return proposalView(proposal);
+      }
+      if (method === 'POST' && match[2]) {
+        valid(isAdmin(actor), 'Chỉ Admin được duyệt đề xuất', 403, 'FORBIDDEN');
+        const key = requireIdempotencyKey(headers.idempotencyKey);
+        const proposal = state.placeProposals.find(item => item.id === match[1]);
+        valid(proposal, 'Không tìm thấy đề xuất', 404, 'PROPOSAL_NOT_FOUND');
+        valid(body && typeof body === 'object' && !Array.isArray(body) && body.decision === 'APPROVE', 'Quyết định không hợp lệ', 422, 'INVALID_DECISION');
+        let resolved;
+        if (body.location !== undefined) {
+          const loc = body.location;
+          valid(
+            loc && typeof loc === 'object' && !Array.isArray(loc)
+              && typeof loc.address === 'string' && loc.address.trim().length > 0
+              && validAxis(loc.latitude, 90) && validAxis(loc.longitude, 180),
+            'Cần địa chỉ và cặp tọa độ hợp lệ',
+            422,
+            'INVALID_LOCATION',
+          );
+          resolved = { address: loc.address.trim(), latitude: normalizeZero(loc.latitude), longitude: normalizeZero(loc.longitude) };
+        } else {
+          valid(
+            typeof proposal.address === 'string' && proposal.address.trim().length > 0
+              && validAxis(proposal.latitude, 90) && validAxis(proposal.longitude, 180),
+            'Đề xuất chưa đủ địa chỉ và tọa độ để duyệt',
+            422,
+            'INVALID_LOCATION',
+          );
+          resolved = { address: proposal.address.trim(), latitude: normalizeZero(proposal.latitude), longitude: normalizeZero(proposal.longitude) };
+        }
+        const idemKey = `${actor}:decide-proposal:${proposal.id}:${key}`;
+        const fp = JSON.stringify({ decision: 'APPROVE', location: resolved });
+        const previous = state.proposalIdempotency[idemKey];
+        if (previous) {
+          valid(previous.fingerprint === fp, 'Khóa đã dùng cho dữ liệu khác', 409, 'IDEMPOTENCY_CONFLICT');
+          return previous.response;
+        }
+        if (proposal.status === 'APPROVED') {
+          valid(
+            proposal.address === resolved.address && proposal.latitude === resolved.latitude && proposal.longitude === resolved.longitude,
+            'Đề xuất đã được quyết định với vị trí khác',
+            409,
+            'PROPOSAL_ALREADY_DECIDED',
+          );
+          const view = proposalView(proposal);
+          state.proposalIdempotency[idemKey] = { fingerprint: fp, response: view };
+          return view;
+        }
+        // One synchronous fixture mutation, not evidence of PostgreSQL transaction atomicity.
+        const place = {
+          id: id('place'),
+          proposalId: proposal.id,
+          name: proposal.name,
+          primaryCategoryId: proposal.primaryCategoryId,
+          secondaryCategoryIds: [...proposal.secondaryCategoryIds],
+          imageIds: [...proposal.imageIds],
+          address: resolved.address,
+          latitude: resolved.latitude,
+          longitude: resolved.longitude,
+        };
+        state.places.push(place);
+        Object.assign(proposal, { status: 'APPROVED', address: resolved.address, latitude: resolved.latitude, longitude: resolved.longitude, placeId: place.id });
+        const view = proposalView(proposal);
+        state.proposalIdempotency[idemKey] = { fingerprint: fp, response: view };
+        return view;
+      }
+    }
+    if (path === '/api/place-proposals' && method === 'POST') {
+      const key = requireIdempotencyKey(headers.idempotencyKey);
+      valid(body && typeof body === 'object' && !Array.isArray(body), 'Cần tên, lĩnh vực và 1–20 ảnh hợp lệ không trùng', 422, 'INVALID_PROPOSAL');
+      valid(
+        typeof body.name === 'string' && body.name.trim().length >= 1 && body.name.trim().length <= 255
+          && typeof body.primaryCategoryId === 'string' && body.primaryCategoryId.trim().length > 0
+          && Array.isArray(body.imageIds) && body.imageIds.length >= 1 && body.imageIds.length <= 20 && uniqueNonBlankStrings(body.imageIds)
+          && (body.secondaryCategoryIds === undefined || uniqueNonBlankStrings(body.secondaryCategoryIds)),
+        'Cần tên, lĩnh vực và 1–20 ảnh hợp lệ không trùng',
+        422,
+        'INVALID_PROPOSAL',
+      );
+      const secondaryCategoryIds = body.secondaryCategoryIds ? [...body.secondaryCategoryIds] : [];
+      valid(!secondaryCategoryIds.includes(body.primaryCategoryId), 'Lĩnh vực phụ không được trùng lĩnh vực chính', 422, 'INVALID_CATEGORY');
+      valid(validCategories.includes(body.primaryCategoryId) && secondaryCategoryIds.every(cat => validCategories.includes(cat)), 'Lĩnh vực không tồn tại', 422, 'INVALID_CATEGORY');
+      const hasAddress = body.address !== undefined;
+      if (hasAddress) valid(typeof body.address === 'string' && body.address.trim().length > 0, 'Cần địa chỉ hoặc cặp tọa độ hợp lệ', 422, 'INVALID_LOCATION');
+      const hasLat = body.latitude !== undefined, hasLon = body.longitude !== undefined;
+      if (hasLat || hasLon) {
+        valid(hasLat && hasLon && validAxis(body.latitude, 90) && validAxis(body.longitude, 180), 'Cần địa chỉ hoặc cặp tọa độ hợp lệ', 422, 'INVALID_LOCATION');
+      }
+      valid(hasAddress || (hasLat && hasLon), 'Cần địa chỉ hoặc cặp tọa độ hợp lệ', 422, 'INVALID_LOCATION');
+      const normalized = {
+        name: body.name.trim(),
+        primaryCategoryId: body.primaryCategoryId,
+        secondaryCategoryIds,
+        imageIds: [...body.imageIds],
+        address: hasAddress ? body.address.trim() : null,
+        latitude: hasLat ? normalizeZero(body.latitude) : null,
+        longitude: hasLon ? normalizeZero(body.longitude) : null,
+      };
+      const idemKey = `${actor}:create-proposal:${key}`;
+      const fp = JSON.stringify(normalized);
+      const previous = state.proposalIdempotency[idemKey];
+      if (previous) {
+        valid(previous.fingerprint === fp, 'Khóa đã dùng cho dữ liệu khác', 409, 'IDEMPOTENCY_CONFLICT');
+        return previous.response;
+      }
+      for (const imageId of normalized.imageIds) {
+        const upload = state.uploads.find(item => item.id === imageId);
+        valid(upload && images.includes(upload.contentType), 'Đề xuất chỉ nhận ảnh đã tải lên hợp lệ', 422, 'INVALID_MEDIA');
+        valid(upload.ownerId === actor, 'Bạn không có quyền sử dụng ảnh này', 403, 'FORBIDDEN');
+      }
+      const proposal = {
+        id: id('proposal'),
+        proposerId: actor,
+        status: 'PENDING',
+        name: normalized.name,
+        primaryCategoryId: normalized.primaryCategoryId,
+        secondaryCategoryIds: [...normalized.secondaryCategoryIds],
+        imageIds: [...normalized.imageIds],
+        address: normalized.address,
+        latitude: normalized.latitude,
+        longitude: normalized.longitude,
+        createdAt: stamp(),
+        placeId: null,
+        rejectionReason: null,
+      };
+      state.placeProposals.push(proposal);
+      const view = proposalView(proposal);
+      state.proposalIdempotency[idemKey] = { fingerprint: fp, response: view };
+      return view;
+    }
     if (path === '/api/media/upload' && method === 'POST') {
       const purpose = String(body.purpose || '').trim().toUpperCase();
       valid(body.multipart, 'multipart/form-data required', 415);
-      valid(body.file && body.sizeBytes > 0 && ['AVATAR', 'COVER', 'POST', 'CHAT', 'PAGE'].includes(purpose), 'file and purpose required');
+      valid(body.file && body.sizeBytes > 0 && mediaPurposes.includes(purpose), 'file and purpose required');
       valid(body.sizeBytes <= 50 * 1024 * 1024 && body.requestSize <= 50 * 1024 * 1024, 'Internal error: Maximum upload size exceeded', 500);
       valid(images.includes(body.contentType) || videos.includes(body.contentType) || purpose === 'CHAT' && chatFiles.includes(body.contentType), `Unsupported file type: ${body.contentType}`);
       if (['AVATAR', 'COVER', 'PAGE'].includes(purpose)) { valid(images.includes(body.contentType), `${purpose} must be an image, not a video`); valid(body.sizeBytes <= 10 * 1024 * 1024, `${purpose} image must be 10MB or smaller`); }
+      if (purpose === 'POST' && images.includes(body.contentType)) {
+        valid(body.sizeBytes <= 10 * 1024 * 1024, 'POST image must be 10MB or smaller');
+        valid(body.imageSignature, 'POST image bytes must match its image type');
+        // Pixel-derived stats force decoding; metadata alone accepts truncated pixel data.
+        try { await sharp(mediaBytes, { failOn: 'warning' }).stats(); }
+        catch { valid(false, 'POST image must decode successfully'); }
+      }
       const filename = body.file.replace(/[^a-zA-Z0-9._-]/g, '_');
       const mediaId = id('media');
       const upload = { id: mediaId, url: purpose === 'POST' ? `/api/media/${mediaId}/content/${filename}` : `${origin}/media/${purpose}/${actor}/${id('upload')}-${filename}`, purpose, ownerId: actor, contentType: body.contentType, sizeBytes: body.sizeBytes, createdAt: stamp() };
       state.uploads.push(upload); return { id: upload.id, url: upload.url };
     }
-    if ((match = path.match(/^\/api\/media\/([^/]+)$/))) { const upload = find('uploads', match[1]); if (method === 'GET') return upload; if (method === 'DELETE') { valid(upload.ownerId === actor, 'Owner required', 403); state.uploads = state.uploads.filter(u => u !== upload); return null; } }
+    if ((match = path.match(/^\/api\/media\/([^/]+)$/))) {
+      const upload = find('uploads', match[1]);
+      if (method === 'GET') {
+        if (upload.purpose === 'POST') {
+          const linked = state.posts.filter(post => post.mediaUrls.includes(upload.url));
+          valid(upload.ownerId === actor || linked.some(post => canViewPost(post, actor)) || canViewProposalMedia(upload.id, actor), 'Media not found', 404);
+        }
+        return upload;
+      }
+      if (method === 'DELETE') { valid(upload.ownerId === actor, 'Owner required', 403); state.uploads = state.uploads.filter(u => u !== upload); return null; }
+    }
     throw Object.assign(new Error(`Unexpected fixture endpoint: ${method} ${path}`), { status: 404 });
   }
   const server = createServer(async (req, res) => {
     const url = new URL(req.url, origin), path = url.pathname, method = req.method;
     res.setHeader('Access-Control-Allow-Origin', req.headers.origin || '*');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization'); res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization,Idempotency-Key'); res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS');
     if (method === 'OPTIONS') { res.writeHead(204); res.end(); return; }
-    const reply = (status, data, success = true) => { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(success ? { success: true, message: 'OK', ...(data == null ? {} : { data }), timestamp: stamp() } : { success: false, message: data, timestamp: stamp() })); };
-    let body = {}, entry;
+    const reply = (status, data, success = true, code) => { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(success ? { success: true, message: 'OK', ...(data == null ? {} : { data }), timestamp: stamp() } : { success: false, ...(code ? { code } : {}), message: data, timestamp: stamp() })); };
+    let body = {}, entry, mediaBytes;
     try {
       const chunks = []; for await (const chunk of req) chunks.push(chunk); const raw = Buffer.concat(chunks);
-      if (raw.length && req.headers['content-type']?.includes('application/json')) body = JSON.parse(raw);
+      if (raw.length && req.headers['content-type']?.includes('application/json')) {
+        try { body = JSON.parse(raw); }
+        catch (error) {
+          if (path.startsWith('/api/place-proposals')) {
+            state.requests.push({ method, path, query: Object.fromEntries(url.searchParams), headers: { idempotencyKey: req.headers['idempotency-key'] ?? null }, body: {}, malformedJson: true, status: 400 });
+            throw Object.assign(new Error('JSON không hợp lệ'), { status: 400, code: 'INVALID_REQUEST' });
+          }
+          throw error;
+        }
+      }
       else if (raw.length && req.headers['content-type']?.includes('multipart/form-data')) {
         const boundary = /boundary=(?:"([^"]+)"|([^;]+))/.exec(req.headers['content-type']);
         const parts = raw.toString('latin1').split(`--${boundary?.[1] || boundary?.[2]}`);
         const file = parts.find(part => /name="file"/.test(part)) || '', metadataEnd = file.indexOf('\r\n\r\n');
-        body = { multipart: true, purpose: url.searchParams.get('purpose') || parts.find(part => /name="purpose"/.test(part))?.split('\r\n\r\n')[1]?.trim(), file: /filename="([^"]*)"/.exec(file)?.[1], contentType: /Content-Type: ([^\r]+)/i.exec(file)?.[1], sizeBytes: metadataEnd < 0 ? 0 : file.slice(metadataEnd + 4).replace(/\r\n$/, '').length, requestSize: raw.length };
+        const bytes = metadataEnd < 0 ? Buffer.alloc(0) : Buffer.from(file.slice(metadataEnd + 4).replace(/\r\n$/, ''), 'latin1');
+        mediaBytes = bytes;
+        const contentType = /Content-Type: ([^\r]+)/i.exec(file)?.[1];
+        const imageSignature = contentType === 'image/png' ? bytes.subarray(0, 8).equals(png.subarray(0, 8))
+          : contentType === 'image/jpeg' ? bytes.subarray(0, 3).equals(Buffer.from([255, 216, 255]))
+          : contentType === 'image/gif' ? ['GIF87a', 'GIF89a'].includes(bytes.subarray(0, 6).toString())
+          : contentType === 'image/webp' && bytes.subarray(0, 4).toString() === 'RIFF' && bytes.subarray(8, 12).toString() === 'WEBP';
+        body = { multipart: true, purpose: url.searchParams.get('purpose') || parts.find(part => /name="purpose"/.test(part))?.split('\r\n\r\n')[1]?.trim(), file: /filename="([^"]*)"/.exec(file)?.[1], contentType, sizeBytes: bytes.length, requestSize: raw.length, imageSignature };
       }
       if (path === '/__test/reset' && method === 'POST') { reset(); reply(200, { reset: true }); return; }
-      if (path === '/__test/fail-next' && method === 'POST') { valid(body.path && body.method, 'path and method required'); failures.push({ ...body, method: body.method.toUpperCase() }); reply(200, { armed: true }); return; }
+      if (path === '/__test/fail-next' && method === 'POST') {
+        valid(body.path && body.method, 'path and method required');
+        if (body.phase === 'after-write') {
+          valid(body.method.toUpperCase() === 'POST' && (body.path === '/api/place-proposals' || /^\/api\/place-proposals\/[^/]+\/decision$/.test(body.path)), 'after-write hook is proposal create/decision-only');
+          valid(['drop', 'status', 'invalid-json'].includes(body.response), 'Invalid after-write response');
+          valid(body.delayMs === undefined || Number.isInteger(body.delayMs) && body.delayMs >= 0 && body.delayMs <= 2000, 'delayMs must be 0..2000');
+          valid(body.status === undefined || Number.isInteger(body.status) && body.status >= 500 && body.status <= 599, 'after-write status must be 5xx');
+        }
+        failures.push({ ...body, method: body.method.toUpperCase() }); reply(200, { armed: true }); return;
+      }
       if (path === '/__test/replay-message' && method === 'POST') {
         const message = find('messages', body.id), conversation = find('conversations', message.conversationId);
         for (const client of sockets) if (conversation.participantIds.includes(client.actor)) for (const [subscription, destination] of client.subscriptions) if (destination === '/user/queue/messages') frame(client, 'MESSAGE', { subscription, destination, 'message-id': message.id, 'content-type': 'application/json' }, JSON.stringify(message));
@@ -209,9 +432,10 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
       }
       if (path === '/__test/state' && method === 'GET') { res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(state)); return; }
       if (path.startsWith('/media/') && method === 'GET') { res.writeHead(200, { 'Content-Type': 'image/png' }); res.end(png); return; }
-      entry = { method, path, query: Object.fromEntries(url.searchParams), body, status: 0 }; state.requests.push(entry);
+      entry = { method, path, query: Object.fromEntries(url.searchParams), headers: { idempotencyKey: req.headers['idempotency-key'] ?? null }, body, status: 0 }; state.requests.push(entry);
       const failIndex = failures.findIndex(f => f.method === method && f.path === path);
-      if (failIndex !== -1) { const failure = failures.splice(failIndex, 1)[0]; throw Object.assign(new Error(failure.message || 'Lỗi backend kiểm thử'), { status: failure.status || 500 }); }
+      const failure = failIndex === -1 ? null : failures.splice(failIndex, 1)[0];
+      if (failure && failure.phase !== 'after-write') throw Object.assign(new Error(failure.message || 'Lỗi backend kiểm thử'), { status: failure.status || 500 });
       if (path === '/api/auth/password-reset/request' && method === 'POST') {
         if (fixturePasswords.has(body.email) && !resetRequests.has(body.email)) resetRequests.set(body.email, { attempts: 0, used: false });
         entry.status = 202; reply(202, null); return;
@@ -225,30 +449,38 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
         entry.status = 200; reply(200, null); return;
       }
       if (path === '/api/auth/login' && method === 'POST') {
-        valid(fixturePasswords.has(body.email) && body.password === fixturePasswords.get(body.email), 'Email hoặc mật khẩu không đúng', 401);
-        const accountId = body.email === 'son@example.test' ? own : 'user-2'; entry.status = 200; reply(200, { accountId, email: body.email, accessToken: `access-${accountId}`, refreshToken: `refresh-${accountId}` }); return;
+        const account = accounts.find(item => item.email === body?.email);
+        valid(account && body.password === fixturePasswords.get(account.email), 'Email hoặc mật khẩu không đúng', 401);
+        entry.status = 200; reply(200, { accountId: account.id, email: account.email, accessToken: `access-${account.id}`, refreshToken: `refresh-${account.id}` }); return;
       }
-      if (path === '/api/auth/refresh' && method === 'POST') { valid(['refresh-user-1', 'refresh-user-2'].includes(body.refreshToken), 'Invalid refresh token', 401); entry.status = 200; reply(200, { accessToken: body.refreshToken.replace('refresh-', 'access-') }); return; }
-      const token = req.headers.authorization?.replace(/^Bearer /, ''); valid(['access-user-1', 'access-user-2'].includes(token), 'Missing or invalid access token', 401);
+      if (path === '/api/auth/refresh' && method === 'POST') { valid(refreshTokens.includes(body?.refreshToken), 'Invalid refresh token', 401); entry.status = 200; reply(200, { accessToken: body.refreshToken.replace('refresh-', 'access-') }); return; }
+      const token = /^Bearer (.+)$/.exec(req.headers.authorization || '')?.[1]; valid(accessTokens.includes(token), 'Missing or invalid access token', 401, path.startsWith('/api/place-proposals') ? 'UNAUTHENTICATED' : undefined);
       const actor = token.replace('access-', '');
       if (/^\/api\/media\/[^/]+\/content\/[^/]+$/.test(path) && method === 'GET') {
         const upload = state.uploads.find(item => item.url === path); valid(upload, 'Media not found', 404);
         const linked = state.posts.filter(post => post.mediaUrls.includes(path));
-        valid(upload.ownerId === actor && !linked.length || linked.some(post => post.authorId === actor || post.privacy === 'PUBLIC' || post.privacy === 'FRIENDS' && friends(actor).includes(post.authorId) || post.privacy === 'CUSTOM' && post.customAudienceUserIds.includes(actor)), 'Media is not visible to this account', 403);
+        valid(upload.ownerId === actor && !linked.length || linked.some(post => canViewPost(post, actor)) || canViewProposalMedia(upload.id, actor), 'Media is not visible to this account', 403);
         entry.status = 200; entry.actor = actor;
         res.writeHead(200, { 'Content-Type': upload.contentType, 'Cache-Control': 'private, no-store' }); res.end(png); return;
       }
       if (path === '/api/auth/logout' && method === 'POST') { entry.status = 200; reply(200, null); return; }
-      const data = dispatch(method, path, url.searchParams, body, token.replace('access-', ''));
-      entry.status = method === 'POST' && ['/api/posts', '/api/comments', '/api/chat/conversations', '/api/moderation/reports'].includes(path) ? 201 : 200;
+      const data = await dispatch(method, path, url.searchParams, body, actor, mediaBytes, { idempotencyKey: req.headers['idempotency-key'] });
+      if (failure?.phase === 'after-write') {
+        entry.committed = true; entry.response = failure.response;
+        if (failure.delayMs) await new Promise(resolve => setTimeout(resolve, failure.delayMs));
+        if (failure.response === 'drop') { entry.status = 0; res.destroy(); return; }
+        if (failure.response === 'invalid-json') { entry.status = 200; res.writeHead(200, { 'Content-Type': 'application/json' }); res.end('invalid JSON'); return; }
+        entry.status = failure.status || 502; reply(entry.status, failure.message || 'Write committed; response failed', false); return;
+      }
+      entry.status = method === 'POST' && ['/api/posts', '/api/comments', '/api/chat/conversations', '/api/moderation/reports', '/api/place-proposals'].includes(path) ? 201 : 200;
       if (/^\/api\/users\/[^/]+\/friend-ids$/.test(path)) { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(data)); } else reply(entry.status, data);
-    } catch (error) { if (entry) entry.status = error.status || 500; reply(error.status || 500, error.message, false); }
+    } catch (error) { if (entry) entry.status = error.status || 500; reply(error.status || 500, error.message, false, error.code); }
   });
   const ws = new WebSocketServer({ noServer: true });
   server.on('upgrade', (req, socket, head) => {
     const url = new URL(req.url, origin), token = url.searchParams.get('token');
-    state.wsEvents.push({ event: 'upgrade', endpoint: url.pathname, tokenValid: ['access-user-1', 'access-user-2'].includes(token), at: stamp() });
-    if (!['/ws/websocket', '/ws-notifications/websocket'].includes(url.pathname) || !['access-user-1', 'access-user-2'].includes(token)) { socket.end('HTTP/1.1 401 Unauthorized\r\n\r\n'); return; }
+    state.wsEvents.push({ event: 'upgrade', endpoint: url.pathname, tokenValid: accessTokens.includes(token), at: stamp() });
+    if (!['/ws/websocket', '/ws-notifications/websocket'].includes(url.pathname) || !accessTokens.includes(token)) { socket.end('HTTP/1.1 401 Unauthorized\r\n\r\n'); return; }
     ws.handleUpgrade(req, socket, head, client => { client.actor = token.replace('access-', ''); client.endpoint = url.pathname; ws.emit('connection', client, req); });
   });
   function frame(socket, command, headers = {}, body = '') { socket.send(`${command}\n${Object.entries(headers).map(([k, v]) => `${k}:${v}`).join('\n')}\n\n${body}\0`); }

@@ -14,6 +14,7 @@ import {
   ArrowLeft,
   Send,
   LogOut,
+  MapPin,
 } from "lucide-react";
 import { Button } from "./ui/button";
 import { useSocial } from "./social-provider";
@@ -21,6 +22,7 @@ import { Composer } from "./composer";
 import { Viewers } from "./viewers";
 import { decodeRoute } from "@/lib/route";
 import { assetUrl } from "@/lib/adapters";
+import { useProposalAdminAccess } from "./proposal-admin-access";
 function internalPath(path: string | null | undefined) {
   return path?.startsWith("/") && !path.startsWith("//") && !path.includes("\\")
     ? path
@@ -39,6 +41,7 @@ const destinations = [
   ["messages", "Messages", Mail],
   ["friends", "Friends", Users],
   ["notifications", "Notifications", Bell],
+  ...(process.env.NEXT_PUBLIC_PROPOSALS_FIXTURE_PREVIEW === "1" ? [["proposals", "Suggest a place", MapPin] as const] : []),
   ["settings", "Settings", Settings],
 ] as const;
 function ShareFlightOverlay({
@@ -106,6 +109,7 @@ function ShareFlightOverlay({
   );
 }
 export function AppShell({ children }: { children: ReactNode }) {
+  const proposalAdmin = useProposalAdminAccess();
   const {
     self,
     people,
@@ -167,7 +171,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       ? ""
       : section === "profile"
         ? "friends"
-        : section;
+        : pathname === "/proposals/admin" ? "proposals/admin" : section;
   const title =
     (
       {
@@ -177,6 +181,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         settings: "Settings",
         profile: "Profile",
         post: "Post",
+        proposals: pathname === "/proposals/admin" ? "Review place proposals" : "Suggest a place",
       } as Record<string, string>
     )[section] || "Page not found";
   useEffect(() => {
@@ -339,6 +344,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                     )}
                   </Link>
                 ))}
+                {process.env.NEXT_PUBLIC_PROPOSALS_FIXTURE_PREVIEW === "1" && proposalAdmin.authorized && <Link className={`nav-item ${pathname === "/proposals/admin" ? "active" : ""}`} href="/proposals/admin" aria-current={pathname === "/proposals/admin" ? "page" : undefined}><MapPin className="nav-icon" /><span className="nav-label">Review place proposals</span></Link>}
               </nav>
               <nav className="quick-nav" aria-label="Quick links">
                 <Button variant="ghost" className="sign-in-link" aria-label="Sign out" disabled={!!pending} onClick={() => void runAction("logout", logout)}><LogOut size={16} aria-hidden="true" /><span>{pending === "logout" ? "Signing out…" : "Sign out"}</span></Button>
