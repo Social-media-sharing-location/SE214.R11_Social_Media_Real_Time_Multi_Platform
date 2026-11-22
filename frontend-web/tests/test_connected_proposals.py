@@ -333,17 +333,17 @@ async def run(browser):
         await poll(browser, '''document.querySelector('[data-form="place-proposal"] > [role="alert"]')?.textContent.includes("draft is preserved") && document.querySelector('[name="name"]').disabled && !document.querySelector('[data-action="submit-proposal"]').disabled''', "replay 503 keeps draft locked")
         await assert_draft(browser, "Uncertain preview", "Known local address", pin=False)
 
-        # Injected 422 on replay also cannot unlock or settle an already-uncertain create.
-        control("/__test/fail-next", {"path": "/api/place-proposals", "method": "POST", "status": 422, "message": "Replay rejected before write"})
+        # Injected 429 on replay also cannot unlock or settle an already-uncertain create.
+        control("/__test/fail-next", {"path": "/api/place-proposals", "method": "POST", "status": 429, "message": "Replay rate limited"})
         await submit(browser, '[data-form="place-proposal"]')
-        await server_check(lambda state: any(r["path"] == "/api/place-proposals" and r["body"].get("name") == "Uncertain preview" and r["status"] == 422 for r in state["requests"]), "replay receives actual HTTP 422")
-        await poll(browser, '''document.querySelector('[data-form="place-proposal"] > [role="alert"]')?.textContent.includes("draft is preserved") && document.querySelector('[name="name"]').disabled''', "replay 422 keeps draft locked")
-        await check(browser, '''['name', 'primaryCategoryId', 'address', 'image'].every(n => document.querySelector('[name="' + n + '"]').disabled)''', "all unresolved fields remain locked after replay rejection")
+        await server_check(lambda state: any(r["path"] == "/api/place-proposals" and r["body"].get("name") == "Uncertain preview" and r["status"] == 429 for r in state["requests"]), "replay receives actual HTTP 429")
+        await poll(browser, '''document.querySelector('[data-form="place-proposal"] > [role="alert"]')?.textContent.includes("draft is preserved") && document.querySelector('[name="name"]').disabled''', "replay 429 keeps draft locked")
+        await check(browser, '''['name', 'primaryCategoryId', 'address', 'image'].every(n => document.querySelector('[name="' + n + '"]').disabled)''', "all unresolved fields remain locked after ambiguous replay")
 
         # Direct HTTP: same Idempotency-Key with a DIFFERENT body returns 409 without mutating state.
         state = control("/__test/state")
         uncertain_reqs = [r for r in state["requests"] if r["method"] == "POST" and r["path"] == "/api/place-proposals" and r["body"].get("name") == "Uncertain preview"]
-        assert len(uncertain_reqs) == 3 and [r["status"] for r in uncertain_reqs] == [201, 503, 422], uncertain_reqs
+        assert len(uncertain_reqs) == 3 and [r["status"] for r in uncertain_reqs] == [201, 503, 429], uncertain_reqs
         frozen_key = uncertain_reqs[0]["headers"]["idempotencyKey"]
         frozen_body = uncertain_reqs[0]["body"]
         assert frozen_key and all(r["headers"]["idempotencyKey"] == frozen_key and r["body"] == frozen_body for r in uncertain_reqs), uncertain_reqs
@@ -379,7 +379,7 @@ async def run(browser):
         state = control("/__test/state")
         assert not any(r["path"] == "/api/place-proposals/mine" for r in state["requests"]), "NO /mine calls allowed"
         uncertain_reqs = [r for r in state["requests"] if r["method"] == "POST" and r["path"] == "/api/place-proposals" and r["body"].get("name") == "Uncertain preview"]
-        assert len(uncertain_reqs) == 4 and [r["status"] for r in uncertain_reqs] == [201, 503, 422, 201], uncertain_reqs
+        assert len(uncertain_reqs) == 4 and [r["status"] for r in uncertain_reqs] == [201, 503, 429, 201], uncertain_reqs
         assert all(r["headers"]["idempotencyKey"] == frozen_key and r["body"] == frozen_body for r in uncertain_reqs), uncertain_reqs
         uncertain_proposals = [p for p in state["placeProposals"] if p["name"] == "Uncertain preview"]
         assert len(uncertain_proposals) == 1, "idempotent replay confirms original write without a duplicate proposal"
@@ -426,6 +426,64 @@ async def run(browser):
         )
         assert tiny_coord_create["status"] == 201, tiny_coord_create
         tiny_coord_view = tiny_coord_create["payload"]["data"]
+
+        # Reload while POST is in flight -> retry gets deterministic 422 -> unlocks form & clears storage so user can replace image.
+        replacement_image = Path(folder) / "replacement.png"
+        replacement_image.write_bytes(base64.b64decode(PNG))
+        async with chrome() as reload_422:
+            await reload_422.send("Page.addScriptToEvaluateOnNewDocument", {"source": FAKE_MAPS})
+            await login(reload_422, "son@example.test")
+            await navigate(reload_422, "/proposals", '[data-form="place-proposal"]')
+            await fill(reload_422, image, "Reload 422 recovery", "88 Recovery St")
+            await reload_422.evaluate('''(() => {
+              const original = window.fetch;
+              window.fetch = (...args) => {
+                if (String(args[0]).endsWith('/api/place-proposals') && args[1]?.method === 'POST') {
+                  return new Promise(() => {});
+                }
+                return original(...args);
+              };
+            })()''')
+            await submit(reload_422, '[data-form="place-proposal"]')
+            await poll(reload_422, 'Boolean(window.sessionStorage.getItem("vibesocial.proposal.pending.user-1"))', "in-flight POST persisted pending key/body before reload")
+            saved_pending = json.loads(await reload_422.evaluate('window.sessionStorage.getItem("vibesocial.proposal.pending.user-1")'))
+            first_key = saved_pending["key"]
+            first_media_id = saved_pending["body"]["imageIds"][0]
+
+            prev_origin = await reload_422.evaluate("performance.timeOrigin")
+            await reload_422.send("Page.reload")
+            await poll(
+                reload_422,
+                f'''performance.timeOrigin !== {json.dumps(prev_origin)} && document.querySelector('[name="name"]')?.value === "Reload 422 recovery"''',
+                "reloaded page while POST was pending recovers locked draft",
+            )
+            await check(
+                reload_422,
+                f'''document.querySelector('[name="image"]').disabled && document.querySelector('[data-preserved-media]')?.dataset.preservedMedia === {json.dumps(first_media_id)}''',
+                "image input is locked before retry after mid-flight reload",
+            )
+
+            control("/__test/fail-next", {"path": "/api/place-proposals", "method": "POST", "status": 422, "message": "Uploaded image is no longer valid"})
+            await submit(reload_422, '[data-form="place-proposal"]')
+            await poll(
+                reload_422,
+                '''document.querySelector('[data-form="place-proposal"] > [role="alert"]')?.textContent.includes("Uploaded image is no longer valid") && !document.querySelector('[name="image"]').disabled''',
+                "deterministic 422 replay unlocks image picker and editable draft",
+            )
+            await check(
+                reload_422,
+                '''['name', 'primaryCategoryId', 'address', 'image'].every(n => !document.querySelector('[name="' + n + '"]').disabled) && document.querySelector('[data-action="submit-proposal"]').textContent === "Submit proposal" && window.sessionStorage.getItem("vibesocial.proposal.pending.user-1") === null''',
+                "deterministic 422 clears pending storage so subsequent reloads cannot re-lock",
+            )
+
+            await set_image(reload_422, replacement_image)
+            await submit(reload_422, '[data-form="place-proposal"]')
+            state = await server_check(lambda s: any(p["name"] == "Reload 422 recovery" for p in s["placeProposals"]), "resubmitted proposal with replacement image succeeds")
+            reqs = [r for r in state["requests"] if r["method"] == "POST" and r["path"] == "/api/place-proposals" and r["body"].get("name") == "Reload 422 recovery"]
+            assert len(reqs) == 2 and [r["status"] for r in reqs] == [422, 201], reqs
+            assert reqs[0]["headers"]["idempotencyKey"] == first_key and reqs[0]["body"]["imageIds"] == [first_media_id], reqs
+            assert reqs[1]["headers"]["idempotencyKey"] != first_key and reqs[1]["body"]["imageIds"] != [first_media_id], reqs
+            reload_422_view = (await authenticated_http(reload_422, "/api/place-proposals/" + next(p["id"] for p in state["placeProposals"] if p["name"] == "Reload 422 recovery")))["payload"]["data"]
 
         # AT-41 pin-only (12, 34): blank address -> payload and saved proposal OMIT address, preserve exact latitude: 12, longitude: 34.
         async with chrome() as pin_only:
@@ -700,6 +758,12 @@ async def run(browser):
                 tiny_saved = (await authenticated_http(admin, "/api/place-proposals/" + tiny_coord_view["id"]))["payload"]["data"]
                 assert tiny_saved["status"] == "APPROVED" and tiny_saved["latitude"] == 1e-7 and tiny_saved["longitude"] == -1e-8, tiny_saved
 
+                await open_admin(admin, reload_422_view)
+                await input_text(admin, '[name="latitude"]', "10.76")
+                await input_text(admin, '[name="longitude"]', "106.68")
+                await submit(admin, '[data-form="proposal-decision"]')
+                await approved(admin, reload_422_view, {"address": "88 Recovery St", "latitude": 10.76, "longitude": 106.68})
+
         state = control("/__test/state")
         proposals = state["placeProposals"]
         places = state["places"]
@@ -722,8 +786,8 @@ async def run(browser):
             "places": places,
             "requests": requests,
         }, ensure_ascii=False), flush=True)
-        assert len(proposals) == 8, proposals
-        assert sum(1 for p in proposals if p.get("status") == "APPROVED") == 7, proposals
+        assert len(proposals) == 9, proposals
+        assert sum(1 for p in proposals if p.get("status") == "APPROVED") == 8, proposals
         assert [p.get("id") for p in proposals if p.get("status") == "PENDING"] == [long_name_create["payload"]["data"]["id"]], proposals
-        assert len(places) == 7, places
+        assert len(places) == 8, places
         assert not any(r.get("path") == "/api/place-proposals/mine" for r in requests), "NO /mine calls allowed across full suite"

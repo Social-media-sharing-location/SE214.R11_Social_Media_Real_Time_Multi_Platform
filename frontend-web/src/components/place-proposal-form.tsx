@@ -229,7 +229,6 @@ export function PlaceProposalForm() {
     const epoch = api.getVersion();
     const accountId = currentAccountId();
     const current = () => alive.current && api.getVersion() === epoch;
-    const wasUnresolved = existingFrozen !== null;
     let creating = false;
     let activeRequest: FrozenProposalRequest | null = existingFrozen;
     try {
@@ -288,7 +287,15 @@ export function PlaceProposalForm() {
         pendingRequest.current = existingFrozen;
         return;
       }
-      if (creating && !wasUnresolved && cause instanceof ApiError && cause.status >= 400 && cause.status < 500 && cause.status !== 409) {
+      if (
+        creating &&
+        cause instanceof ApiError &&
+        cause.status >= 400 &&
+        cause.status < 500 &&
+        cause.status !== 408 &&
+        cause.status !== 409 &&
+        cause.status !== 429
+      ) {
         pendingRequest.current = null;
         clearPendingRequest(accountId);
         lastRejectedBody.current = activeRequest ? JSON.stringify(activeRequest.body) : null;
@@ -324,7 +331,7 @@ export function PlaceProposalForm() {
           <label htmlFor="proposal-image" className="!my-0 !block !font-medium">Place image *</label>
           <input ref={imageInput} id="proposal-image" name="image" type="file" accept="image/jpeg,image/png,image/gif,image/webp" aria-label="Proposal image" aria-invalid={error ? true : undefined} aria-describedby={error ? "proposal-form-error" : undefined} onChange={event => void selectImage(event)} disabled={busy || uncertain} />
           {previewUrl && <img src={previewUrl} alt="Selected place" className="max-h-64 max-w-full self-start rounded-md object-cover" />}
-          {!previewUrl && uncertain && uploadedMedia && (
+          {!previewUrl && uploadedMedia && (
             <p data-preserved-media={uploadedMedia.id} className="text-sm text-muted-foreground">Uploaded image preserved ({uploadedMedia.id}).</p>
           )}
         </div>

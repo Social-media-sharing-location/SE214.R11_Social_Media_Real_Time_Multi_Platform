@@ -35,7 +35,7 @@ function memoryStorage() {
 function formHarness(
   respond,
   decode = async () => ({ width: 1, height: 1, close() {} }),
-  { accountId = 'user-1', sessionStorage = memoryStorage() } = {},
+  { accountId = 'user-1', sessionStorage = memoryStorage(), nextUuid } = {},
 ) {
   const slots = [], effects = [], calls = [], inputs = new Map(), createdUrls = [];
   let cursor = 0, nodes = [], uuidSeq = 0, version = 1;
@@ -64,7 +64,7 @@ function formHarness(
   runInNewContext(ts.transpileModule(readFileSync(new URL('../src/components/place-proposal-form.tsx', import.meta.url), 'utf8'),
     { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText, {
     exports, Error, createImageBitmap: decode, URL: { createObjectURL: file => { const url = 'blob:' + file.name; createdUrls.push(url); return url; }, revokeObjectURL() {} }, Uint8Array, FormData,
-    window: { crypto: { randomUUID: () => `draft-${++uuidSeq}` }, sessionStorage },
+    window: { crypto: { randomUUID: nextUuid ?? (() => `draft-${++uuidSeq}`) }, sessionStorage },
     require: name => name === 'react' ? hooks
       : name === 'react/jsx-runtime' ? { jsx, jsxs: jsx }
       : name.includes('api-client') ? { api, ApiError, SessionChangedError }
@@ -190,13 +190,13 @@ for (const [name, result] of [
   });
 }
 
-for (const replayStatus of [409, 422, 400]) {
+for (const replayStatus of [409, 408, 429, 503]) {
   test(`replay ${replayStatus} cannot unlock an earlier unknown create or change its frozen body/key`, async () => {
     let creates = 0;
     const h = formHarness(path => {
       if (path === '/api/place-proposals') {
         if (++creates === 1) throw new ApiError('Unknown original result', 502);
-        if (creates === 2) throw new ApiError(`Replay rejected ${replayStatus}`, replayStatus);
+        if (creates === 2) throw new ApiError(`Replay unresolved ${replayStatus}`, replayStatus);
       }
     });
     await h.fill(); h.pin(B); h.render(); await h.submit(); h.render();
@@ -219,6 +219,63 @@ for (const replayStatus of [409, 422, 400]) {
     assert.equal(requests[2].body.longitude, B.longitude);
     assert.equal(h.calls.some(call => call.path.includes('/mine')), false);
     assert.match(h.text('status'), /Proposal submitted/);
+  });
+}
+
+for (const replayStatus of [422, 400]) {
+  test(`deterministic replay ${replayStatus} after in-flight reload clears lock/storage so user can replace image and resubmit`, async () => {
+    const storage = memoryStorage();
+    let seq = 0;
+    const nextUuid = () => `draft-${++seq}`;
+    const inFlightGate = deferred();
+    const first = formHarness(async path => {
+      if (path === '/api/place-proposals') await inFlightGate.promise;
+    }, undefined, { accountId: 'user-1', sessionStorage: storage, nextUuid });
+    await first.fill();
+    const inFlightSubmit = first.submit();
+    await tick();
+    const persisted = JSON.parse(storage.getItem('vibesocial.proposal.pending.user-1'));
+    assert.equal(persisted.key, 'draft-1');
+    assert.deepEqual(persisted.body.imageIds, ['media-1']);
+
+    // Reload mid-flight -> retry returns deterministic 422/400 (e.g. invalid uploaded media)
+    let uploadSeq = 0;
+    const reloaded = formHarness(path => {
+      if (path === '/api/media/upload') return { id: `replacement-${++uploadSeq}`, url: `/api/media/replacement-${uploadSeq}/content/new.png` };
+      if (path === '/api/place-proposals' && reloaded.calls.filter(c => c.path === '/api/place-proposals').length === 1) {
+        throw new ApiError('Uploaded image is no longer valid', replayStatus);
+      }
+    }, undefined, { accountId: 'user-1', sessionStorage: storage, nextUuid });
+    await tick(); reloaded.render();
+    assert.equal(reloaded.node(node => node.props?.name === 'image').props.disabled, true);
+
+    await reloaded.submit(); reloaded.render();
+    assert.match(reloaded.text('alert'), /Uploaded image is no longer valid/);
+    assert.equal(storage.getItem('vibesocial.proposal.pending.user-1'), null);
+    for (const field of ['name', 'primaryCategoryId', 'address', 'image']) {
+      assert.equal(reloaded.node(node => node.props?.name === field).props.disabled, false, field + ' must unlock on deterministic ' + replayStatus);
+    }
+    assert.equal(reloaded.node(node => node.props?.['data-action'] === 'submit-proposal').props.children, 'Submit proposal');
+
+    // A subsequent reload sees clean storage and keeps image selection enabled
+    const secondReload = formHarness(undefined, undefined, { accountId: 'user-1', sessionStorage: storage, nextUuid });
+    await tick(); secondReload.render();
+    assert.equal(secondReload.node(node => node.props?.name === 'image').props.disabled, false);
+
+    // Selecting a different image drops stale uploadedMedia, uploads the replacement, and rotates Idempotency-Key
+    reloaded.select(new File([PNG], 'replacement.png', { type: 'image/png' })); await tick(); reloaded.render();
+    assert.equal(reloaded.node(node => node.type === 'img').props.src, 'blob:replacement.png');
+    await reloaded.submit(); reloaded.render();
+    const posts = reloaded.calls.filter(call => call.path === '/api/place-proposals');
+    assert.equal(posts.length, 2);
+    assert.equal(posts[0].headers['Idempotency-Key'], 'draft-1');
+    assert.deepEqual(copy(posts[0].body.imageIds), ['media-1']);
+    assert.equal(posts[1].headers['Idempotency-Key'], 'draft-2');
+    assert.deepEqual(copy(posts[1].body.imageIds), ['replacement-1']);
+    assert.equal(storage.getItem('vibesocial.proposal.pending.user-1'), null);
+    assert.match(reloaded.text('status'), /Proposal submitted/);
+
+    inFlightGate.resolve({}); await inFlightSubmit;
   });
 }
 
