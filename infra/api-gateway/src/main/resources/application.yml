@@ -101,7 +101,7 @@ spring:
         - id: fanpage-service
           uri: lb://FANPAGE-SERVICE
           predicates:
-            - Path=/api/pages/**
+            - Path=/api/pages/**,/api/fanpage-verifications/**
           filters:
             - name: RequestRateLimiter
               args:
