@@ -74,6 +74,7 @@ public class JwtAuthenticationFilter implements GlobalFilter, Ordered {
         boolean placeRead = HttpMethod.GET.equals(request.getMethod())
                 && ("/api/places".equals(path) || pathMatcher.match("/api/places/{id}", path)
                         || pathMatcher.match("/api/places/{id}/rating", path)
+                        || pathMatcher.match("/api/places/{id}/reviews", path)
                         || pathMatcher.match("/api/reviews/{id}/rating-summary", path));
         boolean postRead = HttpMethod.GET.equals(request.getMethod())
                 && pathMatcher.match("/api/posts/{id}", path)

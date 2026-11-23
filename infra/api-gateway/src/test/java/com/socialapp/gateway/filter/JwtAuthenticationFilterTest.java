@@ -145,6 +145,16 @@ class JwtAuthenticationFilterTest {
     }
 
     @Test
+    void permitsGuestPlaceReviewListWithoutForwardingIdentityHeaders() {
+        var exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/api/places/branch-a/reviews")
+                .header("X-User-Id", "friend").build());
+        filter.filter(exchange, chain).block();
+        var forwarded = org.mockito.ArgumentCaptor.forClass(ServerWebExchange.class);
+        verify(chain).filter(forwarded.capture());
+        assertThat(forwarded.getValue().getRequest().getHeaders()).doesNotContainKeys("X-User-Id", "X-User-Roles");
+    }
+
+    @Test
     void validatesAuthorizationWhenPresentOnPlaceDetail() {
         var exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/api/places/branch-a")
                 .header("Authorization", "Bearer " + tokenProvider.generateRefreshToken("alice")).build());
