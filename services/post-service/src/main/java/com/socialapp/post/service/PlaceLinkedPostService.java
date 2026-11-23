@@ -54,15 +54,11 @@ public class PlaceLinkedPostService {
         this.access = new PlaceLinkedPostAccess(relationships);
     }
 
-    // Optional collaborators use setter injection so the existing constructors (and their callers) stay unchanged.
+    // Setter injection keeps the existing constructors (and their callers) unchanged.
     private PlaceLinkedPostAccess access;
-    private ReviewRatingService ratings;
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     void setAccess(PlaceLinkedPostAccess access) { this.access = access; }
-
-    @org.springframework.beans.factory.annotation.Autowired(required = false)
-    void setRatings(ReviewRatingService ratings) { this.ratings = ratings; }
 
     @Transactional
     public JsonNode create(JsonNode body, String key) {
@@ -180,16 +176,10 @@ public class PlaceLinkedPostService {
             result.put("mediaUrls", posts.mediaUrls(id));
             boolean authenticated = viewer != null && !viewer.isBlank();
             boolean interactive = authenticated && posts.interactive((String) row.get("place_id"));
-            boolean review = "REVIEW".equals(row.get("post_type"));
             result.put("permissions", Map.of("canViewAuthor", true, "canReact", interactive,
-                    "canComment", interactive, "canRate", review && interactive && !owner));
-            if (review) {
-                var block = new LinkedHashMap<String, Object>();
-                if (ratings != null) block.putAll(ratings.describe(id, ((Number) row.get("author_score")).intValue(), viewer));
-                block.remove("reviewId");
-                block.put("authorScore", row.get("author_score"));
-                block.put("attributes", posts.attributes(id));
-                result.put("review", block);
+                    "canComment", interactive, "canRate", interactive && !owner && "REVIEW".equals(row.get("post_type"))));
+            if ("REVIEW".equals(row.get("post_type"))) {
+                result.put("review", Map.of("authorScore", row.get("author_score"), "attributes", posts.attributes(id)));
             }
             return mapper.valueToTree(result);
         });

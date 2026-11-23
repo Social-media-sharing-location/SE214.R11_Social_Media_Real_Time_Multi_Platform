@@ -54,14 +54,17 @@ class ReviewRatingPostgresTest {
     }
 
     @Test
-    void upsertKeepsOneRatingPerRaterAndPlaceScoreFallsBack() {
+    void upsertKeepsOneRatingPerRaterAndVersionsOnlyRealChanges() {
         review("old", "alice", 0, "PUBLISHED", 3);
         review("new", "alice", 40, "PUBLISHED", 5);
-        ratings.upsert("new", "rater", 1, now);
-        ratings.upsert("new", "rater", 3, now);
-        ratings.upsert("new", "rater", 3, now);
-        assertThat(ratings.summary("new")).isEqualTo(new ReviewRatingRepository.Summary(1, 3.0));
+        assertThat(ratings.summary("new")).isEqualTo(new ReviewRatingRepository.Summary(0, null, 1));
+        assertThat(scores.summaryVersion("place")).isEqualTo(3);
+        assertThat(ratings.upsert("new", "rater", 1, now)).isTrue();
+        assertThat(ratings.upsert("new", "rater", 3, now)).isTrue();
+        assertThat(ratings.upsert("new", "rater", 3, now)).isFalse();
+        assertThat(ratings.summary("new")).isEqualTo(new ReviewRatingRepository.Summary(1, 3.0, 3));
         assertThat(ratings.ratingOf("new", "rater")).contains(3);
+        assertThat(scores.summaryVersion("place")).isEqualTo(5);
 
         var score = ReviewScoring.placeScore(scores.publishedReviews(List.of("place")).get("place"));
         assertThat(score).isEqualTo(new ReviewScoring.PlaceScore(4.0, 1));
@@ -69,9 +72,8 @@ class ReviewRatingPostgresTest {
         jdbc.update("update posts set publish_status='DELETED' where id='new'");
         score = ReviewScoring.placeScore(scores.publishedReviews(List.of("place")).get("place"));
         assertThat(score).isEqualTo(new ReviewScoring.PlaceScore(3.0, 1));
-
-        assertThat(ratings.delete("new", "rater")).isTrue();
-        assertThat(ratings.delete("new", "rater")).isFalse();
-        assertThat(ratings.summary("new")).isEqualTo(ReviewRatingRepository.Summary.NONE);
+        assertThat(scores.summaryVersion("place")).isEqualTo(6);
+        assertThat(scores.placeVisible("place")).isTrue();
+        assertThat(scores.placeVisible("missing")).isFalse();
     }
 }

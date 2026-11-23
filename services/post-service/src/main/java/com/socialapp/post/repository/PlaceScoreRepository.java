@@ -24,6 +24,23 @@ public class PlaceScoreRepository {
         this.schema = "\"" + schema.replace("\"", "\"\"") + "\".";
     }
 
+    public boolean placeVisible(String placeId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("select exists(select 1 from " + schema
+                + "places where id = :id and record_status = 'ACTIVE')", new MapSqlParameterSource("id", placeId), Boolean.class));
+    }
+
+    /**
+     * Monotonic version of the Place score inputs: 1 with no REVIEW, then +1 for every REVIEW published, edited
+     * (review_data.version), rated or re-rated (rating_summary_version) and removed. Rows are never hard-deleted.
+     */
+    public long summaryVersion(String placeId) {
+        Long version = jdbc.queryForObject("select 1 + coalesce(sum(r.version + r.rating_summary_version - 1"
+                + " + case when p.publish_status = 'PUBLISHED' then 0 else 1 end), 0) from " + schema + "posts p join "
+                + schema + "review_data r on r.post_id = p.id where p.post_type = 'REVIEW' and p.place_id = :id",
+                new MapSqlParameterSource("id", placeId), Long.class);
+        return version == null ? 1 : version;
+    }
+
     /** Every PUBLISHED REVIEW at the given Places, with its Community Rating count and mean. */
     public Map<String, List<ReviewScoring.ReviewInput>> publishedReviews(Collection<String> placeIds) {
         if (placeIds.isEmpty()) return Map.of();
