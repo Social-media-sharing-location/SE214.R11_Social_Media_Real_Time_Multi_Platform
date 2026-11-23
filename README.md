@@ -1,70 +1,112 @@
-# Social Media Backend (Facebook-like) — Java Spring Boot Microservices
+<h1 align="center">📍 SE214 — Mạng xã hội khám phá, chia sẻ và đánh giá địa điểm</h1>
 
-> **Frontend:** Next.js/React nằm trong [`frontend-web`](frontend-web/README.md), production chạy trên Cloudflare Workers.
-> **Backend:** Java Spring Boot microservices, đóng gói thành JAR và chạy native trên VM.
-> GitHub Actions phục vụ CI/CD; YAML của Spring Boot là cấu hình runtime backend.
-> Hướng dẫn chạy local: [NO_DOCKER_SETUP.md](NO_DOCKER_SETUP.md). Trạng thái cloud/nghiệm thu: [PLAN.md](PLAN.md) và [ACCEPTANCE_MATRIX.md](infra/no-docker/ACCEPTANCE_MATRIX.md).
+<p align="center">
+  <a href="docs/sprint-0/PB-08_SRS_v1.4_Ban_sach.docx"><img alt="Đồ án SE214 · SRS v1.4" src="https://img.shields.io/badge/SE214-SRS_v1.4-4338CA?style=for-the-badge"></a>
+  <a href="frontend-web/README.md"><img alt="Giao diện Next.js" src="https://img.shields.io/badge/Web-Next.js-0F766E?style=for-the-badge"></a>
+  <a href="pom.xml"><img alt="Backend Spring Boot" src="https://img.shields.io/badge/API-Spring_Boot-166534?style=for-the-badge"></a>
+  <a href="docs/sprint-0/PB-02_OpenAPI.json"><img alt="Hợp đồng OpenAPI PB-02" src="https://img.shields.io/badge/OpenAPI-PB--02-B45309?style=for-the-badge"></a>
+</p>
 
-Backend Java/Kafka chạy native trên máy backend; Next.js gọi HTTPS/WSS gateway origin được cấu hình lúc build. URL Worker production sẽ xuất hiện trong job deploy của GitHub Actions.
+<p align="center">
+  <a href="#phạm-vi-đồ-án">Tính năng</a> ·
+  <a href="#trạng-thái-demo">Demo</a> ·
+  <a href="#chạy-thử-trên-windows">Cài đặt</a> ·
+  <a href="#kiểm-thử">Kiểm thử</a> ·
+  <a href="#kiến-trúc-và-tài-liệu">Tài liệu</a>
+</p>
 
-Backend microservice cho mạng xã hội chia sẻ trải nghiệm gắn với Place (SE214): post SHARE/REVIEW,
-Place, avatar, comment, reaction, block, fanpage, kiểm duyệt và nhắn tin real-time. Web client gọi
-REST API + WebSocket.
+SE214 giúp người dùng tìm địa điểm (Place), chia sẻ trải nghiệm và đọc đánh giá gắn với từng chi nhánh. Người dùng có thể đăng **SHARE** để chia sẻ hoặc **REVIEW** để chấm sao và đánh giá theo thuộc tính. Trang Place tập hợp thông tin địa điểm, bài đánh giá và điểm tổng hợp theo quy tắc của đề tài.
 
-> **Phạm vi P0 (SRS v1.4):** runtime gồm 14 ứng dụng Java — Eureka, Config Server, API Gateway và
-> 11 business service bên dưới. `story-service`, `reels-service`, `group-service`, `dating-service`
-> và `search-service` đã được gỡ vì nằm ngoài P0. Tìm Place theo tên/địa chỉ (FR-07) thuộc
-> `GET /api/places` của `post-service`, không phải tìm kiếm tổng hợp. Dữ liệu cũ của các tính năng đã
-> gỡ không bị xóa; bài nhóm cũ chỉ tác giả còn đọc được. Các mục "Đã hoàn thiện thêm" phía dưới là
-> nhật ký lịch sử, có thể nhắc tới service đã gỡ.
+## Phạm vi đồ án
 
-## Kiến trúc
+- **Tìm và đề xuất địa điểm.** Tìm theo tên hoặc địa chỉ trên dữ liệu SE214. Khi chưa có Place phù hợp, người dùng gửi đề xuất có ảnh và ghim vị trí. Admin duyệt hoặc từ chối đề xuất. Bài gắn với đề xuất ở trạng thái chờ cho đến khi có quyết định.
+- **Chia sẻ và đánh giá.** SHARE và REVIEW gắn với một Place hoặc đề xuất. Người dùng chọn Công khai hoặc Bạn bè. Phạm vi MVP gồm chấm điểm cộng đồng, tổng hợp điểm Place và hiển thị REVIEW theo quyền xem.
+- **Trang Place và bản đồ.** Google Maps hỗ trợ chọn ghim, hiển thị tọa độ đã lưu và mở chỉ đường. Tên, địa chỉ, bài đánh giá và kết quả tìm kiếm lấy từ dữ liệu SE214.
+- **Tương tác xã hội.** Feed, kết bạn, theo dõi, Block, bình luận, reaction, thông báo, chat và Fanpage hỗ trợ các luồng chia sẻ và tương tác quanh địa điểm.
 
-```
-Next.js Web client
-        │
-        ▼
-  API Gateway (8080)  ── xác thực JWT, forward X-User-Id/X-User-Roles xuống downstream
-        │
-        ▼
-  Eureka Service Discovery (8761)
-        │
-        ├── auth-service (8081)          Postgres: auth_db
-        ├── user-service (8082)          Postgres: user_db
-        ├── media-service (8083)         Postgres: media_db + MinIO
-        ├── post-service (8084)          Postgres: post_db
-        ├── comment-service (8085)       Postgres: comment_db
-        ├── reaction-service (8086)      Postgres: reaction_db
-        ├── fanpage-service (8090)       Postgres: fanpage_db
-        ├── chat-service (8092)          MongoDB: chat_db + Redis (presence) — WebSocket /ws
-        ├── notification-service (8093)  MongoDB: notification_db — WebSocket /ws
-        ├── feed-service (8094)          Redis (sorted set fanout)
-        └── moderation-service (8095)    Postgres: moderation_db — user report + admin review queue
+### Luồng địa điểm và bài viết
 
-  frontend-web (3000) — Next.js, gọi API Gateway qua HTTPS/WebSocket proxy
+Luồng dưới đây mô tả nghiệp vụ SE214. Xem bảng trạng thái demo để chọn phần có thể thử trên `main`.
 
-  Config Server (8888) — cấp config tập trung (native, đọc từ ./config-repo)
-  Kafka — giao tiếp bất đồng bộ giữa các service (post/comment/reaction/page/message events)
-
-  Observability: Grafana Alloy (tùy chọn) gửi metrics/logs/traces tới Grafana Cloud
+```mermaid
+flowchart TD
+    Search["🔎 Tìm Place theo tên hoặc địa chỉ"] --> Found{"Đã có Place?"}
+    Found -->|Có| Write["Đăng SHARE hoặc REVIEW"]
+    Found -->|Chưa| Propose["Gửi đề xuất có ảnh và ghim"]
+    Propose --> Pending["Bài gắn đề xuất chờ Admin duyệt"]
+    Pending -->|Duyệt và bài hợp lệ| Place["📍 Place hiển thị bài đã xuất bản theo quyền xem"]
+    Pending -->|Từ chối hoặc bài vi phạm cooldown| Discard["Loại bài chờ và thông báo tác giả"]
+    Write --> Place
+    classDef discover fill:#E0E7FF,stroke:#4338CA,color:#1E1B4B
+    classDef pending fill:#FEF3C7,stroke:#B45309,color:#451A03
+    classDef published fill:#CCFBF1,stroke:#0F766E,color:#042F2E
+    classDef discarded fill:#FFE4E6,stroke:#BE123C,color:#4C0519
+    class Search,Found discover
+    class Propose,Pending pending
+    class Write,Place published
+    class Discard discarded
 ```
 
-Kiến trúc cloud mục tiêu và điều kiện nghiệm thu: xem [PLAN.md](PLAN.md) và
-[ACCEPTANCE_MATRIX.md](infra/no-docker/ACCEPTANCE_MATRIX.md).
+## Trạng thái demo
+
+| Luồng | Trạng thái trên `main` |
+| --- | --- |
+| Tìm Place theo tên hoặc địa chỉ | Gọi `GET /api/places?q=...` qua Gateway. Phần tìm Place hiện có ở API. |
+| Đề xuất Place và xử lý bài chờ | Backend có API tạo đề xuất, tạo bài chờ và duyệt hoặc từ chối. Các trang preview đề xuất dùng dữ liệu mẫu và mặc định tắt. |
+| Trang chi tiết Place | Đã có trang `/places/{id}`. Để thử ghim và chỉ đường, cấu hình Maps theo hướng dẫn frontend. Ca hiển thị REVIEW thật khi Maps lỗi đang chờ nghiệm thu. |
+| Form SHARE/REVIEW và chấm điểm cộng đồng | API tạo bài gắn Place đã có. Form chuyên biệt và API chấm điểm cộng đồng đang được tích hợp. |
+
+Xem bằng chứng cho [tìm Place](docs/SE214-35-nghiem-thu.md), [xử lý bài chờ](docs/SE214-25-nghiem-thu.md) và [nghiệm thu trang Place](https://github.com/Social-media-sharing-location/SE214.R11_Social_Media_Real_Time_Multi_Platform/issues/34).
 
 ## Công nghệ
 
-- Java 17, Spring Boot 3.3.4, Spring Cloud 2023.0.3
-- Spring Web MVC (business services) + Spring Cloud Gateway/WebFlux (api-gateway)
-- Spring Data JPA (Postgres) / Spring Data MongoDB / Spring Data Redis
-- Spring Kafka, Spring Cloud OpenFeign, Spring WebSocket (STOMP)
-- JWT (jjwt) tự issue ở `auth-service`, xác thực tập trung ở `api-gateway`
-- MinIO (S3-compatible) cho lưu trữ media
-- Next.js, React, TypeScript cho giao diện web
+| Thành phần | Công nghệ đang dùng |
+| --- | --- |
+| Frontend | Next.js 16, React 19, TypeScript. Môi trường Node.js 24+. |
+| Backend | Java 17, Spring Boot 3.3.4, Spring Cloud 2023.0.3. Build bằng Maven. |
+| Dữ liệu và sự kiện | PostgreSQL và Flyway cho `post-service`, Kafka cho các sự kiện nghiệp vụ. MongoDB, Redis/Valkey và lưu trữ đối tượng phục vụ các module liên quan. |
+| Kiểm thử | JUnit và Maven cho backend, `node --test` cho unit test frontend. GitHub Actions chạy kiểm tra frontend/backend. |
 
-## Chạy local
+Xem phiên bản đầy đủ trong [Maven POM](pom.xml) và [package.json của frontend](frontend-web/package.json).
 
-Yêu cầu: Java 17+, Maven, Node.js 24+. Cài dependency UI một lần, sau đó build backend và khởi động runtime:
+### Cấu trúc repo
+
+```text
+.
+├── frontend-web/        # Giao diện Next.js
+├── services/            # Các service nghiệp vụ Spring Boot
+│   └── post-service/   # Place, đề xuất, SHARE và REVIEW
+├── infra/               # Gateway, Eureka, Config Server và script chạy thử
+├── common/              # Thư viện Java dùng chung
+├── config-repo/         # Cấu hình chung cho backend
+├── docs/                # SRS, hợp đồng API và hồ sơ nghiệm thu
+└── .github/workflows/   # CI/CD
+```
+
+## Chạy thử trên Windows
+
+**1. Clone và kiểm tra công cụ**
+
+```powershell
+git clone https://github.com/Social-media-sharing-location/SE214.R11_Social_Media_Real_Time_Multi_Platform.git
+Set-Location SE214.R11_Social_Media_Real_Time_Multi_Platform
+java -version
+mvn -version
+node -v
+```
+
+**2. Chuẩn bị cấu hình demo**
+
+```powershell
+.\infra\no-docker\scripts\Setup.ps1
+```
+
+| Cấu hình | Dùng để |
+| --- | --- |
+| `.runtime/env.ps1` | Khai báo kết nối dữ liệu và cổng `GATEWAY_PORT`. Dùng thông tin môi trường demo của nhóm theo [hướng dẫn chạy local](NO_DOCKER_SETUP.md). |
+| `frontend-web/.env.local` | Nếu demo bản đồ, cấu hình API key và map ID từ [mẫu cấu hình](frontend-web/.env.example) theo [hướng dẫn frontend](frontend-web/README.md). |
+
+**3. Build, kiểm tra và mở ứng dụng**
 
 ```powershell
 Push-Location frontend-web
@@ -75,102 +117,77 @@ Pop-Location
 .\infra\no-docker\scripts\Start.ps1
 ```
 
-`Start.ps1` khởi động backend và Next.js. Mở `http://localhost:3000`; dừng bằng `infra/no-docker/scripts/Stop.ps1`.
-Windows runtime bundle chỉ chứa backend; frontend production được deploy riêng lên Cloudflare Workers.
+Mở [giao diện web](http://localhost:3000) hoặc [Swagger UI qua Gateway](http://localhost:8080/swagger-ui.html). Nếu đã đổi `GATEWAY_PORT`, dùng cổng đó cho các lệnh API. Dừng bằng `.\infra\no-docker\scripts\Stop.ps1`.
 
 ### Test nhanh API
 
-```bash
-# Đăng ký + đăng nhập
-curl -X POST http://localhost:8080/api/auth/register -H "Content-Type: application/json" \
-  -d '{"email":"a@test.com","password":"123456","fullName":"Nguyen Van A"}'
+<details>
 
-# Lấy accessToken từ response trên, dùng cho các request tiếp theo
-TOKEN=<accessToken>
+<summary>Đăng SHARE công khai cho một Place có sẵn</summary>
 
-# Tạo post
-curl -X POST http://localhost:8080/api/posts -H "Authorization: Bearer $TOKEN" \
-  -H "Content-Type: application/json" -d '{"content":"Hello world","privacy":"PUBLIC"}'
+Tìm một Place có sẵn theo tên hoặc địa chỉ để lấy ID. Sau đó đăng một SHARE công khai bằng tài khoản demo đã kích hoạt. Đăng ký qua API cần trường `phone`.
 
-# Xem feed
-curl http://localhost:8080/api/feed/me -H "Authorization: Bearer $TOKEN"
+```powershell
+$api = 'http://localhost:8080'
+$query = [uri]::EscapeDataString((Read-Host 'Tên hoặc địa chỉ Place'))
+$places = Invoke-RestMethod "$api/api/places?q=$query"
+$places.data.content | Format-Table id, name, address
 
-# Chia sẻ lại 1 bài viết
-curl -X POST http://localhost:8080/api/posts/<postId>/share -H "Authorization: Bearer $TOKEN" \
-  -H "Content-Type: application/json" -d '{"content":"Xem cái này nè!","privacy":"PUBLIC"}'
-
-# Tìm kiếm tổng hợp (user + group + fanpage + post)
-curl "http://localhost:8080/api/search?q=Nguyen&limit=5" -H "Authorization: Bearer $TOKEN"
+$placeId = Read-Host 'ID của Place đang mở trong danh sách'
+$account = Get-Credential -Message 'Nhập email và mật khẩu tài khoản demo'
+$loginBody = @{
+    email = $account.UserName
+    password = $account.GetNetworkCredential().Password
+} | ConvertTo-Json
+$login = Invoke-RestMethod "$api/api/auth/login" -Method Post `
+    -ContentType 'application/json' -Body $loginBody
+$headers = @{
+    Authorization = "Bearer $($login.data.accessToken)"
+    'Idempotency-Key' = [guid]::NewGuid().ToString()
+}
+$postBody = @{
+    postType = 'SHARE'
+    placeId = $placeId
+    visibility = 'PUBLIC'
+    content = 'Địa điểm có chỗ ngồi phù hợp để học nhóm.'
+} | ConvertTo-Json
+Invoke-RestMethod "$api/api/posts" -Method Post -Headers $headers `
+    -ContentType 'application/json' -Body $postBody
 ```
 
-WebSocket (STOMP): chat tại `ws://localhost:8080/ws?token=$TOKEN` (SockJS) hoặc `ws://localhost:8080/ws/websocket?token=$TOKEN` (raw WebSocket, bỏ qua SockJS framing); notification tại `ws://localhost:8080/ws-notifications?token=$TOKEN` (SockJS) hoặc `.../ws-notifications/websocket?token=$TOKEN` (raw) — hai đường dẫn khác nhau vì gateway chỉ route được một service cho mỗi path.
+Để thử REVIEW hoặc bài chờ duyệt, dùng các payload mẫu của `POST /api/posts` và `POST /api/place-proposals` trong [OpenAPI PB-02](docs/sprint-0/PB-02_OpenAPI.json).
 
-Swagger UI: **1 điểm truy cập chung** qua gateway tại `http://localhost:8080/swagger-ui.html` — dropdown góc trên bên phải để chuyển qua lại giữa 15 business service (không cần nhớ port riêng từng service nữa). Mỗi service vẫn expose Swagger UI riêng trên port của nó nếu cần test trực tiếp không qua gateway, vd `http://localhost:8084/swagger-ui/index.html` (post-service).
+</details>
 
-Observability: Grafana Alloy gửi telemetry tới Grafana Cloud khi bật cấu hình; log ứng dụng local nằm trong `.runtime/logs`. Giao diện web local dùng cổng 3000.
+## Kiểm thử
 
-Tracing sampling mặc định 100% (`TRACING_SAMPLING_PROBABILITY`, mặc định `1.0`). Production nên đặt mức thấp hơn nếu cần giảm overhead và dung lượng lưu trữ Zipkin.
+Từ thư mục gốc, chạy Maven để kiểm tra backend. Với frontend đã chạy `npm ci`, dùng các lệnh tương ứng trong workflow:
 
-### Chạy từng service riêng lẻ khi phát triển
+```powershell
+mvn -B test
 
-Cần các datastore và Kafka đã sẵn sàng; chạy service bằng `mvn spring-boot:run` trong từng thư mục `services/<name>`, theo thứ tự:
-`eureka-server` → `config-server` → các business service → `api-gateway`.
+Push-Location frontend-web
+npm run lint
+npm run typecheck
+npm run test:unit
+npm run build
+Pop-Location
+```
 
-## Đã hoàn thiện thêm sau lượt scaffold đầu
+CI chạy `mvn -B clean install` và khởi tạo PostgreSQL cho các ca migration. Khi cần đối chiếu ca có DB, xem cấu hình và log của [workflow CI](.github/workflows/ci-cd.yml).
 
-- **Feed ranking theo engagement** (`feed-service`): đọc feed không còn thuần sắp theo thời gian.
-  `FeedQueryService` lấy một pool ứng viên có giới hạn từ Redis, chấm điểm mỗi post bằng công thức
-  kiểu Hacker News (`recencyScore × (1 + log(1 + reaction + 2×comment))`), sắp theo điểm rồi mới
-  phân trang trong bộ nhớ. Ghi (fanout) vẫn chỉ ghi timestamp thuần — ranking chỉ tính lúc đọc, nên
-  đổi công thức không cần migrate dữ liệu.
-- **Thuật toán matching cho dating** (`dating-service`): `DatingProfile` có thêm `gender`/`birthDate`
-  riêng (khác với `genderPreference` là *đang tìm ai*). `GET /candidates` lọc tương thích giới tính
-  hai chiều rồi chấm điểm 0-100 (tối đa 60 điểm cho độ tuổi phù hợp hai chiều, 40 điểm cho sở thích
-  chung theo Jaccard similarity), trả về kèm điểm số qua `CandidateResponse` để minh bạch thuật toán.
-- **Group visibility đúng theo quyền thành viên** (`group-service`): `GET /api/groups` giờ trả cả
-  group PRIVATE mà caller đã là thành viên APPROVED, không chỉ group PUBLIC.
-- **Resilience4j circuit breaker** trên mọi Feign client (`comment-service`, `story-service`,
-  `feed-service`): mỗi `@FeignClient` có `fallbackFactory` riêng, phân biệt lỗi nghiệp vụ (404 —
-  vẫn báo lỗi đúng) với lỗi hạ tầng (service sập/timeout — trả `ServiceUnavailableException` 503
-  hoặc giá trị rỗng tuỳ ngữ cảnh). Xem trạng thái circuit qua `actuator/circuitbreakers`.
-- **Observability**: distributed tracing và log qua Grafana Alloy/Grafana Cloud khi cấu hình —
-  xem mục Observability ở trên.
-- **CI/CD hiện tại**: workflow cài PostgreSQL native trên hosted runner, chạy kiểm tra frontend/backend, phát hành backend và deploy Next.js Worker. Workflow Windows tạo bundle backend-only.
-  Xem [.github/workflows](.github/workflows) để biết từng job.
-- **Kiểm tra backend**: workflow bật
-  `GroupRepositoryIntegrationTest` bằng `RUN_NATIVE_POSTGRES_TESTS=true`, chạy Maven, rồi build
-  và upload bundle Windows sau khi CI đạt. Xem [PLAN.md](PLAN.md) để biết các gate còn mở.
-- **Content moderation** (`moderation-service`, port 8095): profanity filter tự động (tiếng Anh +
-  tiếng Việt, giữ nguyên dấu thanh) chặn `post-service`/`comment-service`/`reels-service`/
-  `story-service`/`group-service`/`fanpage-service` lúc tạo nội dung — đủ cả 6 loại nội dung trong hệ
-  thống; user report nội dung vi phạm qua `POST /api/moderation/reports`; admin (role `ADMIN`) duyệt
-  hàng đợi qua `GET /api/moderation/reports`, xử lý `PUT /api/moderation/reports/{id}/resolve` với
-  `REMOVE_CONTENT` sẽ publish sự kiện Kafka xoá nội dung xuyên service (`group-service`/
-  `fanpage-service` xoá cascade cả bảng thành viên/follower/admin liên quan). Đăng ký công khai luôn
-  tạo role `USER`; email không còn tự cấp role `ADMIN`. Admin đầu tiên có thể được tạo qua
-  `POST http://127.0.0.1:8081/internal/auth/bootstrap-admin` bằng header
-  `X-Admin-Bootstrap-Token`, chỉ từ máy auth-service hoặc SSH tunnel tới loopback. Đặt
-  `ADMIN_BOOTSTRAP_TOKEN` thành bí mật ngẫu nhiên tối thiểu 32 byte cho lần bootstrap, rồi gỡ bí mật
-  khỏi môi trường; endpoint từ chối nếu đã có ADMIN. Không gọi qua API Gateway. Đây mới là triển khai
-  source, chưa được xác nhận runtime; xem [PLAN.md](PLAN.md) và [acceptance matrix](infra/no-docker/ACCEPTANCE_MATRIX.md).
-- **Share/repost, tag người dùng, custom audience privacy** (`post-service`): `POST /api/posts/{id}/share`
-  chia sẻ lại 1 bài (kèm lời bình, tăng `shareCount` bài gốc); tạo/sửa bài có thể kèm `taggedUserIds`
-  (thông báo `type: TAG` cho người được tag); `privacy: CUSTOM` + `customAudienceUserIds` giới hạn
-  người xem theo danh sách cụ thể. Một số đường list (`getPostsByAuthor`/`ByGroup`/`ByPage`)
-  kiểm tra privacy; GET theo ID, batch và feed còn rủi ro cần sửa/test theo [PLAN.md](PLAN.md).
-- **Tìm kiếm tổng hợp** (`search-service`, port 8096): `GET /api/search?q=&limit=` gộp kết quả từ
-  user/group/fanpage/post-service qua Feign (mỗi client có circuit breaker + fallback rỗng riêng —
-  1 service down không sập cả search). Không có database riêng.
-- **Frontend Next.js** (`frontend-web/`): giao diện web hiện tại, gắn vào
-  các API thật ở trên — đăng nhập, feed, đăng bài (kèm share/tag/custom-audience privacy), comment/
-  reply, reaction, profile + kết bạn, tìm kiếm tổng hợp (kèm trang kết quả riêng), Group, Fanpage,
-  Story, Reels, Dating, Chat real-time (STOMP/WebSocket), Notification real-time (STOMP/WebSocket),
-  trang quản trị Moderation (gate theo role `ADMIN`). Các case cloud/nghiệp vụ còn lại nằm trong
-  [ACCEPTANCE_MATRIX.md](infra/no-docker/ACCEPTANCE_MATRIX.md).
+### Khi chạy thử gặp lỗi
 
-## Giới hạn còn lại
+| Hiện tượng | Kiểm tra |
+| --- | --- |
+| Gateway chưa lên hoặc web báo lỗi kết nối | Chạy `Doctor.ps1`, xem `.runtime/logs` và đối chiếu `GATEWAY_PORT` trong `.runtime/env.ps1`. |
+| Backend báo lỗi kết nối kho dữ liệu | Kiểm tra cấu hình môi trường demo, rồi chạy `Test-CloudConnections.ps1` trong `infra/no-docker/scripts/`. |
+| Trang Place tải được nhưng bản đồ không hiện | Kiểm tra API key, map ID và origin được phép theo [hướng dẫn frontend](frontend-web/README.md). Khởi động lại frontend sau khi đổi cấu hình. |
 
-Một vài đơn giản hoá có chủ đích còn lại (ghi rõ trong code bằng comment): `reaction-service` nhận `targetOwnerId`
-trực tiếp từ client thay vì tự resolve qua Feign (tránh phải có 3 Feign client cho POST/COMMENT/REEL);
-`fanpage-service` không có khái niệm private page (đúng theo thiết kế — fanpage luôn công khai,
-không cần sửa như group).
+## Kiến trúc và tài liệu
+
+Next.js gọi API Gateway. Backend Spring Boot gồm **11 service nghiệp vụ và 3 ứng dụng hạ tầng**. `post-service` xử lý Place, đề xuất địa điểm, SHARE/REVIEW và dữ liệu đánh giá theo kiến trúc D-06. PostgreSQL lưu dữ liệu nghiệp vụ của `post-service`, còn Kafka chuyển sự kiện đến các service như Feed và Notification.
+
+- [SRS v1.4](docs/sprint-0/PB-08_SRS_v1.4_Ban_sach.docx) và [quyết định kiến trúc D-06](docs/sprint-0/PB-01_Kien_truc_D06.md).
+- [Hợp đồng API PB-02](docs/sprint-0/PB-02_OpenAPI.json) và [cấu hình Maven](pom.xml).
+- [CI/CD](.github/workflows) chạy kiểm tra Next.js và các module Maven của backend.
