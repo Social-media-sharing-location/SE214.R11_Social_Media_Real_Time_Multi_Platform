@@ -6,7 +6,8 @@ import { normalizePostDto, privacyToApi, toComment, toMessage, toPerson, toPost 
 import { StompConnection } from "@/lib/realtime";
 import { normalizeAudiencePreference, openComposerDraftForPlace, parseTypedPostCreated, type CreateTypedPostBody, type TypedPostDraft, type TypedPostCreatedResponse } from "@/lib/place-post-contract";
 import type { PlaceDetail } from "@/lib/place-contract";
-import type { CommentDto, ConversationDto, FriendshipDto, MessageDto, NotificationDto, PageDto, PostDto, ProfileDto } from "@/lib/backend";
+import type { CommentDto, ConversationDto, FollowStatusDto, FriendshipDto, FriendshipStatusDto, MessageDto, NotificationDto, PageDto, PostDto, ProfileDto } from "@/lib/backend";
+import { NO_RELATION, parseFollowStatus, parseFriendshipStatus, purgePostsAfterRelationshipChange, type FriendshipRelation } from "@/lib/social-relationship-contract";
 import type { Attachment, ComposerDraft, Conversation, Message, Person, Post, Preview } from "@/lib/types";
 
 /** Drafts persisted by older sessions may lack the typed fields; fill them before merging. */
@@ -50,6 +51,11 @@ function useSocialState() {
   const [conversations, setConversations] = useState<Record<string, Conversation>>({});
   const [friends, setFriends] = useState<string[]>([]), [requests, setRequests] = useState<string[]>([]), [following, setFollowing] = useState<string[]>([]);
   const [saved, setSaved] = useState<string[]>([]);
+  /** AC3/AT-37: users this account blocked, straight from `GET /api/users/me/blocked`. */
+  const [blocked, setBlocked] = useState<string[]>([]);
+  const [friendshipStatuses, setFriendshipStatuses] = useState<Record<string, FriendshipRelation>>({});
+  /** AC2: exact ordered post ids of the latest `GET /api/posts/author/{id}` answer per profile. */
+  const [profilePostIds, setProfilePostIds] = useState<Record<string, string[]>>({});
   const [notifications, setNotifications] = useState<NotificationView[]>([]);
   const [preferences, setPreferences] = useState({ audience: "Public", notifications: true }), [theme, setTheme] = useState("light");
   const [composerDraft, setComposerDraft] = useState<ComposerDraft>({ text: "", attachments: [], audience: null });
@@ -116,11 +122,23 @@ function useSocialState() {
     setPosts(current => current.map(post => post.id === postId ? { ...post, comments, commentCount: comments.length } : post));
   }), [perform, ensureProfiles]);
   const loadPost = useCallback((id: string) => perform(async () => { await hydratePosts([await api.request<PostDto>(`/api/posts/${encodeURIComponent(id)}`)]); }), [perform, hydratePosts]);
+  const setRelation = useCallback((id: string, relation: FriendshipRelation) => setFriendshipStatuses(current => ({ ...current, [id]: relation })), []);
   const loadProfile = useCallback((id: string) => perform(async () => {
     const profile = await api.request<ProfileDto>(`/api/users/${encodeURIComponent(id)}`), authored = await pages<PostDto>(`/api/posts/author/${encodeURIComponent(id)}`);
-    profileCache.current.set(id, toPerson(profile)); syncPeople(); await hydratePosts(authored);
-    if (id !== api.getSession()?.accountId) { const follow = await api.request<{ following: boolean }>(`/api/users/${encodeURIComponent(id)}/follow-status`); setFollowing(current => follow.following ? [...new Set([...current, id])] : current.filter(user => user !== id)); }
-  }), [perform, syncPeople, hydratePosts]);
+    profileCache.current.set(id, toPerson(profile)); syncPeople(); const hydrated = await hydratePosts(authored);
+    // AC2: the latest author response is the only authority on what this profile may render —
+    // the global `posts` cache keeps older FRIENDS posts and must never decide this.
+    setProfilePostIds(current => ({ ...current, [id]: hydrated.map(post => post.id) }));
+    if (id === api.getSession()?.accountId) return;
+    try {
+      const follow = parseFollowStatus(await api.request<FollowStatusDto>(`/api/users/${encodeURIComponent(id)}/follow-status`));
+      if (follow) setFollowing(current => follow.following ? [...new Set([...current, id])] : current.filter(user => user !== id));
+    } catch (failure) { if (failure instanceof SessionChangedError) throw failure; }
+    try {
+      const relation = parseFriendshipStatus(await api.request<FriendshipStatusDto>(`/api/users/${encodeURIComponent(id)}/friendship-status`));
+      if (relation) setRelation(id, relation);
+    } catch (failure) { if (failure instanceof SessionChangedError) throw failure; }
+  }), [perform, syncPeople, hydratePosts, setRelation]);
   const searchPeople = useCallback((text: string) => perform(async () => {
     if (!text.trim()) return;
     const result = await api.request<PageDto<ProfileDto>>(`/api/users/search?${query({ q: text.trim(), page: 0, size: 50 })}`);
@@ -168,14 +186,22 @@ function useSocialState() {
         const result = await Promise.allSettled([
           api.request<ProfileDto>("/api/users/me"), api.request<PostDto[]>("/api/feed/me?page=0&size=20"), pages<ProfileDto>("/api/users/me/friends"), pages<FriendshipDto>("/api/users/me/friend-requests"),
           api.request<{ profile: ProfileDto }[]>("/api/users/me/suggestions?limit=20"), pages<{ id: string; targetId: string; targetType: string }>("/api/saved/mine"),
+          pages<ProfileDto>("/api/users/me/blocked"),
         ] as const);
         if (version !== api.getVersion()) throw new SessionChangedError();
         if (result[0].status === "rejected") throw result[0].reason;
         const value = <T,>(entry: PromiseSettledResult<T>, fallback: T): T => entry.status === "fulfilled" ? entry.value : fallback;
         const self = toPerson(result[0].value); profileCache.current.set(self.id, self);
-        const friendProfiles = value(result[2], []), incoming = value(result[3], []);
-        [...friendProfiles, ...value(result[4], []).map(item => item.profile)].forEach(profile => profileCache.current.set(profile.id, toPerson(profile)));
+        const friendProfiles = value(result[2], []), incoming = value(result[3], []), blockedProfiles = value(result[6], []);
+        [...friendProfiles, ...blockedProfiles, ...value(result[4], []).map(item => item.profile)].forEach(profile => profileCache.current.set(profile.id, toPerson(profile)));
         requestCache.current = new Map(incoming.map(item => [item.requesterId, item])); setFriends(friendProfiles.map(profile => profile.id)); setRequests(incoming.map(item => item.requesterId)); await ensureProfiles(incoming.map(item => item.requesterId));
+        setBlocked(blockedProfiles.map(profile => profile.id));
+        setFriendshipStatuses(current => {
+          const next = { ...current };
+          for (const profile of friendProfiles) next[profile.id] = { status: "FRIENDS", friendshipId: current[profile.id]?.friendshipId ?? null };
+          for (const request of incoming) next[request.requesterId] = { status: "PENDING_RECEIVED", friendshipId: request.id };
+          return next;
+        });
         const savedItems = value(result[5], []).filter(item => item.targetType === "POST"); setSaved(savedItems.map(item => item.targetId));
         const feed = value(result[1], []); const hydrated = await hydratePosts(feed); setFeedIds(hydrated.map(post => post.id)); feedPage.current = 0; setHasMoreFeed(feed.length === 20);
         if (savedItems.length) await hydratePosts(await api.request<PostDto[]>(`/api/posts/batch?${query({ ids: savedItems.map(item => item.targetId).join(",") })}`));
@@ -297,16 +323,63 @@ function useSocialState() {
   const toggleFollow = useCallback((id: string) => perform(async () => {
     const status = await api.request<{ following: boolean }>(`/api/users/${encodeURIComponent(id)}/follow-status`); await api.request(`/api/users/${encodeURIComponent(id)}/follow`, { method: status.following ? "DELETE" : "POST" }); setFollowing(current => status.following ? current.filter(user => user !== id) : [...new Set([...current, id])]);
   }), [perform]);
+  /**
+   * Review Focus #2: accept/decline/cancel all address the same row. `FriendshipService.decline`
+   * (`FriendshipService.java:91-113`) serves both addressee decline and requester cancel, so the
+   * id comes from the pending-request cache, else the cached relation, else Backend on reload.
+   */
+  const friendshipIdOf = useCallback(async (id: string) => {
+    const cached = requestCache.current.get(id)?.id || friendshipStatuses[id]?.friendshipId;
+    if (cached) return cached;
+    const relation = parseFriendshipStatus(await api.request<FriendshipStatusDto>(`/api/users/${encodeURIComponent(id)}/friendship-status`));
+    if (relation?.friendshipId) return relation.friendshipId;
+    throw new ApiError("Lời mời không còn tồn tại. Hãy tải lại.", 404);
+  }, [friendshipStatuses]);
   const acceptFriend = useCallback((id: string) => perform(async () => {
-    const request = requestCache.current.get(id); if (!request) throw new ApiError("Lời mời không còn tồn tại. Hãy tải lại.", 404);
-    await api.request(`/api/users/friend-requests/${encodeURIComponent(request.id)}/accept`, { method: "PUT" }); setFriends(current => [...new Set([...current, id])]); setFollowing(current => [...new Set([...current, id])]); setRequests(current => current.filter(user => user !== id)); requestCache.current.delete(id);
-  }), [perform]);
+    const friendshipId = await friendshipIdOf(id);
+    await api.request(`/api/users/friend-requests/${encodeURIComponent(friendshipId)}/accept`, { method: "PUT" });
+    setFriends(current => [...new Set([...current, id])]); setFollowing(current => [...new Set([...current, id])]); setRequests(current => current.filter(user => user !== id)); requestCache.current.delete(id); setRelation(id, { status: "FRIENDS", friendshipId });
+  }), [perform, friendshipIdOf, setRelation]);
   const declineFriend = useCallback((id: string) => perform(async () => {
-    const request = requestCache.current.get(id); if (!request) throw new ApiError("Lời mời không còn tồn tại. Hãy tải lại.", 404);
-    await api.request(`/api/users/friend-requests/${encodeURIComponent(request.id)}/decline`, { method: "PUT" }); setRequests(current => current.filter(user => user !== id)); requestCache.current.delete(id);
-  }), [perform]);
-  const requestFriend = useCallback((id: string) => perform(async () => { await api.request(`/api/users/${encodeURIComponent(id)}/friend-request`, { method: "POST" }); writeToast("Đã gửi lời mời kết bạn."); }), [perform]);
-  const removeFriend = useCallback((id: string) => perform(async () => { await api.request(`/api/users/friends/${encodeURIComponent(id)}`, { method: "DELETE" }); setFriends(current => current.filter(user => user !== id)); }), [perform]);
+    const friendshipId = await friendshipIdOf(id);
+    await api.request(`/api/users/friend-requests/${encodeURIComponent(friendshipId)}/decline`, { method: "PUT" });
+    setRequests(current => current.filter(user => user !== id)); requestCache.current.delete(id); setRelation(id, NO_RELATION);
+  }), [perform, friendshipIdOf, setRelation]);
+  const cancelFriendRequest = useCallback((id: string) => perform(async () => {
+    const friendshipId = await friendshipIdOf(id);
+    await api.request(`/api/users/friend-requests/${encodeURIComponent(friendshipId)}/decline`, { method: "PUT" });
+    setRequests(current => current.filter(user => user !== id)); requestCache.current.delete(id); setRelation(id, NO_RELATION);
+  }), [perform, friendshipIdOf, setRelation]);
+  const requestFriend = useCallback((id: string) => perform(async () => {
+    const dto = await api.request<FriendshipDto>(`/api/users/${encodeURIComponent(id)}/friend-request`, { method: "POST" });
+    setRelation(id, { status: "PENDING_SENT", friendshipId: dto?.id || null }); writeToast("Đã gửi lời mời kết bạn.");
+  }), [perform, setRelation]);
+  // AC2: a revoked relationship must drop what Backend just hid, not merely stop painting it.
+  const purgeRelationship = useCallback((targetId: string, change: "unfriend" | "block") => {
+    const next = purgePostsAfterRelationshipChange({ posts, feedIds, profilePostIds }, targetId, change);
+    setPosts(next.posts); setFeedIds(next.feedIds); setProfilePostIds(next.profilePostIds);
+  }, [posts, feedIds, profilePostIds]);
+  const removeFriend = useCallback((id: string) => perform(async () => {
+    await api.request(`/api/users/friends/${encodeURIComponent(id)}`, { method: "DELETE" });
+    setFriends(current => current.filter(user => user !== id)); setRelation(id, NO_RELATION); purgeRelationship(id, "unfriend");
+    void refreshData().catch(() => { /* the purge already removed what Backend revoked */ });
+  }), [perform, setRelation, purgeRelationship, refreshData]);
+  const blockUser = useCallback((id: string) => perform(async () => {
+    await api.request(`/api/users/${encodeURIComponent(id)}/block`, { method: "POST" });
+    setBlocked(current => [...new Set([...current, id])]); setFriends(current => current.filter(user => user !== id));
+    setRequests(current => current.filter(user => user !== id)); setFollowing(current => current.filter(user => user !== id));
+    requestCache.current.delete(id); setRelation(id, NO_RELATION);
+    // AT-37: `conversations[id]` is deliberately untouched — prior chat history stays readable.
+    purgeRelationship(id, "block");
+    void refreshData().catch(() => { /* the purge already removed what Backend revoked */ });
+    writeToast("Đã chặn người dùng. Tin nhắn và bình luận trước đó vẫn được giữ lại.");
+  }), [perform, setRelation, purgeRelationship, refreshData]);
+  const unblockUser = useCallback((id: string) => perform(async () => {
+    await api.request(`/api/users/${encodeURIComponent(id)}/block`, { method: "DELETE" });
+    setBlocked(current => current.filter(user => user !== id));
+    void refreshData().catch(() => { /* the blocked list already dropped the row */ });
+    writeToast("Đã bỏ chặn người dùng.");
+  }), [perform, refreshData]);
   const openConversation = useCallback((userId: string) => perform(async () => {
     const selfId = api.getSession()?.accountId || ""; await ensureProfiles([userId]);
     const dto = await api.request<ConversationDto>("/api/chat/conversations", { method: "POST", body: { participantIds: [userId] } }), data = await pages<MessageDto>(`/api/chat/conversations/${encodeURIComponent(dto.id)}/messages`);
@@ -356,6 +429,8 @@ function useSocialState() {
       uploadedFiles.current = new WeakMap();
       setPeople([emptySelf]); setPosts([]); setFeedIds([]); setConversations({});
       setFriends([]); setRequests([]); setFollowing([]); setSaved([]); setNotifications([]); setError(""); setLoading(false);
+      // Review Focus #5: Account A's blocks and relations must never survive into Account B.
+      setBlocked([]); setFriendshipStatuses({}); setProfilePostIds({});
       writePreview(null); setDraftAccount(""); setPreferences({ audience: "Public", notifications: true });
       if (!session?.accountId) { setComposerDraft({ text: "", attachments: [], audience: null }); setMessageDrafts({}); return; }
       try {
@@ -426,13 +501,14 @@ function useSocialState() {
     session, ready, loading: loading || !!session && people[0].id !== session.accountId, error, refreshData, login, register, logout,
     people, self: people.find(person => person.id === session?.accountId) || emptySelf,
     posts, feedPosts, hasMoreFeed, loadMoreFeed, conversations, friends, requests, following, saved,
+    blocked, friendshipStatuses, profilePostIds,
     notifications, preferences, setPreferences, theme, setTheme,
     preview, setPreview, previewFocus, composerDraft, setComposerDraft, messageDrafts, setMessageDrafts,
     storageStatus: "Bản nháp/tùy chọn lưu theo tài khoản trên trình duyệt; dữ liệu nghiệp vụ lưu ở backend.", storageError,
     toast, setToast, shareFlight, clearShareFlight, chatConnected,
     createPost, createTypedPost, upgradePostVisibility, openComposerForPlace, composerSignal,
     editPost, deletePost, addComment, loadComments, editComment, deleteComment, reactToPost, toggleSave, reportPost,
-    loadPost, loadProfile, searchPeople, updateProfile, toggleFollow, acceptFriend, declineFriend, requestFriend, removeFriend,
+    loadPost, loadProfile, searchPeople, updateProfile, toggleFollow, acceptFriend, declineFriend, cancelFriendRequest, requestFriend, removeFriend, blockUser, unblockUser,
     openConversation, sendMessage, sharePost, readNotifications,
     uploadMedia, trackObjectURL, releaseObjectURL,
   };
