@@ -1,40 +1,52 @@
 package com.socialapp.post.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.socialapp.common.dto.PageResponse;
 import com.socialapp.common.security.CurrentUserContext;
 import com.socialapp.post.client.PostAccountClient;
 import com.socialapp.post.repository.PostAudienceRepository;
+import com.socialapp.post.repository.PostIdempotencyRepository;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
+import java.util.HexFormat;
 import java.util.Map;
+import java.util.Set;
 
-/**
- * Who sees a place-linked Post (FR-09, BR-09): one-way visibility upgrades and the per-viewer Place REVIEW list.
- */
+/** PB-02 listPlacePosts and updatePostVisibility (FR-09, BR-09). */
 @Service
 public class PostAudienceService {
+    static final String OPERATION = "UPDATE_VISIBILITY";
+    static final String ANONYMOUS_DISPLAY = "Người dùng ẩn danh";
+    private static final Set<String> VISIBILITY_FIELDS = Set.of("visibility", "expectedVersion");
+
     private final PostAudienceRepository audience;
+    private final PostIdempotencyRepository idempotency;
     private final PlaceLinkedPostService posts;
     private final PlaceLinkedPostAccess access;
     private final PostAccountClient accounts;
+    private final ObjectMapper mapper = new ObjectMapper();
     private final Clock clock;
 
     @org.springframework.beans.factory.annotation.Autowired
-    public PostAudienceService(PostAudienceRepository audience, PlaceLinkedPostService posts,
-                               PlaceLinkedPostAccess access, PostAccountClient accounts) {
-        this(audience, posts, access, accounts, Clock.systemUTC());
+    public PostAudienceService(PostAudienceRepository audience, PostIdempotencyRepository idempotency,
+                               PlaceLinkedPostService posts, PlaceLinkedPostAccess access, PostAccountClient accounts) {
+        this(audience, idempotency, posts, access, accounts, Clock.systemUTC());
     }
 
-    PostAudienceService(PostAudienceRepository audience, PlaceLinkedPostService posts,
-                        PlaceLinkedPostAccess access, PostAccountClient accounts, Clock clock) {
+    PostAudienceService(PostAudienceRepository audience, PostIdempotencyRepository idempotency,
+                        PlaceLinkedPostService posts, PlaceLinkedPostAccess access, PostAccountClient accounts, Clock clock) {
         this.audience = audience;
+        this.idempotency = idempotency;
         this.posts = posts;
         this.access = access;
         this.accounts = accounts;
@@ -42,66 +54,129 @@ public class PostAudienceService {
     }
 
     /**
-     * FRIENDS → PUBLIC is allowed after publication; PUBLIC → FRIENDS is not, because content already shown publicly
-     * cannot be taken back. Repeating the current visibility is a no-op. This is not an edit (edit count unchanged).
+     * GET /api/places/{id}/posts: published SHARE and REVIEW Posts, newest first, each projected for this viewer.
+     * Outsiders get FRIENDS REVIEWs as ANONYMOUS_READ_ONLY; FRIENDS SHAREs they may not read and blocked authors'
+     * Posts are left out.
+     */
+    @Transactional(readOnly = true)
+    public PageResponse<JsonNode> listPlacePosts(String placeId, String viewer, String actingFanpageId, int page, int size) {
+        if (page < 0 || size < 1 || size > 100) throw new PostPayloadFailure(400, "BAD_REQUEST", "Invalid page parameters");
+        if (!audience.placeVisible(placeId)) throw new PostPayloadFailure(404, "PLACE_NOT_FOUND", "Place not found");
+        if (actingFanpageId != null) access.requireFanpageContext(actingFanpageId, placeId, viewer);
+        var request = PageRequest.of(page, size);
+        var items = new ArrayList<JsonNode>();
+        for (var row : audience.published(placeId, size, request.getOffset())) {
+            switch (access.classify(row, viewer, actingFanpageId)) {
+                case OWNER, FULL, FANPAGE -> {
+                    try {
+                        posts.read((String) row.get("id"), viewer, actingFanpageId).ifPresent(items::add);
+                    } catch (PostPayloadFailure gone) {
+                        if (gone.status() != 404) throw gone; // removed or blocked meanwhile
+                    }
+                }
+                case ANONYMOUS -> items.add(anonymous(row));
+                default -> { }
+            }
+        }
+        return PageResponse.from(new PageImpl<>(items, request, audience.countPublished(placeId)));
+    }
+
+    /** AnonymousReview: no author id, media URLs or other identity, all interactions off. */
+    ObjectNode anonymous(Map<String, Object> row) {
+        var node = mapper.createObjectNode().put("postId", (String) row.get("id")).put("postType", "REVIEW")
+                .put("visibility", "FRIENDS").put("placeId", (String) row.get("place_id"))
+                .put("accessMode", "ANONYMOUS_READ_ONLY");
+        node.putNull("author");
+        node.put("authorDisplay", ANONYMOUS_DISPLAY);
+        if (row.get("content") != null) node.put("content", (String) row.get("content"));
+        node.put("publishStatus", "PUBLISHED");
+        node.putObject("permissions").put("canViewAuthor", false).put("canReact", false)
+                .put("canComment", false).put("canRate", false);
+        return node;
+    }
+
+    /**
+     * PATCH /api/posts/{id}/visibility: the author may move a published Post from FRIENDS to PUBLIC only.
+     * Requesting the current visibility is idempotent. The change is not an edit but moves the version.
      */
     @Transactional
-    public Map<String, Object> changeVisibility(String id, JsonNode body) {
+    public JsonNode updateVisibility(String id, JsonNode body, String key) {
         String actor = CurrentUserContext.getUserId();
         if (actor == null || actor.isBlank()) throw new PostPayloadFailure(401, "UNAUTHENTICATED", "Authentication required");
-        if (body == null || !body.isObject() || body.size() != 1 || !body.path("visibility").isTextual()
-                || !("PUBLIC".equals(body.get("visibility").textValue()) || "FRIENDS".equals(body.get("visibility").textValue()))) {
-            throw new PostPayloadFailure(422, "INVALID_VISIBILITY", "Body must be { \"visibility\": \"PUBLIC\" | \"FRIENDS\" }");
+        if (body == null || !body.isObject()) throw new PostPayloadFailure(422, "INVALID_POST_PAYLOAD", "Expected a VisibilityPatch object");
+        body.fieldNames().forEachRemaining(field -> {
+            if (!VISIBILITY_FIELDS.contains(field)) throw new PostPayloadFailure(422, "INVALID_POST_PAYLOAD", "Unsupported field: " + field);
+        });
+        String target = body.path("visibility").isTextual() ? body.get("visibility").textValue() : null;
+        if (!"PUBLIC".equals(target) && !"FRIENDS".equals(target)) {
+            throw new PostPayloadFailure(422, "INVALID_VISIBILITY", "visibility must be PUBLIC or FRIENDS");
         }
-        String target = body.get("visibility").textValue();
+        JsonNode expected = body.path("expectedVersion");
+        if (!expected.isIntegralNumber() || !expected.canConvertToLong() || expected.longValue() < 1) {
+            throw new PostPayloadFailure(422, "INVALID_POST_PAYLOAD", "expectedVersion must be an integer >= 1");
+        }
+        if (key == null || key.isBlank() || key.length() > 128) {
+            throw new PostPayloadFailure(400, "BAD_REQUEST", "Idempotency-Key is required (1–128 characters)");
+        }
         var account = accounts.get(actor);
         if (account == null || !account.success() || account.data() == null
                 || !actor.equals(account.data().id()) || !"ACTIVE".equals(account.data().status())) {
             throw new PostPayloadFailure(403, "PERMISSION_DENIED", "Account is not active");
         }
+        String hash = hash(id + "\n" + target + "\n" + expected.longValue());
+        idempotency.lock("visibility:" + actor + ":" + key);
+        var replay = idempotency.replay(actor, OPERATION, key);
+        if (replay.isPresent()) {
+            if (!hash.equals(replay.get().get("request_hash"))) {
+                throw new PostPayloadFailure(409, "IDEMPOTENCY_KEY_REUSED", "Key already used with another payload");
+            }
+            return parse((String) replay.get().get("body"));
+        }
+
         var row = audience.lockTyped(id).orElseThrow(PlaceLinkedPostAccess::notFound);
         String status = (String) row.get("publish_status");
         if (!actor.equals(row.get("author_id"))) {
-            if ("PUBLISHED".equals(status)) access.resolve(row, actor);
-            else throw PlaceLinkedPostAccess.notFound();
-            throw new PostPayloadFailure(403, "PERMISSION_DENIED", "Only the author can change visibility");
+            if ("PUBLISHED".equals(status) && access.classify(row, actor) == PlaceLinkedPostAccess.Mode.FULL) {
+                throw new PostPayloadFailure(403, "PERMISSION_DENIED", "Only the author can change visibility");
+            }
+            throw PlaceLinkedPostAccess.notFound();
         }
+        if ("DELETED".equals(status)) throw PlaceLinkedPostAccess.notFound();
         if (!"PUBLISHED".equals(status)) {
-            if ("DELETED".equals(status)) throw PlaceLinkedPostAccess.notFound();
-            throw new PostPayloadFailure(409, "INVALID_POST_STATE", "Visibility can only change after publication");
+            throw new PostPayloadFailure(422, "INVALID_VISIBILITY", "Visibility can only change after publication");
         }
         String current = (String) row.get("privacy");
-        boolean changed = !current.equals(target);
-        if (changed) {
+        if (!current.equals(target)) {
             if ("PUBLIC".equals(current)) {
                 throw new PostPayloadFailure(409, "VISIBILITY_DOWNGRADE_NOT_ALLOWED",
-                        "A published Post cannot go from PUBLIC back to FRIENDS", Map.of("visibility", current));
+                        "A published Post cannot go from PUBLIC back to FRIENDS");
             }
-            // No outbox event: no visibility-change event type exists yet, and feeds re-check visibility on read.
-            audience.updateVisibility(id, target, clock.instant());
+            long version = ((Number) row.get("effective_version")).longValue();
+            if (version != expected.longValue()) {
+                throw new PostPayloadFailure(409, "CONCURRENT_MODIFICATION", "Post was modified concurrently",
+                        Map.of("currentVersion", version));
+            }
+            String businessStatus = (String) row.get("business_status");
+            if (!"ACTIVE".equals(row.get("record_status"))
+                    || !("ACTIVE".equals(businessStatus) || "TEMPORARILY_CLOSED".equals(businessStatus))) {
+                throw new PostPayloadFailure(409, "PLACE_CLOSED", "Place does not allow this change",
+                        businessStatus == null ? Map.of() : Map.of("businessStatus", businessStatus));
+            }
+            // No outbox event: PB-02 defines none for visibility, and feeds re-check visibility on read.
+            audience.upgradeVisibility(id, target, clock.instant());
         }
-        var result = new LinkedHashMap<String, Object>();
-        result.put("postId", id);
-        result.put("visibility", target);
-        result.put("changed", changed);
+        JsonNode result = posts.read(id, actor).orElseThrow(PlaceLinkedPostAccess::notFound);
+        idempotency.remember(actor, OPERATION, key, hash, result.toString());
         return result;
     }
 
-    /** Published REVIEWs at a Place, newest first, each rendered for this viewer (anonymous where required). */
-    @Transactional(readOnly = true)
-    public PageResponse<JsonNode> placeReviews(String placeId, String viewer, int page, int size) {
-        if (page < 0 || size < 1 || size > 50) throw new PostPayloadFailure(400, "BAD_REQUEST", "Invalid page parameters");
-        if (!audience.placeVisible(placeId)) throw new PostPayloadFailure(404, "PLACE_NOT_FOUND", "Place not found");
-        var request = PageRequest.of(page, size);
-        var items = new ArrayList<JsonNode>();
-        for (String id : audience.publishedReviewIds(placeId, size, request.getOffset())) {
-            try {
-                posts.read(id, viewer).ifPresent(items::add);
-            } catch (PostPayloadFailure hidden) {
-                // Blocked relationship (or a concurrent removal): leave the item out rather than reveal it.
-                if (hidden.status() != 404) throw hidden;
-            }
-        }
-        return PageResponse.from(new PageImpl<>(items, request, audience.countPublishedReviews(placeId)));
+    private JsonNode parse(String json) {
+        try { return mapper.readTree(json); }
+        catch (com.fasterxml.jackson.core.JsonProcessingException failure) { throw new IllegalStateException("Invalid stored response", failure); }
+    }
+
+    private static String hash(String value) {
+        try { return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8))); }
+        catch (NoSuchAlgorithmException failure) { throw new IllegalStateException(failure); }
     }
 }

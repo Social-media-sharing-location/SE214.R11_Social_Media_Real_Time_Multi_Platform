@@ -134,6 +134,11 @@ public class PlaceLinkedPostService {
     }
 
     public Optional<JsonNode> read(String id, String viewer) {
+        return read(id, viewer, null);
+    }
+
+    /** Direct read; {@code actingFanpageId} selects the verified Official Fanpage read context (no interactions). */
+    public Optional<JsonNode> read(String id, String viewer, String actingFanpageId) {
         return posts.find(id).map(row -> {
             boolean owner = row.get("author_id").equals(viewer);
             String status = (String) row.get("publish_status");
@@ -141,7 +146,7 @@ public class PlaceLinkedPostService {
                 if (!owner || "DELETED".equals(status)) fail(404, "RESOURCE_NOT_FOUND", "Post not found");
                 return mapper.valueToTree(ownerState(row));
             }
-            access.resolve(row, viewer);
+            boolean fanpage = access.resolve(row, viewer, actingFanpageId) == PlaceLinkedPostAccess.Mode.FANPAGE;
             var result = new LinkedHashMap<String, Object>();
             result.put("postId", id);
             result.put("postType", row.get("post_type"));
@@ -156,7 +161,7 @@ public class PlaceLinkedPostService {
             if (row.get("content") != null) result.put("content", row.get("content"));
             result.put("mediaUrls", posts.mediaUrls(id));
             boolean authenticated = viewer != null && !viewer.isBlank();
-            boolean interactive = authenticated && posts.interactive((String) row.get("place_id"));
+            boolean interactive = !fanpage && authenticated && posts.interactive((String) row.get("place_id"));
             result.put("permissions", Map.of("canViewAuthor", true, "canReact", interactive,
                     "canComment", interactive, "canRate", interactive && !owner && "REVIEW".equals(row.get("post_type"))));
             if ("REVIEW".equals(row.get("post_type"))) {

@@ -145,8 +145,8 @@ class JwtAuthenticationFilterTest {
     }
 
     @Test
-    void permitsGuestPlaceReviewListWithoutForwardingIdentityHeaders() {
-        var exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/api/places/branch-a/reviews")
+    void permitsGuestPlacePostListWithoutForwardingIdentityHeaders() {
+        var exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/api/places/branch-a/posts")
                 .header("X-User-Id", "friend").build());
         filter.filter(exchange, chain).block();
         var forwarded = org.mockito.ArgumentCaptor.forClass(ServerWebExchange.class);
@@ -175,7 +175,7 @@ class JwtAuthenticationFilterTest {
     @Test
     void optionalAuthDoesNotApplyToPlaceWritesOrChildRoutes() {
         var write = MockServerWebExchange.from(MockServerHttpRequest.patch("/api/places/branch-a").build());
-        var child = MockServerWebExchange.from(MockServerHttpRequest.get("/api/places/branch-a/posts").build());
+        var child = MockServerWebExchange.from(MockServerHttpRequest.get("/api/places/branch-a/unknown").build());
         filter.filter(write, chain).block();
         filter.filter(child, chain).block();
         assertThat(write.getResponse().getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
