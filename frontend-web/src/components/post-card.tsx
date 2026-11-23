@@ -193,6 +193,8 @@ export function PostCard({
     return () => document.removeEventListener("pointerdown", close);
   }, [picker]);
   async function react(key: string) {
+    // AC3: Backend denied the capability, so no entry point may reach it (hover, focus or touch).
+    if (!canReact) return;
     if (!await runAction("reaction", () => reactToPost(post.id, key))) return;
     setDismissed(true);
     setPicker(false);
@@ -458,7 +460,7 @@ export function PostCard({
           ref={reactionRef}
           className={`post-reaction-control ${picker && !dismissed ? "touch-open" : ""} ${dismissed ? "picker-dismissed" : ""}`}
           onPointerEnter={(e) => {
-            if (e.pointerType !== "touch") {
+            if (canReact && e.pointerType !== "touch") {
               setDismissed(false);
               setPicker(true);
             }
@@ -467,7 +469,7 @@ export function PostCard({
             if (e.pointerType !== "touch") setPicker(false);
           }}
           onFocus={(e) => {
-            if (!e.currentTarget.contains(e.relatedTarget)) {
+            if (canReact && !e.currentTarget.contains(e.relatedTarget)) {
               setDismissed(false);
               setPicker(true);
             }
@@ -500,6 +502,7 @@ export function PostCard({
                 : "React to post. Focus or hover for reactions"
             }
             onClick={(e) => {
+              if (!canReact) return;
               if ((e.nativeEvent as PointerEvent).pointerType === "touch") {
                 setDismissed(false);
                 setPicker(true);
@@ -523,7 +526,7 @@ export function PostCard({
             <span className="btn-text">React</span>
           </Button>
           <AnimatePresence>
-            {picker && !dismissed && (
+            {canReact && picker && !dismissed && (
               <motion.div
                 role="group"
                 aria-label={`React to ${post.author}'s post`}
@@ -545,7 +548,7 @@ export function PostCard({
                       className="reaction-option"
                       aria-label={label}
                       data-reaction={key}
-                      disabled={!!pending}
+                      disabled={!!pending || !canReact}
                       aria-pressed={post.reaction === key}
                       onClick={() => react(key)}
                     >

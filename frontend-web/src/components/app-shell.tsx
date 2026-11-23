@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { Button } from "./ui/button";
 import { useSocial } from "./social-provider";
+import { mapRelationshipError } from "@/lib/social-relationship-contract";
 import { Composer } from "./composer";
 import { Viewers } from "./viewers";
 import { decodeRoute } from "@/lib/route";
@@ -123,6 +124,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     self,
     people,
     following,
+    blocked,
     toggleFollow,
     requests,
     conversations,
@@ -147,7 +149,8 @@ export function AppShell({ children }: { children: ReactNode }) {
   async function runAction(key: string, action: () => Promise<void>) {
     if (pendingRef.current) return;
     pendingRef.current = true; setPending(key);
-    try { await action(); } catch (cause) { setToast(cause instanceof Error ? cause.message : "Request failed. Please retry.", true); }
+    // AT-37: a block rejection from a follow/toggle must land as copy that names the cause.
+    try { await action(); } catch (cause) { setToast(mapRelationshipError(cause, "follow"), true); }
     finally { pendingRef.current = false; setPending(""); }
   }
   useEffect(() => {
@@ -470,7 +473,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               <section className="sidebar-section suggestions-section">
                 <h3 className="sidebar-section-title">Suggestions</h3>
                 <div className="suggestions-list">
-                  {people.filter((person) => person.id && person.id !== self.id).slice(0, 3).map((person) => (
+                  {people.filter((person) => person.id && person.id !== self.id && !blocked.includes(person.id!)).slice(0, 3).map((person) => (
                     <div key={person.id} className="suggestion-row">
                       <Link
                         href={`/profile/${encodeURIComponent(person.id!)}`}

@@ -39,11 +39,13 @@ const matches = (text: string, query: string) =>
 function useAsyncAction(context?: RelationshipActionContext) {
   const [pending, setPending] = useState("");
   const [error, setError] = useState("");
-  const run = useCallback(async (key: string, action: () => Promise<unknown>) => {
+  // `override` covers a screen whose row mixes contexts (friend, follow, block) behind one hook.
+  const run = useCallback(async (key: string, action: () => Promise<unknown>, override?: RelationshipActionContext) => {
     setPending(key);
     setError("");
+    const forError = override ?? context;
     try { await action(); }
-    catch (cause) { setError(context ? mapRelationshipError(cause, context) : cause instanceof Error ? cause.message : "Please try again."); }
+    catch (cause) { setError(forError ? mapRelationshipError(cause, forError) : cause instanceof Error ? cause.message : "Please try again."); }
     finally { setPending(""); }
   }, [context]);
   return { pending, error, run };
@@ -203,9 +205,11 @@ export function MessagesScreen({ name = "" }: { name?: string }) {
   const visible = Object.entries(conversations).filter(([id, conversation]) =>
     matches(`${people.find((person) => person.id === id)?.name || ""} ${conversation.messages.at(-1)?.text || ""}`, query),
   );
+  // AT-37: a blocked user cannot start a new conversation; the existing one stays readable above.
   const choices = people.filter(
     (person) =>
       person.id !== self.id &&
+      !blocked.includes(person.id) &&
       matches(`${person.name} ${person.location}`, pickerQuery),
   );
   function submit(event: FormEvent<HTMLFormElement>) {
@@ -355,7 +359,7 @@ export function MessagesScreen({ name = "" }: { name?: string }) {
                     data-value={person.id}
                     className="secondary-btn h-auto"
                     disabled={!!action.pending}
-                    onClick={() => void run("unblock", () => unblockUser(person.id))}
+                    onClick={() => void run("unblock", () => unblockUser(person.id), "block")}
                   >
                     Bỏ chặn
                   </Button>
@@ -479,7 +483,7 @@ export function FriendsScreen({ filter = "all" }: { filter?: string }) {
     searchPeople,
     toggleFollow,
   } = useSocial();
-  const action = useAsyncAction();
+  const action = useAsyncAction("friend");
   const { run } = action;
   const [query, setQuery] = useState("");
   const selected = ["all", "requests", "suggestions", "following", "blocked"].includes(
@@ -552,7 +556,7 @@ export function FriendsScreen({ filter = "all" }: { filter?: string }) {
                     data-value={person.id}
                     className="secondary-btn h-auto"
                     disabled={!!action.pending}
-                    onClick={() => void run("unblock", () => unblockUser(person.id))}
+                    onClick={() => void run("unblock", () => unblockUser(person.id), "block")}
                   >
                     Bỏ chặn
                   </Button>
@@ -603,7 +607,7 @@ export function FriendsScreen({ filter = "all" }: { filter?: string }) {
                     className={`${following.includes(person.id) ? "secondary-btn" : "primary-btn"} h-auto`}
                     aria-pressed={following.includes(person.id)}
                     disabled={!!action.pending}
-                    onClick={() => void run("follow", () => toggleFollow(person.id))}
+                    onClick={() => void run("follow", () => toggleFollow(person.id), "follow")}
                   >
                     {following.includes(person.id) ? "Following" : "Follow"}
                   </Button>
