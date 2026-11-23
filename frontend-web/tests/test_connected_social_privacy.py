@@ -1,0 +1,178 @@
+"""Connected browser coverage for SE214-38 (#42): friend vs follow vs pending, and AT-37 blocking.
+
+Runs against the test HTTP/STOMP fixture, not the live Java services, and drives the real UI
+(session comes from the login form, never from seeded storage).
+"""
+import asyncio
+import json
+import os
+import urllib.error
+import urllib.request
+from urllib.parse import urlsplit
+
+import websockets
+
+from test_connected_screens import navigate, server_check
+from test_next import check, click, input_text, poll, viewport
+
+FIXTURE = os.environ.get("FIXTURE_URL", "http://127.0.0.1:3399").rstrip("/")
+FIXTURE_PORT = urlsplit(FIXTURE).port or 3399
+TOKEN = "access-user-1"
+
+FRIENDS_POST_2 = "Bài bạn bè của Kiểm Thử"
+FRIENDS_POST_3 = "Bài bạn bè của người gửi"
+PRIOR_COMMENT = "Bình luận cũ của Kiểm Thử"
+
+
+def request(path, body=None, method="POST", token=None):
+    payload = None if body is None else json.dumps(body).encode()
+    headers = {"Content-Type": "application/json", **({"Authorization": f"Bearer {token}"} if token else {})}
+    req = urllib.request.Request(FIXTURE + path, data=payload, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=10) as response:
+            return response.status, json.load(response)
+    except urllib.error.HTTPError as error:
+        return error.code, json.load(error)
+
+
+def state():
+    return request("/__test/state", method="GET")[1]
+
+
+async def seed_history():
+    """A FRIENDS post per profile plus one comment/reaction that a block must not delete (AT-37)."""
+    for token, content in (("access-user-2", FRIENDS_POST_2), ("access-user-3", FRIENDS_POST_3)):
+        status, envelope = request("/api/posts", {"content": content, "privacy": "FRIENDS"}, token=token)
+        assert status == 201, (status, envelope)
+    status, envelope = request("/api/comments", {
+        "targetType": "POST", "targetId": "post-2", "targetOwnerId": "user-1", "content": PRIOR_COMMENT,
+    }, token="access-user-2")
+    assert status == 201, (status, envelope)
+    status, envelope = request("/api/reactions", {
+        "targetType": "POST", "targetId": "post-2", "type": "LIKE",
+    }, method="PUT", token="access-user-2")
+    assert status == 200, (status, envelope)
+
+
+async def login(browser):
+    await navigate(browser, "/login", "#login-email")
+    await input_text(browser, "#login-email", "son@example.test")
+    await input_text(browser, "#login-password", "Passw0rd!test")
+    await submit(browser, ".login-form")
+    await poll(browser, "location.pathname === '/' && document.querySelector('.nav-item')", "signed in through the login form", timeout=30)
+
+
+async def stomp_send_is_rejected(content):
+    """The block must stop a new message even when the composer is bypassed (AT-37)."""
+    url = f"ws://127.0.0.1:{FIXTURE_PORT}/ws/websocket?token={TOKEN}"
+    async with websockets.connect(url, max_size=16 * 1024 * 1024) as socket:
+        await socket.send("CONNECT\naccept-version:1.2\nheart-beat:0,0\n\n\0")
+        assert (await asyncio.wait_for(socket.recv(), timeout=5)).startswith("CONNECTED")
+        await socket.send("SUBSCRIBE\nid:sub-0\ndestination:/user/queue/messages\n\n\0")
+        await socket.send(
+            "SEND\ndestination:/app/chat.send\ncontent-type:application/json\nreceipt:blocked-1\n\n"
+            + json.dumps({"conversationId": "conversation-1", "content": content}) + "\0")
+        frame = await asyncio.wait_for(socket.recv(), timeout=5)
+    assert frame.startswith("ERROR"), frame
+    assert "chặn" in frame, frame
+
+
+async def run(browser):
+    await seed_history()
+    await login(browser)
+
+    # --- AC1 / AT-08: two-way friendship is not a one-way follow -----------------
+    await navigate(browser, "/profile/user-3", ".profile-heading")
+    await poll(browser, '''document.querySelector('.relationship-badge')?.textContent === 'Đang chờ xác nhận' ''', "an incoming request reads as pending, not as friendship")
+    await check(browser, f'''!document.body.textContent.includes({json.dumps(FRIENDS_POST_3)})''', "a pending request does not unlock the FRIENDS post")
+    await check(browser, '''!document.querySelector('.relationship-badge[data-tone="friend"]')''', "no friend badge while pending")
+
+    await click(browser, '[data-action="decline"]')
+    await poll(browser, '''document.querySelector('.relationship-badge')?.textContent === 'Chưa kết nối' ''', "declining leaves no relationship")
+    await click(browser, '[data-action="follow"]')
+    await poll(browser, '''document.querySelector('[data-action="follow"]')?.getAttribute('aria-pressed') === 'true' && document.querySelector('.relationship-badge')?.textContent === 'Đang theo dõi' ''', "following is its own state")
+    await check(browser, '''document.querySelector('.relationship-badge[data-tone="follow"]') !== null && document.body.textContent.includes('Chỉ xem bài Công khai')''', "follow-only says it only sees public posts")
+    await check(browser, f'''!document.body.textContent.includes({json.dumps(FRIENDS_POST_3)})''', "Follow never unlocks FRIENDS content (AT-08)")
+
+    await click(browser, '[data-action="friend-request"]')
+    await poll(browser, '''document.querySelector('[data-action="cancel-request"]') !== null && document.querySelector('.relationship-badge')?.textContent === 'Đã gửi lời mời' ''', "a sent request offers cancel")
+    await server_check(lambda state: any(r["path"] == "/api/users/user-3/friend-request" and r["method"] == "POST" and 200 <= r["status"] < 300 for r in state["requests"]), "friend request reaches the Backend")
+    await click(browser, '[data-action="cancel-request"]')
+    await poll(browser, '''document.querySelector('[data-action="friend-request"]') !== null''', "cancelling restores the add-friend control")
+    await server_check(lambda state: any(r["path"].startswith("/api/users/friend-requests/") and r["path"].endswith("/decline") and r["method"] == "PUT" and 200 <= r["status"] < 300 for r in state["requests"]), "cancel reuses the pending friendship row (FriendshipService.decline)")
+
+    status, _ = request("/api/users/user-1/friend-request", method="POST", token="access-user-3")
+    assert status == 200, status
+    await navigate(browser, "/profile/user-3", ".profile-heading")
+    await click(browser, '[data-action="accept"]')
+    await poll(browser, f'''document.querySelector('.relationship-badge[data-tone="friend"]')?.textContent === 'Bạn bè' && document.body.textContent.includes({json.dumps(FRIENDS_POST_3)})''', "accepting a request grants FRIENDS access")
+    await click(browser, '[data-action="follow"]')
+    await poll(browser, "document.querySelector('[data-action=\"follow\"]').getAttribute('aria-pressed') === 'false'", "a friend can stop following without unfriending")
+    await check(browser, "document.querySelector('.relationship-badge[data-tone=\"friend\"]') !== null", "the friendship survives an unfollow")
+    await click(browser, '[data-action="follow"]')
+
+    # --- AC2: no stale FRIENDS post survives an unfriend -------------------------
+    await navigate(browser, "/profile/user-2", ".profile-heading")
+    await poll(browser, f'''document.body.textContent.includes({json.dumps(FRIENDS_POST_2)})''', "a friend's FRIENDS post is visible")
+    await click(browser, '[data-action="unfriend"]')
+    await poll(browser, '''document.querySelector('[data-action="confirm-unfriend"]') !== null''', "unfriending asks for confirmation")
+    await click(browser, '[data-action="confirm-unfriend"]')
+    await poll(browser, f'''!document.body.textContent.includes({json.dumps(FRIENDS_POST_2)})''', "the FRIENDS post leaves the DOM after unfriending")
+    await server_check(lambda state: any(r["path"] == "/api/users/friends/user-2" and r["method"] == "DELETE" and 200 <= r["status"] < 300 for r in state["requests"]), "unfriend deletes the friendship on the Backend")
+    assert any(post["content"] == FRIENDS_POST_2 for post in state()["posts"]), "the post still exists; the client simply may not render it"
+    await navigate(browser, "/profile/user-2", ".profile-heading")
+    await check(browser, f'''!document.body.textContent.includes({json.dumps(FRIENDS_POST_2)})''', "a fresh visit cannot resurrect the revoked post from cache")
+
+    # --- AC3 / AT-37: block stops new interactions and keeps history -------------
+    await click(browser, '[data-action="block"]')
+    await poll(browser, '''[...document.querySelectorAll('[role="dialog"]')].some(d => d.textContent.includes('Lịch sử trước đó vẫn được giữ lại'))''', "the block dialog states that history is preserved")
+    await click(browser, '[data-action="confirm-block"]')
+    await poll(browser, '''document.querySelector('.relationship-notice')?.textContent.includes('Bạn đã chặn') && document.querySelector('[data-action="unblock"]') !== null''', "a blocked profile shows the blocked banner")
+    await check(browser, '''!document.querySelector('[data-action="follow"]') && !document.querySelector('[data-action="friend-request"]') && !document.querySelector('.profile-heading a[href="/messages/user-2"]')''', "a blocked profile offers no friend, follow or message action")
+    await server_check(lambda state: any(r["path"] == "/api/users/user-2/block" and r["method"] == "POST" and 200 <= r["status"] < 300 for r in state["requests"]), "block reaches the Backend")
+
+    await navigate(browser, "/friends/blocked", '[data-action="unblock"]')
+    await check(browser, "document.querySelector('a.tab-link[href=\"/friends/blocked\"]')?.textContent === 'Blocked (1)'", "the blocked tab counts the blocked user")
+    await check(browser, "document.querySelector('[data-action=\"unblock\"][data-value=\"user-2\"]') !== null", "the blocked user is listed with an unblock action")
+    await check(browser, '''!document.querySelector('[data-action="follow"]')''', "the blocked list offers no follow control")
+
+    await navigate(browser, "/messages/user-2", '.chat-blocked')
+    await check(browser, '''[...document.querySelectorAll('.message-bubble')].some(el => el.textContent.includes('Tin nhắn từ backend'))''', "prior chat history is still rendered while blocked (AT-37)")
+    await check(browser, '''document.querySelector('[name="message"]').disabled && document.querySelector('[data-form="message"] button[type="submit"]').disabled''', "the blocked composer is disabled")
+
+    # History rows survive, new interactions are refused in both directions.
+    saved = state()
+    assert any(comment["content"] == PRIOR_COMMENT for comment in saved["comments"]), "the prior comment record survives the block"
+    assert any(reaction["targetId"] == "post-2" and reaction["userId"] == "user-2" for reaction in saved["reactions"]), "the prior reaction record survives the block"
+    assert any(message["content"] == "Tin nhắn từ backend" for message in saved["messages"]), "the prior message record survives the block"
+    assert request("/api/users/user-1/follow", method="POST", token="access-user-2")[0] == 403, "a blocked follower is refused"
+    assert request("/api/comments", {"targetType": "POST", "targetId": "post-2", "targetOwnerId": "user-1", "content": "Cố bình luận"}, token="access-user-2")[0] == 403, "a blocked comment is refused"
+    assert request("/api/users/user-1/friend-request", method="POST", token="access-user-2")[0] == 409, "a blocked friend request is refused"
+    status, envelope = request("/api/comments?targetType=POST&targetId=post-2", method="GET", token="access-user-1")
+    assert status == 200 and any(item["content"] == PRIOR_COMMENT for item in envelope["data"]["content"]), "prior comments stay readable"
+    await stomp_send_is_rejected("Tin nhắn mới bị từ chối")
+    assert not any(message["content"] == "Tin nhắn mới bị từ chối" for message in state()["messages"]), "the rejected message is never persisted"
+
+    # --- responsive craft floor: no horizontal overflow, light and dark ----------
+    for width, height in ((1440, 900), (375, 812)):
+        await viewport(browser, width, height)
+        for route, selector in (("/friends/blocked", '[data-action="unblock"]'), ("/profile/user-2", ".profile-heading"), ("/messages/user-2", ".chat-blocked")):
+            await navigate(browser, route, selector)
+            await check(browser, "document.documentElement.scrollWidth <= window.innerWidth", f"no horizontal overflow {route} @{width} light")
+            await browser.evaluate("document.querySelector('.quick-nav .theme-toggle').click()")
+            await poll(browser, "document.documentElement.classList.contains('dark')", f"dark theme applied @{width}")
+            await check(browser, "document.documentElement.scrollWidth <= window.innerWidth", f"no horizontal overflow {route} @{width} dark")
+            await browser.evaluate("document.querySelector('.quick-nav .theme-toggle').click()")
+            await poll(browser, "!document.documentElement.classList.contains('dark')", f"light theme restored @{width}")
+    await viewport(browser, 1440, 900)
+
+    # --- Unblock recovery -------------------------------------------------------
+    await navigate(browser, "/friends/blocked", '[data-action="unblock"]')
+    await click(browser, '[data-action="unblock"][data-value="user-2"]')
+    await server_check(lambda state: any(r["path"] == "/api/users/user-2/block" and r["method"] == "DELETE" and 200 <= r["status"] < 300 for r in state["requests"]), "unblock reaches the Backend")
+    await poll(browser, "document.querySelector('.person-list') && !document.querySelector('[data-action=\\'unblock\\'][data-value=\\'user-2\\']')", "the blocked list drops the unblocked user")
+    await navigate(browser, "/profile/user-2", ".profile-heading")
+    await check(browser, "document.querySelector('.relationship-notice') === null && document.querySelector('[data-action=\\'follow\\']') !== null", "an unblocked profile returns to normal")
+    await navigate(browser, "/messages/user-2", '[data-form="message"]')
+    await poll(browser, '!document.querySelector(\'[name="message"]\').disabled', "messaging works again after unblocking")
+    print("PASS SE214-38 friend vs follow, backend-authoritative profile posts and AT-37 block", flush=True)

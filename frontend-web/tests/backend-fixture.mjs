@@ -11,6 +11,7 @@ const own = 'user-1';
 const accounts = [
   { email: 'son@example.test', id: own, role: 'USER' },
   { email: 'friend@example.test', id: 'user-2', role: 'USER' },
+  { email: 'sender@example.test', id: 'user-3', role: 'USER' },
   { email: 'admin@example.test', id: 'admin-1', role: 'ADMIN' },
 ];
 const accessTokens = accounts.map(account => `access-${account.id}`);
@@ -76,6 +77,9 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
   };
   const friendship = (actor, target) => state.friendships.find(f => [f.requesterId, f.addresseeId].includes(actor) && [f.requesterId, f.addresseeId].includes(target));
   const friends = actor => state.friendships.filter(f => f.status === 'ACCEPTED' && [f.requesterId, f.addresseeId].includes(actor)).map(f => f.requesterId === actor ? f.addresseeId : f.requesterId);
+  // SE214-64 / AT-37: a block stops new cross-module interactions in both directions,
+  // while every history row (messages, comments, reactions) stays where it is.
+  const isBlockedEitherWay = (a, b) => Boolean(a && b) && state.blocks.some(block => (block.userId === a && block.targetId === b) || (block.userId === b && block.targetId === a));
   const placeView = p => ({
     id: p.id,
     name: p.name,
@@ -143,9 +147,10 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
     };
   };
   const isAdmin = uid => accounts.find(item => item.id === uid)?.role === 'ADMIN';
-  // Legacy Feed behaviour is unchanged for pre-cutover posts; typed posts obey visibility (AT-07).
-  const visibleTo = (post, uid) => post.postType === undefined || canViewPost(post, uid);
-  const canViewPost = (post, uid) => post.authorId === uid || post.privacy === 'PUBLIC' || post.privacy === 'FRIENDS' && friends(uid).includes(post.authorId) || post.privacy === 'CUSTOM' && post.customAudienceUserIds.includes(uid);
+  // Every post — legacy or PB-02 typed — obeys the same visibility matrix (AT-07/AT-08),
+  // and a block in either direction hides the author's posts even from the author's page.
+  const canViewPost = (post, uid) => !isBlockedEitherWay(post.authorId, uid) && (post.authorId === uid || post.privacy === 'PUBLIC' || post.privacy === 'FRIENDS' && friends(uid).includes(post.authorId) || post.privacy === 'CUSTOM' && post.customAudienceUserIds.includes(uid));
+  const visibleTo = (post, uid) => canViewPost(post, uid);
   const canViewProposalMedia = (uploadId, uid) => state.placeProposals.some(p => p.imageIds.includes(uploadId) && (p.proposerId === uid || isAdmin(uid)));
   const requireIdempotencyKey = key => {
     valid(typeof key === 'string' && key.trim().length > 0 && key.length <= 128, 'Idempotency-Key phải dài 1–128 ký tự', 400, 'INVALID_REQUEST');
@@ -274,7 +279,7 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
     if (path === '/api/users/me/friends' && method === 'GET') return page(state.profiles.filter(p => friends(actor).includes(p.id)), query);
     if (path === '/api/users/me/friend-requests' && method === 'GET') return page(state.friendships.filter(f => f.addresseeId === actor && f.status === 'PENDING'), query);
     if (path === '/api/users/me/blocked' && method === 'GET') return page(state.profiles.filter(p => state.blocks.some(b => b.userId === actor && b.targetId === p.id)), query);
-    if (path === '/api/users/me/suggestions' && method === 'GET') return state.profiles.filter(p => p.id !== actor && !friendship(actor, p.id) && !state.dismissed.includes(p.id)).slice(0, Number(query.get('limit') || 10)).map(profile => ({ profile, mutualFriendCount: 0 }));
+    if (path === '/api/users/me/suggestions' && method === 'GET') return state.profiles.filter(p => p.id !== actor && !friendship(actor, p.id) && !state.dismissed.includes(p.id) && !isBlockedEitherWay(actor, p.id)).slice(0, Number(query.get('limit') || 10)).map(profile => ({ profile, mutualFriendCount: 0 }));
     if ((match = path.match(/^\/api\/users\/me\/suggestions\/([^/]+)$/)) && method === 'DELETE') { state.dismissed.push(match[1]); return null; }
     if ((match = path.match(/^\/api\/users\/friend-requests\/([^/]+)\/(accept|decline)$/)) && method === 'PUT') {
       const item = find('friendships', match[1]); valid([item.requesterId, item.addresseeId].includes(actor), 'Not a party', 403);
@@ -289,10 +294,23 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
       const uid = match[1], action = match[2]; find('profiles', uid);
       if (action === 'friend-ids' && method === 'GET') return friends(uid);
       if (action === 'friendship-status' && method === 'GET') { const f = friendship(actor, uid); return { status: !f ? 'NONE' : f.status === 'ACCEPTED' ? 'FRIENDS' : f.requesterId === actor ? 'PENDING_SENT' : 'PENDING_RECEIVED', friendshipId: f?.id || null }; }
-      if (action === 'friend-request' && method === 'POST') { valid(uid !== actor && !friendship(actor, uid), 'Friendship already exists', 409); const f = { id: id('friendship'), requesterId: actor, addresseeId: uid, status: 'PENDING', createdAt: stamp(), respondedAt: null }; state.friendships.push(f); return f; }
+      if (action === 'friend-request' && method === 'POST') { valid(uid !== actor && !friendship(actor, uid), 'Friendship already exists', 409); valid(!isBlockedEitherWay(actor, uid), 'Cannot send a friend request; a block exists between these users', 409); const f = { id: id('friendship'), requesterId: actor, addresseeId: uid, status: 'PENDING', createdAt: stamp(), respondedAt: null }; state.friendships.push(f); return f; }
       if (action === 'follow-status' && method === 'GET') return { following: state.follows.some(f => f.followerId === actor && f.followeeId === uid), followerCount: state.follows.filter(f => f.followeeId === uid).length, followingCount: state.follows.filter(f => f.followerId === uid).length };
-      if (action === 'follow' && ['POST', 'DELETE'].includes(method)) { state.follows = state.follows.filter(f => !(f.followerId === actor && f.followeeId === uid)); if (method === 'POST') state.follows.push({ followerId: actor, followeeId: uid }); return null; }
-      if (action === 'block' && ['POST', 'DELETE'].includes(method)) { state.blocks = state.blocks.filter(b => !(b.userId === actor && b.targetId === uid)); if (method === 'POST') state.blocks.push({ userId: actor, targetId: uid }); return null; }
+      if (action === 'follow' && ['POST', 'DELETE'].includes(method)) {
+        valid(method !== 'POST' || !isBlockedEitherWay(actor, uid), 'Không thể theo dõi: đang có chặn giữa hai bên', 403);
+        state.follows = state.follows.filter(f => !(f.followerId === actor && f.followeeId === uid));
+        if (method === 'POST') state.follows.push({ followerId: actor, followeeId: uid });
+        return null;
+      }
+      if (action === 'block' && ['POST', 'DELETE'].includes(method)) {
+        state.blocks = state.blocks.filter(b => !(b.userId === actor && b.targetId === uid));
+        if (method === 'POST') {
+          state.blocks.push({ userId: actor, targetId: uid });
+          // Mirrors FriendshipService.block: the friendship row goes away, messages/comments/reactions do not.
+          state.friendships = state.friendships.filter(f => f !== friendship(actor, uid));
+        }
+        return null;
+      }
     }
     if ((match = path.match(/^\/api\/users\/([^/]+)$/)) && method === 'GET') return find('profiles', match[1]);
     if (path === '/api/feed/me' && method === 'GET') return page(state.posts.filter(p => !p.groupId && !p.pageId && visibleTo(p, actor)), query).content;
@@ -349,6 +367,7 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
     if (path === '/api/comments' && method === 'POST') {
       valid(body.content?.trim(), 'content must not be blank'); valid(body.targetType !== 'COMMENT', 'Comments cannot be content targets');
       const parent = target(body.targetType, body.targetId);
+      valid(!isBlockedEitherWay(actor, parent.authorId), 'Không thể bình luận: đang có chặn giữa hai bên', 403);
       if (body.parentCommentId) { const c = find('comments', body.parentCommentId); valid(!c.deleted, 'Comment not found', 404); valid(c.targetId === body.targetId && c.targetType === body.targetType, 'Reply parent mismatch'); }
       const comment = { id: id('comment'), ...body, targetOwnerId: parent.authorId, parentCommentId: body.parentCommentId || null, authorId: actor, createdAt: stamp(), updatedAt: stamp(), deleted: false };
       state.comments.unshift(comment); if (body.targetType === 'POST') parent.commentCount++; return publicComment(comment);
@@ -368,6 +387,7 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
       if (method === 'DELETE') { state[collection] = state[collection].filter(r => !pair(r)); if (collection === 'reactions') counts(query.get('targetType'), query.get('targetId')); return null; }
       if (method === 'PUT') {
         const content = target(body.targetType, body.targetId); if (collection === 'reactions') valid(['LIKE', 'LOVE', 'HAHA', 'WOW', 'SAD', 'ANGRY'].includes(body.type), 'Invalid reaction');
+        if (collection === 'reactions') valid(!isBlockedEitherWay(actor, content.authorId), 'Không thể bày tỏ cảm xúc: đang có chặn giữa hai bên', 403);
         if (existing) { if (collection === 'reactions') existing.type = body.type; return existing; }
         const row = { id: id(collection === 'saved' ? 'saved' : 'reaction'), ...body, targetOwnerId: content.authorId, userId: actor, createdAt: stamp() };
         state[collection].unshift(row); if (collection === 'reactions') counts(body.targetType, body.targetId); return row;
@@ -380,6 +400,7 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
       const participants = [...new Set([...(body.participantIds || []), actor])];
       const existing = participants.length === 2 && state.conversations.find(c => c.type === 'PRIVATE' && c.participantIds.length === 2 && participants.every(p => c.participantIds.includes(p)));
       if (existing) return existing;
+      valid(participants.length !== 2 || !isBlockedEitherWay(actor, participants.find(id => id !== actor)), 'Không thể tạo cuộc trò chuyện: đang có chặn giữa hai bên', 403);
       const c = { id: id('conversation'), type: participants.length === 2 ? 'PRIVATE' : 'GROUP', participantIds: participants, lastMessagePreview: null, lastMessageAt: null, createdAt: stamp() }; state.conversations.unshift(c); return c;
     }
     if ((match = path.match(/^\/api\/chat\/conversations\/([^/]+)\/(messages|read)$/))) {
@@ -753,7 +774,9 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
             const body = JSON.parse(bodyParts.join('\n\n')), entry = { method: 'STOMP', path: headers.destination, query: {}, body, status: 200 }; state.requests.push(entry);
             const failIndex = failures.findIndex(f => ['STOMP', 'SEND'].includes(f.method) && f.path === headers.destination);
             if (failIndex !== -1) { const failure = failures.splice(failIndex, 1)[0]; entry.status = failure.status || 500; throw new Error(failure.message || 'Lỗi gửi tin kiểm thử'); }
-            const conversation = find('conversations', body.conversationId); valid(conversation.participantIds.includes(socket.actor), 'Not a participant'); valid(body.content?.trim() || body.mediaUrl, 'Text or attachment required');
+            const conversation = find('conversations', body.conversationId); valid(conversation.participantIds.includes(socket.actor), 'Not a participant');
+            valid(!isBlockedEitherWay(socket.actor, conversation.participantIds.find(id => id !== socket.actor)), 'Không thể gửi tin nhắn: đang có chặn giữa hai bên', 403);
+            valid(body.content?.trim() || body.mediaUrl, 'Text or attachment required');
             const message = { id: id('message'), conversationId: conversation.id, senderId: socket.actor, content: body.content || null, mediaUrl: body.mediaUrl || null, storyReplyId: null, storyReplyPreviewUrl: null, sentAt: stamp(), readBy: [], deleted: false };
             state.messages.push(message); conversation.lastMessagePreview = message.content?.slice(0, 100) || 'Đã gửi tệp đính kèm'; conversation.lastMessageAt = message.sentAt;
             for (const client of sockets) if (conversation.participantIds.includes(client.actor)) for (const [subscription, destination] of client.subscriptions) if (destination === '/user/queue/messages') frame(client, 'MESSAGE', { subscription, destination, 'message-id': message.id, 'content-type': 'application/json' }, JSON.stringify(message));
