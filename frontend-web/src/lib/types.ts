@@ -40,7 +40,15 @@ export type PostComment = {
   createdAt: string;
   parentId?: string;
 };
+/** Backend-declared capabilities (`PostFull.permissions`). `false` is a hard no, never a hint. */
+export type PostPermissions = {
+  canViewAuthor: boolean;
+  canReact: boolean;
+  canComment: boolean;
+  canRate: boolean;
+};
 export type Post = {
+  permissions?: PostPermissions;
   authorId?: string;
   postType?: "SHARE" | "REVIEW";
   placeId?: string;

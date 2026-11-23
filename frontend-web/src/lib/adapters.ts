@@ -41,6 +41,7 @@ export function toPost(dto: PostDto, people: Person[], currentUserId: string): P
     ...(typeof dto.version === "number" ? { version: dto.version } : {}),
     ...(dto.review ? { authorScore: dto.review.authorScore } : {}),
     ...(dto.accessMode ? { accessMode: dto.accessMode } : {}),
+    ...(dto.permissions ? { permissions: { ...dto.permissions } } : {}),
     id, authorId, author: people.find(person => person.id === authorId)?.name || dto.author?.displayName || authorId,
     text: dto.content || "", theme: "blue", time: timeOf(dto.publishedAt || dto.createdAt),
     likes: dto.reactionCount || 0, comments: [], commentCount: dto.commentCount || 0,

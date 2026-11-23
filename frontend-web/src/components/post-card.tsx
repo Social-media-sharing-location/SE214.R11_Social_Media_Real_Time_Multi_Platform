@@ -35,6 +35,7 @@ import {
   createIdempotencyKey,
   mapTypedPostError,
 } from "@/lib/place-post-contract";
+import { mapRelationshipError } from "@/lib/social-relationship-contract";
 const reactions = [
   ["like", "👍", "Like"],
   ["love", "❤️", "Love"],
@@ -107,6 +108,10 @@ export function PostCard({
   } = useSocial();
   const own = !!self.id && post.authorId === self.id;
   const person = own ? self : people.find((p) => p.id === post.authorId);
+  // AC2: Backend `permissions` are authoritative — a denied capability is never offered.
+  const canViewAuthor = post.permissions?.canViewAuthor !== false;
+  const canReact = post.permissions?.canReact !== false;
+  const canComment = post.permissions?.canComment !== false;
   const [pending, setPending] = useState("");
   const pendingRef = useRef(false);
   const [actionError, setActionError] = useState("");
@@ -114,7 +119,9 @@ export function PostCard({
     if (pendingRef.current) return false;
     pendingRef.current = true; setPending(key); setActionError("");
     try { return (await action()) !== false; }
-    catch (cause) { const message = cause instanceof Error ? cause.message : "Request failed. Please retry."; setActionError(message); setToast(message, true); return false; }
+    // AT-37: a block rejection (403/409 from SE214-64) lands as copy that names the cause and
+    // leaves existing comments/reactions untouched.
+    catch (cause) { const message = mapRelationshipError(cause, "interact"); setActionError(message); setToast(message, true); return false; }
     finally { pendingRef.current = false; setPending(""); }
   }
   // One key per (post, version) so a failed retry replays the exact same PATCH.
@@ -289,23 +296,35 @@ export function PostCard({
       className={`feed-card post-card post-theme-${post.theme}${own ? " new-post" : ""}`}
     >
       <div className="card-author-row">
-        <Link
-          href={`/profile/${encodeURIComponent(post.authorId || "")}`}
-          aria-label={`View ${post.author} profile`}
-        >
+        {canViewAuthor ? (
+          <Link
+            href={`/profile/${encodeURIComponent(post.authorId || "")}`}
+            aria-label={`View ${post.author} profile`}
+          >
+            <img
+              className="author-avatar"
+              src={assetUrl(person?.avatar)}
+              alt={post.author}
+            />
+          </Link>
+        ) : (
           <img
             className="author-avatar"
             src={assetUrl(person?.avatar)}
             alt={post.author}
           />
-        </Link>
+        )}
         <div className="author-meta">
-          <Link
-            className="author-name"
-            href={`/profile/${encodeURIComponent(post.authorId || "")}`}
-          >
-            {own ? self.name : post.author}
-          </Link>
+          {canViewAuthor ? (
+            <Link
+              className="author-name"
+              href={`/profile/${encodeURIComponent(post.authorId || "")}`}
+            >
+              {own ? self.name : post.author}
+            </Link>
+          ) : (
+            <span className="author-name">{own ? self.name : post.author}</span>
+          )}
           <Link className="post-time" href={`/post/${post.id}`}>
             {post.time}
             {post.audience ? ` · ${post.audience}` : ""}
@@ -472,7 +491,7 @@ export function PostCard({
             id={`likeBtn${post.id}`}
             data-reaction={post.reaction || ""}
             data-likes={post.likes}
-            disabled={!!pending}
+            disabled={!!pending || !canReact}
             aria-pressed={!!selected}
             aria-expanded={picker && !dismissed}
             aria-label={
@@ -560,8 +579,12 @@ export function PostCard({
           data-testid="post-comment-trigger"
           aria-expanded={dialog === "comments"}
           aria-label="Comment"
-          disabled={!!pending}
-          onClick={() => { setDialog("comments"); void runAction("load-comments", () => loadComments(post.id)); }}
+          disabled={!!pending || !canComment}
+          onClick={() => {
+            if (!canComment) return;
+            setDialog("comments");
+            void runAction("load-comments", () => loadComments(post.id));
+          }}
         >
           <MessageCircle className="action-svg" />
           <span className="btn-text">

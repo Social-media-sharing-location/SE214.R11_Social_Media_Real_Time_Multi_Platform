@@ -423,7 +423,8 @@ select:focus-visible {
   gap: 8px;
   flex-wrap: wrap;
 }
-.relationship-notice {
+.relationship-notice,
+.chat-blocked {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
@@ -437,7 +438,8 @@ select:focus-visible {
   font-size: 13px;
   line-height: 1.55;
 }
-.relationship-notice p { margin: 0; }
+.relationship-notice p,
+.chat-blocked p { margin: 0; }
 @media (max-width: 700px) {
   .relationship-actions,
   .relationship-buttons { justify-content: flex-start; }

@@ -25,6 +25,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { RelationshipActions } from "@/components/relationship-actions";
+import { mapRelationshipError, type RelationshipActionContext } from "@/lib/social-relationship-contract";
 import { assetUrl } from "@/lib/adapters";
 import type { Person, Post } from "@/lib/types";
 
@@ -34,16 +35,17 @@ const path = (page: string, value = "") =>
 const matches = (text: string, query: string) =>
   text.toLowerCase().includes(query.trim().toLowerCase());
 
-function useAsyncAction() {
+/** `context` turns a Backend block rejection into the copy that belongs to that surface (AT-37). */
+function useAsyncAction(context?: RelationshipActionContext) {
   const [pending, setPending] = useState("");
   const [error, setError] = useState("");
   const run = useCallback(async (key: string, action: () => Promise<unknown>) => {
     setPending(key);
     setError("");
     try { await action(); }
-    catch (cause) { setError(cause instanceof Error ? cause.message : "Please try again."); }
+    catch (cause) { setError(context ? mapRelationshipError(cause, context) : cause instanceof Error ? cause.message : "Please try again."); }
     finally { setPending(""); }
-  }, []);
+  }, [context]);
   return { pending, error, run };
 }
 
@@ -162,8 +164,10 @@ export function MessagesScreen({ name = "" }: { name?: string }) {
     setMessageDrafts,
     loadProfile,
     searchPeople,
+    blocked,
+    unblockUser,
   } = useSocial();
-  const action = useAsyncAction();
+  const action = useAsyncAction("message");
   const { run } = action;
   const [query, setQuery] = useState("");
   const message = messageDrafts[name] ?? "";
@@ -177,6 +181,7 @@ export function MessagesScreen({ name = "" }: { name?: string }) {
     (person) => person.id === name && person.id !== self.id,
   );
   const chat = person ? conversations[person.id] : undefined;
+  const isBlocked = !!person && blocked.includes(person.id);
 
   useEffect(() => {
     if (!name || name === self.id) return;
@@ -205,7 +210,7 @@ export function MessagesScreen({ name = "" }: { name?: string }) {
   );
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!person || !message.trim()) return;
+    if (!person || !message.trim() || isBlocked) return;
     void run("send", async () => {
       await sendMessage(person.id, message.slice(0, 2000));
       setMessage("");
@@ -338,6 +343,24 @@ export function MessagesScreen({ name = "" }: { name?: string }) {
                   </Empty>
                 )}
               </div>
+              {isBlocked && (
+                <div className="chat-blocked" role="status">
+                  <p>
+                    <strong>Bạn đã chặn {person.name}.</strong> Tin nhắn cũ vẫn được giữ lại và vẫn đọc được;
+                    hãy bỏ chặn để nhắn tiếp.
+                  </p>
+                  <Button
+                    type="button"
+                    data-action="unblock"
+                    data-value={person.id}
+                    className="secondary-btn h-auto"
+                    disabled={!!action.pending}
+                    onClick={() => void run("unblock", () => unblockUser(person.id))}
+                  >
+                    Bỏ chặn
+                  </Button>
+                </div>
+              )}
               <form
                 data-form="message"
                 className="message-form"
@@ -347,9 +370,9 @@ export function MessagesScreen({ name = "" }: { name?: string }) {
                   ref={input}
                   className="h-auto"
                   name="message"
-                  disabled={!!action.pending}
+                  disabled={!!action.pending || isBlocked}
                   aria-label="Message"
-                  placeholder="Write a message…"
+                  placeholder={isBlocked ? "Đang chặn người dùng này" : "Write a message…"}
                   required
                   maxLength={2000}
                   autoComplete="off"
@@ -359,7 +382,7 @@ export function MessagesScreen({ name = "" }: { name?: string }) {
                 <Button
                   type="submit"
                   className="primary-btn h-auto"
-                  disabled={!message.trim() || !!action.pending}
+                  disabled={!message.trim() || !!action.pending || isBlocked}
                 >
                   Send
                 </Button>

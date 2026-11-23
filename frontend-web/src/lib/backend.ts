@@ -1,5 +1,6 @@
 export type PageDto<T> = { content: T[]; page?: number; size?: number; totalElements?: number; totalPages?: number; last?: boolean };
 export type ProfileDto = { id: string; fullName?: string; avatarUrl?: string; coverUrl?: string; bio?: string; location?: string; readReceiptsEnabled?: boolean };
+export type PostPermissionsDto = { canViewAuthor: boolean; canReact: boolean; canComment: boolean; canRate: boolean };
 export type PostReviewDto = { authorScore: number; attributes?: { attributeId: string; score: number }[] };
 export type PostDto = {
   id: string;
@@ -26,6 +27,7 @@ export type PostDto = {
   version?: number;
   accessMode?: "FULL" | "ANONYMOUS_READ_ONLY";
   authorDisplay?: string;
+  permissions?: PostPermissionsDto;
   review?: PostReviewDto;
 };
 export type CommentDto = { id: string; authorId: string; content: string; parentCommentId?: string; createdAt: string };
