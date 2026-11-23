@@ -110,6 +110,24 @@ class JwtAuthenticationFilterTest {
         assertThat(forwarded.getValue().getRequest().getHeaders()).doesNotContainKeys("X-User-Id", "X-User-Roles");
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"/api/places/branch-a/rating", "/api/reviews/review-1/rating-summary"})
+    void permitsGuestRatingReadsWithoutForwardingIdentityHeaders(String path) {
+        var exchange = MockServerWebExchange.from(MockServerHttpRequest.get(path).header("X-User-Id", "admin").build());
+        filter.filter(exchange, chain).block();
+        var forwarded = org.mockito.ArgumentCaptor.forClass(ServerWebExchange.class);
+        verify(chain).filter(forwarded.capture());
+        assertThat(forwarded.getValue().getRequest().getHeaders()).doesNotContainKeys("X-User-Id", "X-User-Roles");
+    }
+
+    @Test
+    void communityRatingWriteRequiresAuthentication() {
+        var exchange = MockServerWebExchange.from(MockServerHttpRequest.put("/api/reviews/review-1/community-rating").build());
+        filter.filter(exchange, chain).block();
+        assertThat(exchange.getResponse().getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        verify(chain, never()).filter(any());
+    }
+
     @Test
     void validatesAuthorizationWhenPresentOnPlaceDetail() {
         var exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/api/places/branch-a")

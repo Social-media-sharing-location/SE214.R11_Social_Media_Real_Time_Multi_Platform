@@ -19,25 +19,32 @@ public class ReviewRatingRepository {
         this.schema = "\"" + schema.replace("\"", "\"\"") + "\".";
     }
 
-    public record Summary(int count, Double average) {
-        public static final Summary NONE = new Summary(0, null);
+    /** summaryVersion changes with Community Ratings and with REVIEW edits (review_data.version). */
+    public record Summary(int count, Double average, long summaryVersion) {
+        public static final Summary NONE = new Summary(0, null, 1);
     }
 
-    /** Insert or replace the rater's score; replaying the same request leaves the row count unchanged. */
-    public void upsert(String reviewId, String raterId, int score, Instant now) {
-        jdbc.update("insert into " + schema + "community_ratings(review_post_id,rater_id,score,created_at,updated_at) "
+    /**
+     * Insert or replace the rater's score. Returns false when the stored score was already equal, so a repeated
+     * request neither adds a rating nor bumps the summary version.
+     */
+    public boolean upsert(String reviewId, String raterId, int score, Instant now) {
+        int changed = jdbc.update("insert into " + schema + "community_ratings as cr (review_post_id,rater_id,score,created_at,updated_at) "
                         + "values (?,?,?,?,?) on conflict (review_post_id, rater_id) "
-                        + "do update set score = excluded.score, updated_at = excluded.updated_at",
+                        + "do update set score = excluded.score, updated_at = excluded.updated_at "
+                        + "where cr.score <> excluded.score",
                 reviewId, raterId, score, Timestamp.from(now), Timestamp.from(now));
-    }
-
-    public boolean delete(String reviewId, String raterId) {
-        return jdbc.update("delete from " + schema + "community_ratings where review_post_id=? and rater_id=?", reviewId, raterId) > 0;
+        if (changed > 0) {
+            jdbc.update("update " + schema + "review_data set rating_summary_version = rating_summary_version + 1 where post_id = ?", reviewId);
+        }
+        return changed > 0;
     }
 
     public Summary summary(String reviewId) {
-        return jdbc.query("select count(*), avg(score)::float8 from " + schema + "community_ratings where review_post_id=?",
-                (rs, row) -> new Summary(rs.getInt(1), rs.getObject(2) == null ? null : rs.getDouble(2)), reviewId)
+        return jdbc.query("select (select count(*) from " + schema + "community_ratings c where c.review_post_id = r.post_id), "
+                        + "(select avg(score)::float8 from " + schema + "community_ratings c where c.review_post_id = r.post_id), "
+                        + "r.version + r.rating_summary_version - 1 from " + schema + "review_data r where r.post_id = ?",
+                (rs, row) -> new Summary(rs.getInt(1), rs.getObject(2) == null ? null : rs.getDouble(2), rs.getLong(3)), reviewId)
                 .stream().findFirst().orElse(Summary.NONE);
     }
 
