@@ -47,7 +47,7 @@ class PostMigrationPostgresTest {
     void cleanDatabaseRunsBothMigrationsAndEnforcesConstraints() throws Exception {
         inSchema(schema -> {
             var flyway = flyway(schema, false);
-            assertThat(flyway.migrate().migrationsExecuted).isEqualTo(4);
+            assertThat(flyway.migrate().migrationsExecuted).isEqualTo(5);
             assertThat(flyway.migrate().migrationsExecuted).isZero();
             var seedJdbc = new JdbcTemplate(new DriverManagerDataSource(url, user, password));
             assertThat(seedJdbc.queryForList("select id from " + schema + ".categories order by id", String.class))
@@ -107,7 +107,7 @@ class PostMigrationPostgresTest {
                 tx.commit();
             }
             assertThatThrownBy(() -> flyway(schema, false).migrate()).isInstanceOf(FlywayException.class);
-            assertThat(flyway(schema, true).migrate().migrationsExecuted).isEqualTo(3);
+            assertThat(flyway(schema, true).migrate().migrationsExecuted).isEqualTo(4);
             assertThat(flyway(schema, false).migrate().migrationsExecuted).isZero();
 
             try (var factory = hibernate(schema, "validate"); var session = factory.openSession()) {
@@ -276,6 +276,22 @@ class PostMigrationPostgresTest {
     private Flyway flyway(String schema, boolean baseline) {
         return Flyway.configure().dataSource(url, user, password).defaultSchema(schema)
                 .baselineVersion("1").baselineOnMigrate(baseline).load();
+    }
+
+    @Test
+    void v5UpgradePreservesExistingPendingPostsAndAllowsDurableJob() throws Exception {
+        inSchema(schema -> {
+            Flyway.configure().dataSource(url, user, password).defaultSchema(schema).target("4").load().migrate();
+            execute(schema, "insert into place_proposals(id,proposer_id,name,primary_category_id) values ('p','author','Cafe','cafe')");
+            execute(schema, "insert into posts(id,author_id,privacy,post_type,place_proposal_id,publish_status,edit_count,version) values ('pending','author','FRIENDS','SHARE','p','PENDING_PLACE',0,1)");
+            assertThat(flyway(schema, false).migrate().migrationsExecuted).isEqualTo(1);
+            var jdbc = new JdbcTemplate(new DriverManagerDataSource(url, user, password));
+            assertThat(jdbc.queryForObject("select publish_status from " + schema + ".posts where id='pending'", String.class)).isEqualTo("PENDING_PLACE");
+            assertThat(jdbc.queryForObject("select privacy from " + schema + ".posts where id='pending'", String.class)).isEqualTo("FRIENDS");
+            execute(schema, "insert into proposal_post_jobs(proposal_id,decision,actor_id,reason) values ('p','REJECT','admin','Rejected')");
+            assertRejected(schema, "23505", "insert into proposal_post_jobs(proposal_id,decision,actor_id,reason) values ('p','REJECT','admin','Duplicate')");
+            assertThat(flyway(schema, false).migrate().migrationsExecuted).isZero();
+        });
     }
 
     private SessionFactory hibernate(String schema, String ddl) {

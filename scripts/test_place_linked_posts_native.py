@@ -4,6 +4,7 @@ Build with mvn package first. Requires Java 17, psql/createdb/dropdb and redis-s
 Uses PGHOST/PGPORT/PGUSER/PGPASSWORD for the local PostgreSQL connection.
 """
 import base64
+import argparse
 import hashlib
 import hmac
 import json
@@ -32,7 +33,7 @@ def token(actor):
     def encode(value):
         return base64.urlsafe_b64encode(value).rstrip(b"=")
     head = encode(b'{"alg":"HS256","typ":"JWT"}')
-    payload = encode(json.dumps({"sub": actor, "type": "access", "roles": ["USER"],
+    payload = encode(json.dumps({"sub": actor, "type": "access", "roles": ["ADMIN" if actor == "admin" else "USER"],
                                  "iat": int(time.time()), "exp": int(time.time()) + 600}).encode())
     signed = head + b"." + payload
     return (signed + b"." + encode(hmac.new(SECRET.encode(), signed, hashlib.sha256).digest())).decode()
@@ -59,6 +60,9 @@ def request(port, path, method="GET", body=None, actor=None, key=None, headers=N
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--proposal-decisions", action="store_true", help="Also exercise SE214-25 approval/rejection via Gateway")
+    options = parser.parse_args()
     database = "issue10_smoke_" + uuid.uuid4().hex
     temp_base = Path(os.environ.get("TMPDIR", tempfile.gettempdir())) / "opencode"
     temp_base.mkdir(exist_ok=True)
@@ -127,7 +131,7 @@ def main():
         jar("api-gateway", gateway, extra={
             "spring.data.redis.port": redis,
             "spring.cloud.gateway.routes": [{"id": "post-smoke", "uri": f"http://127.0.0.1:{posts}",
-                "predicates": ["Path=/api/posts/**"], "filters": [{"name": "RequestRateLimiter", "args": {
+                "predicates": ["Path=/api/posts/**,/api/place-proposals/**"], "filters": [{"name": "RequestRateLimiter", "args": {
                     "redis-rate-limiter.replenishRate": 100, "redis-rate-limiter.burstCapacity": 200,
                     "key-resolver": "#{@userOrIpKeyResolver}"}}]}],
         })
@@ -164,6 +168,51 @@ def main():
         assert sql("select count(*) from smoke_post.review_creation_ledger") == "1"
         assert sql("select count(*) from smoke_post.post_outbox") == "1"
         print("PASS: native Gateway/Auth/User/Post; identity stripping, create/replay, Block, pending owner/batch visibility, legacy PUT guard and final DB/outbox state")
+        if options.proposal_decisions:
+            sql("""insert into smoke_auth.accounts(id,email,password_hash,status,full_name,created_at)
+                   values ('admin','admin@test.invalid','unused','ACTIVE','Admin',now());
+                   insert into smoke_auth.account_roles values ('admin','ADMIN');
+                   update smoke_post.place_proposals set address='Confirmed',latitude=10,longitude=106 where id='proposal';
+                   insert into smoke_post.proposal_images values ('proposal','image');
+                   insert into smoke_post.place_proposals(id,proposer_id,name,primary_category_id,address,latitude,longitude)
+                   values ('rejected-proposal','actor','Rejected cafe','cafe','Address',10,106);
+                   insert into smoke_post.proposal_images values ('rejected-proposal','image');""")
+            approval = {"decision": "APPROVE"}
+            path = "/api/place-proposals/proposal/decision"
+            assert request(gateway, path, "POST", approval, "actor", "forbidden", {"X-User-Roles": "ADMIN"})[0] == 403
+            assert request(gateway, path, "POST", approval, headers={"X-User-Id": "admin", "X-User-Roles": "ADMIN"})[0] == 401
+            status, decision = request(gateway, path, "POST", approval, "admin", "approve")
+            assert status == 200 and decision["data"]["status"] == "APPROVED", (status, decision)
+            status, replay = request(gateway, path, "POST", approval, "admin", "approve")
+            assert status == 200 and replay["data"] == decision["data"]
+            assert request(gateway, path, "POST", {"decision": "REJECT", "reason": "Opposite"}, "admin", "opposite")[0] == 409
+
+            def wait_state(post_id, expected):
+                deadline = time.monotonic() + 15
+                while time.monotonic() < deadline:
+                    if sql("select publish_status from smoke_post.posts where id='" + post_id + "'") == expected:
+                        return
+                    time.sleep(0.1)  # Poll final DB state, not a fixed synchronization delay.
+                raise AssertionError("Post did not reach " + expected)
+
+            wait_state(pending_id, "PUBLISHED")
+            assert request(gateway, "/api/posts/" + pending_id)[0] == 200
+            body = {"postType": "REVIEW", "visibility": "FRIENDS", "placeProposalId": "rejected-proposal",
+                    "content": "Rejected pending review", "review": {"authorScore": 5}}
+            status, rejected = request(gateway, "/api/posts", "POST", body, "actor", "pending-rejection")
+            assert status == 201, (status, rejected)
+            rejected_id = rejected["data"]["postId"]
+            status, rejection = request(gateway, "/api/place-proposals/rejected-proposal/decision", "POST",
+                                        {"decision": "REJECT", "reason": "Cannot verify location"}, "admin", "reject")
+            assert status == 200 and rejection["data"]["status"] == "REJECTED", (status, rejection)
+            wait_state(rejected_id, "DISCARDED")
+            assert request(gateway, "/api/posts/" + rejected_id)[0] == 404
+            assert request(gateway, "/api/posts/" + rejected_id, actor="actor")[1]["data"]["publishStatus"] == "DISCARDED"
+            assert sql("select count(*) from smoke_post.places") == "2"
+            assert sql("select count(*) from smoke_post.post_outbox where event_type='POST_CREATED'") == "2"
+            assert sql("select count(*) from smoke_post.post_outbox where event_type='POST_DISCARDED'") == "1"
+            assert sql("select payload->>'recipientId' from smoke_post.post_outbox where event_type='POST_DISCARDED'") == "actor"
+            print("PASS: SE214-25 native decisions; real Auth ADMIN check, spoofing denied, approval/replay/conflict, async publish, rejection/discard and notification outbox")
         print("Logs:", log_dir)
     finally:
         for process in reversed(processes):
