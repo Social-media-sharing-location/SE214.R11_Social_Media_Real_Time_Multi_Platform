@@ -204,6 +204,9 @@ public class PlaceLinkedPostService {
         if ("REVIEW".equals(type)) {
             return updateReview(id, body, key);
         }
+        if ("SHARE".equals(type)) {
+            return updateShare(id, body, key);
+        }
         fail(409, "USE_TYPED_PATCH", "Place-linked Posts must be updated through their typed PATCH endpoint");
         return null;
     }
@@ -356,6 +359,140 @@ public class PlaceLinkedPostService {
         JsonNode json = mapper.valueToTree(result);
         posts.remember(actor, "UPDATE_POST", key, hash, 200, json.toString());
         return json;
+    }
+
+    static final int SHARE_EDIT_LIMIT = 2;
+
+    /**
+     * SE214-63: a PUBLISHED SHARE has at most two edits in total, shared between content and media. A save that
+     * changes both counts once; a save with no effective change counts zero. Replays with the same Idempotency-Key
+     * return the stored response, and the counter is consumed by a single guarded UPDATE under a row lock.
+     */
+    @Transactional
+    public JsonNode updateShare(String id, JsonNode body, String key) {
+        String actor = CurrentUserContext.getUserId();
+        if (actor == null || actor.isBlank()) fail(401, "UNAUTHENTICATED", "Authentication required");
+        if (key == null || key.isBlank() || key.length() > 128) fail(400, "BAD_REQUEST", "Idempotency-Key is required (1–128 characters)");
+        if (body == null || !body.isObject()) fail(422, "INVALID_POST_PAYLOAD", "Invalid share update payload");
+
+        var account = accounts.get(actor);
+        if (account == null || !account.success() || account.data() == null
+                || !actor.equals(account.data().id()) || !"ACTIVE".equals(account.data().status())) {
+            fail(403, "PERMISSION_DENIED", "Account is not active");
+        }
+
+        // The target id is part of the fingerprint so one key cannot be replayed against another SHARE.
+        String hash = hash(id + "\n" + canonical(body));
+        posts.lock("update-share:" + actor + ":" + key);
+        var replay = posts.replay(actor, "UPDATE_SHARE", key);
+        if (replay.isPresent()) {
+            if (!hash.equals(replay.get().get("request_hash"))) fail(409, "IDEMPOTENCY_KEY_REUSED", "Key already used with another payload");
+            return parse((String) replay.get().get("body"));
+        }
+
+        var row = posts.findForUpdate(id)
+                .orElseThrow(() -> new PostPayloadFailure(404, "RESOURCE_NOT_FOUND", "Share not found"));
+        if (!"SHARE".equals(row.get("post_type"))) fail(404, "RESOURCE_NOT_FOUND", "Share not found");
+        String status = (String) row.get("publish_status");
+        if ("DELETED".equals(status)) fail(404, "RESOURCE_NOT_FOUND", "Share not found");
+        if (!actor.equals(row.get("author_id"))) fail(403, "PERMISSION_DENIED", "You cannot edit another user's share");
+        if (!"PUBLISHED".equals(status)) fail(409, "INVALID_POST_STATE", "Cannot edit share in status " + status);
+
+        PlaceLinkedPostPayload.validationSharePatchError(body, (String) row.get("place_id"),
+                        (String) row.get("place_proposal_id"), (String) row.get("privacy"))
+                .ifPresent(code -> fail(422, code, "IMMUTABLE_FIELD".equals(code)
+                        ? "Field cannot be changed after publication" : "Invalid share update payload"));
+
+        int currentEditCount = ((Number) row.get("edit_count")).intValue();
+        long currentVersion = ((Number) row.get("version")).longValue();
+        if (body.has("expectedVersion") && body.get("expectedVersion").longValue() != currentVersion) {
+            throw new PostPayloadFailure(409, "CONCURRENT_MODIFICATION", "Share was modified concurrently",
+                    Map.of("currentVersion", currentVersion, "editCount", currentEditCount));
+        }
+
+        String currentContent = (String) row.get("content");
+        String newContent = body.has("content") ? body.get("content").textValue() : currentContent;
+        if (body.has("content") && ProfanityFilter.containsProfanity(newContent)) {
+            fail(422, "INVALID_POST_PAYLOAD", "Content violates community guidelines");
+        }
+        boolean contentChanged = !java.util.Objects.equals(newContent, currentContent);
+
+        List<String> currentMedia = posts.mediaUrls(id);
+        List<String> newMedia = body.has("mediaIds") ? mediaUrls(actor, body.get("mediaIds")) : currentMedia;
+        boolean mediaChanged = !currentMedia.equals(newMedia);
+
+        if ((newContent == null || newContent.isBlank()) && newMedia.isEmpty()) {
+            fail(422, "INVALID_POST_PAYLOAD", "Post must have content or media");
+        }
+
+        if (!contentChanged && !mediaChanged) {
+            JsonNode json = shareResult(id, currentEditCount, currentVersion, currentContent, currentMedia);
+            posts.remember(actor, "UPDATE_SHARE", key, hash, 200, json.toString());
+            return json;
+        }
+
+        if (currentEditCount >= SHARE_EDIT_LIMIT) throw shareLimitReached(currentEditCount, currentVersion);
+
+        int updated = posts.updateShare(id, newContent, currentVersion, clock.instant());
+        if (updated == 0) {
+            var latest = posts.shareEditState(id)
+                    .orElseThrow(() -> new PostPayloadFailure(404, "RESOURCE_NOT_FOUND", "Share not found"));
+            int latestEdits = ((Number) latest.get("edit_count")).intValue();
+            long latestVersion = ((Number) latest.get("version")).longValue();
+            if (latestEdits >= SHARE_EDIT_LIMIT) throw shareLimitReached(latestEdits, latestVersion);
+            throw new PostPayloadFailure(409, "CONCURRENT_MODIFICATION", "Share was modified concurrently",
+                    Map.of("currentVersion", latestVersion, "editCount", latestEdits));
+        }
+        if (mediaChanged) posts.updatePostMedia(id, newMedia);
+
+        JsonNode json = shareResult(id, currentEditCount + 1, currentVersion + 1, newContent, newMedia);
+        posts.remember(actor, "UPDATE_SHARE", key, hash, 200, json.toString());
+        return json;
+    }
+
+    private JsonNode shareResult(String id, int editCount, long version, String content, List<String> mediaUrls) {
+        var result = new LinkedHashMap<String, Object>();
+        result.put("postId", id);
+        result.put("postType", "SHARE");
+        result.put("editCount", editCount);
+        result.put("remainingEdits", Math.max(0, SHARE_EDIT_LIMIT - editCount));
+        result.put("version", version);
+        if (content != null) result.put("content", content);
+        result.put("mediaUrls", mediaUrls);
+        // Round-trip through JSON so the first response is node-for-node equal to an idempotent replay.
+        return parse(serialize(result));
+    }
+
+    private static PostPayloadFailure shareLimitReached(int editCount, long version) {
+        return new PostPayloadFailure(409, "SHARE_EDIT_LIMIT_REACHED", "Maximum 2 edits allowed per share",
+                Map.of("editCount", editCount, "currentVersion", version));
+    }
+
+    /** Resolves media ids to URLs with the same ownership and content-type rules as create(). */
+    private List<String> mediaUrls(String actor, JsonNode ids) {
+        List<String> urls = new ArrayList<>();
+        for (JsonNode mediaId : ids) {
+            com.socialapp.common.dto.ApiResponse<PostMediaClient.Media> response;
+            try {
+                response = media.get(mediaId.textValue());
+            } catch (RuntimeException failure) {
+                for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+                    if (cause instanceof feign.FeignException feign && feign.status() == 404) {
+                        throw new PostPayloadFailure(422, "INVALID_POST_PAYLOAD", "Media not found");
+                    }
+                }
+                throw failure;
+            }
+            if (response == null || !response.success() || response.data() == null) fail(422, "INVALID_POST_PAYLOAD", "Media not found");
+            var file = response.data();
+            if (!actor.equals(file.ownerId())) fail(403, "PERMISSION_DENIED", "Media belongs to another user");
+            if (!mediaId.textValue().equals(file.id()) || file.url() == null || file.url().isBlank()
+                    || file.contentType() == null || !(file.contentType().startsWith("image/") || file.contentType().startsWith("video/"))) {
+                fail(422, "INVALID_POST_PAYLOAD", "Invalid Post media");
+            }
+            urls.add(file.url());
+        }
+        return urls;
     }
 
     private Map<String, Object> ownerState(Map<String, Object> row) {

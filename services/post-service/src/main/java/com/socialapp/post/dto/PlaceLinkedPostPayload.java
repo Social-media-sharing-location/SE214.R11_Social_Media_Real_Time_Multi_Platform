@@ -15,6 +15,8 @@ public final class PlaceLinkedPostPayload {
     private static final Set<String> REVIEW_PATCH_FIELDS = Set.of(
             "expectedVersion", "content", "authorScore", "attributes", "review",
             "postType", "placeId", "placeProposalId", "visibility");
+    private static final Set<String> SHARE_PATCH_FIELDS = Set.of(
+            "expectedVersion", "content", "mediaIds", "postType", "placeId", "placeProposalId", "visibility");
 
     private PlaceLinkedPostPayload() {}
 
@@ -46,6 +48,32 @@ public final class PlaceLinkedPostPayload {
         }
         if (!validScore(review.path("authorScore"))) return Optional.of("INVALID_REVIEW_SCORE");
         if (review.has("attributes") && !validAttributes(review.path("attributes"))) return Optional.of("INVALID_ATTRIBUTE");
+        return Optional.empty();
+    }
+
+    /**
+     * SHARE edits may only change content and/or media. Place, proposal, postType and visibility may be echoed
+     * back unchanged but never modified (IMMUTABLE_FIELD); REVIEW-only fields are rejected.
+     */
+    public static Optional<String> validationSharePatchError(
+            JsonNode body, String currentPlaceId, String currentPlaceProposalId, String currentVisibility) {
+        if (body == null || !body.isObject()) return Optional.of("INVALID_POST_PAYLOAD");
+        if (body.has("postType") && !"SHARE".equals(body.path("postType").textValue())) return Optional.of("IMMUTABLE_FIELD");
+        if (body.has("placeId") && !Objects.equals(body.path("placeId").textValue(), currentPlaceId)) return Optional.of("IMMUTABLE_FIELD");
+        if (body.has("placeProposalId") && !Objects.equals(body.path("placeProposalId").textValue(), currentPlaceProposalId)) {
+            return Optional.of("IMMUTABLE_FIELD");
+        }
+        if (body.has("visibility") && !Objects.equals(body.path("visibility").textValue(), currentVisibility)) return Optional.of("IMMUTABLE_FIELD");
+        if (!onlyFields(body, SHARE_PATCH_FIELDS)) return Optional.of("INVALID_POST_PAYLOAD");
+        if (body.has("expectedVersion")) {
+            JsonNode ver = body.get("expectedVersion");
+            if (!ver.isNumber() || !ver.canConvertToExactIntegral() || !ver.canConvertToLong() || ver.longValue() < 1) {
+                return Optional.of("INVALID_POST_PAYLOAD");
+            }
+        }
+        if (body.has("content") && !nonblank(body.path("content"))) return Optional.of("INVALID_POST_PAYLOAD");
+        if (body.has("mediaIds") && !validMedia(body.path("mediaIds"))) return Optional.of("INVALID_POST_PAYLOAD");
+        if (!body.has("content") && !body.has("mediaIds")) return Optional.of("INVALID_POST_PAYLOAD");
         return Optional.empty();
     }
 
