@@ -46,6 +46,15 @@ public class Fanpage {
     @Column(nullable = false)
     private int followerCount = 0;
 
+    @Builder.Default
+    @Column(nullable = false)
+    private boolean verified = false;
+
+    @Column(name = "official_place_id")
+    private String officialPlaceId;
+
+    private Instant verifiedAt;
+
     private Instant createdAt;
 
     @PrePersist

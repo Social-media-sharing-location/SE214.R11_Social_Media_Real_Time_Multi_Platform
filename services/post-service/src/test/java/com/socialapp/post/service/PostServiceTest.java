@@ -438,6 +438,20 @@ class PostServiceTest {
     }
 
     @Test
+    void deletePost_byFanpageManagerOnUserReview_throwsForbidden_AT33() {
+        CurrentUserContext.setForTests("fanpage-manager-1", List.of("USER"));
+        Post userReview = existingPost("review-1", "user-1");
+        when(postRepository.findById("review-1")).thenReturn(Optional.of(userReview));
+
+        // AT-33: Fanpage Manager của Place gọi API sửa/xóa REVIEW của User -> 403 PERMISSION_DENIED
+        assertThatThrownBy(() -> postService.deletePost("review-1"))
+                .isInstanceOf(ForbiddenException.class)
+                .hasMessageContaining("Only the author can delete this post");
+
+        verify(postRepository, never()).delete(any(Post.class));
+    }
+
+    @Test
     void incrementCommentCount_existingPost_incrementsAndSaves() {
         Post post = existingPost("post-1", "author-1");
         post.setCommentCount(2);

@@ -130,8 +130,12 @@ public class FanpageService {
     @Transactional
     public PageAdmin addOrUpdateAdmin(String pageId, AddAdminRequest request) {
         String currentUserId = requireUserId();
-        requireAdminOrOwner(pageId, currentUserId);
+        requireOwner(pageId, currentUserId);
         getPage(pageId);
+
+        if (request.role() == AdminRole.OWNER) {
+            throw new ForbiddenException("Cannot assign OWNER role via regular admin management; ownership transfer is restricted");
+        }
 
         PageAdmin admin = pageAdminRepository.findByPageIdAndUserId(pageId, request.userId())
                 .orElseGet(() -> PageAdmin.builder()
@@ -146,13 +150,13 @@ public class FanpageService {
     @Transactional
     public void removeAdmin(String pageId, String userId) {
         String currentUserId = requireUserId();
-        requireAdminOrOwner(pageId, currentUserId);
+        requireOwner(pageId, currentUserId);
 
         PageAdmin admin = pageAdminRepository.findByPageIdAndUserId(pageId, userId)
                 .orElseThrow(() -> new ResourceNotFoundException("User is not an admin of this page"));
 
-        if (admin.getRole() == AdminRole.OWNER && pageAdminRepository.countByPageIdAndRole(pageId, AdminRole.OWNER) <= 1) {
-            throw new BadRequestException("Cannot remove the last owner of the page");
+        if (admin.getRole() == AdminRole.OWNER) {
+            throw new BadRequestException("Cannot remove page owner; ownership transfer is restricted");
         }
 
         pageAdminRepository.delete(admin);
@@ -194,6 +198,14 @@ public class FanpageService {
                 .toList();
 
         return new PageImpl<>(pages, pageable, followerRows.getTotalElements());
+    }
+
+    private void requireOwner(String pageId, String userId) {
+        PageAdmin admin = pageAdminRepository.findByPageIdAndUserId(pageId, userId)
+                .orElseThrow(() -> new ForbiddenException("Only page owner may perform this action"));
+        if (admin.getRole() != AdminRole.OWNER) {
+            throw new ForbiddenException("Only page owner may perform this action");
+        }
     }
 
     private void requireAdminOrOwner(String pageId, String userId) {
