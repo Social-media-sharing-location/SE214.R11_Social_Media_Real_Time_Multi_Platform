@@ -322,3 +322,125 @@ select:focus-visible {
     padding: 0;
   }
 }
+
+/* SE214-38 relationship surface — friend vs follow vs pending vs blocked must read
+   at a glance, so the badge carries the tone and the buttons stay text-only like the
+   rest of the profile action bar. */
+.relationship-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.relationship-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  background: var(--nav-hover);
+  color: var(--text-main);
+  font-size: 11px;
+  font-weight: 650;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+.relationship-badge::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.65;
+}
+.relationship-badge[data-tone="friend"] {
+  border-color: transparent;
+  background: var(--text-main);
+  color: var(--bg-window);
+}
+.relationship-badge[data-tone="pending"] {
+  border-style: dashed;
+  color: var(--text-sub);
+}
+.relationship-badge[data-tone="blocked"] {
+  border-color: #cc3d53;
+  background: transparent;
+  color: #cc3d53;
+}
+.relationship-detail {
+  flex: 1 1 100%;
+  margin: 0;
+  color: var(--text-sub);
+  font-size: 11px;
+  line-height: 1.5;
+  text-align: right;
+  text-wrap: pretty;
+}
+.relationship-buttons {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.relationship-error {
+  flex: 1 1 100%;
+  margin: 0;
+  color: #cc3d53;
+  font-size: 12px;
+  text-align: right;
+}
+.danger-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 10px 16px;
+  border: 1px solid #cc3d53;
+  border-radius: 12px;
+  background: transparent;
+  color: #cc3d53;
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: background 0.18s, color 0.18s, opacity 0.18s;
+}
+.danger-btn:hover {
+  background: #cc3d53;
+  color: #ffffff;
+}
+.danger-btn:disabled {
+  opacity: 0.5;
+  cursor: progress;
+}
+.dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.relationship-notice {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 14px 16px;
+  margin-bottom: 18px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 14px;
+  background: var(--nav-hover);
+  font-size: 13px;
+  line-height: 1.55;
+}
+.relationship-notice p { margin: 0; }
+@media (max-width: 700px) {
+  .relationship-actions,
+  .relationship-buttons { justify-content: flex-start; }
+  .relationship-detail,
+  .relationship-error { text-align: left; }
+}

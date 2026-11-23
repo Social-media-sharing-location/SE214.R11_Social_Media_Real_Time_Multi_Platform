@@ -1,0 +1,166 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
+import { test } from 'node:test';
+import ts from 'typescript';
+import * as contract from '../src/lib/social-relationship-contract.ts';
+
+/**
+ * Renders the real component through a minimal hooks/jsx shim so every control,
+ * aria attribute and confirmation dialog is asserted on the actual output tree.
+ */
+function relationshipHarness({ friendshipStatuses = {}, friends = [], following = [], blocked = [] } = {}) {
+  const slots = [], effects = [];
+  let cursor = 0, nodes = [];
+  const calls = [];
+  const hooks = {
+    useRef: initial => { const i = cursor++; return slots[i] ??= { current: initial }; },
+    useState: initial => { const i = cursor++; if (!(i in slots)) slots[i] = initial; return [slots[i], value => { slots[i] = typeof value === 'function' ? value(slots[i]) : value; }]; },
+    useCallback: callback => callback,
+    useEffect: (callback, deps) => {
+      const i = cursor++, previous = slots[i];
+      if (!previous || deps.some((value, index) => !Object.is(value, previous.deps[index]))) {
+        slots[i] = { deps, cleanup: previous?.cleanup };
+        effects.push(() => { slots[i].cleanup?.(); slots[i].cleanup = callback(); });
+      }
+    },
+  };
+  const record = name => async id => { calls.push([name, id]); };
+  const social = {
+    friends, following, blocked, friendshipStatuses,
+    requestFriend: record('requestFriend'), cancelFriendRequest: record('cancelFriendRequest'),
+    acceptFriend: record('acceptFriend'), declineFriend: record('declineFriend'),
+    removeFriend: record('removeFriend'), toggleFollow: record('toggleFollow'),
+    blockUser: record('blockUser'), unblockUser: record('unblockUser'),
+    self: { id: 'user-1', name: 'Thiên Sơn' },
+  };
+  const exports = {}, jsx = (type, props) => ({ type, props });
+  runInNewContext(ts.transpileModule(readFileSync(new URL('../src/components/relationship-actions.tsx', import.meta.url), 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX }, fileName: 'relationship-actions.tsx',
+  }).outputText, {
+    exports,
+    require: name => name === 'react' ? hooks
+      : name === 'react/jsx-runtime' ? { jsx, jsxs: jsx, Fragment: 'fragment' }
+      : name.includes('social-relationship-contract') ? contract
+      : name.includes('social-provider') ? { useSocial: () => social }
+      : name.includes('ui/button') ? { Button: 'button' }
+      : name.includes('ui/dialog') ? { Dialog: 'dialog', DialogContent: 'dialog-content', DialogHeader: 'dialog-header', DialogTitle: 'dialog-title', DialogDescription: 'dialog-description' }
+      : name.includes('next/link') ? { default: 'link' }
+      : name.includes('lucide-react') ? new Proxy({}, { get: (_target, icon) => `icon:${String(icon)}` })
+      : {},
+  });
+  const flatten = tree => Array.isArray(tree) ? tree.flatMap(flatten) : tree && typeof tree === 'object' ? [tree, ...flatten(tree.props?.children)] : [];
+  const textOf = node => {
+    const parts = [];
+    const walk = value => {
+      if (typeof value === 'string' || typeof value === 'number') parts.push(String(value));
+      else if (Array.isArray(value)) value.forEach(walk);
+      else if (value && typeof value === 'object') walk(value.props?.children);
+    };
+    walk(node);
+    return parts.join(' ').replace(/\s+/g, ' ').trim();
+  };
+  const person = { id: 'user-2', name: 'Bạn Kiểm Thử', avatar: 'share_avatar_circle.png', bio: '', location: '' };
+  const h = {
+    calls,
+    render() {
+      cursor = 0;
+      nodes = flatten(exports.RelationshipActions({ person }));
+      for (const run of effects.splice(0)) run();
+      return nodes;
+    },
+    get nodes() { return nodes; },
+    byAction(action) { return nodes.find(node => node.props?.['data-action'] === action); },
+    async activate(action) {
+      const node = h.byAction(action);
+      assert.ok(node, `control ${action} exists`);
+      node.props.onClick?.({ currentTarget: { isConnected: true, focus() {} } });
+      h.render();
+      // Drain the action promise chain (await action -> catch/finally) before asserting.
+      for (let i = 0; i < 12; i++) await Promise.resolve();
+      h.render();
+    },
+    html() { return textOf(nodes); },
+  };
+  return h;
+}
+
+test('AC1 / Review Focus #4: a Follow-only relation renders the public-only indicator and never a friend badge', () => {
+  const h = relationshipHarness({ following: ['user-2'] });
+  h.render();
+  const badge = h.nodes.find(node => node.props?.['data-tone']);
+  assert.equal(badge.props['data-tone'], 'follow');
+  assert.equal(badge.props.children, 'Đang theo dõi', 'the badge itself never claims a friendship');
+  assert.match(h.html(), /Đang theo dõi/);
+  assert.match(h.html(), /Chỉ xem bài Công khai/);
+  assert.equal(h.nodes.some(node => node.props?.['data-tone'] === 'friend'), false, 'no friend badge is rendered');
+  assert.equal(h.byAction('friend-request').props['data-value'], 'user-2');
+  assert.equal(h.byAction('follow').props['aria-pressed'], true);
+  assert.ok(h.nodes.some(node => node.props?.href === '/messages/user-2'), 'message link stays available for an unblocked user');
+  assert.ok(h.byAction('block'), 'block is reachable from the profile');
+});
+
+test('AC1: the four friendship states render their own controls and hooks', async () => {
+  const none = relationshipHarness();
+  none.render();
+  assert.match(none.html(), /Chưa kết nối/);
+  await none.activate('friend-request');
+  assert.deepEqual(none.calls.at(-1), ['requestFriend', 'user-2']);
+
+  const sent = relationshipHarness({ friendshipStatuses: { 'user-2': { status: 'PENDING_SENT', friendshipId: 'friendship-9' } } });
+  sent.render();
+  assert.match(sent.html(), /Đã gửi lời mời/);
+  await sent.activate('cancel-request');
+  assert.deepEqual(sent.calls.at(-1), ['cancelFriendRequest', 'user-2']);
+
+  const received = relationshipHarness({ friendshipStatuses: { 'user-2': { status: 'PENDING_RECEIVED', friendshipId: 'friendship-3' } } });
+  received.render();
+  assert.match(received.html(), /Đang chờ xác nhận/);
+  await received.activate('accept');
+  assert.deepEqual(received.calls.at(-1), ['acceptFriend', 'user-2']);
+  await received.activate('decline');
+  assert.deepEqual(received.calls.at(-1), ['declineFriend', 'user-2']);
+
+  const friends = relationshipHarness({ friendshipStatuses: { 'user-2': { status: 'FRIENDS', friendshipId: 'friendship-2' } } });
+  friends.render();
+  assert.match(friends.html(), /Bạn bè/);
+  assert.equal(friends.byAction('unfriend').props['data-value'], 'user-2');
+  assert.equal(friends.byAction('friend-request'), undefined, 'a friend never sees an add-friend control');
+});
+
+test('AC3 / AT-37: blocking requires an explicit confirmation that prior history is preserved', async () => {
+  const h = relationshipHarness();
+  h.render();
+  const dialog = h.nodes.find(node => node.type === 'dialog');
+  assert.equal(dialog.props.open, false, 'the confirmation is closed until the user asks for it');
+  assert.match(h.html(), /Lịch sử trước đó vẫn được giữ lại/i);
+
+  await h.activate('block');
+  assert.equal(h.calls.length, 0, 'opening the dialog does not block anyone');
+  assert.equal(h.nodes.find(node => node.type === 'dialog').props.open, true);
+
+  await h.activate('confirm-block');
+  assert.deepEqual(h.calls, [['blockUser', 'user-2']]);
+  assert.equal(h.nodes.find(node => node.type === 'dialog').props.open, false, 'the dialog closes after the action');
+});
+
+test('AC3: unfriending also confirms before it revokes friend access', async () => {
+  const h = relationshipHarness({ friendshipStatuses: { 'user-2': { status: 'FRIENDS', friendshipId: 'friendship-2' } } });
+  h.render();
+  await h.activate('unfriend');
+  assert.equal(h.calls.length, 0);
+  await h.activate('confirm-unfriend');
+  assert.deepEqual(h.calls, [['removeFriend', 'user-2']]);
+});
+
+test('AC3: a blocked profile hides friend, follow and message and offers only unblock', async () => {
+  const h = relationshipHarness({ blocked: ['user-2'], following: ['user-2'] });
+  h.render();
+  assert.match(h.html(), /Đã chặn/);
+  for (const action of ['friend-request', 'follow', 'block', 'cancel-request', 'accept', 'unfriend']) {
+    assert.equal(h.byAction(action), undefined, `${action} is unreachable while blocked`);
+  }
+  assert.equal(h.nodes.some(node => node.props?.href === '/messages/user-2'), false, 'a blocked user cannot be messaged from the profile');
+  await h.activate('unblock');
+  assert.deepEqual(h.calls, [['unblockUser', 'user-2']]);
+});
