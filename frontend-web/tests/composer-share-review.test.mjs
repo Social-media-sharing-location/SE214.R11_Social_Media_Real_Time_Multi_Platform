@@ -227,12 +227,33 @@ test('AC1: PENDING_PLACE creation shows a pending notice and never claims a publ
   assert.equal(h.alerts().length, 0);
 });
 
+test('AC1: a media-only post uploads first and sends mediaIds from POST /api/media/upload', async () => {
+  const h = composerHarness();
+  h.click('composerToggle');
+  h.selectTarget({ kind: 'place', place: ACTIVE_PLACE });
+  const file = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'tiny.png', { type: 'image/png' });
+  h.byId('imageAttachmentInput').props.onChange({ target: { files: [file], value: '' } });
+  h.render();
+  await h.send();
+  assert.equal(h.calls.length, 1, 'media-only post passes content-or-media validation');
+  const body = copy(h.calls[0].body);
+  assert.deepEqual(body.mediaIds, ['media-uploaded-1']);
+  assert.equal('content' in body, false);
+});
+
 test('AC3 / AT-06/07: adapters refuse ANONYMOUS_READ_ONLY projections from Feed or Profile hydration', () => {
   const anonymous = adapters.toPost({
     id: 'post-anon', authorId: 'user-2', content: 'Ẩn danh', postType: 'REVIEW',
     placeId: 'place-1', publishStatus: 'PUBLISHED', accessMode: 'ANONYMOUS_READ_ONLY', authorDisplay: 'Người dùng ẩn danh',
   }, [], 'user-1');
   assert.equal(anonymous, null, 'anonymous place projection must never hydrate into Feed state');
+
+  assert.equal(adapters.normalizePostDto({ postId: 'p-full', author: { id: 'user-2' }, postType: 'SHARE' }).id, 'p-full');
+  assert.equal(adapters.normalizePostDto({ content: 'no ids' }), null);
+  const typed = adapters.toPost(adapters.normalizePostDto({ postId: 'p-full', author: { id: 'user-2', displayName: 'Bạn' }, postType: 'REVIEW', placeId: 'place-1', review: { authorScore: 5 } }), [], 'user-1');
+  assert.equal(typed.id, 'p-full');
+  assert.equal(typed.authorId, 'user-2');
+  assert.equal(typed.authorScore, 5);
 
   const full = adapters.toPost({
     id: 'post-full', authorId: 'user-2', content: 'Công khai', postType: 'REVIEW', placeId: 'place-1',

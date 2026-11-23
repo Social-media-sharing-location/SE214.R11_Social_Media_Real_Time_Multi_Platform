@@ -411,7 +411,9 @@ export function Composer({ visible }: { visible: boolean }) {
       authorScore,
       attributes,
     };
-    const errors = validateTypedPostDraft(draft);
+    // Files that are not uploaded yet still satisfy the content-or-media rule.
+    const pendingMedia = draft.mediaIds.length === 0 && attachments.length > 0;
+    const errors = validateTypedPostDraft(pendingMedia ? { ...draft, mediaIds: ["pending-upload"] } : draft);
     if (errors) {
       setFieldErrors(errors);
       setSubmitError("");

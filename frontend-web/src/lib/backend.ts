@@ -3,7 +3,9 @@ export type ProfileDto = { id: string; fullName?: string; avatarUrl?: string; co
 export type PostReviewDto = { authorScore: number; attributes?: { attributeId: string; score: number }[] };
 export type PostDto = {
   id: string;
+  postId?: string;
   authorId: string;
+  author?: { id: string; displayName?: string };
   content?: string;
   mediaUrls?: string[];
   privacy?: string;

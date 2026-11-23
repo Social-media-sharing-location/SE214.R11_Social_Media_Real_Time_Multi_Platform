@@ -2,7 +2,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { MotionConfig } from "motion/react";
 import { api, ApiError, SessionChangedError } from "@/lib/api-client";
-import { privacyToApi, toComment, toMessage, toPerson, toPost } from "@/lib/adapters";
+import { normalizePostDto, privacyToApi, toComment, toMessage, toPerson, toPost } from "@/lib/adapters";
 import { StompConnection } from "@/lib/realtime";
 import { normalizeAudiencePreference, parseTypedPostCreated, type CreateTypedPostBody, type TypedPostCreatedResponse } from "@/lib/place-post-contract";
 import type { PlaceDetail } from "@/lib/place-contract";
@@ -77,8 +77,9 @@ function useSocialState() {
     syncPeople(); return [...profileCache.current.values()];
   }, [syncPeople]);
   const hydratePosts = useCallback(async (data: PostDto[]) => {
-    const version = api.getVersion(), selfId = api.getSession()?.accountId || "", profiles = await ensureProfiles(data.map(post => post.authorId));
-    const mapped = (await Promise.all(data.map(async dto => {
+    const incoming = data.map(normalizePostDto).filter((dto): dto is PostDto => dto !== null);
+    const version = api.getVersion(), selfId = api.getSession()?.accountId || "", profiles = await ensureProfiles(incoming.map(post => post.authorId));
+    const mapped = (await Promise.all(incoming.map(async dto => {
       const post = toPost(dto, profiles, selfId);
       // ANONYMOUS_READ_ONLY belongs to /places/[id]; never hydrate it into Feed/Profile state (AT-06/07).
       if (!post) return null;
