@@ -36,6 +36,8 @@ class FollowServiceTest {
 
     @Mock
     private FollowRepository followRepository;
+    @Mock
+    private com.socialapp.user.repository.BlockRepository blockRepository;
 
     private KafkaTemplate<String, Object> kafkaTemplate;
     private FollowService followService;
@@ -43,7 +45,7 @@ class FollowServiceTest {
     @BeforeEach
     void setUp() {
         kafkaTemplate = mock(KafkaTemplate.class);
-        followService = new FollowService(followRepository, kafkaTemplate);
+        followService = new FollowService(followRepository, blockRepository, kafkaTemplate);
     }
 
     @Test
