@@ -30,6 +30,7 @@ import { mapRelationshipError, type RelationshipActionContext } from "@/lib/soci
 import {
   PROFILE_GENDERS,
   buildProfileUpdatePayload,
+  formatProfileDob,
   genderLabel,
   mapProfileError,
   validateProfileImageFile,
@@ -74,6 +75,30 @@ function Avatar({ person }: { person: Person }) {
       src={assetUrl(person.avatar)}
       alt={person.name}
     />
+  );
+}
+
+/**
+ * AC1: the public profile details as one scannable definition list. Empty fields are omitted
+ * rather than rendered as blank rows, and a profile with nothing to show renders no list at all.
+ */
+function ProfileMeta({ person }: { person: Person }) {
+  const entries = [
+    ["Nơi làm việc", person.workplace?.trim() || ""],
+    ["Vị trí", person.location.trim()],
+    ["Giới tính", genderLabel(person.gender)],
+    ["Ngày sinh", formatProfileDob(person.dob)],
+  ].filter(([, value]) => value !== "");
+  if (!entries.length) return null;
+  return (
+    <dl className="profile-meta-list">
+      {entries.map(([term, value]) => (
+        <div className="profile-meta-item" key={term}>
+          <dt>{term}</dt>
+          <dd>{value}</dd>
+        </div>
+      ))}
+    </dl>
   );
 }
 
@@ -815,42 +840,55 @@ export function ProfileScreen({ name = "" }: { name?: string }) {
                 )}
               </div>
             </div>
-            <p>{person.bio}</p>
-            <p className="muted">{person.location}</p>
-            {isBlocked && (
+            {/* AC2: a blocked profile keeps its identity but loses every restricted detail (FR-02, AT-08). */}
+            {isBlocked ? (
               <div className="relationship-notice" role="status">
                 <p>
                   <strong>Bạn đã chặn {person.name}.</strong> Lời mời kết bạn, theo dõi, bình luận cảm xúc và tin
                   nhắn mới đang bị dừng. Lịch sử trước đó vẫn được giữ lại.
                 </p>
               </div>
+            ) : (
+              <>
+                {person.bio.trim() && <p>{person.bio}</p>}
+                <ProfileMeta person={person} />
+                <div className="profile-stats">
+                  {isSelf ? (
+                    <>
+                      <Link className="text-link" href={path("friends", "all")}>
+                        {friends.length} {friends.length === 1 ? "friend" : "friends"}
+                      </Link>
+                      <Link
+                        className="text-link"
+                        href={path("friends", "following")}
+                      >
+                        {following.length} known following
+                      </Link>
+                    </>
+                  ) : (
+                    <>
+                      <span>
+                        {ownPosts.length} {ownPosts.length === 1 ? "post" : "posts"}
+                      </span>
+                      <span>
+                        {photos.length} {photos.length === 1 ? "photo" : "photos"}
+                      </span>
+                    </>
+                  )}
+                </div>
+              </>
             )}
-            <div className="profile-stats">
-              {isSelf ? (
-                <>
-                  <Link className="text-link" href={path("friends", "all")}>
-                    {friends.length} {friends.length === 1 ? "friend" : "friends"}
-                  </Link>
-                  <Link
-                    className="text-link"
-                    href={path("friends", "following")}
-                  >
-                    {following.length} known following
-                  </Link>
-                </>
-              ) : (
-                <>
-                  <span>
-                    {ownPosts.length} {ownPosts.length === 1 ? "post" : "posts"}
-                  </span>
-                  <span>
-                    {photos.length} {photos.length === 1 ? "photo" : "photos"}
-                  </span>
-                </>
-              )}
-            </div>
           </section>
-          <nav className="screen-tabs" aria-label="Profile sections">
+          <ActionFeedback {...action} />
+          {isBlocked ? (
+            <div id="profilePosts" className="profile-posts-locked">
+              <Empty title="Nội dung đang bị ẩn">
+                Bỏ chặn để xem lại bài viết của {person.name}.
+              </Empty>
+            </div>
+          ) : (
+            <>
+              <nav className="screen-tabs" aria-label="Profile sections">
             {[
               ["posts", "Posts"],
               ["photos", "Photos"],
@@ -870,7 +908,6 @@ export function ProfileScreen({ name = "" }: { name?: string }) {
               </Button>
             ))}
           </nav>
-          <ActionFeedback {...action} />
           <motion.div id="profilePosts" animate={contentMotion}>
             {!isSelf && action.pending === "profile" ? (
               <Empty title="Đang tải bài viết…">
@@ -918,6 +955,8 @@ export function ProfileScreen({ name = "" }: { name?: string }) {
               </Empty>
             )}
           </motion.div>
+            </>
+          )}
         </>
       ) : (
         <>

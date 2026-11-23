@@ -581,3 +581,46 @@ select:focus-visible {
 @media (max-width: 640px) {
   .settings-form .settings-grid { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* Profile metadata strip (SE214-73 / #50 AC1)
+   A definition list, not a badge cloud: two-column term/value pairs that fold to one column at
+   375px and keep every value on the surface colour, so light and dark both clear WCAG AA. */
+.profile-meta-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), max-content));
+  gap: 10px 28px;
+  margin: 14px 0 0;
+  padding: 14px 16px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 14px;
+  background: var(--nav-hover);
+}
+.profile-meta-item { display: grid; gap: 2px; min-width: 0; }
+.profile-meta-item dt {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-sub);
+}
+.profile-meta-item dd {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.45;
+  color: var(--text-main);
+  overflow-wrap: anywhere;
+}
+.profile-posts-locked { margin-top: 4px; }
+/* Calm, non-alarmist permanent denial: the page never pretends the post might come back. */
+.post-access-denied { gap: 10px; }
+.post-access-denied h2 { font-size: 18px; }
+.post-access-denied p {
+  max-width: 46ch;
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--text-sub);
+}
+@media (max-width: 640px) {
+  .profile-meta-list { grid-template-columns: minmax(0, 1fr); padding: 12px 14px; }
+}
