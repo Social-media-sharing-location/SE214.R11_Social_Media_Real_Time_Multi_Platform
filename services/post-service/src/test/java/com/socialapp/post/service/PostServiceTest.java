@@ -459,36 +459,53 @@ class PostServiceTest {
     }
 
     @Test
-    void applyReactionDelta_added_incrementsCount() {
-        Post post = existingPost("post-1", "author-1");
-        post.setReactionCount(4);
-        when(postRepository.findById("post-1")).thenReturn(Optional.of(post));
+    void recentVisibleByAuthor_followOnlyViewerGetsPublicButNotFriendsPosts() {
+        Post publicPost = existingPost("public-1", "author-1");
+        Post friendsPost = existingPost("friends-1", "author-1");
+        friendsPost.setPrivacy(Privacy.FRIENDS);
+        when(postRepository.findByAuthorId(eq("author-1"), any(Pageable.class)))
+                .thenReturn(new PageImpl<>(List.of(friendsPost, publicPost)));
+        when(userServiceClient.getFriendIds("author-1")).thenReturn(List.of("friend-1"));
 
+        assertThat(postService.getRecentVisibleByAuthor("author-1", "follower-1", 20)).containsExactly(publicPost);
+        assertThat(postService.getRecentVisibleByAuthor("author-1", "friend-1", 20))
+                .containsExactly(friendsPost, publicPost);
+    }
+
+    @Test
+    void recentVisibleByAuthor_requestsNewestFirstWithinABoundedPage() {
+        when(postRepository.findByAuthorId(eq("author-1"), any(Pageable.class))).thenReturn(Page.empty());
+
+        postService.getRecentVisibleByAuthor("author-1", "follower-1", 10_000);
+
+        ArgumentCaptor<Pageable> captor = ArgumentCaptor.forClass(Pageable.class);
+        verify(postRepository).findByAuthorId(eq("author-1"), captor.capture());
+        assertThat(captor.getValue().getPageSize()).isEqualTo(50);
+        assertThat(captor.getValue().getSort().getOrderFor("createdAt").isDescending()).isTrue();
+    }
+
+    @Test
+    void applyReactionDelta_added_incrementsAtomicallyInSql() {
         postService.applyReactionDelta("post-1", false);
 
-        assertThat(post.getReactionCount()).isEqualTo(5);
+        verify(postRepository).addReactionDelta("post-1", 1);
+        verify(postRepository, never()).save(any());
     }
 
     @Test
-    void applyReactionDelta_removed_decrementsCount() {
-        Post post = existingPost("post-1", "author-1");
-        post.setReactionCount(4);
-        when(postRepository.findById("post-1")).thenReturn(Optional.of(post));
-
+    void applyReactionDelta_removed_decrementsAtomicallyInSql() {
         postService.applyReactionDelta("post-1", true);
 
-        assertThat(post.getReactionCount()).isEqualTo(3);
+        verify(postRepository).addReactionDelta("post-1", -1);
+        verify(postRepository, never()).save(any());
     }
 
     @Test
-    void applyReactionDelta_removedAtZero_clampsAtZeroInsteadOfGoingNegative() {
-        Post post = existingPost("post-1", "author-1");
-        post.setReactionCount(0);
-        when(postRepository.findById("post-1")).thenReturn(Optional.of(post));
+    void reactionCount_isNotWrittenByOrdinaryPostSaves() throws Exception {
+        var column = Post.class.getDeclaredField("reactionCount").getAnnotation(jakarta.persistence.Column.class);
 
-        postService.applyReactionDelta("post-1", true);
-
-        assertThat(post.getReactionCount()).isZero();
+        assertThat(column).isNotNull();
+        assertThat(column.updatable()).isFalse();
     }
 
     @Test

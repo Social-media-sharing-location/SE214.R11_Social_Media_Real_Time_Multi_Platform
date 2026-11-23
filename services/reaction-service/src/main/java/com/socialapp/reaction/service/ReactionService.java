@@ -12,6 +12,7 @@ import com.socialapp.reaction.dto.UpsertReactionRequest;
 import com.socialapp.reaction.entity.Reaction;
 import com.socialapp.reaction.repository.ReactionRepository;
 import lombok.RequiredArgsConstructor;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.stereotype.Service;
 
@@ -41,25 +42,47 @@ public class ReactionService {
             throw new IllegalStateException("Readable reaction target did not provide its owner");
         }
 
-        Reaction reaction = reactionRepository
-                .findByTargetTypeAndTargetIdAndUserId(request.targetType(), request.targetId(), userId)
-                .map(existing -> {
-                    existing.setType(request.type());
-                    existing.setTargetOwnerId(targetOwnerId);
-                    return existing;
-                })
-                .orElseGet(() -> Reaction.builder()
-                        .targetType(request.targetType())
-                        .targetId(request.targetId())
-                        .targetOwnerId(targetOwnerId)
-                        .userId(userId)
-                        .type(request.type())
-                        .build());
+        Optional<Reaction> existing = reactionRepository
+                .findByTargetTypeAndTargetIdAndUserId(request.targetType(), request.targetId(), userId);
+        if (existing.isPresent()) {
+            return changeType(existing.get(), request.type(), targetOwnerId);
+        }
 
-        Reaction saved = reactionRepository.save(reaction);
+        Reaction created = Reaction.builder()
+                .targetType(request.targetType())
+                .targetId(request.targetId())
+                .targetOwnerId(targetOwnerId)
+                .userId(userId)
+                .type(request.type())
+                .build();
+        Reaction saved;
+        try {
+            saved = reactionRepository.saveAndFlush(created);
+        } catch (DataIntegrityViolationException concurrentInsert) {
+            // A parallel request from the same user inserted first (unique target/user).
+            // Treat this one as a type change so the total is counted only once.
+            Reaction winner = reactionRepository
+                    .findByTargetTypeAndTargetIdAndUserId(request.targetType(), request.targetId(), userId)
+                    .orElseThrow(() -> concurrentInsert);
+            return changeType(winner, request.type(), targetOwnerId);
+        }
 
+        // Only a new reaction changes the total, so only it is announced (+1 downstream).
         publishEvent(saved, false);
         return saved;
+    }
+
+    /**
+     * Changing the type (or re-sending the same one) keeps the user's single reaction,
+     * so no event is published: consumers treat every non-removed event as +1.
+     */
+    private Reaction changeType(Reaction reaction, ReactionType type, String targetOwnerId) {
+        if (reaction.getType() == type && targetOwnerId.equals(reaction.getTargetOwnerId())) {
+            return reaction;
+        }
+        reaction.setType(type);
+        reaction.setTargetOwnerId(targetOwnerId);
+        return reactionRepository.save(reaction);
     }
 
     public void delete(TargetType targetType, String targetId) {
@@ -70,8 +93,10 @@ public class ReactionService {
             return;
         }
         Reaction reaction = existing.get();
-        reactionRepository.delete(reaction);
-        publishEvent(reaction, true);
+        // Two concurrent removals both find the row; only the one that deletes it reports -1.
+        if (reactionRepository.deleteOne(reaction.getId()) == 1) {
+            publishEvent(reaction, true);
+        }
     }
 
     public Optional<Reaction> getMyReaction(TargetType targetType, String targetId) {

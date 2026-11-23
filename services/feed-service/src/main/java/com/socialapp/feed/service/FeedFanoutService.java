@@ -1,9 +1,12 @@
 package com.socialapp.feed.service;
 
+import com.socialapp.common.event.FollowEvent;
 import com.socialapp.common.event.PostCreatedEvent;
 import com.socialapp.feed.client.FanpageClient;
+import com.socialapp.feed.client.PostClient;
 import com.socialapp.feed.client.UserClient;
 import com.socialapp.feed.dto.PageFollowerDto;
+import com.socialapp.feed.dto.PostDto;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -11,7 +14,9 @@ import org.springframework.stereotype.Service;
 
 import java.time.Instant;
 import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Each Feign client here (UserClient, FanpageClient) is wired
@@ -28,10 +33,13 @@ public class FeedFanoutService {
     private static final String FEED_KEY_PREFIX = "feed:";
     private static final int MAX_FEED_SIZE = 500;
     private static final int MEMBER_PAGE_SIZE = 1000;
+    /** How many of the followee's newest readable posts a new follow pre-fills. */
+    static final int FOLLOW_BACKFILL_LIMIT = 20;
 
     private final StringRedisTemplate redisTemplate;
     private final FanpageClient fanpageClient;
     private final UserClient userClient;
+    private final PostClient postClient;
 
     public void fanout(PostCreatedEvent event) {
         if (event.groupId() != null) {
@@ -54,15 +62,51 @@ public class FeedFanoutService {
         pushToFeed(event.authorId(), event.postId());
     }
 
+    /**
+     * Friends receive PUBLIC and FRIENDS posts. Followers receive PUBLIC posts only:
+     * a one-way follow never grants Friend access. Feed reads still re-check every
+     * post with the viewer's identity, so this list is only a candidate audience.
+     */
     private void fanoutPersonal(PostCreatedEvent event) {
         pushToFeed(event.authorId(), event.postId());
 
-        if ("PUBLIC".equals(event.privacy()) || "FRIENDS".equals(event.privacy())) {
-            List<String> friendIds = fetchFriendIds(event.authorId());
-            for (String friendId : friendIds) {
-                pushToFeed(friendId, event.postId());
-            }
+        boolean isPublic = "PUBLIC".equals(event.privacy());
+        if (!isPublic && !"FRIENDS".equals(event.privacy())) {
+            return;
         }
+        Set<String> audience = new LinkedHashSet<>(fetchFriendIds(event.authorId()));
+        if (isPublic) {
+            audience.addAll(fetchFollowerIds(event.authorId()));
+        }
+        audience.remove(event.authorId());
+        for (String userId : audience) {
+            pushToFeed(userId, event.postId());
+        }
+    }
+
+    /**
+     * A new follow pre-fills the follower's feed with the followee's newest posts that
+     * post-service lets this follower read. Posts keep their creation time as score,
+     * and posts already in the feed keep their position.
+     */
+    public void backfillFollow(FollowEvent event) {
+        if (event.followerId() == null || event.followeeId() == null
+                || event.followerId().equals(event.followeeId())) {
+            return;
+        }
+        var response = postClient.getRecentByAuthor(event.followeeId(), event.followerId(), FOLLOW_BACKFILL_LIMIT);
+        if (response == null || response.data() == null || response.data().isEmpty()) {
+            return;
+        }
+        String key = FEED_KEY_PREFIX + event.followerId();
+        for (PostDto post : response.data()) {
+            if (post.id() == null) {
+                continue;
+            }
+            Instant created = post.createdAt() != null ? post.createdAt() : Instant.now();
+            redisTemplate.opsForZSet().addIfAbsent(key, post.id(), created.toEpochMilli());
+        }
+        redisTemplate.opsForZSet().removeRange(key, 0, -(MAX_FEED_SIZE + 1));
     }
 
     private void pushToFeed(String userId, String postId) {
@@ -86,5 +130,10 @@ public class FeedFanoutService {
     private List<String> fetchFriendIds(String userId) {
         List<String> friendIds = userClient.getFriendIds(userId);
         return friendIds == null ? Collections.emptyList() : friendIds;
+    }
+
+    private List<String> fetchFollowerIds(String userId) {
+        List<String> followerIds = userClient.getFollowerIds(userId);
+        return followerIds == null ? Collections.emptyList() : followerIds;
     }
 }

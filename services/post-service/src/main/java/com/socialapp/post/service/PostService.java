@@ -285,12 +285,23 @@ public class PostService {
         });
     }
 
+    /** Atomic in SQL, so concurrent events and unrelated Post saves cannot lose an update. */
     public void applyReactionDelta(String postId, boolean removed) {
-        postRepository.findById(postId).ifPresent(post -> {
-            int newCount = removed ? post.getReactionCount() - 1 : post.getReactionCount() + 1;
-            post.setReactionCount(Math.max(newCount, 0));
-            postRepository.save(post);
-        });
+        postRepository.addReactionDelta(postId, removed ? -1 : 1);
+    }
+
+    /**
+     * Newest posts of an author that the viewer may read, used to fill a new follower's
+     * feed. Same privacy rule as every other read: PUBLIC for a follower, FRIENDS only
+     * for a friend.
+     */
+    public List<Post> getRecentVisibleByAuthor(String authorId, String viewerId, int limit) {
+        int size = Math.max(1, Math.min(limit, 50));
+        var page = postRepository.findByAuthorId(authorId,
+                org.springframework.data.domain.PageRequest.of(0, size,
+                        org.springframework.data.domain.Sort.by(org.springframework.data.domain.Sort.Direction.DESC, "createdAt")));
+        String viewer = blankToNull(viewerId);
+        return page.getContent().stream().filter(post -> canView(post, viewer)).toList();
     }
 
     /** Driven by moderation-service's ContentRemovedEvent — idempotent, a no-op if already gone. */

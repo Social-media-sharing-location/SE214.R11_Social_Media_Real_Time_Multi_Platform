@@ -36,6 +36,11 @@ public interface PostRepository extends JpaRepository<Post, String> {
 
     List<Post> findByIdIn(List<String> ids);
 
+    @org.springframework.data.jpa.repository.Modifying
+    @org.springframework.transaction.annotation.Transactional
+    @Query(value = "update {h-schema}posts set reaction_count = greatest(reaction_count + :delta, 0) where id = :id", nativeQuery = true)
+    int addReactionDelta(@Param("id") String id, @Param("delta") int delta);
+
     // Global search only ever searches PUBLIC posts — see PostService.searchPublicPosts.
     @Query("select p from Post p where lower(p.content) like lower(concat('%', :content, '%')) and p.privacy = :privacy "
             + "and (p.publishStatus is null or p.publishStatus = 'PUBLISHED')")

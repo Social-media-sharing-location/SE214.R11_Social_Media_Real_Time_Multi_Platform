@@ -6,6 +6,8 @@ import com.socialapp.common.exception.ConflictException;
 import com.socialapp.common.exception.UnauthorizedException;
 import com.socialapp.user.dto.FollowStatusResponse;
 import com.socialapp.user.entity.Follow;
+import com.socialapp.user.entity.Block;
+import com.socialapp.user.repository.BlockRepository;
 import com.socialapp.user.repository.FollowRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.kafka.core.KafkaTemplate;
@@ -13,6 +15,9 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
+import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * A follow graph independent of friendship: you can follow someone (see
@@ -28,6 +33,7 @@ import java.time.Instant;
 public class FollowService {
 
     private final FollowRepository followRepository;
+    private final BlockRepository blockRepository;
     private final KafkaTemplate<String, Object> kafkaTemplate;
 
     @Transactional
@@ -38,6 +44,9 @@ public class FollowService {
         }
         if (followRepository.existsByFollowerIdAndFolloweeId(currentUserId, targetId)) {
             return;
+        }
+        if (blockRepository.existsEitherDirection(currentUserId, targetId)) {
+            throw new ConflictException("Cannot follow; a block exists between these users");
         }
         followRepository.save(Follow.builder().followerId(currentUserId).followeeId(targetId).build());
         kafkaTemplate.send(KafkaTopics.FOLLOW, new FollowEvent(currentUserId, targetId, Instant.now()));
@@ -58,6 +67,22 @@ public class FollowService {
         long followerCount = followRepository.countByFolloweeId(targetId);
         long followingCount = followRepository.countByFollowerId(targetId);
         return new FollowStatusResponse(following, followerCount, followingCount);
+    }
+
+    /**
+     * Feed audience for a user's posts: everyone following them, minus anyone on either
+     * side of a block (a block placed after the follow does not delete the follow row).
+     * Following grants no Friend access; post-service still decides per post.
+     */
+    public List<String> followerIds(String userId) {
+        Set<String> blocked = blockRepository.findByBlockerIdOrBlockedId(userId, userId).stream()
+                .map(block -> userId.equals(block.getBlockerId()) ? block.getBlockedId() : block.getBlockerId())
+                .collect(Collectors.toSet());
+        return followRepository.findAllByFolloweeId(userId).stream()
+                .map(Follow::getFollowerId)
+                .filter(id -> !blocked.contains(id))
+                .distinct()
+                .toList();
     }
 
     /** Called from FriendshipService when a friend request is accepted — silent (no Kafka event/notification), since this is an implicit side effect of friending, not an explicit follow action. */

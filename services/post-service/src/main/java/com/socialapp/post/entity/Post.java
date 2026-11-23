@@ -87,7 +87,10 @@ public class Post {
     @Builder.Default
     private int commentCount = 0;
 
+    // Written only by PostRepository.addReactionDelta: an ordinary save of a stale
+    // entity (edit, pin, share) must never overwrite the live reaction total.
     @Builder.Default
+    @Column(updatable = false)
     private int reactionCount = 0;
 
     // Explicit SQL-level DEFAULT — without it, Hibernate's ALTER TABLE ADD COLUMN
