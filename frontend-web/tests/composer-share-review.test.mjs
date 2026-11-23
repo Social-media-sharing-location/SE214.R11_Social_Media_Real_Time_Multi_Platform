@@ -154,7 +154,7 @@ test('AC2: audience options are only Public and Friends, and SHARE never sends a
   assert.equal(body.postType, 'SHARE');
   assert.equal(body.placeId, 'place-1');
   assert.equal(body.visibility, 'PUBLIC');
-  assert.match(h.calls[0].key, /^key-/);
+  assert.ok(typeof h.calls[0].key === 'string' && h.calls[0].key.length > 0, 'POST carries an Idempotency-Key');
   assert.equal(h.draft.text, '', 'draft clears after a published post');
 });
 

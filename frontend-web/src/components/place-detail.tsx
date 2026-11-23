@@ -21,6 +21,7 @@ import {
   type PlacePostRead,
   type PlaceRating,
 } from "@/lib/place-contract";
+import { canPostToTarget } from "@/lib/place-post-contract";
 
 type PrimaryState =
   | { key: string; status: "loading" }
@@ -146,7 +147,7 @@ const getVersionSnapshot = () => api.getVersion();
 const getServerVersionSnapshot = () => -1;
 
 export function PlaceDetail({ id }: { id: string }) {
-  const { session } = useSocial();
+  const { session, openComposerForPlace } = useSocial();
   const authenticated = Boolean(session);
   const version = useSyncExternalStore(
     subscribeVersion,
@@ -359,6 +360,7 @@ export function PlaceDetail({ id }: { id: string }) {
     ? { latitude: place.location.latitude as number, longitude: place.location.longitude as number }
     : null;
   const directionsUrl = buildGoogleMapsDirectionsUrl(place.location.latitude, place.location.longitude);
+  const canWriteHere = canPostToTarget({ kind: "place", place }, "SHARE").allowed;
 
   return (
     <div className="space-y-6 pb-8">
@@ -434,6 +436,16 @@ export function PlaceDetail({ id }: { id: string }) {
             )}
           </div>
 
+          {authenticated && canWriteHere && (
+            <Button
+              type="button"
+              id="placeWritePostBtn"
+              className="h-auto"
+              onClick={() => openComposerForPlace(place)}
+            >
+              Viết bài tại địa điểm này
+            </Button>
+          )}
           {directionsUrl && (
             <a
               href={directionsUrl}

@@ -263,6 +263,13 @@ export function visibilityFromAudience(audience: AudiencePreference | string | n
   return normalizeAudiencePreference(audience) === "Friends" ? "FRIENDS" : "PUBLIC";
 }
 
+export function createIdempotencyKey(): string {
+  try {
+    if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  } catch { /* Fall back for environments without Web Crypto. */ }
+  return `idem-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+}
+
 export function canUpgradeVisibility(
   post: { own?: boolean; audience?: string; postType?: string; publishStatus?: string },
 ): boolean {

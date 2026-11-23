@@ -2,7 +2,7 @@
 import Link from "next/link";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { Heart, MessageCircle, MoreHorizontal, Send, Share2 } from "lucide-react";
+import { Heart, MapPin, MessageCircle, MoreHorizontal, Send, Share2, Star } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -28,6 +28,7 @@ import { useSocial } from "./social-provider";
 import type { Post, PostComment, Attachment } from "@/lib/types";
 import { assetUrl } from "@/lib/adapters";
 import { SecureImage, SecureVideo } from "./secure-media";
+import { canUpgradeVisibility, createIdempotencyKey, mapTypedPostError } from "@/lib/place-post-contract";
 const reactions = [
   ["like", "👍", "Like"],
   ["love", "❤️", "Love"],
@@ -96,6 +97,7 @@ export function PostCard({
     reportPost,
     addComment,
     loadComments,
+    upgradePostVisibility,
   } = useSocial();
   const own = !!self.id && post.authorId === self.id;
   const person = own ? self : people.find((p) => p.id === post.authorId);
@@ -108,6 +110,28 @@ export function PostCard({
     try { return (await action()) !== false; }
     catch (cause) { const message = cause instanceof Error ? cause.message : "Request failed. Please retry."; setActionError(message); setToast(message, true); return false; }
     finally { pendingRef.current = false; setPending(""); }
+  }
+  // One key per (post, version) so a failed retry replays the exact same PATCH.
+  const upgradeKey = useRef<{ version?: number; key: string } | null>(null);
+  const canUpgrade = own && canUpgradeVisibility(post);
+  async function upgradeVisibility() {
+    const expectedVersion = post.version ?? 1;
+    if (!upgradeKey.current || upgradeKey.current.version !== expectedVersion) {
+      upgradeKey.current = { version: expectedVersion, key: createIdempotencyKey() };
+    }
+    const key = upgradeKey.current.key;
+    const upgraded = await runAction("visibility", async () => {
+      try {
+        await upgradePostVisibility(post.id, expectedVersion, key);
+        return true;
+      } catch (cause) {
+        throw new Error(mapTypedPostError(cause));
+      }
+    });
+    if (upgraded) {
+      upgradeKey.current = null;
+      setToast("Bài viết đã được chuyển sang Công khai.");
+    }
   }
   const moreRef = useRef<HTMLButtonElement>(null),
     commentTriggerRef = useRef<HTMLButtonElement>(null),
@@ -311,6 +335,15 @@ export function PostCard({
             </DropdownMenuItem>
             {own && (
               <>
+                {canUpgrade && (
+                  <DropdownMenuItem
+                    data-testid="post-upgrade-visibility"
+                    disabled={!!pending}
+                    onSelect={() => void upgradeVisibility()}
+                  >
+                    Chuyển sang Công khai
+                  </DropdownMenuItem>
+                )}
                 <DropdownMenuItem onSelect={() => { setEditText(post.text); setDialog("edit"); }}>Edit Post</DropdownMenuItem>
                 <DropdownMenuItem onSelect={() => setDialog("delete")}>Delete Post</DropdownMenuItem>
               </>
@@ -318,6 +351,29 @@ export function PostCard({
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
+      {(post.placeId || post.postType === "REVIEW") && (
+        <div className="flex flex-wrap items-center gap-2">
+          {post.placeId && (
+            <Link
+              className="inline-flex items-center gap-1 rounded-full bg-secondary px-2.5 py-0.5 text-xs font-medium"
+              data-testid="post-place-link"
+              href={`/places/${encodeURIComponent(post.placeId)}`}
+            >
+              <MapPin size={12} aria-hidden="true" />
+              Xem địa điểm
+            </Link>
+          )}
+          {post.postType === "REVIEW" && typeof post.authorScore === "number" && (
+            <span
+              className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2.5 py-0.5 text-xs font-semibold text-primary"
+              data-testid="post-review-score"
+            >
+              <Star size={12} aria-hidden="true" />
+              {post.authorScore}/5
+            </span>
+          )}
+        </div>
+      )}
       {post.text && (
         <div className="post-text-content">
           <p data-post-text>

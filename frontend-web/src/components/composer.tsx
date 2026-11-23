@@ -44,6 +44,7 @@ import { assetUrl } from "@/lib/adapters";
 import {
   AUDIENCE_OPTIONS,
   buildCreateTypedPostBody,
+  createIdempotencyKey,
   mapTypedPostError,
   normalizeAudiencePreference,
   targetCategoryId,
@@ -73,13 +74,6 @@ const emojis = emojiGroups.flatMap(([id, , group, records]) =>
     return { id, group, emoji, name: words.join(" ") };
   }),
 );
-
-function newIdempotencyKey(): string {
-  try {
-    if (typeof window !== "undefined" && window.crypto?.randomUUID) return window.crypto.randomUUID();
-  } catch { /* Fall through to a non-cryptographic key for unsupported browsers. */ }
-  return `post-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
-}
 
 function EmojiPicker({
   rememberSelection,
@@ -437,7 +431,7 @@ export function Composer({ visible }: { visible: boolean }) {
       // Retrying the same payload must reuse the same key; editing rotates it (409 IDEMPOTENCY_KEY_REUSED).
       const fingerprint = JSON.stringify(body);
       if (idempotency.current?.fingerprint !== fingerprint) {
-        idempotency.current = { fingerprint, key: newIdempotencyKey() };
+        idempotency.current = { fingerprint, key: createIdempotencyKey() };
       }
       const created = await createTypedPost(body, idempotency.current.key);
       idempotency.current = null;
