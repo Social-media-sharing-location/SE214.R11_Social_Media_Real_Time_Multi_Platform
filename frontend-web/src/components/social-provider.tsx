@@ -7,7 +7,7 @@ import { StompConnection } from "@/lib/realtime";
 import { normalizeAudiencePreference, openComposerDraftForPlace, parseTypedPostCreated, type CreateTypedPostBody, type TypedPostDraft, type TypedPostCreatedResponse } from "@/lib/place-post-contract";
 import type { PlaceDetail } from "@/lib/place-contract";
 import type { CommentDto, ConversationDto, FollowStatusDto, FriendshipDto, FriendshipStatusDto, MessageDto, NotificationDto, PageDto, PostDto, ProfileDto } from "@/lib/backend";
-import { NO_RELATION, parseFollowStatus, parseFriendshipStatus, purgePostsAfterRelationshipChange, type FriendshipRelation } from "@/lib/social-relationship-contract";
+import { NO_RELATION, mapRelationshipError, parseFollowStatus, parseFriendshipStatus, revokedPostIds, type FriendshipRelation } from "@/lib/social-relationship-contract";
 import type { Attachment, ComposerDraft, Conversation, Message, Person, Post, Preview } from "@/lib/types";
 
 /** Drafts persisted by older sessions may lack the typed fields; fill them before merging. */
@@ -56,6 +56,8 @@ function useSocialState() {
   const [friendshipStatuses, setFriendshipStatuses] = useState<Record<string, FriendshipRelation>>({});
   /** AC2: exact ordered post ids of the latest `GET /api/posts/author/{id}` answer per profile. */
   const [profilePostIds, setProfilePostIds] = useState<Record<string, string[]>>({});
+  // Latest committed post cache, read by purges that finish after an await (never a stale closure).
+  const postCache = useRef<{ posts: Post[]; feedIds: string[]; profilePostIds: Record<string, string[]> }>({ posts: [], feedIds: [], profilePostIds: {} });
   const [notifications, setNotifications] = useState<NotificationView[]>([]);
   const [preferences, setPreferences] = useState({ audience: "Public", notifications: true }), [theme, setTheme] = useState("light");
   const [composerDraft, setComposerDraft] = useState<ComposerDraft>({ text: "", attachments: [], audience: null });
@@ -193,21 +195,35 @@ function useSocialState() {
         const value = <T,>(entry: PromiseSettledResult<T>, fallback: T): T => entry.status === "fulfilled" ? entry.value : fallback;
         const self = toPerson(result[0].value); profileCache.current.set(self.id, self);
         const friendProfiles = value(result[2], []), incoming = value(result[3], []), blockedProfiles = value(result[6], []);
+        // AT-37: a block outranks every other relation, so nothing derived may keep the blocked ids.
+        const blockedSet = new Set(blockedProfiles.map(profile => profile.id));
         [...friendProfiles, ...blockedProfiles, ...value(result[4], []).map(item => item.profile)].forEach(profile => profileCache.current.set(profile.id, toPerson(profile)));
         requestCache.current = new Map(incoming.map(item => [item.requesterId, item])); setFriends(friendProfiles.map(profile => profile.id)); setRequests(incoming.map(item => item.requesterId)); await ensureProfiles(incoming.map(item => item.requesterId));
-        setBlocked(blockedProfiles.map(profile => profile.id));
+        setBlocked([...blockedSet]);
+        setFollowing(current => { const kept = current.filter(id => !blockedSet.has(id)); return kept.length === current.length ? current : kept; });
+        // Rebuilt, not merged: a FRIENDS or PENDING_RECEIVED entry the Backend no longer lists is stale
+        // (the friendship was removed elsewhere). PENDING_SENT is client-owned — no endpoint lists outgoing
+        // requests — and an explicit NONE is a resolved fact, so both survive unless the id is blocked.
         setFriendshipStatuses(current => {
-          const next = { ...current };
-          for (const profile of friendProfiles) next[profile.id] = { status: "FRIENDS", friendshipId: current[profile.id]?.friendshipId ?? null };
-          for (const request of incoming) next[request.requesterId] = { status: "PENDING_RECEIVED", friendshipId: request.id };
+          const next: Record<string, FriendshipRelation> = {};
+          for (const [id, relation] of Object.entries(current)) {
+            if (blockedSet.has(id)) continue;
+            if (relation.status === "PENDING_SENT" || relation.status === "NONE") next[id] = relation;
+          }
+          for (const id of blockedSet) next[id] = NO_RELATION;
+          // A block outranks the friendship it removed, even if a stale list still carries the id.
+          for (const profile of friendProfiles) if (!blockedSet.has(profile.id)) next[profile.id] = { status: "FRIENDS", friendshipId: current[profile.id]?.friendshipId ?? null };
+          for (const request of incoming) if (!blockedSet.has(request.requesterId)) next[request.requesterId] = { status: "PENDING_RECEIVED", friendshipId: request.id };
           return next;
         });
         const savedItems = value(result[5], []).filter(item => item.targetType === "POST"); setSaved(savedItems.map(item => item.targetId));
         const feed = value(result[1], []); const hydrated = await hydratePosts(feed); setFeedIds(hydrated.map(post => post.id)); feedPage.current = 0; setHasMoreFeed(feed.length === 20);
         if (savedItems.length) await hydratePosts(await api.request<PostDto[]>(`/api/posts/batch?${query({ ids: savedItems.map(item => item.targetId).join(",") })}`));
         const extra = await Promise.allSettled([refreshNotifications(), loadConversations(),
-          ...[...profileCache.current.keys()].filter(id => id !== self.id).map(async id => { const status = await api.request<{ following: boolean }>(`/api/users/${encodeURIComponent(id)}/follow-status`); setFollowing(current => status.following ? [...new Set([...current, id])] : current.filter(user => user !== id)); }),
+          // FriendshipService.block keeps the Follow row, so polling a blocked id would re-add it.
+          ...[...profileCache.current.keys()].filter(id => id !== self.id && !blockedSet.has(id)).map(async id => { const status = await api.request<{ following: boolean }>(`/api/users/${encodeURIComponent(id)}/follow-status`); setFollowing(current => status.following ? [...new Set([...current, id])] : current.filter(user => user !== id)); }),
         ]);
+        setFollowing(current => { const kept = current.filter(id => !blockedSet.has(id)); return kept.length === current.length ? current : kept; });
         if (version !== api.getVersion()) throw new SessionChangedError();
         const failures = [...result, ...extra].filter(entry => entry.status === "rejected"); if (failures.length) setError(`Có ${failures.length} phần dữ liệu chưa tải được. Bấm thử lại để tải từ backend.`);
       } catch (failure) { if (version === api.getVersion()) setError(failure instanceof Error ? failure.message : "Không tải được dữ liệu backend."); throw failure; }
@@ -355,10 +371,22 @@ function useSocialState() {
     setRelation(id, { status: "PENDING_SENT", friendshipId: dto?.id || null }); writeToast("Đã gửi lời mời kết bạn.");
   }), [perform, setRelation]);
   // AC2: a revoked relationship must drop what Backend just hid, not merely stop painting it.
+  // The ids are read from the latest committed cache and the writes are functional, so a
+  // hydratePosts/loadProfile commit that lands while the request is in flight survives.
   const purgeRelationship = useCallback((targetId: string, change: "unfriend" | "block") => {
-    const next = purgePostsAfterRelationshipChange({ posts, feedIds, profilePostIds }, targetId, change);
-    setPosts(next.posts); setFeedIds(next.feedIds); setProfilePostIds(next.profilePostIds);
-  }, [posts, feedIds, profilePostIds]);
+    const revoked = revokedPostIds({ posts: postCache.current.posts, feedIds: postCache.current.feedIds, profilePostIds: postCache.current.profilePostIds }, targetId, change);
+    if (revoked.size) {
+      setPosts(current => current.filter(post => !revoked.has(post.id)));
+      setFeedIds(current => current.filter(id => !revoked.has(id)));
+    }
+    setProfilePostIds(current => {
+      const cached = current[targetId];
+      if (change === "block") return cached && !cached.length ? current : { ...current, [targetId]: [] };
+      if (cached === undefined) return current;
+      const kept = cached.filter(id => !revoked.has(id));
+      return kept.length === cached.length ? current : { ...current, [targetId]: kept };
+    });
+  }, []);
   const removeFriend = useCallback((id: string) => perform(async () => {
     await api.request(`/api/users/friends/${encodeURIComponent(id)}`, { method: "DELETE" });
     setFriends(current => current.filter(user => user !== id)); setRelation(id, NO_RELATION); purgeRelationship(id, "unfriend");
@@ -463,7 +491,17 @@ function useSocialState() {
           pendingSends.current.forEach(pending => { clearTimeout(pending.timeout); pending.reject(new ApiError("Kết nối chat bị ngắt trước khi xác nhận. Nội dung vẫn được giữ lại.", 0)); });
           pendingSends.current.clear();
         }
-      }, onMessage: data => { void receiveMessage(data as MessageDto).catch(() => {}); }, onError: writeToast });
+      }, onMessage: data => { void receiveMessage(data as MessageDto).catch(() => {}); },
+      // AT-37: a remote block arrives as a STOMP ERROR frame and the socket closes immediately after,
+      // so the reason has to be attached to every in-flight send before onStatus(false) overwrites it
+      // with the generic disconnect copy. A real network drop never carries a reason.
+      onError: message => {
+        const translated = mapRelationshipError(message, "message");
+        writeToast(translated);
+        const status = /block|blocked|chặn/i.test(message) ? 403 : 0;
+        pendingSends.current.forEach(pending => { clearTimeout(pending.timeout); pending.reject(new ApiError(translated, status)); });
+        pendingSends.current.clear();
+      } });
       const notify = new StompConnection({ url: () => endpoint("/ws-notifications"), destination: "/user/queue/notifications", onMessage: () => { void refreshNotifications().catch(() => {}); } });
       chatSocket.current = chat; notificationSocket.current = notify; void chat.connect().catch(() => {}); void notify.connect().catch(() => {});
     }).catch(failure => {
@@ -487,6 +525,7 @@ function useSocialState() {
     try { localStorage.setItem(`vibesocial.drafts.${draftAccount}`, JSON.stringify({ text: composerDraft.text, audience: composerDraft.audience, messages: messageDrafts, preferences })); }
     catch { /* A failed draft save must never replace server data. */ }
   }, [draftAccount, session?.accountId, composerDraft.text, composerDraft.audience, messageDrafts, preferences]);
+  useEffect(() => { postCache.current = { posts, feedIds, profilePostIds }; }, [posts, feedIds, profilePostIds]);
   useEffect(() => { document.documentElement.dataset.theme = theme; document.documentElement.classList.toggle("dark", theme === "dark"); try { localStorage.setItem("vibesocial_theme", theme); } catch {} }, [theme]);
   useEffect(() => { if (!toast) return; const timer = setTimeout(() => writeToast(""), 4200); return () => clearTimeout(timer); }, [toast]);
   const setPreview = useCallback((value: Preview | null) => { if (value) previewFocus.current = document.activeElement as HTMLElement; writePreview(value); }, []);

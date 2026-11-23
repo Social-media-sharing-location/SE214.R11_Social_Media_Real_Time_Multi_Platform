@@ -95,16 +95,21 @@ export type RelationshipPostCache = {
  * `block` drops every cached post of the target. Nothing here touches
  * `conversations`, comments or reactions (AT-37 keeps prior history).
  */
+/** The exact ids a relationship change revokes, so callers can filter fresh state instead of stale. */
+export function revokedPostIds(state: RelationshipPostCache, targetId: string, change: "unfriend" | "block"): Set<string> {
+  return new Set(
+    state.posts
+      .filter(post => post.authorId === targetId && (change === "block" || isFriendsAudience(post)))
+      .map(post => post.id),
+  );
+}
+
 export function purgePostsAfterRelationshipChange(
   state: RelationshipPostCache,
   targetId: string,
   change: "unfriend" | "block",
 ): RelationshipPostCache {
-  const revoked = new Set(
-    state.posts
-      .filter(post => post.authorId === targetId && (change === "block" || isFriendsAudience(post)))
-      .map(post => post.id),
-  );
+  const revoked = revokedPostIds(state, targetId, change);
   const profileIds = state.profilePostIds[targetId];
   return {
     posts: revoked.size ? state.posts.filter(post => !revoked.has(post.id)) : state.posts,
