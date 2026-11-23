@@ -38,6 +38,11 @@ public class InternalPostAccessController {
         return ApiResponse.success(postService.getRecentVisibleByAuthor(authorId, viewerId, limit));
     }
 
+    @GetMapping("/{id}/comment-read-access")
+    public ContentAccessResponse commentReadAccess(@PathVariable String id, @RequestParam String viewerId) {
+        return postService.commentReadAccess(id, viewerId);
+    }
+
     @GetMapping("/batch")
     public ApiResponse<List<Post>> batch(@RequestParam String ids, @RequestParam String viewerId) {
         List<String> idList = Arrays.stream(ids.split(","))

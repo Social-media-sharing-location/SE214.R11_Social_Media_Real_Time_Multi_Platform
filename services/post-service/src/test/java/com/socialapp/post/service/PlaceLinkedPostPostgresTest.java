@@ -296,6 +296,30 @@ class PlaceLinkedPostPostgresTest {
             assertThat(authorPage.getContent()).isEmpty();
             assertThat(authorPage.getTotalElements()).isZero();
             assertThat(legacy.commentAccess(id, "actor").accessible()).isFalse();
+            assertThat(legacy.commentReadAccess(id, "actor").accessible()).isFalse();
+        }
+    }
+
+    @Test
+    void permanentlyClosedPlaceKeepsCommentHistoryReadableButRejectsNewComments() throws Exception {
+        String id = service.create(body("REVIEW", false), "closed-history").path("postId").asText();
+        jdbc.update("update places set business_status='PERMANENTLY_CLOSED'");
+        try (var factory = new org.hibernate.cfg.Configuration()
+                .addAnnotatedClass(com.socialapp.post.entity.Post.class)
+                .setPhysicalNamingStrategy(new org.hibernate.boot.model.naming.CamelCaseToUnderscoresNamingStrategy())
+                .setProperty("hibernate.connection.url", System.getenv("POST_TEST_POSTGRES_URL"))
+                .setProperty("hibernate.connection.username", System.getenv().getOrDefault("POST_TEST_POSTGRES_USER", "postgres"))
+                .setProperty("hibernate.connection.password", System.getenv().getOrDefault("POST_TEST_POSTGRES_PASSWORD", ""))
+                .setProperty("hibernate.default_schema", schema)
+                .setProperty("hibernate.hbm2ddl.auto", "validate")
+                .buildSessionFactory(); var session = factory.openSession()) {
+            var repository = new org.springframework.data.jpa.repository.support.JpaRepositoryFactory(session)
+                    .getRepository(com.socialapp.post.repository.PostRepository.class);
+            var legacy = new PostService(repository, null, null, null);
+            assertThat(legacy.commentReadAccess(id, "actor").accessible()).isTrue();
+            assertThat(legacy.commentAccess(id, "actor").accessible()).isFalse();
+            jdbc.update("update places set business_status='ACTIVE'");
+            assertThat(legacy.commentAccess(id, "actor").accessible()).isTrue();
         }
     }
 

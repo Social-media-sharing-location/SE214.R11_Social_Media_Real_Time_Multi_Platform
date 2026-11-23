@@ -11,6 +11,7 @@ import com.socialapp.common.event.KafkaTopics;
 import com.socialapp.common.exception.BadRequestException;
 import com.socialapp.common.exception.ForbiddenException;
 import com.socialapp.common.exception.ResourceNotFoundException;
+import com.socialapp.common.exception.UnauthorizedException;
 import com.socialapp.common.security.CurrentUserContext;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -60,7 +61,7 @@ class CommentServiceTest {
     void setUp() {
         kafkaTemplate = mock(KafkaTemplate.class);
         commentService = new CommentService(commentRepository, kafkaTemplate, targetAccessService);
-        lenient().when(targetAccessService.requireReadable(any(), any(), any()))
+        lenient().when(targetAccessService.requireInteractive(any(), any(), any()))
                 .thenReturn(new ContentAccessResponse(true, true, "post-owner-1"));
 
         org.springframework.test.util.ReflectionTestUtils.setField(commentService, "blockGuard", blockGuard);
@@ -169,13 +170,63 @@ class CommentServiceTest {
     }
 
     @Test
-    void createComment_blankTargetOwnerId_throwsBadRequest() {
-        CreateCommentRequest request = new CreateCommentRequest(TargetType.POST, "post-1", "  ", "content", null);
+    void createComment_withoutClientOwner_takesOwnerFromPostService() {
+        CurrentUserContext.setForTests("reader-1", List.of("USER"));
+        when(commentRepository.save(any(Comment.class))).thenAnswer(inv -> inv.getArgument(0));
 
-        assertThatThrownBy(() -> commentService.createComment(request))
-                .isInstanceOf(BadRequestException.class);
+        Comment saved = commentService.createComment(
+                new CreateCommentRequest(TargetType.POST, "review-1", null, "Helpful review", null));
+
+        assertThat(saved.getTargetOwnerId()).isEqualTo("post-owner-1");
+    }
+
+    @Test
+    void createComment_forgedClientOwner_isIgnored() {
+        CurrentUserContext.setForTests("reader-1", List.of("USER"));
+        when(commentRepository.save(any(Comment.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        Comment saved = commentService.createComment(
+                new CreateCommentRequest(TargetType.POST, "post-1", "someone-else", "Hi", null));
+
+        assertThat(saved.getTargetOwnerId()).isEqualTo("post-owner-1");
+    }
+
+    @Test
+    void createComment_unauthenticated_rejectedBeforeAccessCheck() {
+        assertThatThrownBy(() -> commentService.createComment(
+                new CreateCommentRequest(TargetType.POST, "post-1", null, "guest comment", null)))
+                .isInstanceOf(UnauthorizedException.class);
+
+        verify(targetAccessService, never()).requireInteractive(any(), any(), any());
+        verify(commentRepository, never()).save(any());
+    }
+
+    @Test
+    void createComment_blockedOrClosedTarget_rejectedWithoutSaveOrEvent() {
+        CurrentUserContext.setForTests("blocked-user", List.of("USER"));
+        when(targetAccessService.requireInteractive(TargetType.POST, "post-1", "blocked-user"))
+                .thenThrow(new ForbiddenException("no new comments"));
+
+        assertThatThrownBy(() -> commentService.createComment(
+                new CreateCommentRequest(TargetType.POST, "post-1", null, "after block", null)))
+                .isInstanceOf(ForbiddenException.class);
 
         verify(commentRepository, never()).save(any());
+        verify(kafkaTemplate, never()).send(any(), any(), any());
+    }
+
+    @Test
+    void getTopLevelComments_readableClosedTarget_stillReturnsHistory() {
+        CurrentUserContext.setForTests("friend-1", List.of("USER"));
+        Pageable pageable = org.springframework.data.domain.PageRequest.of(0, 20);
+        Comment old = existingComment("old-1", "friend-1", "closed-post");
+        when(commentRepository.findByTargetTypeAndTargetIdAndParentCommentIdIsNullAndDeletedFalseOrderByCreatedAtDesc(
+                TargetType.POST, "closed-post", pageable)).thenReturn(new PageImpl<>(List.of(old)));
+
+        assertThat(commentService.getTopLevelComments(TargetType.POST, "closed-post", pageable).getContent())
+                .containsExactly(old);
+        verify(targetAccessService).requireReadable(TargetType.POST, "closed-post", "friend-1");
+        verify(targetAccessService, never()).requireInteractive(any(), any(), any());
     }
 
     @Test
@@ -205,12 +256,12 @@ class CommentServiceTest {
     @Test
     void createComment_privateTargetAfterPermissionRevoked_rejectedWithoutSaveOrEvent() {
         CurrentUserContext.setForTests("former-friend", List.of("USER"));
-        Mockito.doThrow(new ForbiddenException("no longer visible"))
-                .when(targetAccessService).requireReadable(TargetType.POST, "post-1", "former-friend");
+        Mockito.doThrow(new ResourceNotFoundException("Comment target not found"))
+                .when(targetAccessService).requireInteractive(TargetType.POST, "post-1", "former-friend");
 
         assertThatThrownBy(() -> commentService.createComment(new CreateCommentRequest(
                 TargetType.POST, "post-1", "post-owner-1", "late comment", null)))
-                .isInstanceOf(ForbiddenException.class);
+                .isInstanceOf(ResourceNotFoundException.class);
 
         verify(commentRepository, never()).save(any());
         verify(kafkaTemplate, never()).send(any(), any(), any());
@@ -220,11 +271,11 @@ class CommentServiceTest {
     void getTopLevelComments_privateTargetAfterPermissionRevoked_doesNotReadComments() {
         CurrentUserContext.setForTests("former-friend", List.of("USER"));
         Pageable pageable = org.springframework.data.domain.PageRequest.of(0, 20);
-        Mockito.doThrow(new ForbiddenException("no longer visible"))
+        Mockito.doThrow(new ResourceNotFoundException("Comment target not found"))
                 .when(targetAccessService).requireReadable(TargetType.POST, "post-1", "former-friend");
 
         assertThatThrownBy(() -> commentService.getTopLevelComments(TargetType.POST, "post-1", pageable))
-                .isInstanceOf(ForbiddenException.class);
+                .isInstanceOf(ResourceNotFoundException.class);
 
         verify(commentRepository, never()).findByTargetTypeAndTargetIdAndParentCommentIdIsNullAndDeletedFalseOrderByCreatedAtDesc(
                 any(), any(), any());
@@ -235,11 +286,11 @@ class CommentServiceTest {
         CurrentUserContext.setForTests("former-friend", List.of("USER"));
         when(commentRepository.findByIdAndDeletedFalse("parent-1"))
                 .thenReturn(Optional.of(existingComment("parent-1", "author-1", "post-1")));
-        Mockito.doThrow(new ForbiddenException("no longer visible"))
+        Mockito.doThrow(new ResourceNotFoundException("Comment target not found"))
                 .when(targetAccessService).requireReadable(TargetType.POST, "post-1", "former-friend");
 
         assertThatThrownBy(() -> commentService.getReplies("parent-1", org.springframework.data.domain.PageRequest.of(0, 20)))
-                .isInstanceOf(ForbiddenException.class);
+                .isInstanceOf(ResourceNotFoundException.class);
 
         verify(commentRepository, never())
                 .findByParentCommentIdAndTargetTypeAndTargetIdAndDeletedFalseOrderByCreatedAtAsc(any(), any(), any(), any());
@@ -303,6 +354,22 @@ class CommentServiceTest {
 
         assertThat(updated.getContent()).isEqualTo("edited content");
         assertThat(updated.getUpdatedAt()).isNotNull();
+        verify(targetAccessService).requireInteractive(TargetType.POST, "post-1", "author-1");
+    }
+
+    @Test
+    void updateComment_afterBlockOrPlaceClosure_isRejectedAndKeepsOriginal() {
+        CurrentUserContext.setForTests("author-1", List.of("USER"));
+        Comment comment = existingComment("comment-1", "author-1", "post-1");
+        when(commentRepository.findById("comment-1")).thenReturn(Optional.of(comment));
+        when(targetAccessService.requireInteractive(TargetType.POST, "post-1", "author-1"))
+                .thenThrow(new ForbiddenException("no new comments"));
+
+        assertThatThrownBy(() -> commentService.updateComment("comment-1", new UpdateCommentRequest("edit")))
+                .isInstanceOf(ForbiddenException.class);
+
+        assertThat(comment.getContent()).isEqualTo("original content");
+        verify(commentRepository, never()).save(any());
     }
 
     @Test
@@ -362,6 +429,8 @@ class CommentServiceTest {
         assertThat(captor.getValue().getId()).isEqualTo("comment-1");
         verify(commentRepository, never()).delete(any(Comment.class));
         verify(commentRepository, never()).deleteById(any());
+        // Authors keep control over their own comment even after a block or Place closure.
+        Mockito.verifyNoInteractions(targetAccessService);
     }
 
     @Test

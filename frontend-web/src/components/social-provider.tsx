@@ -203,8 +203,8 @@ function useSocialState() {
     setPosts(current => current.filter(post => post.id !== id)); setFeedIds(current => current.filter(post => post !== id)); setSaved(current => current.filter(post => post !== id));
   }), [perform]);
   const addComment = useCallback((postId: string, text: string, parentId?: string) => perform(async () => {
-    const post = await api.request<PostDto>(`/api/posts/${encodeURIComponent(postId)}`);
-    const dto = await api.request<CommentDto>("/api/comments", { method: "POST", body: { targetType: "POST", targetId: postId, targetOwnerId: post.authorId, content: text.trim(), parentCommentId: parentId } });
+    // The backend resolves the post owner and checks access itself; a REVIEW reader never needs the reviewer's ID.
+    const dto = await api.request<CommentDto>("/api/comments", { method: "POST", body: { targetType: "POST", targetId: postId, content: text.trim(), parentCommentId: parentId } });
     const comment = toComment(dto, [...profileCache.current.values()]);
     setPosts(current => current.map(item => item.id === postId ? { ...item, comments: unique([...item.comments, comment]), commentCount: (item.commentCount ?? item.comments.length) + 1 } : item));
     // The POST is confirmed. A failed synchronization must not invite a duplicate POST.
