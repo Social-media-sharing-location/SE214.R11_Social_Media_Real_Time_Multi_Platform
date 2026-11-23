@@ -9,7 +9,7 @@ import * as contract from '../src/lib/social-relationship-contract.ts';
  * Renders the real component through a minimal hooks/jsx shim so every control,
  * aria attribute and confirmation dialog is asserted on the actual output tree.
  */
-function relationshipHarness({ friendshipStatuses = {}, friends = [], following = [], blocked = [] } = {}) {
+function relationshipHarness({ friendshipStatuses = {}, friends = [], following = [], blocked = [], fail = null } = {}) {
   const slots = [], effects = [];
   let cursor = 0, nodes = [];
   const calls = [], refreshes = [];
@@ -25,7 +25,10 @@ function relationshipHarness({ friendshipStatuses = {}, friends = [], following 
       }
     },
   };
-  const record = name => async id => { calls.push([name, id]); };
+  const record = name => async id => {
+    calls.push([name, id]);
+    if (fail?.action === name) throw Object.assign(new Error(fail.message || 'Cannot block this user'), { status: fail.status || 409 });
+  };
   const social = {
     friends, following, blocked, friendshipStatuses,
     requestFriend: record('requestFriend'), cancelFriendRequest: record('cancelFriendRequest'),
@@ -82,6 +85,8 @@ function relationshipHarness({ friendshipStatuses = {}, friends = [], following 
       h.render();
     },
     html() { return textOf(nodes); },
+    children(node) { return flatten(node.props?.children); },
+    text(node) { return textOf(node); },
   };
   return h;
 }
@@ -165,4 +170,34 @@ test('AC3: a blocked profile hides friend, follow and message and offers only un
   assert.equal(h.nodes.some(node => node.props?.href === '/messages/user-2'), false, 'a blocked user cannot be messaged from the profile');
   await h.activate('unblock');
   assert.deepEqual(h.calls, [['unblockUser', 'user-2']]);
+});
+
+
+test('AT-37: a rejection while the confirmation is open is announced inside the dialog', async () => {
+  const h = relationshipHarness({ fail: { action: 'blockUser', status: 409, message: 'Cannot block this user' } });
+  h.render();
+  await h.activate('block');
+  await h.activate('confirm-block');
+
+  const dialog = h.nodes.find(node => node.type === 'dialog-content');
+  assert.ok(dialog, 'the confirmation is still mounted after the rejection');
+  const inside = h.children(dialog).filter(node => node.props?.className === 'relationship-error');
+  assert.equal(inside.length, 1, 'the error is rendered inside the active dialog');
+  assert.equal(inside[0].props.role, 'alert', 'the dialog error is announced');
+  assert.match(h.text(inside[0]), /chặn/i, 'the copy names the cause instead of the raw Backend text');
+  assert.doesNotMatch(h.text(inside[0]), /Cannot block/i);
+
+  const outside = h.nodes.filter(node => node.props?.className === 'relationship-error');
+  assert.equal(outside.length, 1, 'the page copy is not duplicated behind the overlay');
+  assert.equal(h.nodes.find(node => node.type === 'dialog').props.open, true, 'the dialog stays open so the user can retry');
+});
+
+test('AT-37: a closed dialog renders its error on the page instead', async () => {
+  const h = relationshipHarness({ fail: { action: 'toggleFollow', status: 409, message: 'Cannot follow; a block exists between these users' } });
+  h.render();
+  await h.activate('follow');
+  const outside = h.nodes.filter(node => node.props?.className === 'relationship-error');
+  assert.ok(outside.length, 'a page-level rejection lands on the page');
+  assert.ok(outside.every(node => /theo dõi/i.test(h.text(node))), 'the follow context copy is used');
+  assert.equal(h.nodes.find(node => node.type === 'dialog').props.open, false, 'no confirmation is open for a follow');
 });

@@ -42,7 +42,13 @@ function harness() {
     setTimeout: (...args) => { const timer = setTimeout(...args); timer.unref(); return timer; }, clearTimeout,
     setInterval: () => 1, clearInterval,
   });
-  const render = () => { cursor = 0; effects.length = 0; return exports.useSocialState(); };
+  const render = () => {
+    cursor = 0; effects.length = 0;
+    const state = exports.useSocialState();
+    // React flushes commit-time effects; the post-cache snapshot must be current before any action.
+    for (const effect of effects) if (String(effect).includes('postCache.current =')) effect();
+    return state;
+  };
   return { render, effects, sockets, calls, setRequest: fn => { const previous = request; request = (path, options) => fn(path, options, previous); } };
 }
 const message = (id, extra = {}) => ({ id, conversationId: 'chat', senderId: 'self', content: 'same text', sentAt: '2026-10-25T01:00:00Z', ...extra });
@@ -378,4 +384,76 @@ test('AC3 / Review Focus #5: account reset clears blocked, friendshipStatuses an
   assert.deepEqual(Array.from(current.blocked), []);
   assert.deepEqual(Object.keys(current.friendshipStatuses), []);
   assert.deepEqual(Object.keys(current.profilePostIds), []);
+});
+
+
+test('AC3 / AT-37: a STOMP ERROR frame rejects the in-flight send with the translated block reason', async () => {
+  const h = harness(); h.render().__test.setReady(true); const state = h.render();
+  const socketEffect = h.effects.find(effect => effect.toString().includes('new realtime_1.StompConnection'));
+  assert.ok(socketEffect, 'socket lifecycle effect located');
+  h.setRequest((path, options, previous) => {
+    if (path === '/api/chat/conversations' && options?.method === 'POST') return { id: 'chat', type: 'PRIVATE', participantIds: ['self', 'friend'] };
+    if (path.includes('/messages')) return authorPage([{ id: 'old', conversationId: 'chat', senderId: 'friend', content: 'Tin nhắn từ backend', sentAt: '2026-11-23T08:00:00Z' }]);
+    return previous(path, options);
+  });
+  socketEffect(); await tick();
+  await state.__test.loadConversations(); await tick();
+  assert.deepEqual(Array.from(h.render().conversations.friend.messages).map(item => item.text), ['Tin nhắn từ backend']);
+
+  let settled;
+  const sending = state.sendMessage('friend', 'Tin bị chặn').then(() => (settled = 'resolved'), error => (settled = error));
+  await tick();
+  h.sockets[0].options.onError('You cannot message this user because a block exists between you');
+  const toastAfterFrame = h.render().toast;
+  await sending;
+  assert.equal(settled instanceof Error, true, 'the pending send is rejected, never confirmed');
+  assert.equal(settled.status, 403, 'a block rejection carries Forbidden, not the network code');
+  assert.match(settled.message, /chặn/i, 'the reason is the Vietnamese block copy, not the raw English frame body');
+  assert.match(toastAfterFrame, /chặn/i, 'the toast names the block as well');
+  assert.deepEqual(Array.from(h.render().conversations.friend.messages).map(item => item.text), ['Tin nhắn từ backend'],
+    'AT-37: prior chat history survives a rejected send');
+});
+
+test('AT-37: a plain socket drop still reports the generic disconnect copy', async () => {
+  const h = harness(); h.render().__test.setReady(true); const state = h.render();
+  const socketEffect = h.effects.find(effect => effect.toString().includes('new realtime_1.StompConnection'));
+  socketEffect(); await tick();
+  await state.__test.loadConversations(); await tick();
+  let settled;
+  const sending = state.sendMessage('friend', 'Tin chờ xác nhận').then(() => (settled = 'resolved'), error => (settled = error));
+  await tick();
+  h.sockets[0].options.onStatus(false);
+  await sending;
+  assert.equal(settled instanceof Error, true);
+  assert.equal(settled.status, 0, 'a real drop is not a block');
+  assert.match(settled.message, /Kết nối chat bị ngắt/, 'the generic disconnect copy is preserved');
+});
+
+test('AC3 / AT-37: refreshData keeps a blocked id out of following even when follow-status still says true', async () => {
+  const h = harness();
+  let friends = [{ id: 'user-2', fullName: 'Bạn Kiểm Thử' }], blocked = [{ id: 'user-2', fullName: 'Bạn Kiểm Thử' }];
+  h.setRequest((path, options, previous) => {
+    if (path.startsWith('/api/users/me/blocked')) return authorPage(blocked);
+    if (path.startsWith('/api/users/me/friends')) return authorPage(friends);
+    const stub = collectionStub(path); if (stub !== undefined) return stub;
+    if (path.startsWith('/api/feed/me')) return [];
+    if (path === '/api/users/user-2') return { id: 'user-2', fullName: 'Bạn Kiểm Thử' };
+    // FriendshipService.block does not delete the Follow row, so the Backend still answers true.
+    if (path === '/api/users/user-2/follow-status') return { following: true, followerCount: 1, followingCount: 1 };
+    if (path === '/api/users/user-2/friendship-status') return { status: 'FRIENDS', friendshipId: 'friendship-2' };
+    return previous(path, options);
+  });
+  await h.render().refreshData(); await tick();
+  let current = h.render();
+  assert.deepEqual(Array.from(current.blocked), ['user-2']);
+  assert.equal(current.following.includes('user-2'), false, 'a blocked id never re-enters following');
+  assert.ok(!h.calls.some(([path]) => path === '/api/users/user-2/follow-status'), 'a blocked id is not polled for follow state');
+  assert.deepEqual({ ...current.friendshipStatuses['user-2'] }, { status: 'NONE', friendshipId: null }, 'a blocked id is reset to NO_RELATION');
+
+  friends = []; blocked = [];
+  await h.render().refreshData(); await tick();
+  current = h.render();
+  assert.equal(current.friendshipStatuses['user-3'], undefined, 'an unknown id gets no invented entry');
+  assert.equal(current.friendshipStatuses['user-2']?.status, 'NONE', 'a FRIENDS entry the Backend no longer lists never survives as FRIENDS');
+  assert.deepEqual(Array.from(current.friends), []);
 });

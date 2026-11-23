@@ -87,6 +87,7 @@ function load(component, social) {
     render(element) { reset(); tree = flatten(element(exports)); return tree; },
     get nodes() { return tree; },
     find(predicate) { return tree.find(predicate); },
+    list(predicate) { return tree.filter(predicate); },
     alerts() { return tree.filter(node => node.props?.role === 'alert').map(textOf); },
     text() { return tree.map(textOf).join(' '); },
   };
@@ -94,10 +95,10 @@ function load(component, social) {
 
 const history = [{ id: 'message-1', text: 'Tin nhắn từ backend', own: false }];
 
-function messageScreen({ blocked = [], sendMessage, messages = [] }) {
+function messageScreen({ blocked = [], sendMessage, messages = [], people }) {
   const drafts = {};
   const social = {
-    people: [person('user-1', 'Thiên Sơn'), person('user-2', 'Bạn Kiểm Thử')],
+    people: people || [person('user-1', 'Thiên Sơn'), person('user-2', 'Bạn Kiểm Thử')],
     self: person('user-1', 'Thiên Sơn'),
     conversations: { 'user-2': { id: 'conversation-1', participantId: 'user-2', unread: 0, messages } },
     blocked, messageDrafts: drafts,
@@ -187,4 +188,91 @@ test('AC3 / AT-37: a blocked comment rejection is translated and keeps existing 
   card.open();
   assert.ok(card.alerts().some(text => /chặn/i.test(text)), `expected a block alert, got ${JSON.stringify(card.alerts())}`);
   assert.match(card.text(), /Bình luận cũ/, 'existing comments are preserved');
+});
+
+
+test('AC2: a denied reaction capability cannot be reached through the hover or focus picker', async () => {
+  const reactions = [];
+  const card = postCard({
+    post: blockedPost({ canViewAuthor: true, canReact: false, canComment: true, canRate: false }),
+    addComment: async () => {}, reactToPost: async (...args) => { reactions.push(args); },
+  });
+  card.open();
+  const control = card.find(node => node.props?.className?.startsWith('post-reaction-control'));
+  control.props.onPointerEnter({ pointerType: 'mouse' });
+  card.open();
+  assert.equal(card.find(node => String(node.props?.className).includes('post-reaction-picker')), undefined,
+    'hovering must not open a picker the Backend denied');
+  assert.equal(card.list(node => node.props?.className === 'reaction-option').length, 0, 'no reaction option is rendered');
+
+  card.find(node => node.props?.className?.startsWith('post-reaction-control'))
+    .props.onFocus({ currentTarget: { contains: () => false }, relatedTarget: null });
+  card.open();
+  assert.equal(card.find(node => String(node.props?.className).includes('post-reaction-picker')), undefined,
+    'focusing must not open the picker either');
+
+  card.find(node => node.props?.['data-testid'] === 'post-react').props.onClick({ nativeEvent: { pointerType: 'touch' } });
+  card.find(node => node.props?.['data-testid'] === 'post-react').props.onClick({ nativeEvent: { pointerType: 'mouse' } });
+  await tick();
+  card.open();
+  assert.deepEqual(reactions, [], 'reactToPost is never called when canReact is false');
+});
+
+test('AC2 control: an allowed reaction still opens the picker and reacts', async () => {
+  const reactions = [];
+  const card = postCard({
+    post: blockedPost({ canViewAuthor: true, canReact: true, canComment: true, canRate: true }),
+    addComment: async () => {}, reactToPost: async (...args) => { reactions.push(args); },
+  });
+  card.open();
+  card.find(node => node.props?.className?.startsWith('post-reaction-control')).props.onPointerEnter({ pointerType: 'mouse' });
+  card.open();
+  assert.ok(card.find(node => String(node.props?.className).includes('post-reaction-picker')), 'the picker still opens when allowed');
+  card.find(node => node.props?.className === 'reaction-option').props.onClick();
+  await tick();
+  assert.deepEqual(reactions, [['post-1', 'like']]);
+});
+
+test('AT-37: a blocked user is never offered in the New Message picker', () => {
+  const people = [person('user-1', 'Thiên Sơn'), person('user-2', 'Bạn Kiểm Thử'), person('user-3', 'Người gửi lời mời')];
+  const screen = messageScreen({ blocked: ['user-2'], people, sendMessage: async () => {} });
+  screen.open();
+  screen.find(node => node.props?.['data-action'] === 'new-chat').props.onClick({ currentTarget: {} });
+  screen.open();
+  const choices = screen.list(node => node.props?.className === 'person-choice').map(textOf);
+  assert.deepEqual(choices, ['Người gửi lời mời'], 'only unblocked people can start a new conversation');
+  assert.match(screen.text(), /Bạn Kiểm Thử/, 'the existing conversation with the blocked user stays listed');
+});
+
+
+function friendsScreen(social) {
+  const view = load('screens.tsx', {
+    people: [person('user-1', 'Thiên Sơn'), person('user-2', 'Bạn Kiểm Thử'), person('user-3', 'Người gửi lời mời')],
+    self: person('user-1', 'Thiên Sơn'),
+    friends: [], requests: [], following: [], blocked: [], saved: [], friendshipStatuses: {},
+    conversations: {}, messageDrafts: {}, notifications: [],
+    searchPeople: async () => {}, ...social,
+  });
+  return { ...view, open: filter => view.render(exports => exports.FriendsScreen({ filter })) };
+}
+
+test('AT-37: a blocked friend request on /friends renders Vietnamese copy, never the raw Backend text', async () => {
+  const card = friendsScreen({
+    requestFriend: async () => { throw Object.assign(new Error('Cannot send a friend request; a block exists between these users'), { status: 409 }); },
+    toggleFollow: async () => { throw Object.assign(new Error('Cannot follow; a block exists between these users'), { status: 409 }); },
+  });
+  card.open('suggestions');
+  card.find(node => node.props?.['data-action'] === 'friend-request').props.onClick();
+  await tick();
+  card.open('suggestions');
+  const alerts = card.alerts();
+  assert.equal(alerts.length, 1, `expected one alert, got ${JSON.stringify(alerts)}`);
+  assert.match(alerts[0], /chặn/i, 'the friend rejection names the block');
+  assert.doesNotMatch(alerts[0], /block exists/i, 'raw Backend English never reaches the row');
+
+  card.find(node => node.props?.['data-action'] === 'follow').props.onClick();
+  await tick();
+  card.open('suggestions');
+  assert.match(card.alerts()[0], /theo dõi/i, 'a follow rejection uses the follow context copy');
+  assert.doesNotMatch(card.alerts()[0], /block exists/i);
 });

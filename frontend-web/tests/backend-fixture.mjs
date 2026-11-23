@@ -297,7 +297,8 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
       if (action === 'friend-request' && method === 'POST') { valid(uid !== actor && !friendship(actor, uid), 'Friendship already exists', 409); valid(!isBlockedEitherWay(actor, uid), 'Cannot send a friend request; a block exists between these users', 409); const f = { id: id('friendship'), requesterId: actor, addresseeId: uid, status: 'PENDING', createdAt: stamp(), respondedAt: null }; state.friendships.push(f); return f; }
       if (action === 'follow-status' && method === 'GET') return { following: state.follows.some(f => f.followerId === actor && f.followeeId === uid), followerCount: state.follows.filter(f => f.followeeId === uid).length, followingCount: state.follows.filter(f => f.followerId === uid).length };
       if (action === 'follow' && ['POST', 'DELETE'].includes(method)) {
-        valid(method !== 'POST' || !isBlockedEitherWay(actor, uid), 'Không thể theo dõi: đang có chặn giữa hai bên', 403);
+        // Mirrors FollowService.follow on SE214-64: a block is a ConflictException, not a Forbidden.
+        valid(method !== 'POST' || !isBlockedEitherWay(actor, uid), 'Cannot follow; a block exists between these users', 409);
         state.follows = state.follows.filter(f => !(f.followerId === actor && f.followeeId === uid));
         if (method === 'POST') state.follows.push({ followerId: actor, followeeId: uid });
         return null;
@@ -368,7 +369,11 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
       valid(body.content?.trim(), 'content must not be blank'); valid(body.targetType !== 'COMMENT', 'Comments cannot be content targets');
       const parent = target(body.targetType, body.targetId);
       valid(!isBlockedEitherWay(actor, parent.authorId), 'Không thể bình luận: đang có chặn giữa hai bên', 403);
-      if (body.parentCommentId) { const c = find('comments', body.parentCommentId); valid(!c.deleted, 'Comment not found', 404); valid(c.targetId === body.targetId && c.targetType === body.targetType, 'Reply parent mismatch'); }
+      if (body.parentCommentId) {
+        const c = find('comments', body.parentCommentId); valid(!c.deleted, 'Comment not found', 404); valid(c.targetId === body.targetId && c.targetType === body.targetType, 'Reply parent mismatch');
+        // CommentService.createComment rejects a blocked reply with the parent's author.
+        valid(!isBlockedEitherWay(actor, c.authorId), 'You cannot reply to this comment because a block exists with its author', 403);
+      }
       const comment = { id: id('comment'), ...body, targetOwnerId: parent.authorId, parentCommentId: body.parentCommentId || null, authorId: actor, createdAt: stamp(), updatedAt: stamp(), deleted: false };
       state.comments.unshift(comment); if (body.targetType === 'POST') parent.commentCount++; return publicComment(comment);
     }
