@@ -53,6 +53,8 @@ class ChatStompControllerTest {
     private MessageRepository messageRepository;
     @Mock
     private SimpMessagingTemplate messagingTemplate;
+    @Mock
+    private com.socialapp.chat.service.ChatBlockGuard blockGuard;
 
     private KafkaTemplate<String, Object> kafkaTemplate;
     private ChatStompController controller;
@@ -60,7 +62,7 @@ class ChatStompControllerTest {
     @BeforeEach
     void setUp() {
         kafkaTemplate = mock(KafkaTemplate.class);
-        controller = new ChatStompController(conversationRepository, messageRepository, messagingTemplate, kafkaTemplate);
+        controller = new ChatStompController(conversationRepository, messageRepository, messagingTemplate, kafkaTemplate, blockGuard);
     }
 
     private Conversation conversation(String id, ConversationType type, List<String> participantIds) {

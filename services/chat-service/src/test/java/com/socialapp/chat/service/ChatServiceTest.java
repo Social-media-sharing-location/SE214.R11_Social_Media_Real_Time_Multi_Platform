@@ -48,6 +48,8 @@ class ChatServiceTest {
     private ConversationRepository conversationRepository;
     @Mock
     private MessageRepository messageRepository;
+    @Mock
+    private ChatBlockGuard blockGuard;
 
     private StringRedisTemplate redisTemplate;
     private ChatService chatService;
@@ -55,7 +57,7 @@ class ChatServiceTest {
     @BeforeEach
     void setUp() {
         redisTemplate = mock(StringRedisTemplate.class);
-        chatService = new ChatService(conversationRepository, messageRepository, redisTemplate);
+        chatService = new ChatService(conversationRepository, messageRepository, redisTemplate, blockGuard);
     }
 
     @AfterEach

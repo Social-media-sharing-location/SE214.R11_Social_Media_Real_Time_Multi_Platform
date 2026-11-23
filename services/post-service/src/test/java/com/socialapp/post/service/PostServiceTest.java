@@ -637,9 +637,18 @@ class PostServiceTest {
 
     // ---------- sharePost ----------
 
+    /** Share is a new interaction, so it asks user-service whether a block exists. */
+    private void noBlockBetween(String authorId, String viewerId) {
+        var relationships = mock(com.socialapp.post.client.PostRelationshipClient.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(postService, "typedRelationships", relationships);
+        when(relationships.get(authorId, viewerId))
+                .thenReturn(new com.socialapp.post.client.PostRelationshipClient.Relationship(false, false));
+    }
+
     @Test
     void sharePost_publicPost_savesShareAndIncrementsShareCountAndPublishesEvent() {
         CurrentUserContext.setForTests("sharer-1", List.of("USER"));
+        noBlockBetween("author-1", "sharer-1");
         Post original = existingPost("post-1", "author-1");
         when(postRepository.findById("post-1")).thenReturn(Optional.of(original));
         when(postRepository.save(any(Post.class))).thenAnswer(inv -> inv.getArgument(0));
@@ -681,6 +690,7 @@ class PostServiceTest {
     @Test
     void sharePost_profaneComment_throwsBadRequestAndNeverSaves() {
         CurrentUserContext.setForTests("sharer-1", List.of("USER"));
+        noBlockBetween("author-1", "sharer-1");
         when(postRepository.findById("post-1")).thenReturn(Optional.of(existingPost("post-1", "author-1")));
 
         assertThatThrownBy(() -> postService.sharePost("post-1", new ShareRequest("you bitch", Privacy.PUBLIC)))
@@ -727,6 +737,7 @@ class PostServiceTest {
     @Test
     void sharePost_noPrivacySpecified_defaultsToPublic() {
         CurrentUserContext.setForTests("sharer-1", List.of("USER"));
+        noBlockBetween("author-1", "sharer-1");
         when(postRepository.findById("post-1")).thenReturn(Optional.of(existingPost("post-1", "author-1")));
         when(postRepository.save(any(Post.class))).thenAnswer(inv -> inv.getArgument(0));
 

@@ -50,6 +50,8 @@ class CommentServiceTest {
     private CommentRepository commentRepository;
     @Mock
     private CommentTargetAccessService targetAccessService;
+    @Mock
+    private CommentBlockGuard blockGuard;
 
     private KafkaTemplate<String, Object> kafkaTemplate;
     private CommentService commentService;
@@ -60,6 +62,8 @@ class CommentServiceTest {
         commentService = new CommentService(commentRepository, kafkaTemplate, targetAccessService);
         lenient().when(targetAccessService.requireReadable(any(), any(), any()))
                 .thenReturn(new ContentAccessResponse(true, true, "post-owner-1"));
+
+        org.springframework.test.util.ReflectionTestUtils.setField(commentService, "blockGuard", blockGuard);
     }
 
     @AfterEach

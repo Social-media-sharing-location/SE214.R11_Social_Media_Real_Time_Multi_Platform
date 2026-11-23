@@ -6,6 +6,8 @@ import com.socialapp.common.exception.ConflictException;
 import com.socialapp.common.exception.UnauthorizedException;
 import com.socialapp.user.dto.FollowStatusResponse;
 import com.socialapp.user.entity.Follow;
+import com.socialapp.user.entity.Block;
+import com.socialapp.user.repository.BlockRepository;
 import com.socialapp.user.repository.FollowRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.kafka.core.KafkaTemplate;
@@ -28,6 +30,7 @@ import java.time.Instant;
 public class FollowService {
 
     private final FollowRepository followRepository;
+    private final BlockRepository blockRepository;
     private final KafkaTemplate<String, Object> kafkaTemplate;
 
     @Transactional
@@ -38,6 +41,9 @@ public class FollowService {
         }
         if (followRepository.existsByFollowerIdAndFolloweeId(currentUserId, targetId)) {
             return;
+        }
+        if (blockRepository.existsEitherDirection(currentUserId, targetId)) {
+            throw new ConflictException("Cannot follow; a block exists between these users");
         }
         followRepository.save(Follow.builder().followerId(currentUserId).followeeId(targetId).build());
         kafkaTemplate.send(KafkaTopics.FOLLOW, new FollowEvent(currentUserId, targetId, Instant.now()));
