@@ -47,7 +47,7 @@ class PostMigrationPostgresTest {
     void cleanDatabaseRunsBothMigrationsAndEnforcesConstraints() throws Exception {
         inSchema(schema -> {
             var flyway = flyway(schema, false);
-            assertThat(flyway.migrate().migrationsExecuted).isEqualTo(4);
+            assertThat(flyway.migrate().migrationsExecuted).isEqualTo(migrationCount());
             assertThat(flyway.migrate().migrationsExecuted).isZero();
             var seedJdbc = new JdbcTemplate(new DriverManagerDataSource(url, user, password));
             assertThat(seedJdbc.queryForList("select id from " + schema + ".categories order by id", String.class))
@@ -107,7 +107,7 @@ class PostMigrationPostgresTest {
                 tx.commit();
             }
             assertThatThrownBy(() -> flyway(schema, false).migrate()).isInstanceOf(FlywayException.class);
-            assertThat(flyway(schema, true).migrate().migrationsExecuted).isEqualTo(3);
+            assertThat(flyway(schema, true).migrate().migrationsExecuted).isEqualTo(migrationCount() - 1);
             assertThat(flyway(schema, false).migrate().migrationsExecuted).isZero();
 
             try (var factory = hibernate(schema, "validate"); var session = factory.openSession()) {
@@ -271,6 +271,12 @@ class PostMigrationPostgresTest {
                 assertThat(repository.findById("typed").orElseThrow().getContent()).isNull();
             }
         });
+    }
+
+    /** Counts versioned migrations so adding V5, V6, ... does not break these assertions. */
+    private static int migrationCount() throws java.io.IOException {
+        return new org.springframework.core.io.support.PathMatchingResourcePatternResolver()
+                .getResources("classpath:db/migration/V*__*.sql").length;
     }
 
     private Flyway flyway(String schema, boolean baseline) {
