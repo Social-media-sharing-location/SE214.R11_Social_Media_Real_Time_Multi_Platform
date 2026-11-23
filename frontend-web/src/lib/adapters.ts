@@ -1,5 +1,6 @@
 import type { Person, Post, PostComment, Message } from "./types";
 import type { ProfileDto, PostDto, CommentDto, MessageDto } from "./backend";
+import { parseProfileGender } from "./profile-contract.ts";
 
 export function assetUrl(value?: string) {
   if (!value) return "/assets/share_avatar_circle.png";
@@ -7,7 +8,19 @@ export function assetUrl(value?: string) {
   return `/assets/${value}`;
 }
 export function toPerson(profile: ProfileDto): Person {
-  return { id: profile.id, name: profile.fullName || profile.id, avatar: profile.avatarUrl || "share_avatar_circle.png", bio: profile.bio || "", location: profile.location || "", cover: profile.coverUrl };
+  return {
+    id: profile.id,
+    name: profile.fullName || profile.id,
+    avatar: profile.avatarUrl || "share_avatar_circle.png",
+    bio: profile.bio || "",
+    location: profile.location || "",
+    cover: profile.coverUrl,
+    // Absent stays absent: the UI distinguishes "not set" from an empty string.
+    dob: profile.dob || undefined,
+    gender: parseProfileGender(profile.gender),
+    workplace: profile.workplace || undefined,
+    readReceiptsEnabled: typeof profile.readReceiptsEnabled === "boolean" ? profile.readReceiptsEnabled : undefined,
+  };
 }
 export function privacyToApi(value?: string) {
   return ({ Public: "PUBLIC", Friends: "FRIENDS", "Only Me": "PRIVATE" } as Record<string, string>)[value || "Public"] || "PUBLIC";

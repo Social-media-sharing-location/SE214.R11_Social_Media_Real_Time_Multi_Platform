@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import ts from 'typescript';
 import * as adapters from '../src/lib/adapters.ts';
 import * as postContract from '../src/lib/place-post-contract.ts';
+import * as profileContract from '../src/lib/profile-contract.ts';
 import * as socialContract from '../src/lib/social-relationship-contract.ts';
 import { ApiError, SessionChangedError } from '../src/lib/api-client.ts';
 
@@ -37,10 +38,10 @@ function harness() {
     + '\nexport { useSocialState };';
   const exports = {};
   runInNewContext(ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText, {
-    exports, require: name => name === 'react' ? hooks : name.includes('api-client') ? { api, ApiError, SessionChangedError } : name.includes('adapters') ? adapters : name.includes('place-post-contract') ? postContract : name.includes('social-relationship-contract') ? socialContract : name.includes('realtime') ? { StompConnection: Socket } : {},
+    exports, require: name => name === 'react' ? hooks : name.includes('api-client') ? { api, ApiError, SessionChangedError } : name.includes('adapters') ? adapters : name.includes('place-post-contract') ? postContract : name.includes('profile-contract') ? profileContract : name.includes('social-relationship-contract') ? socialContract : name.includes('realtime') ? { StompConnection: Socket } : {},
     window: { location: { pathname: '/messages/friend', origin: 'http://localhost' } }, process: { env: {} }, URL, URLSearchParams,
     setTimeout: (...args) => { const timer = setTimeout(...args); timer.unref(); return timer; }, clearTimeout,
-    setInterval: () => 1, clearInterval,
+    setInterval: () => 1, clearInterval, FormData, Blob, File,
   });
   const render = () => {
     cursor = 0; effects.length = 0;
@@ -565,4 +566,110 @@ test('AC2: loadProfile clears stale profilePostIds synchronously, stays absent o
   holdFirstAuthor(authorPage([privacyPost('p-fr', 'user-2', 'FRIENDS')]));
   await inFlight;
   assert.equal(h.render().profilePostIds['user-2'], undefined, 'clearProfilePosts discards settled in-flight response');
+});
+
+// --- SE214-73 (#50) AC1: full profile fields, avatar and cover -------------------------------
+
+const profileDto = extra => ({ id: 'self', fullName: 'Thiên Sơn', bio: 'Hồ sơ từ backend', location: 'TP. Hồ Chí Minh', ...extra });
+
+test('AC1: toPerson hydrates dob, gender, workplace and readReceiptsEnabled', () => {
+  const person = adapters.toPerson(profileDto({ dob: '2002-05-14', gender: 'FEMALE', workplace: 'UIT', readReceiptsEnabled: false }));
+  assert.equal(person.dob, '2002-05-14');
+  assert.equal(person.gender, 'FEMALE');
+  assert.equal(person.workplace, 'UIT');
+  assert.equal(person.readReceiptsEnabled, false);
+  const bare = adapters.toPerson({ id: 'u', fullName: 'U' });
+  assert.equal(bare.dob, undefined);
+  assert.equal(bare.gender, undefined);
+  assert.equal(bare.workplace, undefined);
+  assert.equal(bare.readReceiptsEnabled, undefined, 'a missing flag is unknown, never assumed');
+});
+
+test('AC1: refreshData hydrates the full profile onto self', async () => {
+  const h = harness();
+  h.setRequest((path, options, previous) => {
+    if (path === '/api/users/me') return profileDto({ dob: '2000-01-01', gender: 'OTHER', workplace: 'UIT', readReceiptsEnabled: true });
+    if (path.startsWith('/api/users/me/blocked')) return emptyPage;
+    if (path.startsWith('/api/feed/me')) return [];
+    const stub = collectionStub(path); if (stub !== undefined) return stub;
+    return previous(path, options);
+  });
+  await h.render().refreshData(); await tick();
+  const current = h.render().self;
+  assert.equal(current.dob, '2000-01-01');
+  assert.equal(current.gender, 'OTHER');
+  assert.equal(current.workplace, 'UIT');
+  assert.equal(current.readReceiptsEnabled, true);
+});
+
+test('AC1 / Review Focus #1: updateProfile sends the full payload and omits blank dob and gender', async () => {
+  const seen = [];
+  const h = harness();
+  h.setRequest((path, options, previous) => {
+    if (path === '/api/users/me' && options?.method === 'PUT') { seen.push(options.body); return profileDto({ dob: '2002-05-14', gender: 'MALE', workplace: 'UIT', readReceiptsEnabled: false }); }
+    const stub = collectionStub(path); if (stub !== undefined) return stub;
+    return previous(path, options);
+  });
+  const state = h.render();
+  await state.updateProfile({ name: 'Thiên Sơn', bio: 'Hồ sơ', location: 'Hà Nội', dob: '2002-05-14', gender: 'MALE', workplace: 'UIT', readReceiptsEnabled: false });
+  await tick();
+  assert.deepEqual(seen[0], { fullName: 'Thiên Sơn', bio: 'Hồ sơ', location: 'Hà Nội', workplace: 'UIT', dob: '2002-05-14', gender: 'MALE', readReceiptsEnabled: false });
+
+  await h.render().updateProfile({ name: 'Thiên Sơn', bio: 'Hồ sơ', location: 'Hà Nội', dob: '', gender: '' });
+  await tick();
+  assert.deepEqual(seen[1], { fullName: 'Thiên Sơn', bio: 'Hồ sơ', location: 'Hà Nội' });
+  assert.ok(!('dob' in seen[1]) && !('gender' in seen[1]), 'an empty string would be an HTTP 400 from LocalDate/Gender');
+  assert.equal(h.render().self.gender, 'MALE', 'the saved profile reflects the Backend answer');
+});
+
+test('AC1 / Review Focus #1: updateProfile rejects a malformed dob before it reaches the Backend', async () => {
+  const h = harness();
+  const state = h.render();
+  await assert.rejects(() => state.updateProfile({ name: 'Thiên Sơn', bio: '', location: '', dob: '2026-99-99' }), /YYYY-MM-DD/);
+  assert.ok(!h.calls.some(([path, options]) => path === '/api/users/me' && options?.method === 'PUT'), 'no request is sent for an invalid date');
+});
+
+test('AC1 / Review Focus #2: updateAvatar and updateCover upload then persist the media URL', async () => {
+  const uploaded = [], persisted = [];
+  const h = harness();
+  let url = 'http://fixture/media/AVATAR/self/a-avatar.png';
+  h.setRequest((path, options, previous) => {
+    if (path === '/api/media/upload') {
+      const purpose = options.body.get('purpose');
+      uploaded.push({ purpose, size: options.body.get('file').size });
+      url = `http://fixture/media/${purpose}/self/a-${purpose.toLowerCase()}.png`;
+      return { id: `media-${purpose}`, url };
+    }
+    if (path === '/api/users/me/avatar' && options.method === 'PUT') { persisted.push(['avatar', options.body.mediaUrl]); return profileDto({ avatarUrl: options.body.mediaUrl }); }
+    if (path === '/api/users/me/cover' && options.method === 'PUT') { persisted.push(['cover', options.body.mediaUrl]); return profileDto({ coverUrl: options.body.mediaUrl }); }
+    const stub = collectionStub(path); if (stub !== undefined) return stub;
+    return previous(path, options);
+  });
+  const png = new File([new Uint8Array(1024)], 'avatar.png', { type: 'image/png' });
+  await h.render().updateAvatar(png);
+  await tick();
+  assert.deepEqual(uploaded[0], { purpose: 'AVATAR', size: 1024 });
+  assert.deepEqual(persisted[0], ['avatar', 'http://fixture/media/AVATAR/self/a-avatar.png']);
+  assert.equal(h.render().self.avatar, 'http://fixture/media/AVATAR/self/a-avatar.png');
+
+  const cover = new File([new Uint8Array(2048)], 'cover.webp', { type: 'image/webp' });
+  await h.render().updateCover(cover);
+  await tick();
+  assert.deepEqual(uploaded[1], { purpose: 'COVER', size: 2048 });
+  assert.deepEqual(persisted[1], ['cover', 'http://fixture/media/COVER/self/a-cover.png']);
+  assert.equal(h.render().self.cover, 'http://fixture/media/COVER/self/a-cover.png');
+});
+
+test('AC1 / Review Focus #2: avatar and cover reject non-images and >10 MB before uploading', async () => {
+  const h = harness();
+  const state = h.render();
+  const video = { type: 'video/mp4', size: 2048, name: 'clip.mp4' };
+  const huge = { type: 'image/png', size: 10 * 1024 * 1024 + 1, name: 'huge.png' };
+  const svg = { type: 'image/svg+xml', size: 512, name: 'icon.svg' };
+  await assert.rejects(() => state.updateAvatar(video), /JPG, PNG, GIF/);
+  await assert.rejects(() => state.updateCover(video), /JPG, PNG, GIF/);
+  await assert.rejects(() => state.updateAvatar(huge), /10 MB/);
+  await assert.rejects(() => state.updateCover(huge), /10 MB/);
+  await assert.rejects(() => state.updateCover(svg), /JPG, PNG, GIF/);
+  assert.ok(!h.calls.some(([path]) => path === '/api/media/upload'), 'nothing is uploaded after a client-side rejection');
 });
