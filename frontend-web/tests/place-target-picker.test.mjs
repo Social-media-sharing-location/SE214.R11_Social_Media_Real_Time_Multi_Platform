@@ -107,7 +107,9 @@ function pickerHarness({ respond, postType = 'SHARE', selected = null, accountId
     async verifyProposal(id) {
       nodes.find(node => node.props?.id === 'proposalTargetInput').props.onChange({ target: { value: id } });
       h.render();
-      nodes.find(node => node.props?.id === 'proposalTargetVerify').props.onClick();
+      const verify = nodes.find(node => node.props?.id === 'proposalTargetVerify');
+      if (typeof verify.props.onClick === 'function') verify.props.onClick();
+      else nodes.find(node => node.type === 'form').props.onSubmit({ preventDefault() {} });
       for (let i = 0; i < 5; i++) { await sleep(0); h.render(); }
     },
     text(role) { return nodes.filter(node => node.props?.role === role).map(textOf).join(' '); },
@@ -183,4 +185,30 @@ test('search failures surface an alert instead of silently dropping the list', a
   const h = pickerHarness({ respond: () => { throw new apiClient.ApiError('Không tải được danh sách địa điểm.', 500); } });
   await h.type('lỗi');
   assert.ok(h.alerts().some(text => text.includes('Không tải được danh sách địa điểm.')));
+});
+
+// --- SE214-27 deep review fixes -------------------------------------------------
+
+test('Minor #12: an empty search omits the q parameter entirely', async () => {
+  const h = pickerHarness({ respond: () => placePage([place()]) });
+  await h.type('   ');
+  const search = h.calls.filter(call => call.path.startsWith('/api/places?')).at(-1);
+  assert.ok(search, 'the browse list still loads');
+  assert.equal(search.path, '/api/places?page=0&size=20');
+});
+
+test('Minor #12: Enter in the proposal field verifies instead of doing nothing', async () => {
+  const h = pickerHarness({
+    respond: path => path.startsWith('/api/places') ? placePage([]) : { id: 'proposal-9', status: 'PENDING', name: 'Quán', primaryCategoryId: 'cafe', imageIds: ['media-1'], address: 'A', createdAt: '2026-11-23T00:00:00Z' },
+  });
+  h.openProposalTab();
+  const input = h.node(node => node.props?.id === 'proposalTargetInput');
+  input.props.onChange({ target: { value: 'proposal-9' } });
+  h.render();
+  const form = h.node(node => node.type === 'form');
+  assert.ok(form, 'the proposal id field is wrapped in a form');
+  form.props.onSubmit({ preventDefault() {} });
+  for (let i = 0; i < 5; i++) { await sleep(0); h.render(); }
+  assert.equal(h.chosen.length, 1, 'submitting the form verifies and selects the proposal');
+  assert.equal(h.chosen[0].proposal.id, 'proposal-9');
 });

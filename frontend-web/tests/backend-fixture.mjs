@@ -121,6 +121,27 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
       permissions: { canViewAuthor: true, canReact: canInteract, canComment: canInteract, canRate: canInteract },
     };
   };
+  // Typed posts answer with the PB-02 `PostFull` shape (postId / visibility / publishedAt / author).
+  const postFullView = post => {
+    const authorProfile = state.profiles.find(item => item.id === post.authorId);
+    return {
+      postId: post.id,
+      postType: post.postType,
+      visibility: post.privacy,
+      ...(post.placeId ? { placeId: post.placeId } : {}),
+      ...(post.placeProposalId ? { placeProposalId: post.placeProposalId } : {}),
+      publishStatus: post.publishStatus || 'PUBLISHED',
+      editCount: post.editCount || 0,
+      version: post.version || 1,
+      publishedAt: post.createdAt,
+      accessMode: 'FULL',
+      author: { id: post.authorId, ...(authorProfile?.fullName ? { displayName: authorProfile.fullName } : {}) },
+      ...(post.content !== undefined ? { content: post.content } : {}),
+      ...(post.mediaUrls?.length ? { mediaUrls: [...post.mediaUrls] } : {}),
+      ...(post.review !== undefined ? { review: post.review } : {}),
+      permissions: { canViewAuthor: true, canReact: true, canComment: true, canRate: true },
+    };
+  };
   const isAdmin = uid => accounts.find(item => item.id === uid)?.role === 'ADMIN';
   // Legacy Feed behaviour is unchanged for pre-cutover posts; typed posts obey visibility (AT-07).
   const visibleTo = (post, uid) => post.postType === undefined || canViewPost(post, uid);
@@ -144,15 +165,15 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
   };
   function createTypedPost(body, actor, headers) {
     const key = requireIdempotencyKey(headers.idempotencyKey);
-    valid(body && typeof body === 'object' && !Array.isArray(body), 'Invalid body', 422, 'INVALID_REQUEST');
-    valid(body.postType === 'SHARE' || body.postType === 'REVIEW', 'postType must be SHARE or REVIEW', 422, 'INVALID_REQUEST');
+    valid(body && typeof body === 'object' && !Array.isArray(body), 'Invalid body', 422, 'INVALID_POST_PAYLOAD');
+    valid(body.postType === 'SHARE' || body.postType === 'REVIEW', 'postType must be SHARE or REVIEW', 422, 'INVALID_POST_PAYLOAD');
     valid(body.visibility === 'PUBLIC' || body.visibility === 'FRIENDS', 'visibility must be PUBLIC or FRIENDS', 422, 'INVALID_VISIBILITY');
     const hasPlace = body.placeId !== undefined, hasProposal = body.placeProposalId !== undefined;
     valid(hasPlace !== hasProposal, 'Exactly one of placeId or placeProposalId is required', 422, 'INVALID_TARGET');
-    valid(body.content === undefined || typeof body.content === 'string' && body.content.trim().length > 0, 'content must not be blank', 422, 'INVALID_REQUEST');
+    valid(body.content === undefined || typeof body.content === 'string' && body.content.trim().length > 0, 'content must not be blank', 422, 'INVALID_POST_PAYLOAD');
     const mediaIds = body.mediaIds === undefined ? [] : body.mediaIds;
     valid(Array.isArray(mediaIds) && mediaIds.length <= 20 && uniqueNonBlankStrings(mediaIds), 'mediaIds must be 1-20 unique ids', 422, 'INVALID_MEDIA');
-    valid(body.content !== undefined || mediaIds.length >= 1, 'A post requires content or media', 422, 'INVALID_REQUEST');
+    valid(body.content !== undefined || mediaIds.length >= 1, 'A post requires content or media', 422, 'INVALID_POST_PAYLOAD');
     if (body.postType === 'REVIEW') {
       const review = body.review;
       valid(review && typeof review === 'object' && Number.isInteger(review.authorScore) && review.authorScore >= 1 && review.authorScore <= 5, 'authorScore must be an integer 1..5', 422, 'INVALID_REVIEW_SCORE');
@@ -160,7 +181,7 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
         valid(Array.isArray(review.attributes) && review.attributes.length <= 12 && uniqueNonBlankStrings(review.attributes.map(item => item && item.attributeId)), 'Invalid attributes', 422, 'INVALID_ATTRIBUTE');
       }
     } else {
-      valid(body.review === undefined, 'SHARE must not carry a review', 422, 'INVALID_REQUEST');
+      valid(body.review === undefined, 'SHARE must not carry a review', 422, 'INVALID_POST_PAYLOAD');
     }
 
     let placeId, placeProposalId, categoryId = null, publishStatus = 'PUBLISHED';
@@ -174,8 +195,8 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
       categoryId = place.primaryCategoryId;
     } else {
       const proposal = state.placeProposals.find(item => item.id === body.placeProposalId);
-      valid(proposal, 'Proposal not found', 404, 'PROPOSAL_NOT_FOUND');
-      valid(proposal.proposerId === actor, 'Forbidden', 403, 'FORBIDDEN');
+      valid(proposal, 'Proposal not found', 404, 'RESOURCE_NOT_FOUND');
+      valid(proposal.proposerId === actor, 'Forbidden', 403, 'PERMISSION_DENIED');
       valid(proposal.status === 'PENDING', 'Proposal already decided', 409, 'PROPOSAL_ALREADY_DECIDED');
       placeProposalId = proposal.id;
       categoryId = proposal.primaryCategoryId;
@@ -188,7 +209,7 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
     }
     const mediaUrls = mediaIds.map(mediaId => {
       const upload = state.uploads.find(item => item.id === mediaId);
-      valid(upload && upload.ownerId === actor, 'Media is not yours', 403, 'FORBIDDEN');
+      valid(upload && upload.ownerId === actor, 'Media is not yours', 403, 'PERMISSION_DENIED');
       return upload.url;
     });
 
@@ -283,9 +304,9 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
     if ((match = path.match(/^\/api\/posts\/([^/]+)\/visibility$/)) && method === 'PATCH') {
       const key = requireIdempotencyKey(headers.idempotencyKey);
       const stored = find('posts', match[1]);
-      valid(stored.postType !== undefined, 'Not a place post', 422, 'INVALID_REQUEST');
-      valid(stored.authorId === actor, 'Only the author may change visibility', 403, 'FORBIDDEN');
-      valid(Number.isInteger(body && body.expectedVersion) && body.expectedVersion >= 1, 'expectedVersion is required', 422, 'INVALID_REQUEST');
+      valid(stored.postType !== undefined, 'Not a place post', 422, 'INVALID_PLACE_REFERENCE');
+      valid(stored.authorId === actor, 'Only the author may change visibility', 403, 'PERMISSION_DENIED');
+      valid(Number.isInteger(body && body.expectedVersion) && body.expectedVersion >= 1, 'expectedVersion is required', 422, 'INVALID_POST_PAYLOAD');
       valid(body.visibility === 'PUBLIC', 'Only a one-way upgrade to PUBLIC is supported', 409, 'VISIBILITY_DOWNGRADE_NOT_ALLOWED');
       const idemKey = actor + ':visibility:' + stored.id + ':' + key;
       const fingerprint = JSON.stringify(body);
@@ -294,13 +315,13 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
         valid(previous.fingerprint === fingerprint, 'Idempotency key reused with a different body', 409, 'IDEMPOTENCY_KEY_REUSED');
         return previous.response;
       }
-      valid(body.expectedVersion === (stored.version || 1), 'Post version changed', 409, 'VERSION_CONFLICT');
+      valid(body.expectedVersion === (stored.version || 1), 'Post version changed', 409, 'CONCURRENT_MODIFICATION');
       valid(stored.privacy !== 'PUBLIC', 'Post is already public', 409, 'NO_CHANGE');
       stored.privacy = 'PUBLIC';
       stored.version = (stored.version || 1) + 1;
       const placePost = state.placePosts.find(item => item.postId === stored.id);
       if (placePost) placePost.visibility = 'PUBLIC';
-      const response = { postId: stored.id, postType: stored.postType, visibility: 'PUBLIC', placeId: stored.placeId, publishStatus: 'PUBLISHED', editCount: stored.editCount || 0, version: stored.version };
+      const response = postFullView(stored);
       state.postIdempotency[idemKey] = { fingerprint, response };
       return response;
     }
@@ -315,7 +336,8 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
       state.posts.unshift(post); return post;
     }
     if ((match = path.match(/^\/api\/posts\/([^/]+)(\/pin)?$/))) {
-      const post = find('posts', match[1]); if (method === 'GET' && !match[2]) return post;
+      const post = find('posts', match[1]);
+      if (method === 'GET' && !match[2]) return post.postType !== undefined ? postFullView(post) : post;
       valid(post.authorId === actor, 'Only author may change post', 403);
       if (match[2] && ['PUT', 'DELETE'].includes(method)) { post.pinned = method === 'PUT'; return post; }
       if (method === 'PUT') { for (const field of ['content', 'mediaUrls', 'privacy', 'customAudienceUserIds', 'taggedUserIds']) if (body[field] != null) post[field] = body[field]; post.updatedAt = stamp(); return post; }

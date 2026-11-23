@@ -34,7 +34,9 @@ type RequestFn = (path: string, options?: { signal?: AbortSignal }) => Promise<u
 /** Live `GET /api/places` search used by the SHARE/REVIEW target picker (FR-08). */
 export async function searchPlaces(query: string, request: RequestFn, signal?: AbortSignal): Promise<PlaceDetail[]> {
   const term = query.trim();
-  const path = `/api/places?q=${encodeURIComponent(term)}&page=0&size=${SEARCH_PAGE_SIZE}`;
+  // Browsing (empty query) must not send `q=`, which some gateways treat as a literal filter.
+  const search = term ? `q=${encodeURIComponent(term)}&` : "";
+  const path = `/api/places?${search}page=0&size=${SEARCH_PAGE_SIZE}`;
   const raw = await request(path, signal ? { signal } : {});
   const parsed = parsePlacePage(raw);
   if (!parsed) throw new ApiError("Dữ liệu địa điểm từ máy chủ không hợp lệ.", 0);
@@ -208,7 +210,17 @@ export function PlaceTargetPicker({
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        // A reopened dialog must not show the previous attempt's error or id.
+        if (next) {
+          setProposalError("");
+          setProposalId("");
+        }
+        onOpenChange(next);
+      }}
+    >
       <DialogContent
         className="platform-dialog place-target-dialog"
         style={{ width: "min(520px, calc(100vw - 32px))", maxHeight: "calc(100dvh - 32px)", overflowY: "auto" }}
@@ -278,7 +290,13 @@ export function PlaceTargetPicker({
                 <p className="text-sm text-muted-foreground">Chưa có đề xuất nào đang chờ duyệt trong phiên này.</p>
               )}
             </div>
-            <div className="space-y-2">
+            <form
+              className="space-y-2"
+              onSubmit={event => {
+                event.preventDefault();
+                void verifyProposal();
+              }}
+            >
               <Input
                 id="proposalTargetInput"
                 aria-label="Mã đề xuất"
@@ -287,7 +305,7 @@ export function PlaceTargetPicker({
                 value={proposalId}
                 onChange={event => setProposalId(event.target.value)}
               />
-              <Button type="button" id="proposalTargetVerify" disabled={verifying || !proposalId.trim()} onClick={() => void verifyProposal()}>
+              <Button type="submit" id="proposalTargetVerify" disabled={verifying || !proposalId.trim()}>
                 {verifying ? "Đang kiểm tra…" : "Kiểm tra đề xuất"}
               </Button>
               {proposalError && (
@@ -295,7 +313,7 @@ export function PlaceTargetPicker({
                   {proposalError}
                 </p>
               )}
-            </div>
+            </form>
           </div>
         )}
       </DialogContent>

@@ -36,6 +36,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { useSocial } from "@/components/social-provider";
+import type { ApiError } from "@/lib/api-client";
 import { PlaceTargetPicker } from "@/components/place-target-picker";
 import { DeepReviewSection } from "@/components/deep-review-section";
 import { emojiGroups, normalize } from "@/lib/data";
@@ -448,8 +449,12 @@ export function Composer({ visible }: { visible: boolean }) {
       input.current?.focus({ preventScroll: true });
     } catch (cause) {
       // Keep the draft and the idempotency key: the user retries the same payload.
+      if ((cause as ApiError).code === "IDEMPOTENCY_KEY_REUSED") {
+        // The server saw this key with a different payload; replaying it would deadlock the retry.
+        idempotency.current = null;
+      }
       setSubmitError(mapTypedPostError(cause));
-      setToast(cause instanceof Error ? cause.message : "Không đăng được bài viết. Bản nháp vẫn được giữ.", true);
+      setToast(mapTypedPostError(cause), true);
     } finally {
       publishingRef.current = false;
       setPublishing(false);
@@ -684,12 +689,16 @@ export function Composer({ visible }: { visible: boolean }) {
               )}
 
               {postType === "REVIEW" && (
-                <DeepReviewSection
+                targetCategoryId(target) ? <DeepReviewSection
                   categoryId={targetCategoryId(target)}
                   rows={attributes}
                   onChange={setAttributes}
                   disabled={publishing}
-                />
+                /> : (
+                  <p id="composerReviewHint" role="status" className="text-sm text-muted-foreground">
+                    Chọn địa điểm trước để xem các thuộc tính đánh giá.
+                  </p>
+                )
               )}
 
               {fieldErrors?.target && (
@@ -700,6 +709,11 @@ export function Composer({ visible }: { visible: boolean }) {
               {fieldErrors?.contentOrMedia && (
                 <p id="composerContentError" role="alert" className="text-sm text-destructive">
                   {fieldErrors.contentOrMedia}
+                </p>
+              )}
+              {fieldErrors?.mediaIds && (
+                <p id="composerMediaError" role="alert" className="text-sm text-destructive">
+                  {fieldErrors.mediaIds}
                 </p>
               )}
               {fieldErrors?.attributes && (

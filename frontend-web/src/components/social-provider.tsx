@@ -4,10 +4,24 @@ import { MotionConfig } from "motion/react";
 import { api, ApiError, SessionChangedError } from "@/lib/api-client";
 import { normalizePostDto, privacyToApi, toComment, toMessage, toPerson, toPost } from "@/lib/adapters";
 import { StompConnection } from "@/lib/realtime";
-import { normalizeAudiencePreference, parseTypedPostCreated, type CreateTypedPostBody, type TypedPostCreatedResponse } from "@/lib/place-post-contract";
+import { normalizeAudiencePreference, openComposerDraftForPlace, parseTypedPostCreated, type CreateTypedPostBody, type TypedPostDraft, type TypedPostCreatedResponse } from "@/lib/place-post-contract";
 import type { PlaceDetail } from "@/lib/place-contract";
 import type { CommentDto, ConversationDto, FriendshipDto, MessageDto, NotificationDto, PageDto, PostDto, ProfileDto } from "@/lib/backend";
 import type { Attachment, ComposerDraft, Conversation, Message, Person, Post, Preview } from "@/lib/types";
+
+/** Drafts persisted by older sessions may lack the typed fields; fill them before merging. */
+function typedDraftOf(draft: ComposerDraft): ComposerDraft & TypedPostDraft {
+  return {
+    ...draft,
+    postType: draft.postType === "REVIEW" ? "REVIEW" : "SHARE",
+    target: draft.target ?? null,
+    authorScore: draft.authorScore ?? null,
+    attributes: draft.attributes ?? [],
+    visibility: normalizeAudiencePreference(draft.audience) === "Friends" ? "FRIENDS" : "PUBLIC",
+    content: draft.text,
+    mediaIds: draft.attachments.map(attachment => attachment.mediaId).filter((id): id is string => !!id),
+  };
+}
 
 const emptySelf: Person = { id: "", name: "", avatar: "share_avatar_circle.png", bio: "", location: "" };
 const subscribeSession = (listener: () => void) => api.subscribe(listener);
@@ -163,7 +177,7 @@ function useSocialState() {
         [...friendProfiles, ...value(result[4], []).map(item => item.profile)].forEach(profile => profileCache.current.set(profile.id, toPerson(profile)));
         requestCache.current = new Map(incoming.map(item => [item.requesterId, item])); setFriends(friendProfiles.map(profile => profile.id)); setRequests(incoming.map(item => item.requesterId)); await ensureProfiles(incoming.map(item => item.requesterId));
         const savedItems = value(result[5], []).filter(item => item.targetType === "POST"); setSaved(savedItems.map(item => item.targetId));
-        const feed = value(result[1], []); await hydratePosts(feed); setFeedIds(feed.map(post => post.id)); feedPage.current = 0; setHasMoreFeed(feed.length === 20);
+        const feed = value(result[1], []); const hydrated = await hydratePosts(feed); setFeedIds(hydrated.map(post => post.id)); feedPage.current = 0; setHasMoreFeed(feed.length === 20);
         if (savedItems.length) await hydratePosts(await api.request<PostDto[]>(`/api/posts/batch?${query({ ids: savedItems.map(item => item.targetId).join(",") })}`));
         const extra = await Promise.allSettled([refreshNotifications(), loadConversations(),
           ...[...profileCache.current.keys()].filter(id => id !== self.id).map(async id => { const status = await api.request<{ following: boolean }>(`/api/users/${encodeURIComponent(id)}/follow-status`); setFollowing(current => status.following ? [...new Set([...current, id])] : current.filter(user => user !== id)); }),
@@ -179,7 +193,7 @@ function useSocialState() {
     feedPending.current = true;
     try {
       const next = feedPage.current + 1, data = await api.request<PostDto[]>(`/api/feed/me?page=${next}&size=20`);
-      await hydratePosts(data); setFeedIds(current => [...new Set([...current, ...data.map(post => post.id)])]); feedPage.current = next; setHasMoreFeed(data.length === 20);
+      const hydrated = await hydratePosts(data); setFeedIds(current => [...new Set([...current, ...hydrated.map(post => post.id)])]); feedPage.current = next; setHasMoreFeed(data.length === 20);
     } finally { feedPending.current = false; }
   }), [perform, hydratePosts]);
   const uploadMedia = useCallback((file: File, purpose: string) => perform(async (): Promise<Attachment> => {
@@ -209,8 +223,9 @@ function useSocialState() {
     // PENDING_PLACE stays out of the public Feed until the proposal is approved.
     if (created.publishStatus === "PUBLISHED" && created.placeId) {
       try {
-        const dto = await api.request<PostDto>(`/api/posts/${encodeURIComponent(created.postId)}`);
-        const [post] = await hydratePosts([dto]);
+        const raw = await api.request<PostDto>(`/api/posts/${encodeURIComponent(created.postId)}`);
+        // The read-back PostFull carries the real version; fall back to the create response.
+        const [post] = await hydratePosts([{ ...raw, version: raw?.version ?? created.version }]);
         if (post) setFeedIds(current => [post.id, ...current.filter(id => id !== post.id)]);
       } catch (failure) {
         if (failure instanceof SessionChangedError) throw failure;
@@ -221,13 +236,14 @@ function useSocialState() {
     return created;
   }), [perform, hydratePosts, setToast]);
   const upgradePostVisibility = useCallback((postId: string, expectedVersion: number, idempotencyKey: string) => perform(async () => {
-    await api.request(`/api/posts/${encodeURIComponent(postId)}/visibility`, {
+    const updated = await api.request<{ version?: number } | undefined>(`/api/posts/${encodeURIComponent(postId)}/visibility`, {
       method: "PATCH", headers: { "Idempotency-Key": idempotencyKey }, body: { visibility: "PUBLIC", expectedVersion },
     });
-    setPosts(current => current.map(post => post.id === postId ? { ...post, audience: "Public", version: (post.version ?? expectedVersion) + 1 } : post));
+    const version = typeof updated?.version === "number" ? updated.version : expectedVersion + 1;
+    setPosts(current => current.map(post => post.id === postId ? { ...post, audience: "Public", version } : post));
   }), [perform]);
   const openComposerForPlace = useCallback((place: PlaceDetail) => {
-    setComposerDraft(current => ({ ...current, target: { kind: "place", place } }));
+    setComposerDraft(current => openComposerDraftForPlace(typedDraftOf(current), place));
     setComposerSignal(value => value + 1);
   }, []);
   const editPost = useCallback((id: string, text: string) => perform(async () => {

@@ -21,6 +21,11 @@ export function normalizePostDto(value: unknown): PostDto | null {
   if (!id || !authorId) return null;
   return { ...(raw as PostDto), id, authorId };
 }
+function timeOf(value?: string) { return value ? new Date(value).toLocaleString("vi") : ""; }
+/** PB-02 exposes `visibility`; legacy rows expose `privacy`. Both land on the same label. */
+function audienceOf(value?: string) {
+  return ({ PUBLIC: "Public", FRIENDS: "Friends", PRIVATE: "Only Me", CUSTOM: "Custom" } as Record<string, string>)[value || "PUBLIC"] || "Public";
+}
 export function toPost(dto: PostDto, people: Person[], currentUserId: string): Post | null {
   // AT-06/07 defense in depth: ANONYMOUS_READ_ONLY projections belong to /places/[id] only.
   if (dto.accessMode === "ANONYMOUS_READ_ONLY") return null;
@@ -37,10 +42,10 @@ export function toPost(dto: PostDto, people: Person[], currentUserId: string): P
     ...(dto.review ? { authorScore: dto.review.authorScore } : {}),
     ...(dto.accessMode ? { accessMode: dto.accessMode } : {}),
     id, authorId, author: people.find(person => person.id === authorId)?.name || dto.author?.displayName || authorId,
-    text: dto.content || "", theme: "blue", time: dto.createdAt ? new Date(dto.createdAt).toLocaleString("vi") : "",
+    text: dto.content || "", theme: "blue", time: timeOf(dto.publishedAt || dto.createdAt),
     likes: dto.reactionCount || 0, comments: [], commentCount: dto.commentCount || 0,
     own: authorId === currentUserId, sharedPostId: dto.sharedPostId,
-    audience: ({ PUBLIC: "Public", FRIENDS: "Friends", PRIVATE: "Only Me", CUSTOM: "Custom" } as Record<string, string>)[dto.privacy || "PUBLIC"],
+    audience: audienceOf(dto.visibility || dto.privacy),
     media: (dto.mediaUrls || []).map(url => ({ url, type: /\.(mp4|webm|mov)(\?|$)/i.test(url) ? "video" : "image", name: decodeURIComponent(url.split("/").at(-1)?.split("?")[0] || "Media") })),
   };
 }

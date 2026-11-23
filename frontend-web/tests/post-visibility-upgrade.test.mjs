@@ -78,6 +78,23 @@ function postCardHarness({ post, upgrade = async () => {} }) {
     },
   };
   h.render(); h.render();
+  function textOf(node) {
+    const parts = [];
+    const walk = value => {
+      if (typeof value === 'string' || typeof value === 'number') parts.push(String(value));
+      else if (Array.isArray(value)) value.forEach(walk);
+      else if (value && typeof value === 'object') walk(value.props?.children);
+    };
+    walk(node.props?.children);
+    return parts.join(' ');
+  }
+  h.alerts = () => nodes.filter(node => node.props?.role === 'alert').map(textOf);
+  h.openEdit = () => {
+    const item = nodes.find(node => node.type === 'dropdown-item' && [].concat(node.props.children).flat().includes('Edit Post'));
+    assert.ok(item, 'edit action exists');
+    item.props.onSelect();
+    h.render();
+  };
   return h;
 }
 
@@ -141,4 +158,40 @@ test('REVIEW cards link to the Place and show the author score badge', () => {
   assert.equal(link.props.href, '/places/place-1');
   const score = h.render().find(node => node.props?.['data-testid'] === 'post-review-score');
   assert.ok(score, 'REVIEW badge is rendered');
+});
+
+// --- SE214-27 deep review fixes -------------------------------------------------
+
+test('Important #6: legacy posts never offer "Chuyển sang Công khai"', () => {
+  const legacy = postCardHarness({ post: basePost({ postType: undefined, publishStatus: undefined }) });
+  assert.equal(legacy.upgradeItem(), undefined, 'only typed, published posts are upgradeable');
+
+  const pending = postCardHarness({ post: basePost({ publishStatus: 'PENDING_PLACE' }) });
+  assert.equal(pending.upgradeItem(), undefined, 'a pending proposal post has nothing to upgrade');
+});
+
+test('Important #7: IDEMPOTENCY_KEY_REUSED rotates the key so the retry is not deadlocked', async () => {
+  let attempt = 0;
+  const h = postCardHarness({
+    post: basePost({}),
+    upgrade: async () => {
+      attempt++;
+      if (attempt === 1) throw new ApiError('reused', 409, 'IDEMPOTENCY_KEY_REUSED');
+    },
+  });
+  await h.clickUpgrade();
+  assert.equal(attempt, 1);
+  assert.match(h.toasts[0], /khóa này|Hãy gửi lại/i);
+
+  await h.clickUpgrade();
+  assert.equal(attempt, 2, 'retry reaches the server');
+  assert.notEqual(h.upgrades[1].key, h.upgrades[0].key, 'a rejected idempotency key is never replayed');
+});
+
+test('Important #7: an upgrade error never leaks into the Edit/Delete dialog error slot', async () => {
+  const h = postCardHarness({ post: basePost({}), upgrade: async () => { throw new ApiError('boom', 500); } });
+  await h.clickUpgrade();
+  assert.equal(h.toasts.length, 1);
+  h.openEdit();
+  assert.equal(h.alerts().some(text => /boom/.test(text)), false, 'menu action error stays out of dialog state');
 });

@@ -64,6 +64,7 @@ export type TypedPostDraft = {
 
 export type TypedPostValidationErrors = {
   target?: string;
+  mediaIds?: string;
   authorScore?: string;
   contentOrMedia?: string;
   visibility?: string;
@@ -117,6 +118,7 @@ const PUBLISH_STATUSES = new Set<TypedPostPublishStatus>([
 ]);
 
 /** Categories a place can no longer receive new posts for (FR-08 / AT-05). */
+export const MAX_POST_MEDIA = 20;
 const CLOSED_FOR_POSTING = new Set(["PERMANENTLY_CLOSED", "RELOCATED"]);
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -189,6 +191,9 @@ export function validateTypedPostDraft(draft: TypedPostDraft): TypedPostValidati
   const hasContent = typeof draft.content === "string" && draft.content.trim().length > 0;
   const hasMedia = Array.isArray(draft.mediaIds) && draft.mediaIds.length > 0;
   if (!hasContent && !hasMedia) errors.contentOrMedia = "Nhập nội dung hoặc đính kèm ít nhất một ảnh/video.";
+  if (Array.isArray(draft.mediaIds) && draft.mediaIds.length > MAX_POST_MEDIA) {
+    errors.mediaIds = `Mỗi bài viết chỉ được đính kèm tối đa ${MAX_POST_MEDIA} ảnh/video.`;
+  }
   if (draft.postType === "REVIEW") {
     const attributeError = validateAttributes(draft);
     if (attributeError) errors.attributes = attributeError;
@@ -263,6 +268,24 @@ export function visibilityFromAudience(audience: AudiencePreference | string | n
   return normalizeAudiencePreference(audience) === "Friends" ? "FRIENDS" : "PUBLIC";
 }
 
+/** Merge a Place chosen elsewhere (e.g. `/places/[id]` CTA) into the current composer draft. */
+export function openComposerDraftForPlace<T extends TypedPostDraft>(current: T, place: PlaceDetail): T {
+  const next: T = { ...current, target: { kind: "place", place } };
+  const categoryChanged = targetCategoryId(current.target) !== targetCategoryId({ kind: "place", place });
+  if (categoryChanged) {
+    // Attribute IDs are category-scoped; stale rows would fail INVALID_ATTRIBUTE on the server.
+    next.attributes = [];
+    next.authorScore = null;
+  }
+  if (place.businessStatus === "TEMPORARILY_CLOSED" && next.postType === "REVIEW") {
+    // REVIEW is blocked on a temporarily closed Place; do not strand the user on a locked tab.
+    next.postType = "SHARE";
+    next.authorScore = null;
+    next.attributes = [];
+  }
+  return next;
+}
+
 export function createIdempotencyKey(): string {
   try {
     if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") return crypto.randomUUID();
@@ -273,7 +296,9 @@ export function createIdempotencyKey(): string {
 export function canUpgradeVisibility(
   post: { own?: boolean; audience?: string; postType?: string; publishStatus?: string },
 ): boolean {
-  return Boolean(post.own) && post.audience === "Friends" && post.publishStatus !== "PENDING_PLACE";
+  // Only typed, published posts may be promoted; legacy posts have no visibility contract (FR-09).
+  const typed = post.postType === "SHARE" || post.postType === "REVIEW";
+  return Boolean(post.own) && typed && post.audience === "Friends" && post.publishStatus === "PUBLISHED";
 }
 
 const ERROR_MESSAGES: Record<string, string> = {
@@ -285,14 +310,27 @@ const ERROR_MESSAGES: Record<string, string> = {
   VISIBILITY_DOWNGRADE_NOT_ALLOWED: "Không thể chuyển bài về Bạn bè. Chỉ hỗ trợ chuyển một chiều sang Công khai.",
   IDEMPOTENCY_KEY_REUSED: "Yêu cầu trước đã dùng khóa này cho dữ liệu khác. Hãy gửi lại với nội dung hiện tại.",
   VISIBILITY_NOT_SUPPORTED: "Máy chủ chưa hỗ trợ đổi chế độ hiển thị. Bài viết vẫn giữ nguyên ở chế độ Bạn bè.",
+  PLACE_NOT_FOUND: "Không tìm thấy địa điểm này. Chọn địa điểm khác rồi gửi lại.",
+  RESOURCE_NOT_FOUND: "Không tìm thấy dữ liệu cần thiết. Tải lại trang rồi thử lại.",
+  PERMISSION_DENIED: "Bạn không có quyền thực hiện thao tác này với bài viết hoặc địa điểm đó.",
+  INVALID_POST_PAYLOAD: "Dữ liệu bài viết không hợp lệ. Kiểm tra lại nội dung, địa điểm và số sao.",
+  INVALID_PLACE_REFERENCE: "Địa điểm hoặc đề xuất gắn vào bài viết không hợp lệ. Chọn lại giúp mình.",
+  INVALID_VISIBILITY: "Chế độ hiển thị không hợp lệ. Chỉ hỗ trợ Công khai hoặc Bạn bè.",
+  CONCURRENT_MODIFICATION: "Bài viết vừa được thay đổi ở nơi khác. Tải lại để lấy bản mới nhất.",
 };
 
-export function mapTypedPostError(error: unknown): string {
+export type TypedPostErrorContext = "create" | "visibility";
+
+export function mapTypedPostError(error: unknown, context: TypedPostErrorContext = "create"): string {
   if (error instanceof Error) {
     const code = (error as ApiError).code;
     if (typeof code === "string" && ERROR_MESSAGES[code]) return ERROR_MESSAGES[code];
     const status = (error as ApiError).status;
-    if (status === 404 || status === 501) return ERROR_MESSAGES.VISIBILITY_NOT_SUPPORTED;
+    // An unmounted PATCH endpoint only means "unsupported" for the visibility upgrade.
+    if (context === "visibility" && (status === 404 || status === 501)) return ERROR_MESSAGES.VISIBILITY_NOT_SUPPORTED;
+    if (status === 404) return ERROR_MESSAGES.RESOURCE_NOT_FOUND;
+    if (status === 403) return ERROR_MESSAGES.PERMISSION_DENIED;
+    if (status === 409) return ERROR_MESSAGES.CONCURRENT_MODIFICATION;
     if (typeof error.message === "string" && error.message.trim()) return error.message;
   }
   return "Không gửi được yêu cầu. Vui lòng thử lại.";
@@ -333,7 +371,8 @@ export function loadRecentPendingProposals(accountId: string, storage?: Storage)
 }
 
 export function rememberPendingProposal(accountId: string, proposal: ProposalView, storage?: Storage): void {
-  if (!accountId || !PROPOSAL_STATUSES.has(proposal.status)) return;
+  // Only PENDING proposals may receive posts, so only they are worth replaying.
+  if (!accountId || proposal.status !== "PENDING" || !PROPOSAL_STATUSES.has(proposal.status)) return;
   const store = resolveStorage(storage);
   if (!store) return;
   try {

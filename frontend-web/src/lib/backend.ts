@@ -9,6 +9,9 @@ export type PostDto = {
   content?: string;
   mediaUrls?: string[];
   privacy?: string;
+  /** PB-02 `PostFull` exposes visibility/publishedAt instead of privacy/createdAt. */
+  visibility?: string;
+  publishedAt?: string;
   pageId?: string;
   sharedPostId?: string;
   createdAt?: string;

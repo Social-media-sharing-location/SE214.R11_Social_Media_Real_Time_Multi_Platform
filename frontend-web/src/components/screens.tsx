@@ -914,7 +914,7 @@ export function SettingsScreen() {
           <h2>Preferences</h2>
           <label>
             Default post audience
-            <select disabled={!!action.pending} name="audience" defaultValue={preferences.audience}>
+            <select key={preferences.audience} disabled={!!action.pending} name="audience" defaultValue={preferences.audience}>
               {["Public", "Friends"].map((audience) => (
                 <option key={audience}>{audience}</option>
               ))}

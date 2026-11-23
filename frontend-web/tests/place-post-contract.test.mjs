@@ -6,8 +6,10 @@ import {
   buildCreateTypedPostBody,
   canPostToTarget,
   canUpgradeVisibility,
+  loadRecentPendingProposals,
   mapTypedPostError,
   normalizeAudiencePreference,
+  rememberPendingProposal,
   parseTypedPostCreated,
   targetCategoryId,
   validateTypedPostDraft,
@@ -190,4 +192,27 @@ test('maps PB-02 server error codes to clear Vietnamese feedback', () => {
   assert.match(mapTypedPostError(new ApiError('Không kết nối được backend.', 0)), /backend/i);
   assert.match(mapTypedPostError(new Error('raw failure')), /raw failure/);
   assert.ok(mapTypedPostError(null).length > 0);
+});
+
+// --- SE214-27 deep review fixes -------------------------------------------------
+
+test('Minor #11: rememberPendingProposal ignores anything that is not PENDING', () => {
+  const store = (() => { const data = new Map(); return { getItem: key => data.get(key) ?? null, setItem: (key, value) => data.set(key, String(value)), removeItem: key => data.delete(key) }; })();
+  const proposal = { id: 'proposal-1', status: 'PENDING', name: 'Quán', primaryCategoryId: 'cafe', imageIds: ['media-1'], address: 'A', createdAt: '2026-11-23T00:00:00Z' };
+  rememberPendingProposal('user-1', proposal, store);
+  assert.equal(loadRecentPendingProposals('user-1', store).length, 1);
+
+  rememberPendingProposal('user-1', { ...proposal, id: 'proposal-2', status: 'APPROVED' }, store);
+  rememberPendingProposal('user-1', { ...proposal, id: 'proposal-3', status: 'REJECTED' }, store);
+  const kept = loadRecentPendingProposals('user-1', store).map(item => item.id);
+  assert.deepEqual(Array.from(kept), ['proposal-1'], 'only PENDING proposals are cached for reuse');
+});
+
+test('Critical #3: every PB-02 create error code maps to Vietnamese guidance', () => {
+  const codes = ['PLACE_NOT_FOUND', 'RESOURCE_NOT_FOUND', 'PERMISSION_DENIED', 'INVALID_POST_PAYLOAD', 'INVALID_PLACE_REFERENCE', 'INVALID_VISIBILITY', 'CONCURRENT_MODIFICATION'];
+  for (const code of codes) {
+    const message = mapTypedPostError(new ApiError('raw english', 400, code), 'create');
+    assert.notEqual(message, 'raw english', `${code} must not leak the raw server message`);
+    assert.doesNotMatch(message, /chưa hỗ trợ/i, `${code} is not an unsupported-PATCH error`);
+  }
 });

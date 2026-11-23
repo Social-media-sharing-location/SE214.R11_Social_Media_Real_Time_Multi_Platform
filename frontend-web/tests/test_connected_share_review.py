@@ -113,7 +113,6 @@ async def open_post_menu(browser, post_id):
 async def run(browser):
     seed_place()
     await login(browser, "son@example.test")
-    check_requests = []
 
     # AC1 / AT-05: REVIEW without an integer authorScore never reaches the server.
     await open_composer(browser)

@@ -4,6 +4,7 @@ import { runInNewContext } from 'node:vm';
 import { test } from 'node:test';
 import ts from 'typescript';
 import * as adapters from '../src/lib/adapters.ts';
+import * as postContract from '../src/lib/place-post-contract.ts';
 import { ApiError, SessionChangedError } from '../src/lib/api-client.ts';
 
 // Execute the actual hook with controlled HTTP/socket scheduling. Only expose
@@ -35,7 +36,7 @@ function harness() {
     + '\nexport { useSocialState };';
   const exports = {};
   runInNewContext(ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText, {
-    exports, require: name => name === 'react' ? hooks : name.includes('api-client') ? { api, ApiError, SessionChangedError } : name.includes('adapters') ? adapters : name.includes('realtime') ? { StompConnection: Socket } : {},
+    exports, require: name => name === 'react' ? hooks : name.includes('api-client') ? { api, ApiError, SessionChangedError } : name.includes('adapters') ? adapters : name.includes('place-post-contract') ? postContract : name.includes('realtime') ? { StompConnection: Socket } : {},
     window: { location: { pathname: '/messages/friend', origin: 'http://localhost' } }, process: { env: {} }, URL, URLSearchParams,
     setTimeout: (...args) => { const timer = setTimeout(...args); timer.unref(); return timer; }, clearTimeout,
     setInterval: () => 1, clearInterval,
@@ -110,4 +111,100 @@ test('comment notification IDs never become post routes', async () => {
   const notifications = h.render().notifications;
   assert.equal(notifications[0].href, '/post/post-id');
   assert.equal(notifications[1].href, '/notifications');
+});
+
+// --- SE214-27 deep review fixes -------------------------------------------------
+
+const reviewPlace = (overrides = {}) => ({
+  id: 'place-1', name: 'Cà phê Góc Sân', primaryCategoryId: 'cafe', secondaryCategoryIds: [],
+  businessStatus: 'ACTIVE', recordStatus: 'ACTIVE',
+  location: { address: '227 Nguyễn Văn Cừ', latitude: 10.77, longitude: 106.66 }, ...overrides,
+});
+
+test('Critical #2: addComment reads targetOwnerId from a PB-02 PostFull author.id', async () => {
+  const h = harness();
+  h.setRequest((path, options, previous) => {
+    if (path === '/api/posts/post-9') return { postId: 'post-9', postType: 'REVIEW', accessMode: 'FULL', author: { id: 'author-7', displayName: 'Chủ quán' }, content: 'Quán ngon' };
+    if (path === '/api/comments' && options?.method === 'POST') return { id: 'comment-1', authorId: 'self', content: options.body.content, createdAt: '2026-11-23T08:00:00Z' };
+    if (path.startsWith('/api/comments?')) return [];
+    return previous(path, options);
+  });
+  const state = h.render();
+  await state.addComment('post-9', 'Hay quá'); await tick();
+  const posted = h.calls.find(([path, options]) => path === '/api/comments' && options?.method === 'POST');
+  assert.equal(posted[1].body.targetOwnerId, 'author-7', 'the comment targets the real author, not undefined');
+});
+
+test('Important #4: openComposerForPlace resets attributes across categories and unlocks a closed Place', () => {
+  const h = harness();
+  const state = h.render();
+  state.setComposerDraft({
+    text: 'Đánh giá', attachments: [], audience: null, postType: 'REVIEW',
+    target: { kind: 'place', place: reviewPlace() }, authorScore: 4,
+    attributes: [{ attributeId: 'drink-quality', score: 4 }],
+  });
+  state.openComposerForPlace(reviewPlace({ id: 'place-2', primaryCategoryId: 'restaurant-food' }));
+  let draft = h.render().composerDraft;
+  assert.deepEqual(Array.from(draft.attributes), [], 'a new category clears incompatible attributes');
+  assert.equal(draft.authorScore, null, 'the old score cannot be reused for a new category');
+
+  state.setComposerDraft({ ...draft, postType: 'REVIEW', authorScore: 3 });
+  state.openComposerForPlace(reviewPlace({ id: 'place-3', businessStatus: 'TEMPORARILY_CLOSED' }));
+  draft = h.render().composerDraft;
+  assert.equal(draft.postType, 'SHARE', 'a temporarily closed Place cannot stay on REVIEW');
+  assert.equal(draft.authorScore, null);
+});
+
+const emptyPage = { content: [], page: 0, size: 50, totalElements: 0, totalPages: 0, last: true };
+/** Collection endpoints the provider always loads alongside the feed. */
+const collectionStub = path => {
+  if (path.startsWith('/api/users/me/friends') || path.startsWith('/api/users/me/friend-requests') || path.startsWith('/api/saved/mine')) return emptyPage;
+  if (path.startsWith('/api/users/me/suggestions')) return [];
+  if (path.startsWith('/api/users/me')) return { id: 'self', fullName: 'Self' };
+  return undefined;
+};
+
+test('Important #5: Feed ids come from hydrated posts and never include ANONYMOUS_READ_ONLY', async () => {
+  const h = harness();
+  h.setRequest((path, options, previous) => {
+    const stub = collectionStub(path);
+    if (stub !== undefined) return stub;
+    if (path.startsWith('/api/feed/me')) return [
+      { postId: 'post-full-1', postType: 'SHARE', visibility: 'PUBLIC', placeId: 'place-1', publishStatus: 'PUBLISHED', publishedAt: '2026-11-23T08:00:00Z', accessMode: 'FULL', author: { id: 'author-7' }, content: 'A' },
+      { postId: 'post-anon-1', postType: 'REVIEW', accessMode: 'ANONYMOUS_READ_ONLY', author: null, content: 'B' },
+    ];
+    return previous(path, options);
+  });
+  const state = h.render();
+  await state.refreshData(); await tick();
+  const current = h.render();
+  assert.deepEqual(Array.from(current.feedPosts).map(post => post.id), ['post-full-1']);
+  assert.equal(current.feedPosts[0].audience, 'Public');
+});
+
+test('Important #5: the server version survives create and visibility upgrade', async () => {
+  const h = harness();
+  h.setRequest((path, options, previous) => {
+    const stub = collectionStub(path);
+    if (stub !== undefined) return stub;
+    if (path.startsWith('/api/feed/me')) return [
+      { postId: 'post-friends', postType: 'SHARE', visibility: 'FRIENDS', placeId: 'place-1', publishStatus: 'PUBLISHED', publishedAt: '2026-11-23T08:00:00Z', accessMode: 'FULL', author: { id: 'self' }, version: 3, content: 'A' },
+    ];
+    if (path === '/api/posts' && options?.method === 'POST') return { postId: 'post-new', postType: 'SHARE', visibility: 'PUBLIC', placeId: 'place-1', publishStatus: 'PUBLISHED', editCount: 0, version: 1 };
+    if (path === '/api/posts/post-new') return { postId: 'post-new', postType: 'SHARE', visibility: 'PUBLIC', placeId: 'place-1', publishStatus: 'PUBLISHED', publishedAt: '2026-11-23T08:00:00Z', accessMode: 'FULL', author: { id: 'self' }, version: 5, content: 'Mới' };
+    if (path.endsWith('/visibility') && options?.method === 'PATCH') return { postId: 'post-friends', postType: 'SHARE', visibility: 'PUBLIC', placeId: 'place-1', publishStatus: 'PUBLISHED', version: 9 };
+    return previous(path, options);
+  });
+  const state = h.render();
+  await state.refreshData(); await tick();
+  assert.equal(h.render().feedPosts[0].version, 3, 'hydrated version is kept');
+
+  await state.createTypedPost({ postType: 'SHARE', visibility: 'PUBLIC', placeId: 'place-1', content: 'Mới' }, 'key-1'); await tick();
+  const created = h.render().posts.find(post => post.id === 'post-new');
+  assert.equal(created?.version, 5, 'the read-back PostFull version wins over the POST response');
+
+  await state.upgradePostVisibility('post-friends', 3, 'key-2'); await tick();
+  const upgraded = h.render().feedPosts.find(post => post.id === 'post-friends');
+  assert.equal(upgraded.audience, 'Public');
+  assert.equal(upgraded.version, 9, 'the PATCH response version is the source of truth');
 });

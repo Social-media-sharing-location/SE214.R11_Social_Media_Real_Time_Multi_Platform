@@ -133,7 +133,7 @@ export function DeepReviewSection({
             onClick={addAttribute}
           >
             <Plus size={14} aria-hidden="true" />
-            <span>+ Thêm thuộc tính</span>
+            <span>Thêm thuộc tính</span>
           </Button>
         </div>
       )}

@@ -264,3 +264,91 @@ test('AC3 / AT-06/07: adapters refuse ANONYMOUS_READ_ONLY projections from Feed 
   assert.equal(full.authorScore, 4);
   assert.equal(full.version, 2);
 });
+
+// --- SE214-27 deep review fixes -------------------------------------------------
+
+test('Critical #1: PB-02 PostFull hydrates visibility and publishedAt without legacy fields', () => {
+  const dto = adapters.normalizePostDto({
+    postId: 'post-full-1', postType: 'SHARE', visibility: 'FRIENDS', placeId: 'place-1',
+    publishStatus: 'PUBLISHED', publishedAt: '2026-11-23T08:00:00Z', accessMode: 'FULL',
+    author: { id: 'user-2', displayName: 'Ngọc Hà' }, content: 'Chia sẻ quán',
+  });
+  const post = adapters.toPost(dto, [], 'user-2');
+  assert.equal(post.audience, 'Friends', 'visibility drives audience when privacy is absent');
+  assert.ok(post.time.length > 0, 'publishedAt drives the timestamp when createdAt is absent');
+  assert.equal(post.author, 'Ngọc Hà');
+  assert.equal(postContract.canUpgradeVisibility(post), true, 'a FRIENDS PostFull is upgradeable');
+});
+
+test('Critical #3: a 404 while creating a post is a place error, not "PATCH unsupported"', () => {
+  const missing = postContract.mapTypedPostError(new ApiError('Place not found', 404, 'PLACE_NOT_FOUND'), 'create');
+  assert.match(missing, /địa điểm/i);
+  assert.doesNotMatch(missing, /Máy chủ chưa hỗ trợ/i);
+
+  const payload = postContract.mapTypedPostError(new ApiError('bad', 422, 'INVALID_POST_PAYLOAD'), 'create');
+  assert.match(payload, /không hợp lệ/i, payload);
+
+  assert.match(postContract.mapTypedPostError(new ApiError('plain 404', 404), 'create'), /không gửi được|không tìm thấy/i);
+  assert.match(postContract.mapTypedPostError(new ApiError('plain 404', 404), 'visibility'), /Máy chủ chưa hỗ trợ/i);
+  assert.match(postContract.mapTypedPostError(new ApiError('plain 501', 501), 'visibility'), /Máy chủ chưa hỗ trợ/i);
+});
+
+test('Important #4: opening the composer for another category clears attributes and drops a locked REVIEW tab', () => {
+  const cafeTarget = { kind: 'place', place: ACTIVE_PLACE };
+  const foodPlace = { ...ACTIVE_PLACE, id: 'place-2', primaryCategoryId: 'restaurant-food' };
+  const closedPlace = { ...ACTIVE_PLACE, id: 'place-3', businessStatus: 'TEMPORARILY_CLOSED' };
+  const draft = { text: 'Đánh giá', attachments: [], audience: null, postType: 'REVIEW', target: cafeTarget, authorScore: 4, attributes: [{ attributeId: 'drink-quality', score: 4 }] };
+
+  const same = postContract.openComposerDraftForPlace({ ...draft }, ACTIVE_PLACE);
+  assert.deepEqual(copy(same.attributes), [{ attributeId: 'drink-quality', score: 4 }], 'same category keeps answers');
+
+  const changed = postContract.openComposerDraftForPlace({ ...draft }, foodPlace);
+  assert.deepEqual(copy(changed.attributes), [], 'a different primaryCategoryId resets attributes');
+  assert.equal(changed.target.place.id, 'place-2');
+
+  const shut = postContract.openComposerDraftForPlace({ ...draft }, closedPlace);
+  assert.equal(shut.postType, 'SHARE', 'TEMPORARILY_CLOSED cannot stay on the locked REVIEW tab');
+  assert.equal(shut.authorScore, null);
+});
+
+test('Important #7 / Minor #10: IDEMPOTENCY_KEY_REUSED rotates the key and the toast is Vietnamese', async () => {
+  const h = composerHarness({
+    responses: [
+      () => { throw new ApiError('Idempotency key reused with a different body', 409, 'IDEMPOTENCY_KEY_REUSED'); },
+      () => ({ postId: 'post-new', postType: 'SHARE', visibility: 'PUBLIC', placeId: 'place-1', publishStatus: 'PUBLISHED', editCount: 0, version: 1 }),
+      () => { throw new ApiError('Place is permanently closed', 409, 'PLACE_CLOSED'); },
+    ],
+  });
+  h.click('composerToggle');
+  h.type('Chia sẻ quán');
+  h.selectTarget({ kind: 'place', place: ACTIVE_PLACE });
+  await h.send();
+  const firstKey = h.calls[0].key;
+  await h.send();
+  assert.equal(h.calls.length, 2, 'the retry reaches the server instead of deadlocking');
+  assert.notEqual(h.calls[1].key, firstKey, 'a reused key is rotated before the retry');
+
+  h.type('Quán đóng cửa rồi');
+  h.selectTarget({ kind: 'place', place: ACTIVE_PLACE });
+  await h.send();
+  assert.ok(h.toasts.some(text => /đã đóng cửa/i.test(text)), h.toasts.join(' | '));
+});
+
+test('Minor #9: the deep review section is not rendered before a Place is chosen', async () => {
+  const h = composerHarness();
+  h.click('composerToggle');
+  h.click('postTypeTabREVIEW');
+  assert.equal(h.node(node => node.type === 'deep-review'), undefined, 'no category, no attribute rows');
+
+  h.selectTarget({ kind: 'place', place: ACTIVE_PLACE });
+  assert.ok(h.node(node => node.type === 'deep-review'), 'a category brings the section back');
+});
+
+test('Minor #11: more than 20 media attachments are rejected before any upload', async () => {
+  const errors = postContract.validateTypedPostDraft({
+    postType: 'SHARE', target: { kind: 'place', place: ACTIVE_PLACE }, visibility: 'PUBLIC', content: 'x',
+    mediaIds: Array.from({ length: 21 }, (_, index) => `media-${index}`), authorScore: null, attributes: [],
+  });
+  assert.ok(errors?.mediaIds, 'mediaIds above the PB-02 limit are a field error');
+  assert.match(errors.mediaIds, /20/);
+});

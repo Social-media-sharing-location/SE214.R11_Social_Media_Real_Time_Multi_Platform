@@ -26,6 +26,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { useSocial } from "./social-provider";
 import type { Post, PostComment, Attachment } from "@/lib/types";
+import type { ApiError } from "@/lib/api-client";
 import { assetUrl } from "@/lib/adapters";
 import { SecureImage, SecureVideo } from "./secure-media";
 import { canUpgradeVisibility, createIdempotencyKey, mapTypedPostError } from "@/lib/place-post-contract";
@@ -112,25 +113,27 @@ export function PostCard({
     finally { pendingRef.current = false; setPending(""); }
   }
   // One key per (post, version) so a failed retry replays the exact same PATCH.
-  const upgradeKey = useRef<{ version?: number; key: string } | null>(null);
+  const upgradeKey = useRef<{ scope: string; key: string } | null>(null);
   const canUpgrade = own && canUpgradeVisibility(post);
+  // The upgrade lives outside the dialog actions: its failures must not leak into Edit/Delete/Report.
   async function upgradeVisibility() {
+    if (pendingRef.current) return;
     const expectedVersion = post.version ?? 1;
-    if (!upgradeKey.current || upgradeKey.current.version !== expectedVersion) {
-      upgradeKey.current = { version: expectedVersion, key: createIdempotencyKey() };
-    }
-    const key = upgradeKey.current.key;
-    const upgraded = await runAction("visibility", async () => {
-      try {
-        await upgradePostVisibility(post.id, expectedVersion, key);
-        return true;
-      } catch (cause) {
-        throw new Error(mapTypedPostError(cause));
-      }
-    });
-    if (upgraded) {
+    const scope = `${post.id}:${expectedVersion}`;
+    if (upgradeKey.current?.scope !== scope) upgradeKey.current = { scope, key: createIdempotencyKey() };
+    pendingRef.current = true;
+    setPending("visibility");
+    try {
+      await upgradePostVisibility(post.id, expectedVersion, upgradeKey.current.key);
       upgradeKey.current = null;
       setToast("Bài viết đã được chuyển sang Công khai.");
+    } catch (cause) {
+      // Replaying a key the server already bound to another payload would deadlock the retry.
+      if ((cause as ApiError).code === "IDEMPOTENCY_KEY_REUSED") upgradeKey.current = null;
+      setToast(mapTypedPostError(cause, "visibility"), true);
+    } finally {
+      pendingRef.current = false;
+      setPending("");
     }
   }
   const moreRef = useRef<HTMLButtonElement>(null),
