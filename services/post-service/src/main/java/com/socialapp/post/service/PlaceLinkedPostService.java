@@ -51,7 +51,18 @@ public class PlaceLinkedPostService {
         this.relationships = relationships;
         this.mapper = mapper;
         this.clock = clock;
+        this.access = new PlaceLinkedPostAccess(relationships);
     }
+
+    // Optional collaborators use setter injection so the existing constructors (and their callers) stay unchanged.
+    private PlaceLinkedPostAccess access;
+    private ReviewRatingService ratings;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setAccess(PlaceLinkedPostAccess access) { this.access = access; }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setRatings(ReviewRatingService ratings) { this.ratings = ratings; }
 
     @Transactional
     public JsonNode create(JsonNode body, String key) {
@@ -155,17 +166,7 @@ public class PlaceLinkedPostService {
                 if (!owner || "DELETED".equals(status)) fail(404, "RESOURCE_NOT_FOUND", "Post not found");
                 return mapper.valueToTree(ownerState(row));
             }
-            if (!owner) {
-                if (viewer == null || viewer.isBlank()) {
-                    if (!"PUBLIC".equals(row.get("privacy"))) fail(404, "RESOURCE_NOT_FOUND", "Post not found");
-                } else {
-                    var relationship = relationships.get((String) row.get("author_id"), viewer);
-                    if (relationship == null || relationship.blocked()
-                            || (!"PUBLIC".equals(row.get("privacy")) && !relationship.friends())) {
-                        fail(404, "RESOURCE_NOT_FOUND", "Post not found");
-                    }
-                }
-            }
+            access.resolve(row, viewer);
             var result = new LinkedHashMap<String, Object>();
             result.put("postId", id);
             result.put("postType", row.get("post_type"));
@@ -179,10 +180,16 @@ public class PlaceLinkedPostService {
             result.put("mediaUrls", posts.mediaUrls(id));
             boolean authenticated = viewer != null && !viewer.isBlank();
             boolean interactive = authenticated && posts.interactive((String) row.get("place_id"));
+            boolean review = "REVIEW".equals(row.get("post_type"));
             result.put("permissions", Map.of("canViewAuthor", true, "canReact", interactive,
-                    "canComment", interactive, "canRate", false));
-            if ("REVIEW".equals(row.get("post_type"))) {
-                result.put("review", Map.of("authorScore", row.get("author_score"), "attributes", posts.attributes(id)));
+                    "canComment", interactive, "canRate", review && interactive && !owner));
+            if (review) {
+                var block = new LinkedHashMap<String, Object>();
+                if (ratings != null) block.putAll(ratings.describe(id, ((Number) row.get("author_score")).intValue(), viewer));
+                block.remove("reviewId");
+                block.put("authorScore", row.get("author_score"));
+                block.put("attributes", posts.attributes(id));
+                result.put("review", block);
             }
             return mapper.valueToTree(result);
         });
