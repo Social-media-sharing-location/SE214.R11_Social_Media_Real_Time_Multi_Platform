@@ -173,6 +173,8 @@ public class PlaceLinkedPostService {
             result.put("placeId", row.get("place_id"));
             result.put("publishStatus", "PUBLISHED");
             result.put("publishedAt", ((java.sql.Timestamp) row.get("published_at")).toInstant().toString());
+            result.put("editCount", row.get("effective_edits"));
+            result.put("version", row.get("effective_version"));
             result.put("accessMode", "FULL");
             result.put("author", Map.of("id", row.get("author_id")));
             if (row.get("content") != null) result.put("content", row.get("content"));
@@ -186,6 +188,174 @@ public class PlaceLinkedPostService {
             }
             return mapper.valueToTree(result);
         });
+    }
+
+    public boolean isTyped(String id) {
+        return posts.isTyped(id);
+    }
+
+    public String postType(String id) {
+        return posts.postType(id).orElse(null);
+    }
+
+    @Transactional
+    public JsonNode update(String id, JsonNode body, String key) {
+        String type = postType(id);
+        if ("REVIEW".equals(type)) {
+            return updateReview(id, body, key);
+        }
+        fail(409, "USE_TYPED_PATCH", "Place-linked Posts must be updated through their typed PATCH endpoint");
+        return null;
+    }
+
+    @Transactional
+    public JsonNode updateReview(String id, JsonNode body, String key) {
+        String actor = CurrentUserContext.getUserId();
+        if (actor == null || actor.isBlank()) fail(401, "UNAUTHENTICATED", "Authentication required");
+        if (key == null || key.isBlank() || key.length() > 128) fail(400, "BAD_REQUEST", "Idempotency-Key is required (1–128 characters)");
+
+        var account = accounts.get(actor);
+        if (account == null || !account.success() || account.data() == null
+                || !actor.equals(account.data().id()) || !"ACTIVE".equals(account.data().status())) {
+            fail(403, "PERMISSION_DENIED", "Account is not active");
+        }
+
+        String hash = hash(id + ":" + canonical(body));
+        posts.lock("update-review:" + actor + ":" + key);
+        var replay = posts.replay(actor, "UPDATE_POST", key);
+        if (replay.isPresent()) {
+            if (!hash.equals(replay.get().get("request_hash"))) fail(409, "IDEMPOTENCY_KEY_REUSED", "Key already used with another payload or review");
+            return parse((String) replay.get().get("body"));
+        }
+
+        var row = posts.findForUpdate(id)
+                .orElseThrow(() -> new PostPayloadFailure(404, "RESOURCE_NOT_FOUND", "Review not found"));
+        String postType = (String) row.get("post_type");
+        if (!"REVIEW".equals(postType)) fail(404, "RESOURCE_NOT_FOUND", "Review not found");
+
+        if (!actor.equals(row.get("author_id"))) {
+            fail(403, "PERMISSION_DENIED", "You cannot edit another user's review");
+        }
+
+        String status = (String) row.get("publish_status");
+        if ("DELETED".equals(status)) fail(404, "RESOURCE_NOT_FOUND", "Review not found");
+        if (!"PUBLISHED".equals(status)) fail(409, "INVALID_POST_STATE", "Cannot edit review in status " + status);
+
+        String placeId = (String) row.get("place_id");
+        var target = posts.place(placeId)
+                .orElseThrow(() -> new PostPayloadFailure(404, "PLACE_NOT_FOUND", "Place not found"));
+        if (!"ACTIVE".equals(target.get("record_status"))) fail(404, "PLACE_NOT_FOUND", "Place not found");
+        String businessStatus = (String) target.get("business_status");
+        if (!"ACTIVE".equals(businessStatus)) {
+            throw new PostPayloadFailure(409, "PLACE_CLOSED", "Place does not allow review updates", Map.of("businessStatus", businessStatus));
+        }
+        String category = (String) target.get("primary_category_id");
+
+        String currentVisibility = (String) row.get("privacy");
+        String currentProposalId = (String) row.get("place_proposal_id");
+        PlaceLinkedPostPayload.validationReviewPatchError(body, postType, placeId, currentProposalId, currentVisibility)
+                .ifPresent(code -> {
+                    if ("IMMUTABLE_FIELD".equals(code)) fail(422, "IMMUTABLE_FIELD", "Field cannot be changed after publication");
+                    fail(422, code, "Invalid review update payload");
+                });
+
+        int currentEditCount = ((Number) row.get("effective_edits")).intValue();
+        long currentReviewVersion = ((Number) row.get("review_version")).longValue();
+
+        if (body.has("expectedVersion")) {
+            long expectedVer = body.get("expectedVersion").longValue();
+            if (expectedVer != currentReviewVersion) {
+                throw new PostPayloadFailure(409, "CONCURRENT_MODIFICATION", "Review was modified concurrently",
+                        Map.of("currentVersion", currentReviewVersion, "editCount", currentEditCount));
+            }
+        }
+
+        if (currentEditCount >= 2) {
+            throw new PostPayloadFailure(409, "REVIEW_EDIT_LIMIT_REACHED", "Maximum 2 edits allowed per review",
+                    Map.of("currentVersion", currentReviewVersion, "editCount", currentEditCount));
+        }
+
+        boolean hasContent = body.has("content");
+        String currentContent = (String) row.get("content");
+        String newContent = hasContent ? body.get("content").textValue() : currentContent;
+        if (hasContent && ProfanityFilter.containsProfanity(newContent)) {
+            fail(422, "INVALID_POST_PAYLOAD", "Content violates community guidelines");
+        }
+        boolean contentChanged = hasContent && !java.util.Objects.equals(newContent, currentContent);
+
+        JsonNode reviewNode = body.path("review");
+        JsonNode scoreNode = body.has("authorScore") ? body.get("authorScore") : reviewNode.path("authorScore");
+        boolean hasScore = !scoreNode.isMissingNode();
+        int currentScore = ((Number) row.get("author_score")).intValue();
+        int newScore = hasScore ? scoreNode.intValue() : currentScore;
+        boolean scoreChanged = hasScore && newScore != currentScore;
+
+        JsonNode attrNode = body.has("attributes") ? body.get("attributes") : reviewNode.path("attributes");
+        boolean hasAttributes = !attrNode.isMissingNode();
+        List<Map<String, Object>> currentAttributes = posts.attributes(id);
+        List<Map<String, Object>> newAttributes;
+        boolean attributesChanged;
+        if (hasAttributes) {
+            newAttributes = new ArrayList<>();
+            for (JsonNode ans : attrNode) {
+                String attrId = ans.get("attributeId").textValue();
+                if (!posts.attributeAllowed(category, attrId)) {
+                    fail(422, "INVALID_ATTRIBUTE", "Attribute does not belong to the primary category");
+                }
+                newAttributes.add(Map.of("attributeId", attrId, "score", ans.get("score").intValue()));
+            }
+            newAttributes.sort(java.util.Comparator.comparing(m -> (String) m.get("attributeId")));
+            attributesChanged = !currentAttributes.equals(newAttributes);
+        } else {
+            newAttributes = currentAttributes;
+            attributesChanged = false;
+        }
+
+        List<String> changedFields = new ArrayList<>();
+        if (contentChanged) changedFields.add("content");
+        if (scoreChanged) changedFields.add("authorScore");
+        if (attributesChanged) changedFields.add("attributes");
+
+        if (changedFields.isEmpty()) {
+            var result = new LinkedHashMap<String, Object>();
+            result.put("reviewId", id);
+            result.put("postId", id);
+            result.put("editCount", currentEditCount);
+            result.put("remainingEdits", 2 - currentEditCount);
+            result.put("version", (int) currentReviewVersion);
+            result.put("ratingRecalculation", "NOT_NEEDED");
+            JsonNode json = mapper.valueToTree(result);
+            posts.remember(actor, "UPDATE_POST", key, hash, 200, json.toString());
+            return json;
+        }
+
+        Instant now = clock.instant();
+        int updated = posts.updateReviewData(id, newScore, currentReviewVersion);
+        if (updated == 0) {
+            int latestEdits = posts.reviewEditCount(id);
+            long latestVer = posts.reviewVersion(id);
+            if (latestEdits >= 2) {
+                throw new PostPayloadFailure(409, "REVIEW_EDIT_LIMIT_REACHED", "Maximum 2 edits allowed per review",
+                        Map.of("currentVersion", latestVer, "editCount", latestEdits));
+            }
+            throw new PostPayloadFailure(409, "CONCURRENT_MODIFICATION", "Review was modified concurrently",
+                    Map.of("currentVersion", latestVer, "editCount", latestEdits));
+        }
+
+        posts.recordRevision(id, currentEditCount + 1, String.join(",", changedFields), actor, now);
+        if (contentChanged) posts.updatePostContent(id, newContent, now);
+        if (attributesChanged) posts.updateReviewAttributes(id, newAttributes);
+
+        var result = new LinkedHashMap<String, Object>();
+        result.put("reviewId", id);
+        result.put("postId", id);
+        result.put("editCount", currentEditCount + 1);
+        result.put("remainingEdits", 2 - (currentEditCount + 1));
+        result.put("version", (int) (currentReviewVersion + 1));
+        result.put("ratingRecalculation", "NOT_NEEDED");
+        JsonNode json = mapper.valueToTree(result);
+        posts.remember(actor, "UPDATE_POST", key, hash, 200, json.toString());
+        return json;
     }
 
     private Map<String, Object> ownerState(Map<String, Object> row) {
