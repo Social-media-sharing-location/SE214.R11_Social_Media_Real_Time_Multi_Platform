@@ -4,14 +4,19 @@
   "live_java": false,
   "results": [
     {
-      "test": "test_connected_share_review",
-      "status": "PASS",
-      "seconds": 9.5
-    },
-    {
       "test": "test_connected_posts",
       "status": "PASS",
-      "seconds": 10.8
+      "seconds": 8.64
+    },
+    {
+      "test": "test_connected_screens",
+      "status": "PASS",
+      "seconds": 6.73
+    },
+    {
+      "test": "test_connected_chat",
+      "status": "PASS",
+      "seconds": 10.2
     }
   ]
 }
