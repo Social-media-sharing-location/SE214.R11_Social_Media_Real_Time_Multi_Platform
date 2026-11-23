@@ -25,6 +25,10 @@
   --share-privacy-menu-bg: #ffffff;
   --share-privacy-menu-text: #333333;
   --share-privacy-menu-hover: #eeeeee;
+  /* Danger tokens: 4.82:1 on #ffffff for 11-12px badge/error text (WCAG AA). */
+  --danger: #cc3d53;
+  --danger-hover-bg: #cc3d53;
+  --danger-hover-text: #ffffff;
 }
 
 :root {
@@ -60,6 +64,12 @@
   --share-privacy-menu-bg: #ffffff;
   --share-privacy-menu-text: #111827;
   --share-privacy-menu-hover: #f3f4f6;
+  /* 6.46:1 on #121318 — the light-theme red only reaches 4.28:1 at 11-12px text.
+     The hover fill is a deep rose, so its label uses the window colour: 4.66:1
+     (white on this fill would be 4.03:1 and miss AA at 12px). */
+  --danger: #f46a7e;
+  --danger-hover-bg: #e0465e;
+  --danger-hover-text: #121318;
 }
 
 /* Application layout */
