@@ -16,7 +16,7 @@ public final class PlaceLinkedPostPayload {
             "expectedVersion", "content", "authorScore", "attributes", "review",
             "postType", "placeId", "placeProposalId", "visibility");
     private static final Set<String> SHARE_PATCH_FIELDS = Set.of(
-            "expectedVersion", "content", "mediaIds", "postType", "placeId", "placeProposalId", "visibility");
+            "expectedVersion", "content", "mediaIds");
 
     private PlaceLinkedPostPayload() {}
 
@@ -52,24 +52,15 @@ public final class PlaceLinkedPostPayload {
     }
 
     /**
-     * SHARE edits may only change content and/or media. Place, proposal, postType and visibility may be echoed
-     * back unchanged but never modified (IMMUTABLE_FIELD); REVIEW-only fields are rejected.
+     * PB-02 {@code SharePatch}: {@code expectedVersion} (integer >= 1) is required, at least one of {@code content}
+     * (non-blank) or {@code mediaIds} (<= 20 unique ids) is present, and no other property is allowed — place, type
+     * and visibility are not part of the edit surface, so sending them at all is a schema violation.
      */
-    public static Optional<String> validationSharePatchError(
-            JsonNode body, String currentPlaceId, String currentPlaceProposalId, String currentVisibility) {
-        if (body == null || !body.isObject()) return Optional.of("INVALID_POST_PAYLOAD");
-        if (body.has("postType") && !"SHARE".equals(body.path("postType").textValue())) return Optional.of("IMMUTABLE_FIELD");
-        if (body.has("placeId") && !Objects.equals(body.path("placeId").textValue(), currentPlaceId)) return Optional.of("IMMUTABLE_FIELD");
-        if (body.has("placeProposalId") && !Objects.equals(body.path("placeProposalId").textValue(), currentPlaceProposalId)) {
-            return Optional.of("IMMUTABLE_FIELD");
-        }
-        if (body.has("visibility") && !Objects.equals(body.path("visibility").textValue(), currentVisibility)) return Optional.of("IMMUTABLE_FIELD");
-        if (!onlyFields(body, SHARE_PATCH_FIELDS)) return Optional.of("INVALID_POST_PAYLOAD");
-        if (body.has("expectedVersion")) {
-            JsonNode ver = body.get("expectedVersion");
-            if (!ver.isNumber() || !ver.canConvertToExactIntegral() || !ver.canConvertToLong() || ver.longValue() < 1) {
-                return Optional.of("INVALID_POST_PAYLOAD");
-            }
+    public static Optional<String> validationSharePatchError(JsonNode body) {
+        if (body == null || !body.isObject() || !onlyFields(body, SHARE_PATCH_FIELDS)) return Optional.of("INVALID_POST_PAYLOAD");
+        JsonNode ver = body.path("expectedVersion");
+        if (!ver.isNumber() || !ver.canConvertToExactIntegral() || !ver.canConvertToLong() || ver.longValue() < 1) {
+            return Optional.of("INVALID_POST_PAYLOAD");
         }
         if (body.has("content") && !nonblank(body.path("content"))) return Optional.of("INVALID_POST_PAYLOAD");
         if (body.has("mediaIds") && !validMedia(body.path("mediaIds"))) return Optional.of("INVALID_POST_PAYLOAD");

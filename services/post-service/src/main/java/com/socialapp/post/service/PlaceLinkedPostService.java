@@ -373,7 +373,8 @@ public class PlaceLinkedPostService {
         String actor = CurrentUserContext.getUserId();
         if (actor == null || actor.isBlank()) fail(401, "UNAUTHENTICATED", "Authentication required");
         if (key == null || key.isBlank() || key.length() > 128) fail(400, "BAD_REQUEST", "Idempotency-Key is required (1–128 characters)");
-        if (body == null || !body.isObject()) fail(422, "INVALID_POST_PAYLOAD", "Invalid share update payload");
+        PlaceLinkedPostPayload.validationSharePatchError(body)
+                .ifPresent(code -> fail(422, code, "Invalid share update payload"));
 
         var account = accounts.get(actor);
         if (account == null || !account.success() || account.data() == null
@@ -396,18 +397,25 @@ public class PlaceLinkedPostService {
         String status = (String) row.get("publish_status");
         if ("DELETED".equals(status)) fail(404, "RESOURCE_NOT_FOUND", "Share not found");
         if (!actor.equals(row.get("author_id"))) fail(403, "PERMISSION_DENIED", "You cannot edit another user's share");
-        if (!"PUBLISHED".equals(status)) fail(409, "INVALID_POST_STATE", "Cannot edit share in status " + status);
-
-        PlaceLinkedPostPayload.validationSharePatchError(body, (String) row.get("place_id"),
-                        (String) row.get("place_proposal_id"), (String) row.get("privacy"))
-                .ifPresent(code -> fail(422, code, "IMMUTABLE_FIELD".equals(code)
-                        ? "Field cannot be changed after publication" : "Invalid share update payload"));
+        // PB-02: only a PUBLISHED SHARE is editable and its error enum has no state code, so an unpublished
+        // (pending/discarded) SHARE is reported as "no editable SHARE with this id".
+        if (!"PUBLISHED".equals(status)) fail(404, "RESOURCE_NOT_FOUND", "Published share not found");
 
         int currentEditCount = ((Number) row.get("edit_count")).intValue();
         long currentVersion = ((Number) row.get("version")).longValue();
-        if (body.has("expectedVersion") && body.get("expectedVersion").longValue() != currentVersion) {
+        if (body.get("expectedVersion").longValue() != currentVersion) {
             throw new PostPayloadFailure(409, "CONCURRENT_MODIFICATION", "Share was modified concurrently",
                     Map.of("currentVersion", currentVersion, "editCount", currentEditCount));
+        }
+
+        // PB-02: check the Place before writing. TEMPORARILY_CLOSED still accepts SHARE (as on create);
+        // PERMANENTLY_CLOSED/RELOCATED block edits, and a non-ACTIVE record hides the Place.
+        var target = posts.place((String) row.get("place_id"))
+                .orElseThrow(() -> new PostPayloadFailure(404, "PLACE_NOT_FOUND", "Place not found"));
+        if (!"ACTIVE".equals(target.get("record_status"))) fail(404, "PLACE_NOT_FOUND", "Place not found");
+        String businessStatus = (String) target.get("business_status");
+        if (!"ACTIVE".equals(businessStatus) && !"TEMPORARILY_CLOSED".equals(businessStatus)) {
+            throw new PostPayloadFailure(409, "PLACE_CLOSED", "Place does not allow share updates", Map.of("businessStatus", businessStatus));
         }
 
         String currentContent = (String) row.get("content");

@@ -679,61 +679,81 @@ class PlaceLinkedPostPostgresTest {
         String id = service.create(body("SHARE", false), "share-create").path("postId").asText();
 
         // No-op save (same content) consumes nothing
-        var noop = service.updateShare(id, mapper.readTree("{\"content\":\"Nice cafe\",\"placeId\":\"place\"}"), "share-noop");
+        var noop = service.updateShare(id, mapper.readTree("{\"expectedVersion\":1,\"content\":\"Nice cafe\"}"), "share-noop");
         assertThat(noop.path("editCount").asInt()).isZero();
+        assertThat(noop.path("version").asInt()).isEqualTo(1);
         assertThat(shareEdits(id)).isZero();
 
         // One save changing both content and media counts once
         var first = service.updateShare(id, mapper.readTree("{\"expectedVersion\":1,\"content\":\"Edit 1\",\"mediaIds\":[\"image\"]}"), "share-1");
         assertThat(first.path("editCount").asInt()).isEqualTo(1);
+        assertThat(first.path("remainingEdits").asInt()).isEqualTo(1);
         assertThat(first.path("version").asLong()).isEqualTo(2);
         assertThat(shareEdits(id)).isEqualTo(1);
         assertThat(jdbc.queryForList("select media_url from post_media_urls where post_id=?", String.class, id)).containsExactly("https://media/image");
 
-        // Media-only change uses the shared second edit
-        assertThat(service.updateShare(id, mapper.readTree("{\"mediaIds\":[]}"), "share-2").path("editCount").asInt()).isEqualTo(2);
+        // Stale expectedVersion is rejected with currentVersion and consumes nothing
+        assertThatThrownBy(() -> service.updateShare(id, mapper.readTree("{\"expectedVersion\":1,\"mediaIds\":[]}"), "share-stale"))
+                .isInstanceOfSatisfying(PostPayloadFailure.class, failure -> {
+                    assertThat(failure.code()).isEqualTo("CONCURRENT_MODIFICATION");
+                    assertThat(failure.details()).containsEntry("currentVersion", 2L);
+                });
+
+        // Media-only change (mediaIds replaces the whole set) uses the shared second edit
+        assertThat(service.updateShare(id, mapper.readTree("{\"expectedVersion\":2,\"mediaIds\":[]}"), "share-2").path("editCount").asInt()).isEqualTo(2);
         assertThat(count("post_media_urls")).isZero();
 
         // Third effective edit is rejected; a no-op is still accepted and the counter stays at 2
-        assertThatThrownBy(() -> service.updateShare(id, mapper.readTree("{\"content\":\"Edit 3\"}"), "share-3"))
+        assertThatThrownBy(() -> service.updateShare(id, mapper.readTree("{\"expectedVersion\":3,\"content\":\"Edit 3\"}"), "share-3"))
                 .isInstanceOfSatisfying(PostPayloadFailure.class, failure -> {
                     assertThat(failure.code()).isEqualTo("SHARE_EDIT_LIMIT_REACHED");
                     assertThat(failure.details()).containsEntry("editCount", 2);
                 });
-        assertThat(service.updateShare(id, mapper.readTree("{\"content\":\"Edit 1\"}"), "share-noop-2").path("editCount").asInt()).isEqualTo(2);
+        assertThat(service.updateShare(id, mapper.readTree("{\"expectedVersion\":3,\"content\":\"Edit 1\"}"), "share-noop-2").path("editCount").asInt()).isEqualTo(2);
         assertThat(shareEdits(id)).isEqualTo(2);
         assertThat(jdbc.queryForObject("select content from posts where id=?", String.class, id)).isEqualTo("Edit 1");
         assertThat(count("review_revision_history")).isZero();
     }
 
     @Test
-    void shareEditReplayImmutabilityAndOwnership() throws Exception {
+    void shareEditReplaySchemaPlaceAndOwnership() throws Exception {
         String id = service.create(body("SHARE", false), "share-create-2").path("postId").asText();
-        var patch = mapper.readTree("{\"content\":\"Edited once\"}");
+        var patch = mapper.readTree("{\"expectedVersion\":1,\"content\":\"Edited once\"}");
         var first = service.updateShare(id, patch, "share-key");
         assertThat(service.updateShare(id, patch, "share-key")).isEqualTo(first);
         assertThat(shareEdits(id)).isEqualTo(1);
-        assertCode(() -> service.updateShare(id, mapper.readTree("{\"content\":\"Other\"}"), "share-key"), "IDEMPOTENCY_KEY_REUSED");
-        assertCode(() -> service.updateShare(id, mapper.readTree("{\"placeId\":\"other\",\"content\":\"x\"}"), "share-place"), "IMMUTABLE_FIELD");
-        assertCode(() -> service.updateShare(id, mapper.readTree("{\"postType\":\"REVIEW\",\"content\":\"x\"}"), "share-type"), "IMMUTABLE_FIELD");
+        assertCode(() -> service.updateShare(id, mapper.readTree("{\"expectedVersion\":1,\"content\":\"Other\"}"), "share-key"), "IDEMPOTENCY_KEY_REUSED");
+        assertCode(() -> service.updateShare(id, mapper.readTree("{\"expectedVersion\":2,\"placeId\":\"place\",\"content\":\"x\"}"), "share-place"), "INVALID_POST_PAYLOAD");
+        assertCode(() -> service.updateShare(id, mapper.readTree("{\"expectedVersion\":2,\"postType\":\"SHARE\",\"content\":\"x\"}"), "share-type"), "INVALID_POST_PAYLOAD");
+        assertCode(() -> service.updateShare(id, mapper.readTree("{\"content\":\"x\"}"), "share-no-version"), "INVALID_POST_PAYLOAD");
 
         CurrentUserContext.setForTests("other", List.of("USER"));
-        assertCode(() -> service.updateShare(id, patch, "share-foreign"), "PERMISSION_DENIED");
+        assertCode(() -> service.updateShare(id, mapper.readTree("{\"expectedVersion\":2,\"content\":\"x\"}"), "share-foreign"), "PERMISSION_DENIED");
         CurrentUserContext.setForTests("actor", List.of("USER"));
+
+        // TEMPORARILY_CLOSED still accepts SHARE edits; PERMANENTLY_CLOSED and archived Places block them
+        jdbc.update("update places set business_status='TEMPORARILY_CLOSED'");
+        assertThat(service.updateShare(id, mapper.readTree("{\"expectedVersion\":2,\"content\":\"Temp closed\"}"), "share-temp").path("editCount").asInt()).isEqualTo(2);
+        jdbc.update("update posts set edit_count=1 where id=?", id);
+        jdbc.update("update places set business_status='PERMANENTLY_CLOSED'");
+        assertCode(() -> service.updateShare(id, mapper.readTree("{\"expectedVersion\":3,\"content\":\"Closed\"}"), "share-closed"), "PLACE_CLOSED");
+        jdbc.update("update places set business_status='ACTIVE', record_status='ARCHIVED'");
+        assertCode(() -> service.updateShare(id, mapper.readTree("{\"expectedVersion\":3,\"content\":\"Archived\"}"), "share-archived"), "PLACE_NOT_FOUND");
+        jdbc.update("update places set record_status='ACTIVE'");
 
         String review = service.create(body("REVIEW", false), "share-review").path("postId").asText();
         assertCode(() -> service.updateShare(review, patch, "share-on-review"), "RESOURCE_NOT_FOUND");
         String pending = service.create(body("SHARE", true), "share-pending").path("postId").asText();
-        assertCode(() -> service.updateShare(pending, patch, "share-pending-edit"), "INVALID_POST_STATE");
+        assertCode(() -> service.updateShare(pending, patch, "share-pending-edit"), "RESOURCE_NOT_FOUND");
         jdbc.update("update posts set publish_status='DELETED' where id=?", id);
-        assertCode(() -> service.updateShare(id, mapper.readTree("{\"content\":\"Deleted\"}"), "share-deleted"), "RESOURCE_NOT_FOUND");
+        assertCode(() -> service.updateShare(id, mapper.readTree("{\"expectedVersion\":3,\"content\":\"Deleted\"}"), "share-deleted"), "RESOURCE_NOT_FOUND");
         assertThat(shareEdits(id)).isEqualTo(1);
     }
 
     @Test
     void concurrentShareEditsNeverExceedTheLimit() throws Exception {
         String id = service.create(body("SHARE", false), "share-conc").path("postId").asText();
-        service.updateShare(id, mapper.readTree("{\"content\":\"Edit 1\"}"), "share-conc-1");
+        service.updateShare(id, mapper.readTree("{\"expectedVersion\":1,\"content\":\"Edit 1\"}"), "share-conc-1");
 
         int threads = 6;
         var ready = new CountDownLatch(threads);
@@ -749,7 +769,8 @@ class PlaceLinkedPostPostgresTest {
                     try {
                         ready.countDown();
                         if (!ready.await(10, TimeUnit.SECONDS)) throw new IllegalStateException("Concurrent test did not start");
-                        return service.updateShare(id, mapper.readTree("{\"content\":\"" + content + "\"}"), key).path("editCount").asInt() == 2 ? 1 : 0;
+                        service.updateShare(id, mapper.readTree("{\"expectedVersion\":2,\"content\":\"" + content + "\"}"), key);
+                        return 1;
                     } catch (PostPayloadFailure failure) {
                         assertThat(failure.code()).isIn("SHARE_EDIT_LIMIT_REACHED", "CONCURRENT_MODIFICATION");
                         return 0;
@@ -766,21 +787,28 @@ class PlaceLinkedPostPostgresTest {
     void httpSharePatchEndpoint() throws Exception {
         String id = service.create(body("SHARE", false), "http-share-create").path("postId").asText();
         mvc.perform(patch("/api/shares/" + id).header("Idempotency-Key", "http-share-1")
-                        .contentType("application/json").content("{\"content\":\"Updated via HTTP\"}"))
+                        .contentType("application/json").content("{\"expectedVersion\":1,\"content\":\"Updated via HTTP\"}"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.postType").value("SHARE"))
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.data.postId").value(id))
                 .andExpect(jsonPath("$.data.editCount").value(1))
-                .andExpect(jsonPath("$.data.content").value("Updated via HTTP"));
-        mvc.perform(patch("/api/shares/" + id).contentType("application/json").content("{\"content\":\"No key\"}"))
+                .andExpect(jsonPath("$.data.remainingEdits").value(1))
+                .andExpect(jsonPath("$.data.version").value(2));
+        mvc.perform(patch("/api/shares/" + id).contentType("application/json").content("{\"expectedVersion\":2,\"content\":\"No key\"}"))
                 .andExpect(status().isBadRequest());
         mvc.perform(patch("/api/shares/" + id).header("Idempotency-Key", "http-share-place")
-                        .contentType("application/json").content("{\"placeId\":\"elsewhere\",\"content\":\"x\"}"))
-                .andExpect(status().isUnprocessableEntity()).andExpect(jsonPath("$.code").value("IMMUTABLE_FIELD"));
+                        .contentType("application/json").content("{\"expectedVersion\":2,\"placeId\":\"elsewhere\",\"content\":\"x\"}"))
+                .andExpect(status().isUnprocessableEntity()).andExpect(jsonPath("$.code").value("INVALID_POST_PAYLOAD"));
+        mvc.perform(patch("/api/shares/" + id).header("Idempotency-Key", "http-share-stale")
+                        .contentType("application/json").content("{\"expectedVersion\":1,\"content\":\"Stale\"}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("CONCURRENT_MODIFICATION"))
+                .andExpect(jsonPath("$.details.currentVersion").value(2));
         mvc.perform(patch("/api/shares/" + id).header("Idempotency-Key", "http-share-2")
-                        .contentType("application/json").content("{\"content\":\"Second\"}"))
+                        .contentType("application/json").content("{\"expectedVersion\":2,\"content\":\"Second\"}"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.editCount").value(2));
         mvc.perform(patch("/api/shares/" + id).header("Idempotency-Key", "http-share-3")
-                        .contentType("application/json").content("{\"content\":\"Third\"}"))
+                        .contentType("application/json").content("{\"expectedVersion\":3,\"content\":\"Third\"}"))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("SHARE_EDIT_LIMIT_REACHED"))
                 .andExpect(jsonPath("$.details.editCount").value(2));
