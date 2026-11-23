@@ -1,27 +1,45 @@
 package com.socialapp.post.service;
 
 import com.socialapp.post.client.PostRelationshipClient;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.util.Map;
 
-/** Read access to a PUBLISHED place-linked Post. */
+/**
+ * Read access to a PUBLISHED place-linked Post (FR-09, BR-09, PB-02).
+ * <ul>
+ *   <li>OWNER / FULL: the author, or a viewer who may read the Post directly.</li>
+ *   <li>FANPAGE: a verified manager of the Place's Official Fanpage reading in {@code actingFanpageId} context;
+ *       sees the author, cannot interact.</li>
+ *   <li>ANONYMOUS: an outsider (guest, stranger, Follower) and a FRIENDS REVIEW. Only the Place post list shows it
+ *       ({@code ANONYMOUS_READ_ONLY}); a direct read is 404.</li>
+ *   <li>HIDDEN / BLOCKED: never shown.</li>
+ * </ul>
+ */
 @Component
 public class PlaceLinkedPostAccess {
-    /** OWNER and FULL may read the Post directly; HIDDEN and BLOCKED may not. */
-    public enum Mode { OWNER, FULL, HIDDEN, BLOCKED }
+    public enum Mode { OWNER, FULL, FANPAGE, ANONYMOUS, HIDDEN, BLOCKED }
 
     private final PostRelationshipClient relationships;
+    private final PlaceFanpageVerifier fanpages;
 
     public PlaceLinkedPostAccess(PostRelationshipClient relationships) {
+        this(relationships, new PlaceFanpageVerifier());
+    }
+
+    @Autowired
+    public PlaceLinkedPostAccess(PostRelationshipClient relationships, PlaceFanpageVerifier fanpages) {
         this.relationships = relationships;
+        this.fanpages = fanpages;
     }
 
     public Mode classify(Map<String, Object> row, String viewer) {
         boolean authenticated = viewer != null && !viewer.isBlank();
         if (authenticated && viewer.equals(row.get("author_id"))) return Mode.OWNER;
         boolean isPublic = "PUBLIC".equals(row.get("privacy"));
-        if (!authenticated) return isPublic ? Mode.FULL : Mode.HIDDEN;
+        boolean review = "REVIEW".equals(row.get("post_type"));
+        if (!authenticated) return isPublic ? Mode.FULL : review ? Mode.ANONYMOUS : Mode.HIDDEN;
         var relationship = relationships.get((String) row.get("author_id"), viewer);
         if (relationship == null) {
             throw new PostPayloadFailure(503, "SERVICE_UNAVAILABLE", "Cannot verify the relationship right now, please retry");
@@ -29,13 +47,36 @@ public class PlaceLinkedPostAccess {
         // Any block is BLOCKED, whatever the privacy, so every caller (including the actingFanpageId context)
         // refuses it. Callers that must not reveal a non-public post map BLOCKED to "not found" themselves.
         if (relationship.blocked()) return Mode.BLOCKED;
-        return isPublic || relationship.friends() ? Mode.FULL : Mode.HIDDEN;
+        if (isPublic || relationship.friends()) return Mode.FULL;
+        return review ? Mode.ANONYMOUS : Mode.HIDDEN;
     }
 
-    /** Direct read (GET /api/posts/{id}): anything the viewer may not see is reported as not found. */
+    /**
+     * Classification in an optional {@code actingFanpageId} read context. The context must be a verified Official
+     * Fanpage of the Post's Place managed by the viewer (401 without a user, 403 otherwise); a block still hides.
+     */
+    public Mode classify(Map<String, Object> row, String viewer, String actingFanpageId) {
+        if (actingFanpageId == null) return classify(row, viewer);
+        requireFanpageContext(actingFanpageId, (String) row.get("place_id"), viewer);
+        Mode personal = classify(row, viewer);
+        return personal == Mode.BLOCKED || personal == Mode.OWNER ? personal : Mode.FANPAGE;
+    }
+
+    public void requireFanpageContext(String fanpageId, String placeId, String viewer) {
+        if (viewer == null || viewer.isBlank()) throw new PostPayloadFailure(401, "UNAUTHENTICATED", "Authentication required");
+        if (fanpageId.isBlank() || !fanpages.isOfficialFanpageManager(fanpageId, placeId, viewer)) {
+            throw new PostPayloadFailure(403, "PERMISSION_DENIED", "Not a manager of this Place's Official Fanpage");
+        }
+    }
+
+    /** Direct read (GET /api/posts/{id}): only OWNER, FULL and FANPAGE; everything else is reported as not found. */
     public Mode resolve(Map<String, Object> row, String viewer) {
-        Mode mode = classify(row, viewer);
-        if (mode == Mode.HIDDEN || mode == Mode.BLOCKED) throw notFound();
+        return resolve(row, viewer, null);
+    }
+
+    public Mode resolve(Map<String, Object> row, String viewer, String actingFanpageId) {
+        Mode mode = classify(row, viewer, actingFanpageId);
+        if (mode != Mode.OWNER && mode != Mode.FULL && mode != Mode.FANPAGE) throw notFound();
         return mode;
     }
 
