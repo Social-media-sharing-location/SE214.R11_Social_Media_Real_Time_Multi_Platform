@@ -446,3 +446,138 @@ select:focus-visible {
   .relationship-detail,
   .relationship-error { text-align: left; }
 }
+
+/* Settings — profile identity and details (SE214-73 / #50)
+   Operate surface: the media slots sit above a two-column details grid so the whole form stays
+   scannable, collapsing to one column at <=640px where the inputs are already full width. */
+.settings-form .settings-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 20px;
+}
+.settings-form .settings-field-wide { grid-column: 1 / -1; }
+.settings-form .settings-grid > label,
+.settings-form .profile-media-editor + .profile-media-feedback + .settings-grid > label {
+  margin: 16px 0;
+}
+.settings-form .profile-media-editor {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  margin: 18px 0 4px;
+}
+.settings-form .profile-media-slot {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-areas: "frame copy" "field field";
+  align-items: center;
+  gap: 12px 14px;
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 16px;
+  background: var(--nav-hover);
+}
+.settings-form .profile-media-frame {
+  grid-area: frame;
+  display: block;
+  overflow: hidden;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-window);
+}
+.settings-form .profile-media-frame[data-kind="avatar"] {
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+}
+.settings-form .profile-media-frame[data-kind="cover"] {
+  width: 88px;
+  height: 56px;
+  border-radius: 10px;
+}
+.settings-form .profile-media-frame img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.settings-form .profile-media-copy {
+  grid-area: copy;
+  min-width: 0;
+}
+.settings-form .profile-media-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-main);
+}
+.settings-form .profile-media-hint {
+  margin: 2px 0 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-sub);
+}
+.settings-form .profile-media-field {
+  grid-area: field;
+  min-width: 0;
+  margin: 0;
+}
+/* The native input stays focusable for keyboard users; only its box is clipped. */
+.settings-form .profile-media-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.settings-form .profile-media-pick {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 36px;
+  margin: 0;
+  padding: 0 14px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  background: var(--bg-window);
+  color: var(--text-main);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.2s cubic-bezier(0.2, 0.8, 0.2, 1), border-color 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.settings-form .profile-media-pick:hover { background: var(--nav-hover); border-color: var(--text-sub); }
+.settings-form .profile-media-field:focus-within .profile-media-pick {
+  outline: 2px solid var(--text-main);
+  outline-offset: 2px;
+}
+.settings-form .profile-media-input:disabled + .profile-media-pick,
+.settings-form .profile-media-input:disabled ~ .profile-media-pick {
+  cursor: progress;
+  opacity: 0.6;
+}
+.settings-form .profile-media-feedback {
+  margin: 10px 0 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text-sub);
+}
+.settings-form .profile-media-feedback[role="alert"] { color: var(--danger); }
+.settings-form .settings-switch-hint {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.45;
+  color: var(--text-sub);
+}
+@media (max-width: 760px) {
+  .settings-form .profile-media-editor { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 640px) {
+  .settings-form .settings-grid { grid-template-columns: minmax(0, 1fr); }
+}
