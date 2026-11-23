@@ -52,6 +52,22 @@ class JwtAuthenticationFilterTest {
     }
 
     @Test
+    void authenticatesAndForwardsReviewPatchWithValidJwt() {
+        String token = tokenProvider.generateAccessToken("author-123", List.of("USER"));
+        MockServerWebExchange exchange = MockServerWebExchange.from(
+                MockServerHttpRequest.patch("/api/reviews/rev-456")
+                        .header("Authorization", "Bearer " + token)
+                        .build());
+
+        filter.filter(exchange, chain).block();
+
+        org.mockito.ArgumentCaptor<ServerWebExchange> forwarded = org.mockito.ArgumentCaptor.forClass(ServerWebExchange.class);
+        verify(chain).filter(forwarded.capture());
+        assertThat(forwarded.getValue().getRequest().getHeaders().getFirst("X-User-Id")).isEqualTo("author-123");
+        assertThat(forwarded.getValue().getRequest().getHeaders().getFirst("X-User-Roles")).isEqualTo("USER");
+    }
+
+    @Test
     void overwritesClientIdentityWithValidatedAccessTokenClaims() {
         String token = tokenProvider.generateAccessToken("alice", List.of("USER"));
         MockServerWebExchange exchange = MockServerWebExchange.from(

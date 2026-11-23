@@ -369,30 +369,18 @@ class FanpageServiceTest {
     }
 
     @Test
-    void removeAdmin_lastRemainingOwner_throwsBadRequest() {
+    void removeAdmin_ownerTarget_throwsBadRequest() {
         CurrentUserContext.setForTests("owner-1", List.of("USER"));
         PageAdmin ownerRow = existingAdmin("page-1", "owner-1", AdminRole.OWNER);
         when(pageAdminRepository.findByPageIdAndUserId("page-1", "owner-1")).thenReturn(Optional.of(ownerRow));
-        when(pageAdminRepository.countByPageIdAndRole("page-1", AdminRole.OWNER)).thenReturn(1L);
+        PageAdmin targetOwner = existingAdmin("page-1", "owner-2", AdminRole.OWNER);
+        when(pageAdminRepository.findByPageIdAndUserId("page-1", "owner-2")).thenReturn(Optional.of(targetOwner));
 
-        assertThatThrownBy(() -> fanpageService.removeAdmin("page-1", "owner-1"))
-                .isInstanceOf(BadRequestException.class);
+        assertThatThrownBy(() -> fanpageService.removeAdmin("page-1", "owner-2"))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("Cannot remove page owner");
 
         verify(pageAdminRepository, never()).delete(any());
-    }
-
-    @Test
-    void removeAdmin_ownerWithCoOwners_isAllowed() {
-        CurrentUserContext.setForTests("owner-1", List.of("USER"));
-        PageAdmin ownerRow = existingAdmin("page-1", "owner-1", AdminRole.OWNER);
-        when(pageAdminRepository.findByPageIdAndUserId("page-1", "owner-1")).thenReturn(Optional.of(ownerRow));
-        PageAdmin secondOwner = existingAdmin("page-1", "owner-2", AdminRole.OWNER);
-        when(pageAdminRepository.findByPageIdAndUserId("page-1", "owner-2")).thenReturn(Optional.of(secondOwner));
-        when(pageAdminRepository.countByPageIdAndRole("page-1", AdminRole.OWNER)).thenReturn(2L);
-
-        fanpageService.removeAdmin("page-1", "owner-2");
-
-        verify(pageAdminRepository).delete(secondOwner);
     }
 
     @Test

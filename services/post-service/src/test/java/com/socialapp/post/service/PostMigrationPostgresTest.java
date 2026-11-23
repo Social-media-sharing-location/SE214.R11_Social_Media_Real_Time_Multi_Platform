@@ -284,6 +284,22 @@ class PostMigrationPostgresTest {
                 .baselineVersion("1").baselineOnMigrate(baseline).load();
     }
 
+    @Test
+    void v5UpgradePreservesExistingPendingPostsAndAllowsDurableJob() throws Exception {
+        inSchema(schema -> {
+            Flyway.configure().dataSource(url, user, password).defaultSchema(schema).target("4").load().migrate();
+            execute(schema, "insert into place_proposals(id,proposer_id,name,primary_category_id) values ('p','author','Cafe','cafe')");
+            execute(schema, "insert into posts(id,author_id,privacy,post_type,place_proposal_id,publish_status,edit_count,version) values ('pending','author','FRIENDS','SHARE','p','PENDING_PLACE',0,1)");
+            assertThat(flyway(schema, false).migrate().migrationsExecuted).isEqualTo(1);
+            var jdbc = new JdbcTemplate(new DriverManagerDataSource(url, user, password));
+            assertThat(jdbc.queryForObject("select publish_status from " + schema + ".posts where id='pending'", String.class)).isEqualTo("PENDING_PLACE");
+            assertThat(jdbc.queryForObject("select privacy from " + schema + ".posts where id='pending'", String.class)).isEqualTo("FRIENDS");
+            execute(schema, "insert into proposal_post_jobs(proposal_id,decision,actor_id,reason) values ('p','REJECT','admin','Rejected')");
+            assertRejected(schema, "23505", "insert into proposal_post_jobs(proposal_id,decision,actor_id,reason) values ('p','REJECT','admin','Duplicate')");
+            assertThat(flyway(schema, false).migrate().migrationsExecuted).isZero();
+        });
+    }
+
     private SessionFactory hibernate(String schema, String ddl) {
         return new Configuration().addAnnotatedClass(Post.class)
                 .setPhysicalNamingStrategy(new CamelCaseToUnderscoresNamingStrategy())

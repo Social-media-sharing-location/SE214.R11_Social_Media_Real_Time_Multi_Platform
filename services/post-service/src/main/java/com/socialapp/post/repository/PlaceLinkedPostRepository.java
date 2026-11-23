@@ -33,19 +33,37 @@ public class PlaceLinkedPostRepository {
                 + "places where id=? and record_status='ACTIVE' and business_status in ('ACTIVE','TEMPORARILY_CLOSED'))", Boolean.class, place));
     }
 
+    public boolean isTyped(String id) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("select exists(select 1 from " + schema
+                + "posts where id = ? and post_type is not null)", Boolean.class, id));
+    }
+
+    public Optional<String> postType(String id) {
+        return jdbc.query("select post_type from " + schema + "posts where id = ?",
+                (rs, row) -> rs.getString(1), id).stream().findFirst();
+    }
+
     public Optional<Map<String, Object>> proposal(String id) {
         return jdbc.queryForList("select * from " + schema + "place_proposals where id = ? for update", id).stream().findFirst();
     }
 
     public Optional<Map<String, Object>> replay(String actor, String key) {
+        return replay(actor, "CREATE_POST", key);
+    }
+
+    public Optional<Map<String, Object>> replay(String actor, String operation, String key) {
         return jdbc.queryForList("select request_hash, response_body::text as body from " + schema
-                + "post_idempotency where actor_id = ? and operation = 'CREATE_POST' and request_key = ?", actor, key)
+                + "post_idempotency where actor_id = ? and operation = ? and request_key = ?", actor, operation, key)
                 .stream().findFirst();
     }
 
     public void remember(String actor, String key, String hash, String json) {
+        remember(actor, "CREATE_POST", key, hash, 201, json);
+    }
+
+    public void remember(String actor, String operation, String key, String hash, int status, String json) {
         jdbc.update("insert into " + schema + "post_idempotency(actor_id,operation,request_key,request_hash,response_status,response_body) "
-                + "values (?, 'CREATE_POST', ?, ?, 201, ?::jsonb)", actor, key, hash, json);
+                + "values (?, ?, ?, ?, ?, ?::jsonb)", actor, operation, key, hash, status, json);
     }
 
     public Optional<Instant> lastReview(String actor, String place) {
@@ -88,9 +106,58 @@ public class PlaceLinkedPostRepository {
     }
 
     public Optional<Map<String, Object>> find(String id) {
-        return jdbc.queryForList("select p.*, r.author_score, coalesce(r.edit_count,p.edit_count) as effective_edits from "
+        return jdbc.queryForList("select p.*, r.author_score, coalesce(r.edit_count,p.edit_count) as effective_edits, "
+                + "coalesce(r.version, p.version) as effective_version, r.version as review_version from "
                 + schema + "posts p left join " + schema + "review_data r on r.post_id=p.id where p.id=? and p.post_type is not null", id)
                 .stream().findFirst();
+    }
+
+    public Optional<Map<String, Object>> findForUpdate(String id) {
+        return jdbc.queryForList("select p.*, r.author_score, coalesce(r.edit_count,p.edit_count) as effective_edits, "
+                + "coalesce(r.version, p.version) as effective_version, r.version as review_version from "
+                + schema + "posts p left join " + schema + "review_data r on r.post_id=p.id where p.id=? and p.post_type is not null for update of p", id)
+                .stream().findFirst();
+    }
+
+    public int updateReviewData(String id, int authorScore, long currentReviewVersion) {
+        return jdbc.update("update " + schema + "review_data set author_score = ?, edit_count = edit_count + 1, "
+                + "version = version + 1 where post_id = ? and version = ? and edit_count < 2",
+                authorScore, id, currentReviewVersion);
+    }
+
+    public int reviewEditCount(String id) {
+        Integer edits = jdbc.queryForObject("select edit_count from " + schema + "review_data where post_id = ?", Integer.class, id);
+        return edits == null ? 0 : edits;
+    }
+
+    public long reviewVersion(String id) {
+        Long ver = jdbc.queryForObject("select version from " + schema + "review_data where post_id = ?", Long.class, id);
+        return ver == null ? 1 : ver;
+    }
+
+    public void recordRevision(String postId, int revisionNo, String changedFields, String actorId, Instant now) {
+        jdbc.update("insert into " + schema + "review_revision_history(post_id, revision_no, changed_fields, actor_id, created_at) "
+                + "values (?, ?, ?, ?, ?)", postId, revisionNo, changedFields, actorId, java.sql.Timestamp.from(now));
+    }
+
+    public void updatePostContent(String id, String content, Instant now) {
+        jdbc.update("update " + schema + "posts set content = ?, updated_at = ?, version = version + 1 where id = ?",
+                content, java.sql.Timestamp.from(now), id);
+    }
+
+    public void updateReviewAttributes(String postId, List<Map<String, Object>> attributes) {
+        jdbc.update("delete from " + schema + "review_attribute_answers where review_post_id = ?", postId);
+        for (Map<String, Object> attr : attributes) {
+            jdbc.update("insert into " + schema + "review_attribute_answers(review_post_id, attribute_id, score) values (?, ?, ?)",
+                    postId, attr.get("attributeId"), ((Number) attr.get("score")).intValue());
+        }
+    }
+
+    public void updatePostMedia(String postId, List<String> mediaUrls) {
+        jdbc.update("delete from " + schema + "post_media_urls where post_id = ?", postId);
+        for (String url : mediaUrls) {
+            jdbc.update("insert into " + schema + "post_media_urls(post_id, media_url) values (?, ?)", postId, url);
+        }
     }
 
     public List<String> mediaUrls(String id) {

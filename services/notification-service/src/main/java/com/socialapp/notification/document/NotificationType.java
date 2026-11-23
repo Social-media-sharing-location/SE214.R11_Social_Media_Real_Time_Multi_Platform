@@ -10,5 +10,6 @@ public enum NotificationType {
     MATCH,
     MESSAGE,
     TAG,
-    FOLLOW
+    FOLLOW,
+    POST_DISCARDED
 }

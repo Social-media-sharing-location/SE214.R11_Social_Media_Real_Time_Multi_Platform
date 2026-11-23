@@ -1,0 +1,280 @@
+package com.socialapp.fanpage.service;
+
+import com.socialapp.common.dto.ApiResponse;
+import com.socialapp.common.exception.BadRequestException;
+import com.socialapp.common.exception.ConflictException;
+import com.socialapp.common.exception.ForbiddenException;
+import com.socialapp.common.exception.ResourceNotFoundException;
+import com.socialapp.common.exception.UnauthorizedException;
+import com.socialapp.common.security.CurrentUserContext;
+import com.socialapp.fanpage.client.PlaceClient;
+import com.socialapp.fanpage.dto.EvidenceItem;
+import com.socialapp.fanpage.dto.EvidenceType;
+import com.socialapp.fanpage.dto.SubmitVerificationRequest;
+import com.socialapp.fanpage.dto.VerificationDecisionRequest;
+import com.socialapp.fanpage.dto.VerificationResponse;
+import com.socialapp.fanpage.entity.AdminRole;
+import com.socialapp.fanpage.entity.Fanpage;
+import com.socialapp.fanpage.entity.FanpagePlaceVerification;
+import com.socialapp.fanpage.entity.PageAdmin;
+import com.socialapp.fanpage.entity.VerificationStatus;
+import com.socialapp.fanpage.repository.FanpagePlaceVerificationRepository;
+import com.socialapp.fanpage.repository.FanpageRepository;
+import com.socialapp.fanpage.repository.PageAdminRepository;
+import feign.FeignException;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
+
+@Service
+@RequiredArgsConstructor
+@Slf4j
+public class FanpageVerificationService {
+
+    private final FanpageRepository fanpageRepository;
+    private final PageAdminRepository pageAdminRepository;
+    private final FanpagePlaceVerificationRepository verificationRepository;
+    private final PlaceClient placeClient;
+    private final JdbcTemplate jdbcTemplate;
+
+    @Transactional
+    public VerificationResponse submitVerification(SubmitVerificationRequest request) {
+        String userId = requireUserId();
+
+        // 1. Check fanpage exists
+        Fanpage page = fanpageRepository.findById(request.fanpageId())
+                .orElseThrow(() -> new ResourceNotFoundException("Fanpage not found: " + request.fanpageId()));
+
+        // 2. Caller must be OWNER of the Fanpage
+        PageAdmin admin = pageAdminRepository.findByPageIdAndUserId(page.getId(), userId)
+                .orElseThrow(() -> new ForbiddenException("Only page owner may apply for place verification"));
+        if (admin.getRole() != AdminRole.OWNER) {
+            throw new ForbiddenException("Only page owner may apply for place verification");
+        }
+
+        // 3. Verify Place exists and is active
+        PlaceClient.PlaceDto place;
+        try {
+            ApiResponse<PlaceClient.PlaceDto> placeResp = placeClient.getPlace(request.placeId());
+            if (placeResp == null || placeResp.data() == null) {
+                throw new ResourceNotFoundException("Place not found: " + request.placeId());
+            }
+            place = placeResp.data();
+            if ("PERMANENTLY_CLOSED".equalsIgnoreCase(place.businessStatus())) {
+                throw new ConflictException("Cannot verify permanently closed place");
+            }
+        } catch (FeignException.NotFound ex) {
+            throw new ResourceNotFoundException("Place not found: " + request.placeId());
+        } catch (ResourceNotFoundException | ConflictException ex) {
+            throw ex;
+        } catch (Exception ex) {
+            log.error("Place lookup error for place {}: {}", request.placeId(), ex.getMessage(), ex);
+            throw new BadRequestException("Cannot verify place: Place service is unavailable or encountered an error");
+        }
+
+        // 4. Evidence check per BR-15 based on Place's category
+        String placeCategory = place.primaryCategoryId();
+        String effectiveCategory = (placeCategory != null && !placeCategory.isBlank()) ? placeCategory : request.businessCategory();
+        boolean requiresFood = isFood(placeCategory) || isFood(request.businessCategory());
+        boolean requiresFashion = isFashion(placeCategory) || isFashion(request.businessCategory());
+
+        List<String> mediaIds;
+        if (request.evidence() != null && !request.evidence().isEmpty()) {
+            if (request.evidence().size() > 10) {
+                throw new BadRequestException("Maximum 10 evidence files allowed");
+            }
+            boolean hasSpace = request.evidence().stream().anyMatch(e -> e.type() == EvidenceType.SPACE);
+            boolean hasMenu = request.evidence().stream().anyMatch(e -> e.type() == EvidenceType.MENU);
+            boolean hasCatalog = request.evidence().stream().anyMatch(e -> e.type() == EvidenceType.CATALOG);
+
+            if (requiresFood && (!hasSpace || !hasMenu)) {
+                throw new BadRequestException("Café/Food category requires at least one SPACE photo and one MENU photo (BR-15)");
+            }
+            if (requiresFashion && (!hasSpace || !hasCatalog)) {
+                throw new BadRequestException("Fashion category requires at least one SPACE photo and one CATALOG evidence (BR-15)");
+            }
+            mediaIds = request.evidence().stream().map(EvidenceItem::mediaId).toList();
+        } else if (requiresFood) {
+            throw new BadRequestException("Café/Food category requires at least one SPACE photo and one MENU photo (BR-15)");
+        } else if (requiresFashion) {
+            throw new BadRequestException("Fashion category requires at least one SPACE photo and one CATALOG evidence (BR-15)");
+        } else if (request.evidenceMediaIds() != null && !request.evidenceMediaIds().isEmpty()) {
+            if (request.evidenceMediaIds().size() > 10) {
+                throw new BadRequestException("Maximum 10 evidence files allowed");
+            }
+            mediaIds = request.evidenceMediaIds();
+        } else {
+            throw new BadRequestException("Evidence media files are required for place verification");
+        }
+
+        // 5. Check if already has PENDING request for this page and place
+        if (verificationRepository.existsByFanpageIdAndPlaceIdAndStatus(page.getId(), request.placeId(), VerificationStatus.PENDING)) {
+            throw new ConflictException("A pending verification already exists for this page and place");
+        }
+
+        // 6. Check if page is already official for this place
+        if (page.isVerified() && request.placeId().equals(page.getOfficialPlaceId())) {
+            throw new ConflictException("This fanpage is already the official representative of this place");
+        }
+
+        FanpagePlaceVerification verification = FanpagePlaceVerification.builder()
+                .fanpageId(page.getId())
+                .placeId(request.placeId())
+                .applicantId(userId)
+                .status(VerificationStatus.PENDING)
+                .evidenceMediaIds(mediaIds)
+                .businessCategory(request.businessCategory() != null && !request.businessCategory().isBlank() ? request.businessCategory() : effectiveCategory)
+                .businessRegistration(request.businessRegistration())
+                .contactPhone(request.contactPhone())
+                .contactEmail(request.contactEmail())
+                .note(request.note())
+                .build();
+
+        return VerificationResponse.from(verificationRepository.save(verification));
+    }
+
+    @Transactional(noRollbackFor = ConflictException.class)
+    public VerificationResponse reviewDecision(String verificationId, VerificationDecisionRequest request) {
+        String adminId = requireAdmin();
+
+        FanpagePlaceVerification verification = verificationRepository.findById(verificationId)
+                .orElseThrow(() -> new ResourceNotFoundException("Verification request not found: " + verificationId));
+
+        if (verification.getStatus() != VerificationStatus.PENDING) {
+            if ("APPROVE".equalsIgnoreCase(request.action()) && verification.getStatus() == VerificationStatus.APPROVED) {
+                return VerificationResponse.from(verification);
+            }
+            throw new ConflictException("Verification request has already been processed: " + verification.getStatus());
+        }
+
+        Instant now = Instant.now();
+        if ("APPROVE".equalsIgnoreCase(request.action())) {
+            // Advisory lock per placeId to serialize concurrent approvals and prevent race condition
+            jdbcTemplate.query("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", rs -> {}, "fanpage-place:" + verification.getPlaceId());
+
+            // Re-read fresh status from database after acquiring lock
+            VerificationStatus currentStatus = verificationRepository.findStatusById(verificationId)
+                    .orElseThrow(() -> new ResourceNotFoundException("Verification request not found: " + verificationId));
+
+            if (currentStatus == VerificationStatus.APPROVED) {
+                return VerificationResponse.from(verificationRepository.findById(verificationId).orElse(verification));
+            }
+            if (currentStatus != VerificationStatus.PENDING) {
+                throw new ConflictException("Verification request has already been processed: " + currentStatus);
+            }
+
+            // AT-32: Không có hơn 1 official Fanpage hợp lệ trên một Place
+            // Check if ANOTHER verification was already approved for this place
+            boolean alreadyHasOfficial = verificationRepository.existsByPlaceIdAndStatusAndIdNot(
+                    verification.getPlaceId(), VerificationStatus.APPROVED, verificationId);
+
+            if (alreadyHasOfficial) {
+                // AT-32: Hồ sơ bị đánh dấu xung đột; không bao giờ có 2 Official Fanpage cùng lúc
+                verification.setStatus(VerificationStatus.CONFLICT);
+                verification.setRejectionReason("Place already has an active official fanpage. Conflict flagged.");
+                verification.setReviewedBy(adminId);
+                verification.setReviewedAt(now);
+                verificationRepository.save(verification);
+                throw new ConflictException("FANPAGE_PLACE_CONFLICT: Place already has an active official fanpage");
+            }
+
+            Fanpage page = fanpageRepository.findById(verification.getFanpageId())
+                    .orElseThrow(() -> new ResourceNotFoundException("Fanpage not found: " + verification.getFanpageId()));
+
+            // Update verification status to APPROVED
+            verification.setStatus(VerificationStatus.APPROVED);
+            verification.setReviewedBy(adminId);
+            verification.setReviewedAt(now);
+            verificationRepository.save(verification);
+
+            // Grant official status to Fanpage
+            page.setVerified(true);
+            page.setOfficialPlaceId(verification.getPlaceId());
+            page.setVerifiedAt(now);
+            fanpageRepository.save(page);
+
+            return VerificationResponse.from(verification);
+        } else if ("REJECT".equalsIgnoreCase(request.action())) {
+            if (request.rejectionReason() == null || request.rejectionReason().isBlank()) {
+                throw new BadRequestException("Rejection reason is required when rejecting a verification request");
+            }
+            verification.setStatus(VerificationStatus.REJECTED);
+            verification.setRejectionReason(request.rejectionReason());
+            verification.setReviewedBy(adminId);
+            verification.setReviewedAt(now);
+            return VerificationResponse.from(verificationRepository.save(verification));
+        } else {
+            throw new BadRequestException("Unsupported decision action: " + request.action());
+        }
+    }
+
+    public VerificationResponse getVerification(String id) {
+        return verificationRepository.findById(id)
+                .map(VerificationResponse::from)
+                .orElseThrow(() -> new ResourceNotFoundException("Verification request not found: " + id));
+    }
+
+    public Page<VerificationResponse> listVerifications(VerificationStatus status, Pageable pageable) {
+        requireAdmin();
+        if (status != null) {
+            return verificationRepository.findByStatus(status, pageable).map(VerificationResponse::from);
+        }
+        return verificationRepository.findAll(pageable).map(VerificationResponse::from);
+    }
+
+    public Page<VerificationResponse> myVerifications(Pageable pageable) {
+        String userId = requireUserId();
+        return verificationRepository.findByApplicantId(userId, pageable).map(VerificationResponse::from);
+    }
+
+    public boolean isOfficialFanpage(String fanpageId, String placeId) {
+        if (fanpageId == null || placeId == null) return false;
+        return fanpageRepository.findById(fanpageId)
+                .map(p -> p.isVerified() && placeId.equals(p.getOfficialPlaceId()))
+                .orElse(false);
+    }
+
+    public Optional<Fanpage> getOfficialFanpageForPlace(String placeId) {
+        if (placeId == null || placeId.isBlank()) return Optional.empty();
+        return verificationRepository.findByPlaceIdAndStatus(placeId, VerificationStatus.APPROVED)
+                .flatMap(v -> fanpageRepository.findById(v.getFanpageId()))
+                .filter(Fanpage::isVerified);
+    }
+
+    private boolean isFood(String category) {
+        if (category == null) return false;
+        String cat = category.toLowerCase();
+        return cat.contains("caf") || cat.contains("food") || cat.contains("quán") || cat.contains("nhà hàng") || cat.contains("ẩm thực");
+    }
+
+    private boolean isFashion(String category) {
+        if (category == null) return false;
+        String cat = category.toLowerCase();
+        return cat.contains("fashion") || cat.contains("thời trang") || cat.contains("quần áo");
+    }
+
+    private String requireUserId() {
+        String userId = CurrentUserContext.getUserId();
+        if (userId == null) {
+            throw new UnauthorizedException("Authentication required");
+        }
+        return userId;
+    }
+
+    private String requireAdmin() {
+        String userId = requireUserId();
+        List<String> roles = CurrentUserContext.getRoles();
+        if (roles == null || (!roles.contains("ADMIN") && !roles.contains("ROLE_ADMIN"))) {
+            throw new ForbiddenException("Admin access required");
+        }
+        return userId;
+    }
+}

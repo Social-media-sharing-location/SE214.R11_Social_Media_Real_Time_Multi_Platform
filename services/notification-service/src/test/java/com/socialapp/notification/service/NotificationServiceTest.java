@@ -51,6 +51,33 @@ class NotificationServiceTest {
     }
 
     @Test
+    void discardedPostNotificationUsesEventIdAndIncludesCooldownDate() {
+        var now = Instant.parse("2026-11-21T00:00:00Z");
+        var event = new com.socialapp.common.event.PostDiscardedEvent("event", "post", "proposal", "author", "admin",
+                "REVIEW_COOLDOWN", "Cooldown", now.plusSeconds(86400), 2, now);
+        when(notificationRepository.insert(any(Notification.class))).thenAnswer(call -> call.getArgument(0));
+        var saved = notificationService.notifyPostDiscarded(event);
+        assertThat(saved.getId()).isEqualTo("post-discarded:event");
+        assertThat(saved.getRecipientId()).isEqualTo("author");
+        assertThat(saved.getMessage()).contains("2026-11-22T00:00:00Z");
+        verify(messagingTemplate).convertAndSendToUser("author", "/queue/notifications", saved);
+    }
+
+    @Test
+    void redeliveryPreservesReadStateAndRetriesPushAfterPersistence() {
+        var now = Instant.parse("2026-11-21T00:00:00Z");
+        var event = new com.socialapp.common.event.PostDiscardedEvent("event", "post", "proposal", "author", "admin",
+                "PROPOSAL_REJECTED", "Rejected", null, 2, now);
+        var existing = Notification.builder().id("post-discarded:event").recipientId("author").read(true).build();
+        when(notificationRepository.insert(any(Notification.class))).thenThrow(new org.springframework.dao.DuplicateKeyException("duplicate"));
+        when(notificationRepository.findById("post-discarded:event")).thenReturn(Optional.of(existing));
+        assertThat(notificationService.notifyPostDiscarded(event)).isSameAs(existing);
+        assertThat(existing.isRead()).isTrue();
+        verify(notificationRepository, never()).save(any());
+        verify(messagingTemplate).convertAndSendToUser("author", "/queue/notifications", existing);
+    }
+
+    @Test
     void createAndPush_savesNotificationAndPushesToRecipientQueue() {
         when(notificationRepository.save(any(Notification.class))).thenAnswer(inv -> inv.getArgument(0));
 

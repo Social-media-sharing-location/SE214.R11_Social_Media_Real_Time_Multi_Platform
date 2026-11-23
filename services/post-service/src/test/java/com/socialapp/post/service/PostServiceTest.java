@@ -438,6 +438,20 @@ class PostServiceTest {
     }
 
     @Test
+    void deletePost_byFanpageManagerOnUserReview_throwsForbidden_AT33() {
+        CurrentUserContext.setForTests("fanpage-manager-1", List.of("USER"));
+        Post userReview = existingPost("review-1", "user-1");
+        when(postRepository.findById("review-1")).thenReturn(Optional.of(userReview));
+
+        // AT-33: Fanpage Manager của Place gọi API sửa/xóa REVIEW của User -> 403 PERMISSION_DENIED
+        assertThatThrownBy(() -> postService.deletePost("review-1"))
+                .isInstanceOf(ForbiddenException.class)
+                .hasMessageContaining("Only the author can delete this post");
+
+        verify(postRepository, never()).delete(any(Post.class));
+    }
+
+    @Test
     void incrementCommentCount_existingPost_incrementsAndSaves() {
         Post post = existingPost("post-1", "author-1");
         post.setCommentCount(2);
@@ -637,9 +651,18 @@ class PostServiceTest {
 
     // ---------- sharePost ----------
 
+    /** Share is a new interaction, so it asks user-service whether a block exists. */
+    private void noBlockBetween(String authorId, String viewerId) {
+        var relationships = mock(com.socialapp.post.client.PostRelationshipClient.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(postService, "typedRelationships", relationships);
+        when(relationships.get(authorId, viewerId))
+                .thenReturn(new com.socialapp.post.client.PostRelationshipClient.Relationship(false, false));
+    }
+
     @Test
     void sharePost_publicPost_savesShareAndIncrementsShareCountAndPublishesEvent() {
         CurrentUserContext.setForTests("sharer-1", List.of("USER"));
+        noBlockBetween("author-1", "sharer-1");
         Post original = existingPost("post-1", "author-1");
         when(postRepository.findById("post-1")).thenReturn(Optional.of(original));
         when(postRepository.save(any(Post.class))).thenAnswer(inv -> inv.getArgument(0));
@@ -681,6 +704,7 @@ class PostServiceTest {
     @Test
     void sharePost_profaneComment_throwsBadRequestAndNeverSaves() {
         CurrentUserContext.setForTests("sharer-1", List.of("USER"));
+        noBlockBetween("author-1", "sharer-1");
         when(postRepository.findById("post-1")).thenReturn(Optional.of(existingPost("post-1", "author-1")));
 
         assertThatThrownBy(() -> postService.sharePost("post-1", new ShareRequest("you bitch", Privacy.PUBLIC)))
@@ -727,6 +751,7 @@ class PostServiceTest {
     @Test
     void sharePost_noPrivacySpecified_defaultsToPublic() {
         CurrentUserContext.setForTests("sharer-1", List.of("USER"));
+        noBlockBetween("author-1", "sharer-1");
         when(postRepository.findById("post-1")).thenReturn(Optional.of(existingPost("post-1", "author-1")));
         when(postRepository.save(any(Post.class))).thenAnswer(inv -> inv.getArgument(0));
 

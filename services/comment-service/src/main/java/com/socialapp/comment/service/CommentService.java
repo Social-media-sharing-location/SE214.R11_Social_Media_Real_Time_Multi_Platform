@@ -30,6 +30,10 @@ public class CommentService {
     private final KafkaTemplate<String, Object> kafkaTemplate;
     private final CommentTargetAccessService targetAccessService;
 
+    // Field-injected (like PostService.typedRelationships) so the constructor stays unchanged.
+    @org.springframework.beans.factory.annotation.Autowired
+    private CommentBlockGuard blockGuard;
+
     public Comment createComment(CreateCommentRequest request) {
         if (request.targetType() == null) {
             throw new BadRequestException("targetType is required");
@@ -57,6 +61,10 @@ public class CommentService {
             if (parent.getTargetType() != request.targetType()
                     || !parent.getTargetId().equals(request.targetId())) {
                 throw new BadRequestException("Reply parent must belong to the same content target");
+            }
+            // SE214-64: no new replies to a comment whose author is blocked either way.
+            if (blockGuard.isBlocked(parent.getAuthorId(), authorId)) {
+                throw new ForbiddenException("You cannot reply to this comment because a block exists with its author");
             }
         }
 
@@ -98,8 +106,10 @@ public class CommentService {
                 .map(comment -> {
                     ContentAccessResponse target = targetAccessService.check(
                             comment.getTargetType(), comment.getTargetId(), viewerId);
-                    return new ContentAccessResponse(target.exists(), target.exists() && target.accessible(),
-                            comment.getAuthorId());
+                    // SE214-64: a block with the comment's author also refuses new reactions on it.
+                    boolean accessible = target.exists() && target.accessible()
+                            && !blockGuard.isBlocked(comment.getAuthorId(), viewerId);
+                    return new ContentAccessResponse(target.exists(), accessible, comment.getAuthorId());
                 })
                 .orElseGet(() -> new ContentAccessResponse(false, false, null));
     }

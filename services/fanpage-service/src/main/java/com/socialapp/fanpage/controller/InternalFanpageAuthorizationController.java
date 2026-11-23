@@ -1,6 +1,7 @@
 package com.socialapp.fanpage.controller;
 
 import com.socialapp.fanpage.service.FanpageService;
+import com.socialapp.fanpage.service.FanpageVerificationService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -17,9 +18,22 @@ import org.springframework.web.bind.annotation.RestController;
 public class InternalFanpageAuthorizationController {
 
     private final FanpageService fanpageService;
+    private final FanpageVerificationService verificationService;
 
     @GetMapping("/{pageId}/managers/{userId}/can-post")
     public boolean canManagePosts(@PathVariable String pageId, @PathVariable String userId) {
         return fanpageService.canCreatePost(pageId, userId);
+    }
+
+    @GetMapping("/{pageId}/is-official/{placeId}")
+    public boolean isOfficialFanpage(@PathVariable String pageId, @PathVariable String placeId) {
+        return verificationService.isOfficialFanpage(pageId, placeId);
+    }
+
+    @GetMapping("/places/{placeId}/official-page-id")
+    public String getOfficialFanpageIdForPlace(@PathVariable String placeId) {
+        return verificationService.getOfficialFanpageForPlace(placeId)
+                .map(com.socialapp.fanpage.entity.Fanpage::getId)
+                .orElse(null);
     }
 }

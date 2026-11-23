@@ -131,12 +131,26 @@ public class PostService {
                 .toList();
     }
 
-    /** Private Feign endpoint used by comment-service to enforce current post privacy. */
+    /**
+     * Private Feign endpoint for new interactions (comment create/edit, reactions).
+     * Denied when the viewer cannot read the post, the linked Place no longer accepts
+     * interactions, or a block exists between the viewer and the post author.
+     */
     public ContentAccessResponse commentAccess(String id, String viewerId) {
+        String viewer = blankToNull(viewerId);
         return postRepository.findById(id)
-                .map(post -> new ContentAccessResponse(true, !postRepository.isInteractionClosed(id)
-                        && canView(post, blankToNull(viewerId)), post.getAuthorId()))
+                .map(post -> new ContentAccessResponse(true, canView(post, viewer)
+                        && !postRepository.isInteractionClosed(id)
+                        && !blockedWithAuthor(post, viewer), post.getAuthorId()))
                 .orElseGet(() -> new ContentAccessResponse(false, false, null));
+    }
+
+    private boolean blockedWithAuthor(Post post, String viewerId) {
+        if (viewerId == null || post.getAuthorId().equals(viewerId)) {
+            return false;
+        }
+        var relationship = typedRelationships.get(post.getAuthorId(), viewerId);
+        return relationship == null || relationship.blocked();
     }
 
     public boolean canReadMedia(String mediaUrl, String ownerId, String viewerId) {
@@ -249,6 +263,10 @@ public class PostService {
         String currentUserId = CurrentUserContext.getUserId();
         if (!canView(original, currentUserId)) {
             throw new ForbiddenException("You do not have permission to share this post");
+        }
+        // SE214-64: sharing is a new interaction, so a block either way rejects it.
+        if (blockedWithAuthor(original, currentUserId)) {
+            throw new ForbiddenException("You cannot share this post because a block exists with its author");
         }
         if (request.content() != null) {
             rejectIfProfane(request.content());

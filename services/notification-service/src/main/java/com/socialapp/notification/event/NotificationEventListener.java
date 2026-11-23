@@ -6,6 +6,7 @@ import com.socialapp.common.event.FriendRequestEvent;
 import com.socialapp.common.event.KafkaTopics;
 import com.socialapp.common.event.MessageEvent;
 import com.socialapp.common.event.PostTaggedEvent;
+import com.socialapp.common.event.PostDiscardedEvent;
 import com.socialapp.common.event.ReactionEvent;
 import com.socialapp.notification.document.NotificationType;
 import com.socialapp.notification.service.NotificationService;
@@ -22,6 +23,11 @@ public class NotificationEventListener {
     private static final int MESSAGE_PREVIEW_MAX_LENGTH = 60;
 
     private final NotificationService notificationService;
+
+    @KafkaListener(topics = KafkaTopics.POST_DISCARDED, groupId = "${spring.kafka.consumer.group-id}")
+    public void onPostDiscarded(PostDiscardedEvent event) {
+        notificationService.notifyPostDiscarded(event);
+    }
 
     @KafkaListener(topics = KafkaTopics.FRIEND_REQUEST, groupId = "${spring.kafka.consumer.group-id}")
     public void onFriendRequest(FriendRequestEvent event) {

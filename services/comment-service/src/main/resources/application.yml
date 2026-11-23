@@ -82,3 +82,5 @@ resilience4j:
     instances:
       post-service:
         base-config: default
+      user-service:
+        base-config: default

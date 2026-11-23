@@ -32,6 +32,7 @@ public class ChatService {
     private final ConversationRepository conversationRepository;
     private final MessageRepository messageRepository;
     private final StringRedisTemplate redisTemplate;
+    private final ChatBlockGuard blockGuard;
 
     public Conversation createConversation(List<String> participantIds) {
         String currentUserId = CurrentUserContext.getUserId();
@@ -47,8 +48,10 @@ public class ChatService {
             String b = it.next();
             Optional<Conversation> existing = conversationRepository.findPrivateConversation(a, b);
             if (existing.isPresent()) {
+                // History stays reachable after a block; sending is refused separately.
                 return existing.get();
             }
+            blockGuard.requireNotBlocked(currentUserId, a.equals(currentUserId) ? b : a);
             Conversation conversation = Conversation.builder()
                     .type(ConversationType.PRIVATE)
                     .participantIds(new ArrayList<>(distinct))
@@ -57,6 +60,9 @@ public class ChatService {
             return conversationRepository.save(conversation);
         }
 
+        for (String participantId : distinct) {
+            blockGuard.requireNotBlocked(currentUserId, participantId);
+        }
         Conversation conversation = Conversation.builder()
                 .type(ConversationType.GROUP)
                 .participantIds(new ArrayList<>(distinct))

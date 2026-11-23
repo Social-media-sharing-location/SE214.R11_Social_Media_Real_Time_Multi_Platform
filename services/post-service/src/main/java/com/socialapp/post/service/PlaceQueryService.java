@@ -14,8 +14,10 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 @Service
 @RequiredArgsConstructor
@@ -34,9 +36,22 @@ public class PlaceQueryService {
         if (categoryId != null && (categoryId.isBlank() || categoryId.length() > 255)) {
             throw new BadRequestException("Invalid category ID");
         }
-        return PageResponse.from(places.searchVisible(query == null ? null : query.strip(), categoryId,
-                PageRequest.of(page, size)));
+        return PageResponse.from(places.searchVisible(keywords(query), categoryId, PageRequest.of(page, size)));
     }
+
+    /** Tách từ khóa theo mọi loại khoảng trắng Unicode; từ trùng chỉ giữ một lần. */
+    static List<String> keywords(String query) {
+        if (query == null) return List.of();
+        var keywords = new LinkedHashSet<String>();
+        for (String keyword : WHITESPACE.split(query.strip())) {
+            if (!keyword.isEmpty()) keywords.add(keyword);
+        }
+        if (keywords.size() > MAX_KEYWORDS) throw new BadRequestException("Too many Place search keywords");
+        return List.copyOf(keywords);
+    }
+
+    private static final int MAX_KEYWORDS = 10;
+    private static final Pattern WHITESPACE = Pattern.compile("[\\s\\p{Z}]+", Pattern.UNICODE_CHARACTER_CLASS);
 
     @Transactional
     public PlaceResponse updatePlace(String id, PlacePatchRequest patch) {

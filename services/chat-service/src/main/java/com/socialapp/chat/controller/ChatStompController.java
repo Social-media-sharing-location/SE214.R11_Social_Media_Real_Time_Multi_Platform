@@ -6,6 +6,7 @@ import com.socialapp.chat.document.Message;
 import com.socialapp.chat.dto.ChatSendRequest;
 import com.socialapp.chat.repository.ConversationRepository;
 import com.socialapp.chat.repository.MessageRepository;
+import com.socialapp.chat.service.ChatBlockGuard;
 import com.socialapp.common.event.KafkaTopics;
 import com.socialapp.common.event.MessageEvent;
 import com.socialapp.common.exception.ForbiddenException;
@@ -32,6 +33,7 @@ public class ChatStompController {
     private final MessageRepository messageRepository;
     private final SimpMessagingTemplate messagingTemplate;
     private final KafkaTemplate<String, Object> kafkaTemplate;
+    private final ChatBlockGuard blockGuard;
 
     @MessageMapping("/chat.send")
     public void sendMessage(ChatSendRequest request, Principal principal) {
@@ -60,6 +62,16 @@ public class ChatStompController {
             throw new ForbiddenException("Sender is not a participant of this conversation");
         }
 
+        String recipientId = null;
+        if (conversation.getType() == ConversationType.PRIVATE) {
+            recipientId = conversation.getParticipantIds().stream()
+                    .filter(id -> !id.equals(senderId))
+                    .findFirst()
+                    .orElse(null);
+            // SE214-64: no new messages across a block (either direction); history is kept.
+            blockGuard.requireNotBlocked(senderId, recipientId);
+        }
+
         Message message = Message.builder()
                 .conversationId(conversation.getId())
                 .senderId(senderId)
@@ -75,14 +87,6 @@ public class ChatStompController {
         conversation.setLastMessagePreview(preview);
         conversation.setLastMessageAt(saved.getSentAt());
         conversationRepository.save(conversation);
-
-        String recipientId = null;
-        if (conversation.getType() == ConversationType.PRIVATE) {
-            recipientId = conversation.getParticipantIds().stream()
-                    .filter(id -> !id.equals(senderId))
-                    .findFirst()
-                    .orElse(null);
-        }
 
         MessageEvent event = new MessageEvent(saved.getId(), conversation.getId(), senderId, recipientId, preview, Instant.now());
         kafkaTemplate.send(KafkaTopics.MESSAGE, conversation.getId(), event);
