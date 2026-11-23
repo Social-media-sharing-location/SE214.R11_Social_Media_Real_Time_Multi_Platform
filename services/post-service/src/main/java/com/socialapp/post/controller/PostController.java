@@ -67,9 +67,9 @@ public class PostController {
     }
 
     @GetMapping("/{id}")
-    public ResponseEntity<?> getPost(@PathVariable String id) {
-        var typed = placeLinkedPosts.read(id, CurrentUserContext.getUserId());
-        if (typed.isPresent()) return ResponseEntity.ok().cacheControl(org.springframework.http.CacheControl.noStore())
+    public ResponseEntity<?> getPost(@PathVariable String id, @RequestParam(required = false) String actingFanpageId) {
+        var typed = placeLinkedPosts.read(id, CurrentUserContext.getUserId(), actingFanpageId);
+        if (typed.isPresent()) return ResponseEntity.ok().cacheControl(org.springframework.http.CacheControl.noStore().cachePrivate())
                 .body(ApiResponse.success(typed.get()));
         if (!CurrentUserContext.isAuthenticated()) throw new UnauthorizedException("Authentication required for legacy Posts");
         return ResponseEntity.ok(ApiResponse.success(postService.getVisiblePost(id, CurrentUserContext.getUserId())));

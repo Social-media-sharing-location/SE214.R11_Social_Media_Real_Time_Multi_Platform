@@ -50,18 +50,20 @@ class PostAudiencePostgresTest {
     }
 
     @Test
-    void visibilityUpgradeIsNotAnEditAndPlaceListIsNewestPublishedFirst() {
+    void visibilityUpgradeBumpsVersionButNotEditsAndPlaceListIsNewestPublishedFirst() {
         review("old", 0, "PUBLISHED");
         review("new", 40, "PUBLISHED");
         review("gone", 50, "DELETED");
-        assertThat(audience.lockTyped("new")).hasValueSatisfying(row -> assertThat(row).containsEntry("privacy", "FRIENDS"));
-        audience.updateVisibility("new", "PUBLIC", now);
+        assertThat(audience.lockTyped("new")).hasValueSatisfying(row -> assertThat(row)
+                .containsEntry("privacy", "FRIENDS").containsEntry("effective_version", 1L).containsEntry("record_status", "ACTIVE"));
+        audience.upgradeVisibility("new", "PUBLIC", now);
         assertThat(jdbc.queryForMap("select p.privacy, p.version, r.edit_count, r.version as rv from posts p "
                 + "join review_data r on r.post_id = p.id where p.id = 'new'"))
-                .containsEntry("privacy", "PUBLIC").containsEntry("version", 1L).containsEntry("edit_count", 0).containsEntry("rv", 1L);
+                .containsEntry("privacy", "PUBLIC").containsEntry("version", 2L).containsEntry("edit_count", 0).containsEntry("rv", 2L);
+        assertThat(audience.lockTyped("new")).hasValueSatisfying(row -> assertThat(row).containsEntry("effective_version", 2L));
         assertThat(audience.placeVisible("place")).isTrue();
-        assertThat(audience.countPublishedReviews("place")).isEqualTo(2);
-        assertThat(audience.publishedReviewIds("place", 1, 0)).containsExactly("new");
-        assertThat(audience.publishedReviewIds("place", 10, 1)).containsExactly("old");
+        assertThat(audience.countPublished("place")).isEqualTo(2);
+        assertThat(audience.published("place", 1, 0)).extracting(row -> row.get("id")).containsExactly("new");
+        assertThat(audience.published("place", 10, 1)).extracting(row -> row.get("id")).containsExactly("old");
     }
 }
