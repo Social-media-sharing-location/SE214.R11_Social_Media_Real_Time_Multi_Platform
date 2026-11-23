@@ -39,9 +39,12 @@ public class PlaceReadRepository {
         projection = """
                 select p.id, p.name, p.primary_category_id, p.business_status, p.record_status,
                        p.address, p.latitude, p.longitude,
-                       array(select category_id from %s
-                             where place_id = p.id order by category_id) as secondary_ids
-                """.formatted(secondaryCategories);
+                       (select c.name from %1$s c where c.id = p.primary_category_id) as primary_category_name,
+                       array(select sc.category_id from %2$s sc
+                             where sc.place_id = p.id order by sc.category_id) as secondary_ids,
+                       array(select c.name from %2$s sc join %1$s c on c.id = sc.category_id
+                             where sc.place_id = p.id order by sc.category_id) as secondary_names
+                """.formatted(categoriesTable, secondaryCategories);
         visiblePlaces = " from " + placesTable + " p where p.record_status = 'ACTIVE'";
         byId = projection + visiblePlaces + " and p.id = ?";
     }
@@ -50,14 +53,31 @@ public class PlaceReadRepository {
         return jdbc.query(byId, PLACE_MAPPER, id).stream().findFirst();
     }
 
-    public Page<PlaceResponse> searchVisible(String query, String categoryId, PageRequest page) {
+    /**
+     * Tìm Place đang hiển thị theo TÊN hoặc ĐỊA CHỈ. Mỗi từ khóa phải xuất hiện trong tên hoặc địa chỉ,
+     * không phân biệt hoa/thường và dấu tiếng Việt. Không đọc nội dung SHARE/REVIEW.
+     */
+    public Page<PlaceResponse> searchVisible(List<String> keywords, String categoryId, PageRequest page) {
         var parameters = new MapSqlParameterSource().addValue("limit", page.getPageSize())
                 .addValue("offset", page.getOffset());
-        var where = new StringBuilder(visiblePlaces);
-        if (query != null && !query.isEmpty()) {
-            // strpos treats %, _ and backslashes literally, unlike LIKE.
-            where.append(" and (strpos(lower(p.name), lower(:q)) > 0 or strpos(lower(p.address), lower(:q)) > 0)");
-            parameters.addValue("q", query);
+        var from = new StringBuilder(" from ").append(placesTable).append(" p");
+        var where = new StringBuilder(" where p.record_status = 'ACTIVE'");
+        String order = " order by lower(p.name), p.id";
+        if (!keywords.isEmpty()) {
+            from.append(" cross join lateral (select ").append(fold("p.name")).append(" as folded_name, ")
+                    .append(fold("coalesce(p.address, '')")).append(" as folded_address) f");
+            for (int i = 0; i < keywords.size(); i++) {
+                // strpos so khớp nguyên văn: %, _ và dấu \ không phải ký tự đại diện như LIKE.
+                where.append(" and strpos(f.folded_name || ' ' || f.folded_address, ")
+                        .append(fold("cast(:k" + i + " as text)")).append(") > 0");
+                parameters.addValue("k" + i, keywords.get(i));
+            }
+            String phrase = fold("cast(:phrase as text)");
+            parameters.addValue("phrase", String.join(" ", keywords));
+            order = " order by case when f.folded_name = " + phrase + " then 0"
+                    + " when starts_with(f.folded_name, " + phrase + ") then 1"
+                    + " when strpos(f.folded_name, " + phrase + ") > 0 then 2"
+                    + " when strpos(f.folded_address, " + phrase + ") > 0 then 3 else 4 end, lower(p.name), p.id";
         }
         if (categoryId != null) {
             where.append(" and (p.primary_category_id = :categoryId or exists (select 1 from ")
@@ -65,10 +85,34 @@ public class PlaceReadRepository {
                     .append(" pc where pc.place_id = p.id and pc.category_id = :categoryId))");
             parameters.addValue("categoryId", categoryId);
         }
-        long total = namedJdbc.queryForObject("select count(*)" + where, parameters, Long.class);
-        var content = namedJdbc.query(projection + where + " order by lower(p.name), p.id limit :limit offset :offset",
+        long total = namedJdbc.queryForObject("select count(*)" + from + where, parameters, Long.class);
+        var content = namedJdbc.query(projection + from + where + order + " limit :limit offset :offset",
                 parameters, PLACE_MAPPER);
         return new PageImpl<>(content, page, total);
+    }
+
+    /** Chữ thường, NFC và bỏ dấu tiếng Việt; dùng chung cho dữ liệu Place và từ khóa để hai phía khớp nhất quán. */
+    static String fold(String sqlExpression) {
+        return "translate(lower(normalize(" + sqlExpression + ", NFC)), '" + ACCENTED + "', '" + UNACCENTED + "')";
+    }
+
+    private static final String ACCENTED;
+    private static final String UNACCENTED;
+
+    static {
+        String[][] groups = {
+                {"a", "àáảãạăằắẳẵặâầấẩẫậ"}, {"e", "èéẻẽẹêềếểễệ"}, {"i", "ìíỉĩị"},
+                {"o", "òóỏõọôồốổỗộơờớởỡợ"}, {"u", "ùúủũụưừứửữự"}, {"y", "ỳýỷỹỵ"}, {"d", "đ"}};
+        var accented = new StringBuilder();
+        var plain = new StringBuilder();
+        for (String[] group : groups) {
+            // Gồm cả chữ hoa để vẫn đúng khi lower() của database chỉ xử lý ASCII (collation "C").
+            String marks = group[1] + group[1].toUpperCase(java.util.Locale.ROOT);
+            accented.append(marks);
+            plain.append(group[0].repeat(marks.length()));
+        }
+        ACCENTED = accented.toString();
+        UNACCENTED = plain.toString();
     }
 
     public PlaceResponse update(String id, PlacePatchRequest patch) {
@@ -117,16 +161,25 @@ public class PlaceReadRepository {
 
     private static final RowMapper<PlaceResponse> PLACE_MAPPER = (rs, row) -> {
             var categories = rs.getArray("secondary_ids");
+            var categoryNames = rs.getArray("secondary_names");
             try {
                 var latitude = rs.getObject("latitude", Double.class);
                 var longitude = rs.getObject("longitude", Double.class);
                 boolean hasPin = latitude != null && longitude != null;
-                return new PlaceResponse(rs.getString("id"), rs.getString("name"),
-                        rs.getString("primary_category_id"), List.copyOf(Arrays.asList((String[]) categories.getArray())),
+                var secondaryIds = List.copyOf(Arrays.asList((String[]) categories.getArray()));
+                var secondaryNames = (String[]) categoryNames.getArray();
+                var secondary = new java.util.ArrayList<PlaceResponse.Category>(secondaryIds.size());
+                for (int i = 0; i < secondaryIds.size(); i++) {
+                    secondary.add(new PlaceResponse.Category(secondaryIds.get(i), secondaryNames[i]));
+                }
+                String primaryId = rs.getString("primary_category_id");
+                return new PlaceResponse(rs.getString("id"), rs.getString("name"), primaryId, secondaryIds,
                         rs.getString("business_status"), rs.getString("record_status"),
-                        new PlaceResponse.Location(rs.getString("address"), hasPin ? latitude : null, hasPin ? longitude : null));
+                        new PlaceResponse.Location(rs.getString("address"), hasPin ? latitude : null, hasPin ? longitude : null),
+                        new PlaceResponse.Category(primaryId, rs.getString("primary_category_name")), List.copyOf(secondary));
             } finally {
                 categories.free();
+                categoryNames.free();
             }
     };
 }
