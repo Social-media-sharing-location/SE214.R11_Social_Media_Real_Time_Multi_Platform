@@ -58,9 +58,10 @@ class PlaceLinkedPostReadTest {
     }
 
     @Test
-    void reviewBlockStaysReviewInputAndOtherUsersMayRate() {
+    void reviewBlockStaysReviewInputAndOtherUsersMayRate() throws Exception {
         var post = read("viewer");
-        assertThat(post.path("review").toString()).isEqualTo("{\"authorScore\":2,\"attributes\":[]}");
+        // Compare as JSON trees: the review block is built with Map.of, whose key order varies per JVM run.
+        assertThat(post.path("review")).isEqualTo(new ObjectMapper().readTree("{\"authorScore\":2,\"attributes\":[]}"));
         assertThat(post.path("permissions").path("canRate").asBoolean()).isTrue();
     }
 
