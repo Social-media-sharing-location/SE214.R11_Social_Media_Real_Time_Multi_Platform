@@ -1,3 +1,4 @@
+import type { DeepReviewDraftRow, PlaceTarget } from "./place-post-contract.ts";
 export type Person = {
   id: string;
   cover?: string;
@@ -27,6 +28,7 @@ export type Attachment = {
   url: string;
   type: "image" | "video" | "document";
   name: string;
+  mediaId?: string;
   postId?: string;
   author?: Person;
 };
@@ -40,6 +42,13 @@ export type PostComment = {
 };
 export type Post = {
   authorId?: string;
+  postType?: "SHARE" | "REVIEW";
+  placeId?: string;
+  placeProposalId?: string;
+  publishStatus?: string;
+  version?: number;
+  authorScore?: number;
+  accessMode?: string;
   sharedPostId?: string;
   commentCount?: number;
   id: string;
@@ -58,9 +67,13 @@ export type Post = {
 export type Preview = Attachment & { layoutId?: string };
 export type ComposerDraft = {
   text: string;
-  attachment: Attachment | null;
+  attachments: Attachment[];
   location?: string;
   audience: string | null;
+  postType?: "SHARE" | "REVIEW";
+  target?: PlaceTarget | null;
+  authorScore?: number | null;
+  attributes?: DeepReviewDraftRow[];
 };
 export type LocalReport = {
   postId: string;

@@ -850,7 +850,7 @@ export function SettingsScreen() {
     const location = String(data.get("location") || "").trim().slice(0, 80);
     const nextTheme = String(data.get("theme"));
     const audience = String(data.get("audience"));
-    if (!name || !["light", "dark"].includes(nextTheme) || !["Public", "Friends", "Only Me"].includes(audience)) return;
+    if (!name || !["light", "dark"].includes(nextTheme) || !["Public", "Friends"].includes(audience)) return;
     void run("save", async () => {
       await updateProfile({ name, bio, location });
       setTheme(nextTheme);
@@ -915,7 +915,7 @@ export function SettingsScreen() {
           <label>
             Default post audience
             <select disabled={!!action.pending} name="audience" defaultValue={preferences.audience}>
-              {["Public", "Friends", "Only Me"].map((audience) => (
+              {["Public", "Friends"].map((audience) => (
                 <option key={audience}>{audience}</option>
               ))}
             </select>

@@ -28,20 +28,17 @@ export function DeepReviewSection({
 }) {
   const [expanded, setExpanded] = useState(false);
   const previousCategory = useRef(categoryId);
-  const latest = useRef({ rows, onChange, expanded });
-  latest.current = { rows, onChange, expanded };
 
   useEffect(() => {
     if (previousCategory.current === categoryId) return;
     previousCategory.current = categoryId;
     const allowed = new Set(attributesForCategory(categoryId).map(attribute => attribute.id));
-    const previous = latest.current.rows;
-    const kept = previous.filter(row => allowed.has(row.attributeId));
-    const dropped = kept.length !== previous.length;
-    const suggestion = latest.current.expanded ? firstUnselected(categoryId, kept) : null;
+    const kept = rows.filter(row => allowed.has(row.attributeId));
+    const dropped = kept.length !== rows.length;
+    const suggestion = expanded ? firstUnselected(categoryId, kept) : null;
     const next = suggestion ? [...kept, { attributeId: suggestion, score: null }] : kept;
-    if (dropped || next.length !== previous.length) latest.current.onChange(next);
-  }, [categoryId]);
+    if (dropped || next.length !== rows.length) onChange(next);
+  }, [categoryId, expanded, rows, onChange]);
 
   const options = attributesForCategory(categoryId);
   const labels = new Map(options.map(attribute => [attribute.id, attribute.label]));

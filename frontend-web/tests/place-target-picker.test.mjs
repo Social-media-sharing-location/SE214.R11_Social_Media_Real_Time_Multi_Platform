@@ -33,6 +33,7 @@ function pickerHarness({ respond, postType = 'SHARE', selected = null, accountId
     useRef: initial => { const i = cursor++; return slots[i] ??= { current: initial }; },
     useState: initial => { const i = cursor++; if (!(i in slots)) slots[i] = initial; return [slots[i], value => { slots[i] = typeof value === 'function' ? value(slots[i]) : value; }]; },
     useCallback: fn => fn,
+    useMemo: fn => fn(),
     useEffect: (callback, deps) => {
       const i = cursor++, old = slots[i];
       if (!old || deps.some((value, index) => !Object.is(value, old.deps[index]))) {

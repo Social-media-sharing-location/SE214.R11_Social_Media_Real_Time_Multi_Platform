@@ -12,8 +12,17 @@ export function toPerson(profile: ProfileDto): Person {
 export function privacyToApi(value?: string) {
   return ({ Public: "PUBLIC", Friends: "FRIENDS", "Only Me": "PRIVATE" } as Record<string, string>)[value || "Public"] || "PUBLIC";
 }
-export function toPost(dto: PostDto, people: Person[], currentUserId: string): Post {
+export function toPost(dto: PostDto, people: Person[], currentUserId: string): Post | null {
+  // AT-06/07 defense in depth: ANONYMOUS_READ_ONLY projections belong to /places/[id] only.
+  if (dto.accessMode === "ANONYMOUS_READ_ONLY") return null;
   return {
+    ...(dto.postType ? { postType: dto.postType } : {}),
+    ...(dto.placeId ? { placeId: dto.placeId } : {}),
+    ...(dto.placeProposalId ? { placeProposalId: dto.placeProposalId } : {}),
+    ...(dto.publishStatus ? { publishStatus: dto.publishStatus } : {}),
+    ...(typeof dto.version === "number" ? { version: dto.version } : {}),
+    ...(dto.review ? { authorScore: dto.review.authorScore } : {}),
+    ...(dto.accessMode ? { accessMode: dto.accessMode } : {}),
     id: dto.id, authorId: dto.authorId, author: people.find(person => person.id === dto.authorId)?.name || dto.authorId,
     text: dto.content || "", theme: "blue", time: dto.createdAt ? new Date(dto.createdAt).toLocaleString("vi") : "",
     likes: dto.reactionCount || 0, comments: [], commentCount: dto.commentCount || 0,

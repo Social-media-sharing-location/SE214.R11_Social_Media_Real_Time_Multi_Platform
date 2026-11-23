@@ -1,12 +1,11 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
-import { Check, MapPin, Search } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Check, MapPin } from "lucide-react";
 import { api, ApiError, SessionChangedError } from "@/lib/api-client";
 import {
   businessStatusLabel,
   categoryLabel,
-  parsePlaceDetail,
   parsePlacePage,
   type PlaceDetail,
 } from "@/lib/place-contract";
@@ -83,29 +82,28 @@ export function PlaceTargetPicker({
   const [proposalId, setProposalId] = useState("");
   const [proposalError, setProposalError] = useState("");
   const [verifying, setVerifying] = useState(false);
-  const [recent, setRecent] = useState<ProposalView[]>([]);
   const searchSeq = useRef(0);
   const selectedId = targetId(selected);
 
-  useEffect(() => {
-    if (!open) return;
-    setProposalError("");
-    let store: Storage | undefined;
+  const sessionStore = useMemo<Storage | undefined>(() => {
     try {
-      store = typeof window === "undefined" ? undefined : window.sessionStorage;
+      return typeof window === "undefined" ? undefined : window.sessionStorage;
     } catch {
-      store = undefined;
+      return undefined;
     }
-    setRecent(accountId ? loadRecentPendingProposals(accountId, store) : []);
-  }, [open, accountId]);
+  }, []);
+  const recent = useMemo<ProposalView[]>(
+    () => (open && accountId ? loadRecentPendingProposals(accountId, sessionStore) : []),
+    [open, accountId, sessionStore],
+  );
 
   useEffect(() => {
     if (!open || tab !== "place") return;
     const seq = ++searchSeq.current;
     const controller = typeof AbortController === "function" ? new AbortController() : null;
-    setSearching(true);
-    setSearchError("");
     const timer = setTimeout(() => {
+      setSearching(true);
+      setSearchError("");
       void searchPlaces(query, (path, options) => api.request(path, options), controller?.signal)
         .then(places => {
           if (seq !== searchSeq.current) return;
@@ -124,7 +122,6 @@ export function PlaceTargetPicker({
     return () => {
       clearTimeout(timer);
       controller?.abort();
-      setSearching(false);
     };
   }, [open, tab, query]);
 
