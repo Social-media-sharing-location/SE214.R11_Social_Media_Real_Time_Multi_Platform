@@ -8,7 +8,9 @@ import com.socialapp.common.security.CurrentUserContext;
 import com.socialapp.post.dto.PlaceResponse;
 import com.socialapp.post.dto.PlacePatchRequest;
 import com.socialapp.post.repository.PlaceReadRepository;
+import com.socialapp.post.repository.PlaceScoreRepository;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
@@ -21,9 +23,23 @@ import java.util.Set;
 @RequiredArgsConstructor
 public class PlaceQueryService {
     private final PlaceReadRepository places;
+    private PlaceScoreRepository scores;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setScores(PlaceScoreRepository scores) { this.scores = scores; }
 
     public PlaceResponse getPlace(String id) {
-        return places.findVisibleById(id).orElseThrow(() -> new ResourceNotFoundException("Place not found"));
+        return withScores(List.of(places.findVisibleById(id).orElseThrow(() -> new ResourceNotFoundException("Place not found")))).get(0);
+    }
+
+    /** Adds the weighted Place score, computed on read from the current REVIEWs and Community Ratings. */
+    private List<PlaceResponse> withScores(List<PlaceResponse> found) {
+        if (scores == null || found.isEmpty()) return found;
+        var reviews = scores.publishedReviews(found.stream().map(PlaceResponse::id).toList());
+        return found.stream().map(place -> {
+            var score = ReviewScoring.placeScore(reviews.getOrDefault(place.id(), List.of()));
+            return place.withScore(score.rating(), score.reviewCount());
+        }).toList();
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -34,8 +50,9 @@ public class PlaceQueryService {
         if (categoryId != null && (categoryId.isBlank() || categoryId.length() > 255)) {
             throw new BadRequestException("Invalid category ID");
         }
-        return PageResponse.from(places.searchVisible(query == null ? null : query.strip(), categoryId,
-                PageRequest.of(page, size)));
+        var found = places.searchVisible(query == null ? null : query.strip(), categoryId,
+                PageRequest.of(page, size));
+        return PageResponse.from(new PageImpl<>(withScores(found.getContent()), found.getPageable(), found.getTotalElements()));
     }
 
     @Transactional
