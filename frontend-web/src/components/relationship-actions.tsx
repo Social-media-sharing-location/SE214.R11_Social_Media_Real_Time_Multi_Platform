@@ -187,7 +187,8 @@ export function RelationshipActions({ person }: { person: Person }) {
           </>
         )}
       </div>
-      {error && <p className="relationship-error" role="alert">{error}</p>}
+      {/* A rejection while the dialog is open must land inside it: the page copy sits behind the overlay. */}
+      {error && confirmation === null && <p className="relationship-error" role="alert">{error}</p>}
       {!isBlocked && (
         <Dialog open={confirmation !== null} onOpenChange={(open) => { if (!open) setConfirmation(null); }}>
           <DialogContent
@@ -209,6 +210,7 @@ export function RelationshipActions({ person }: { person: Person }) {
                 ? "Bài viết ở chế độ Bạn bè của người này sẽ biến mất khỏi trang cá nhân ngay khi backend xác nhận. Bạn vẫn gửi lại lời mời kết bạn được sau đó."
                 : "Chặn sẽ dừng lời mời kết bạn, theo dõi, bình luận, cảm xúc và tin nhắn mới giữa hai bạn. Lịch sử trước đó vẫn được giữ lại: tin nhắn cũ vẫn đọc được, bình luận và cảm xúc đã có không bị xoá."}
             </DialogDescription>
+            {error && <p className="relationship-error" role="alert">{error}</p>}
             <div className="dialog-actions">
               <Button
                 type="button"
