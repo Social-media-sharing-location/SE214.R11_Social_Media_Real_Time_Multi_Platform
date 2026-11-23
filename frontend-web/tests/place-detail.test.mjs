@@ -1,0 +1,440 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
+import { test as nodeTest } from 'node:test';
+import ts from 'typescript';
+import * as placeContract from '../src/lib/place-contract.ts';
+
+const test = (name, run) => nodeTest(name, { timeout: 1500 }, run);
+const jsx = (type, props) => ({ type, props });
+const flatten = tree => Array.isArray(tree) ? tree.flatMap(flatten) : tree && typeof tree === 'object' ? [tree, ...flatten(tree.props?.children)] : [];
+const tick = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
+
+function mountPlaceDetail({ responder, session = null }) {
+  const slots = [], pendingEffects = [], calls = [], requests = [], listeners = new Set();
+  let cursor = 0, version = 1;
+  const hooks = {
+    useRef: v => (slots[cursor++] ??= { current: v }),
+    useState: v => {
+      const i = cursor++;
+      if (!(i in slots)) slots[i] = typeof v === 'function' ? v() : v;
+      return [slots[i], next => { slots[i] = typeof next === 'function' ? next(slots[i]) : next; }];
+    },
+    useSyncExternalStore: (subscribe, getSnapshot) => {
+      const i = cursor++;
+      if (!(i in slots)) {
+        slots[i] = { unsub: subscribe(() => {}) };
+      }
+      return getSnapshot();
+    },
+    useEffect: (cb, deps) => {
+      const i = cursor++, prev = slots[i];
+      if (!prev || !deps || deps.some((d, idx) => !Object.is(d, prev.deps[idx]))) {
+        slots[i] = { deps, cleanup: prev?.cleanup };
+        pendingEffects.push(() => { slots[i].cleanup?.(); slots[i].cleanup = cb(); });
+      }
+    },
+  };
+  class ApiError extends Error { constructor(m, status) { super(m); this.status = status; } }
+  class SessionChangedError extends Error {}
+  const api = {
+    getVersion: () => version,
+    getSession: () => session,
+    subscribe: listener => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+    request: async (path, options) => {
+      calls.push(path);
+      requests.push({ path, options });
+      return responder(path, options);
+    },
+  };
+  const exports = {};
+  runInNewContext(
+    ts.transpileModule(readFileSync(new URL('../src/components/place-detail.tsx', import.meta.url), 'utf8'), {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
+    }).outputText,
+    {
+      exports,
+      process: { env: {} },
+      require: name => {
+        if (name === 'react') return hooks;
+        if (name === 'react/jsx-runtime') return { jsx, jsxs: jsx, Fragment: 'fragment' };
+        if (name === 'next/link') return { default: 'a' };
+        if (name === '@/lib/api-client') return { api, ApiError, SessionChangedError };
+        if (name === './social-provider' || name === '@/components/social-provider') return { useSocial: () => ({ session }) };
+        if (name === './place-map' || name === '@/components/place-map') return { PlaceMap: 'PlaceMap' };
+        if (name === './secure-media' || name === '@/components/secure-media') return { SecureImage: 'SecureImage' };
+        if (name === '@/components/ui/button' || name === './ui/button') return { Button: 'button' };
+        if (name === '@/lib/place-contract') return placeContract;
+        return new Proxy({}, { get: (_, k) => k });
+      },
+    },
+  );
+  return {
+    calls, requests, ApiError,
+    get subscriberCount() { return listeners.size; },
+    bumpVersion: () => { version++; listeners.forEach(fn => fn()); },
+    setSession: next => { session = next; },
+    render(id) {
+      cursor = 0;
+      const tree = exports.PlaceDetail({ id });
+      for (const run of pendingEffects.splice(0)) run();
+      return flatten(tree);
+    },
+  };
+}
+
+const PLACE_A = {
+  id: 'place/a b', name: 'Cà phê Góc Sân', primaryCategoryId: 'cafe', secondaryCategoryIds: [],
+  businessStatus: 'ACTIVE', recordStatus: 'ACTIVE',
+  location: { address: '227 Nguyễn Văn Cừ', latitude: 10.7735, longitude: 106.659 },
+};
+
+test('renders Place details, exact AT-43 directions href, SE214 rating, and read-only ANONYMOUS_READ_ONLY without leaking author/actions', async () => {
+  const m = mountPlaceDetail({
+    responder: async path => {
+      if (path === '/api/places/place%2Fa%20b') return PLACE_A;
+      if (path === '/api/places/place%2Fa%20b/rating') return { placeId: PLACE_A.id, rating: 4.5, nReview: 2, summaryVersion: 1 };
+      if (path.startsWith('/api/places/place%2Fa%20b/posts')) {
+        return {
+          content: [{
+            postId: 'rev-anon', postType: 'REVIEW', visibility: 'FRIENDS', placeId: PLACE_A.id,
+            accessMode: 'ANONYMOUS_READ_ONLY', author: null, authorDisplay: 'Người dùng ẩn danh',
+            content: 'Review bạn bè ẩn danh', publishStatus: 'PUBLISHED',
+            permissions: { canViewAuthor: false, canReact: false, canComment: false, canRate: false },
+          }],
+          page: 0, size: 20, totalElements: 1, totalPages: 1, last: true,
+        };
+      }
+      throw new m.ApiError('Not found', 404);
+    },
+  });
+  m.render(PLACE_A.id);
+  await tick();
+  const nodes = m.render(PLACE_A.id);
+  const text = JSON.stringify(nodes);
+  assert.ok(text.includes('Cà phê Góc Sân'));
+  assert.ok(text.includes('227 Nguyễn Văn Cừ'));
+  assert.ok(text.includes('4.5'));
+  assert.ok(text.includes('Người dùng ẩn danh'));
+  assert.ok(text.includes('Review bạn bè ẩn danh'));
+  const dirLink = nodes.find(n => n.type === 'a' && n.props?.href?.startsWith('https://www.google.com/maps/dir/'));
+  assert.equal(dirLink?.props.href, 'https://www.google.com/maps/dir/?api=1&destination=10.7735%2C106.659');
+  assert.equal(dirLink?.props.target, '_blank');
+  assert.equal(dirLink?.props.rel, 'noopener noreferrer');
+  assert.equal(nodes.some(n => n.props?.href?.startsWith('/profile/')), false);
+});
+
+test('degrades cleanly when /rating and /posts return 404 (BE #38/#41 not merged yet) without hiding Place info or Directions', async () => {
+  const m = mountPlaceDetail({
+    responder: async path => {
+      if (path === '/api/places/place-1') return { ...PLACE_A, id: 'place-1' };
+      throw new m.ApiError('Not found', 404);
+    },
+  });
+  m.render('place-1');
+  await tick();
+  const nodes = m.render('place-1');
+  const text = JSON.stringify(nodes);
+  assert.ok(text.includes('Cà phê Góc Sân'));
+  assert.ok(text.includes('227 Nguyễn Văn Cừ'));
+  assert.equal(nodes.some(n => n.props?.role === 'alert'), false);
+});
+
+test('Review Focus #3: stale Place A response resolving after switching to Place B never overwrites Place B', async () => {
+  let resolveA;
+  const m = mountPlaceDetail({
+    responder: async path => {
+      if (path === '/api/places/place-a') return new Promise(r => { resolveA = r; });
+      if (path === '/api/places/place-b') return { ...PLACE_A, id: 'place-b', name: 'Quán B Mới' };
+      throw new m.ApiError('Not found', 404);
+    },
+  });
+  m.render('place-a');
+  m.render('place-b');
+  await tick();
+  resolveA({ ...PLACE_A, id: 'place-a', name: 'Quán A Cũ' });
+  await tick();
+  const text = JSON.stringify(m.render('place-b'));
+  assert.ok(text.includes('Quán B Mới'));
+  assert.equal(text.includes('Quán A Cũ'), false);
+});
+
+test('silent JWT token rotation preserves loaded PlaceDetail without re-fetching or flashing loading state', async () => {
+  const m = mountPlaceDetail({
+    session: { accountId: 'user-1', email: 'son@example.test', accessToken: 'tok-1', refreshToken: 'ref-1' },
+    responder: async path => {
+      if (path === '/api/places/place-1') return { ...PLACE_A, id: 'place-1' };
+      if (path === '/api/places/place-1/rating') return { placeId: 'place-1', rating: 4.5, nReview: 2, summaryVersion: 1 };
+      if (path.startsWith('/api/places/place-1/posts')) return { content: [], page: 0, size: 20, totalElements: 0, totalPages: 0, last: true };
+      throw new m.ApiError('Not found', 404);
+    },
+  });
+  m.render('place-1');
+  await tick();
+  const before = m.render('place-1');
+  assert.ok(JSON.stringify(before).includes('Cà phê Góc Sân'));
+  const callsBefore = m.calls.length;
+
+  // Simulate ApiClient.refresh(): new accessToken, same accountId, unchanged api.getVersion()
+  m.setSession({ accountId: 'user-1', email: 'son@example.test', accessToken: 'tok-2', refreshToken: 'ref-1' });
+  const after = m.render('place-1');
+  assert.ok(JSON.stringify(after).includes('Cà phê Góc Sân'));
+  assert.equal(JSON.stringify(after).includes('Đang tải thông tin địa điểm'), false);
+  assert.equal(m.calls.length, callsBefore);
+});
+
+test('Review Focus #3: mid-flight session epoch change (bumpVersion) and stale /rating or /posts never overwrite current Place', async () => {
+  let resolvePlaceA, resolveRatingA, resolvePostsA;
+  const m = mountPlaceDetail({
+    responder: async path => {
+      if (path === '/api/places/place-a') return new Promise(r => { resolvePlaceA = r; });
+      if (path === '/api/places/place-a/rating') return new Promise(r => { resolveRatingA = r; });
+      if (path.startsWith('/api/places/place-a/posts')) return new Promise(r => { resolvePostsA = r; });
+      if (path === '/api/places/place-b') return { ...PLACE_A, id: 'place-b', name: 'Quán B' };
+      if (path === '/api/places/place-b/rating') return { placeId: 'place-b', rating: 3.5, nReview: 1, summaryVersion: 1 };
+      if (path.startsWith('/api/places/place-b/posts')) return { content: [], page: 0, size: 20, totalElements: 0, totalPages: 0, last: true };
+      throw new m.ApiError('Not found', 404);
+    },
+  });
+  m.render('place-a');
+  m.bumpVersion();
+  resolvePlaceA({ ...PLACE_A, id: 'place-a', name: 'Stale Epoch A' });
+  await tick();
+  assert.equal(JSON.stringify(m.render('place-a')).includes('Stale Epoch A'), false);
+
+  m.render('place-b');
+  await tick();
+  resolveRatingA({ placeId: 'place-a', rating: 5, nReview: 99, summaryVersion: 1 });
+  resolvePostsA({
+    content: [{
+      postId: 'stale-post', postType: 'REVIEW', visibility: 'FRIENDS', placeId: 'place-a',
+      accessMode: 'ANONYMOUS_READ_ONLY', author: null, authorDisplay: 'Người dùng ẩn danh',
+      content: 'Stale review A', publishStatus: 'PUBLISHED',
+      permissions: { canViewAuthor: false, canReact: false, canComment: false, canRate: false },
+    }],
+    page: 0, size: 20, totalElements: 1, totalPages: 1, last: true,
+  });
+  await tick();
+  const text = JSON.stringify(m.render('place-b'));
+  assert.ok(text.includes('Quán B'));
+  assert.ok(text.includes('3.5'));
+  assert.equal(text.includes('Stale review A'), false);
+  assert.equal(text.includes('99 đánh giá'), false);
+});
+
+test('Review Focus #1 & #5: rejects mismatched place id/placeId and leaky ANONYMOUS_READ_ONLY posts', async () => {
+  const mMismatch = mountPlaceDetail({
+    responder: async path => {
+      if (path === '/api/places/place-1') return { ...PLACE_A, id: 'wrong-id' };
+      throw new mMismatch.ApiError('Not found', 404);
+    },
+  });
+  mMismatch.render('place-1');
+  await tick();
+  const mismatchNodes = mMismatch.render('place-1');
+  assert.ok(mismatchNodes.some(n => n.props?.role === 'alert'));
+  assert.equal(JSON.stringify(mismatchNodes).includes('Cà phê Góc Sân'), false);
+
+  const mLeaky = mountPlaceDetail({
+    responder: async path => {
+      if (path === '/api/places/place-1') return { ...PLACE_A, id: 'place-1' };
+      if (path === '/api/places/place-1/rating') return { placeId: 'wrong-id', rating: 5, nReview: 1, summaryVersion: 1 };
+      if (path.startsWith('/api/places/place-1/posts')) {
+        return {
+          content: [{
+            postId: 'leaky-1', postType: 'REVIEW', visibility: 'FRIENDS', placeId: 'place-1',
+            accessMode: 'ANONYMOUS_READ_ONLY', author: { id: 'u-secret' }, authorDisplay: 'Người dùng ẩn danh',
+            content: 'Should be rejected', publishStatus: 'PUBLISHED',
+            permissions: { canViewAuthor: false, canReact: false, canComment: false, canRate: false },
+          }],
+          page: 0, size: 20, totalElements: 1, totalPages: 1, last: true,
+        };
+      }
+      throw new mLeaky.ApiError('Not found', 404);
+    },
+  });
+  mLeaky.render('place-1');
+  await tick();
+  const leakyNodes = mLeaky.render('place-1');
+  const leakyText = JSON.stringify(leakyNodes);
+  assert.ok(leakyText.includes('Cà phê Góc Sân'));
+  assert.equal(leakyText.includes('u-secret'), false);
+  assert.equal(leakyText.includes('Should be rejected'), false);
+  assert.ok(leakyNodes.filter(n => n.props?.role === 'alert').length >= 2);
+});
+
+test('FULL cards render /profile/, /post/, and SecureImage for authenticated users while Guests strip /api/media/, links, and dangerous media URLs', async () => {
+  const fullPost = {
+    postId: 'p-1', postType: 'REVIEW', visibility: 'PUBLIC', placeId: 'place-1',
+    accessMode: 'FULL', author: { id: 'user-2', displayName: 'Bạn Kiểm Thử' },
+    content: 'Ảnh đẹp', publishedAt: '2026-11-22T10:00:00Z',
+    mediaUrls: [
+      '/api/media/m1/content/a.png',
+      'https://cdn.example.test/public.jpg',
+      'javascript:alert(1)',
+      'data:image/svg+xml,<svg onload=alert(1)>',
+    ],
+    publishStatus: 'PUBLISHED',
+    permissions: { canViewAuthor: true, canReact: true, canComment: true, canRate: true },
+    review: { authorScore: 5 },
+  };
+  const makeResponder = apiErr => async path => {
+    if (path === '/api/places/place-1') return { ...PLACE_A, id: 'place-1' };
+    if (path === '/api/places/place-1/rating') return { placeId: 'place-1', rating: 5, nReview: 1, summaryVersion: 1 };
+    if (path.startsWith('/api/places/place-1/posts')) return { content: [fullPost], page: 0, size: 20, totalElements: 1, totalPages: 1, last: true };
+    throw new apiErr('Not found', 404);
+  };
+
+  const auth = mountPlaceDetail({
+    session: { accountId: 'user-1', email: 'son@example.test', accessToken: 'tok-1', refreshToken: 'ref-1' },
+    responder: async path => makeResponder(auth.ApiError)(path),
+  });
+  auth.render('place-1');
+  await tick();
+  const authNodes = auth.render('place-1');
+  assert.ok(authNodes.some(n => n.props?.href === '/profile/user-2'));
+  assert.ok(authNodes.some(n => n.props?.href === '/post/p-1'));
+  assert.ok(authNodes.some(n => n.type === 'SecureImage' && n.props?.src === '/api/media/m1/content/a.png'));
+  assert.ok(authNodes.some(n => n.type === 'img' && n.props?.src === 'https://cdn.example.test/public.jpg'));
+  assert.equal(authNodes.some(n => String(n.props?.src ?? '').startsWith('javascript:')), false);
+  assert.equal(authNodes.some(n => String(n.props?.src ?? '').startsWith('data:')), false);
+  assert.equal(JSON.stringify(authNodes).includes('javascript:alert(1)'), false);
+  assert.equal(JSON.stringify(authNodes).includes('data:image/svg+xml'), false);
+
+  const guest = mountPlaceDetail({
+    session: null,
+    responder: async path => makeResponder(guest.ApiError)(path),
+  });
+  guest.render('place-1');
+  await tick();
+  const guestNodes = guest.render('place-1');
+  assert.equal(guestNodes.some(n => n.props?.href?.startsWith('/profile/')), false);
+  assert.equal(guestNodes.some(n => n.props?.href?.startsWith('/post/')), false);
+  assert.equal(guestNodes.some(n => n.type === 'SecureImage'), false);
+  assert.ok(guestNodes.some(n => n.type === 'img' && n.props?.src === 'https://cdn.example.test/public.jpg'));
+  assert.equal(guestNodes.some(n => String(n.props?.src ?? '').startsWith('javascript:')), false);
+  assert.equal(guestNodes.some(n => String(n.props?.src ?? '').startsWith('data:')), false);
+  assert.equal(JSON.stringify(guestNodes).includes('javascript:alert(1)'), false);
+  assert.equal(JSON.stringify(guestNodes).includes('data:image/svg+xml'), false);
+});
+
+test('Guest passes anonymous: true on all three calls and handles 401 on /rating and /posts before /places resolves without deadlocking', async () => {
+  let resolvePlace;
+  const m = mountPlaceDetail({
+    session: null,
+    responder: async (path, options) => {
+      if (path === '/api/places/place-1') {
+        return new Promise(r => { resolvePlace = r; });
+      }
+      if (!options?.anonymous) {
+        // Mirror ApiClient.request: non-anonymous 401 bumps epoch via setSession(null)
+        m.bumpVersion();
+      }
+      throw new m.ApiError('Unauthorized', 401);
+    },
+  });
+  m.render('place-1');
+  assert.equal(m.subscriberCount, 1);
+  assert.equal(m.requests.length, 3);
+  for (const req of m.requests) {
+    assert.equal(req.options?.anonymous, true, `expected anonymous: true for ${req.path}`);
+  }
+  // Let /rating and /posts reject with 401 BEFORE /api/places/place-1 resolves
+  await tick();
+  resolvePlace({ ...PLACE_A, id: 'place-1' });
+  await tick();
+  const nodes = m.render('place-1');
+  const text = JSON.stringify(nodes);
+  assert.ok(text.includes('Cà phê Góc Sân'));
+  assert.ok(text.includes('Chưa có dữ liệu điểm đánh giá'));
+  assert.ok(text.includes('Chưa có bài viết nào tại địa điểm này.'));
+  assert.equal(text.includes('Đang tải thông tin địa điểm'), false);
+  assert.equal(nodes.some(n => n.props?.role === 'alert'), false);
+
+  // Authenticated 401 on /rating and /posts stays as error (not unavailable) and passes anonymous: false
+  const auth = mountPlaceDetail({
+    session: { accountId: 'user-1', email: 'son@example.test', accessToken: 'tok-1', refreshToken: 'ref-1' },
+    responder: async path => {
+      if (path === '/api/places/place-1') return { ...PLACE_A, id: 'place-1' };
+      throw new auth.ApiError('Unauthorized', 401);
+    },
+  });
+  auth.render('place-1');
+  assert.equal(auth.requests.length, 3);
+  for (const req of auth.requests) {
+    assert.equal(req.options?.anonymous, false, `expected anonymous: false for ${req.path}`);
+  }
+  await tick();
+  const authNodes = auth.render('place-1');
+  assert.equal(authNodes.filter(n => n.props?.role === 'alert').length, 2);
+});
+
+test('clicking page-level retry recovers primary Place as well as previously errored /rating and /posts', async () => {
+  let failAll = true;
+  const m = mountPlaceDetail({
+    session: { accountId: 'user-1', email: 'son@example.test', accessToken: 'tok-1', refreshToken: 'ref-1' },
+    responder: async path => {
+      if (failAll) throw new m.ApiError('Service unavailable', 503);
+      if (path === '/api/places/place-1') return { ...PLACE_A, id: 'place-1' };
+      if (path === '/api/places/place-1/rating') return { placeId: 'place-1', rating: 4.8, nReview: 5, summaryVersion: 2 };
+      if (path.startsWith('/api/places/place-1/posts')) {
+        return {
+          content: [{
+            postId: 'p-recovered', postType: 'SHARE', visibility: 'PUBLIC', placeId: 'place-1',
+            accessMode: 'FULL', author: { id: 'u-1', displayName: 'An' },
+            content: 'Đã tải lại thành công', publishStatus: 'PUBLISHED',
+            permissions: { canViewAuthor: true, canReact: true, canComment: true, canRate: false },
+          }],
+          page: 0, size: 20, totalElements: 1, totalPages: 1, last: true,
+        };
+      }
+      throw new m.ApiError('Not found', 404);
+    },
+  });
+
+  m.render('place-1');
+  await tick();
+  const errNodes = m.render('place-1');
+  const retryBtn = errNodes.find(n => n.type === 'button' && n.props?.children === 'Thử tải lại');
+  assert.ok(retryBtn);
+
+  failAll = false;
+  retryBtn.props.onClick();
+  m.render('place-1');
+  await tick();
+  const recovered = m.render('place-1');
+  const text = JSON.stringify(recovered);
+  assert.ok(text.includes('Cà phê Góc Sân'));
+  assert.ok(text.includes('4.8 / 5 (5 đánh giá)'));
+  assert.ok(text.includes('Đã tải lại thành công'));
+  assert.equal(recovered.some(n => n.props?.role === 'alert'), false);
+});
+
+test('FULL post with canViewAuthor: false renders Người dùng ẩn danh without /profile/ link even when authenticated', async () => {
+  const restrictedPost = {
+    postId: 'p-hidden-author', postType: 'REVIEW', visibility: 'PUBLIC', placeId: 'place-1',
+    accessMode: 'FULL', author: { id: 'secret-user', displayName: 'Tên Bị Ẩn' },
+    content: 'Nội dung công khai', publishedAt: '2026-11-22T10:00:00Z',
+    mediaUrls: ['https://cdn.example.test/photo.jpg'],
+    publishStatus: 'PUBLISHED',
+    permissions: { canViewAuthor: false, canReact: true, canComment: true, canRate: true },
+    review: { authorScore: 4 },
+  };
+  const m = mountPlaceDetail({
+    session: { accountId: 'user-1', email: 'son@example.test', accessToken: 'tok-1', refreshToken: 'ref-1' },
+    responder: async path => {
+      if (path === '/api/places/place-1') return { ...PLACE_A, id: 'place-1' };
+      if (path === '/api/places/place-1/rating') return { placeId: 'place-1', rating: 4, nReview: 1, summaryVersion: 1 };
+      if (path.startsWith('/api/places/place-1/posts')) return { content: [restrictedPost], page: 0, size: 20, totalElements: 1, totalPages: 1, last: true };
+      throw new m.ApiError('Not found', 404);
+    },
+  });
+  m.render('place-1');
+  await tick();
+  const nodes = m.render('place-1');
+  const text = JSON.stringify(nodes);
+  assert.ok(text.includes('Người dùng ẩn danh'));
+  assert.equal(text.includes('Tên Bị Ẩn'), false);
+  assert.equal(text.includes('secret-user'), false);
+  assert.equal(nodes.some(n => n.props?.href?.startsWith('/profile/')), false);
+});

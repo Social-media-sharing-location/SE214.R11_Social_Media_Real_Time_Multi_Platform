@@ -28,11 +28,20 @@ function internalPath(path: string | null | undefined) {
     ? path
     : null;
 }
+export function isPublicPlacePath(pathname: string): boolean {
+  const segments = pathname.split("/").filter(Boolean);
+  return (
+    segments.length === 2 &&
+    segments[0] === "places" &&
+    decodeRoute(segments[1]).trim().length > 0
+  );
+}
 function detailRoute(path: string) {
   const [, section, segment] = path.split("/");
   return (
     section === "post" ||
     section === "profile" ||
+    section === "places" ||
     (section === "messages" && !!segment)
   );
 }
@@ -142,7 +151,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     finally { pendingRef.current = false; setPending(""); }
   }
   useEffect(() => {
-    if (ready && !session && pathname !== "/login") router.replace("/login");
+    if (ready && !session && pathname !== "/login" && !isPublicPlacePath(pathname)) router.replace("/login");
   }, [ready, session, pathname, router]);
   const returnSource = internalPath(returnPaths[pathname]);
   const section = pathname.split("/")[1];
@@ -154,6 +163,10 @@ export function AppShell({ children }: { children: ReactNode }) {
   const backHref = (() => {
     if (section === "post")
       return returnSource && !returnSource.startsWith("/post/")
+        ? returnSource
+        : "/";
+    if (section === "places")
+      return returnSource && !returnSource.startsWith("/places")
         ? returnSource
         : "/";
     if (section === "profile")
@@ -181,6 +194,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         settings: "Settings",
         profile: "Profile",
         post: "Post",
+        places: "Địa điểm",
         proposals: pathname === "/proposals/admin" ? "Review place proposals" : "Suggest a place",
       } as Record<string, string>
     )[section] || "Page not found";
@@ -264,6 +278,60 @@ export function AppShell({ children }: { children: ReactNode }) {
       <main ref={mainRef} id="mainContent" tabIndex={-1} className="login-page">
         {children}
       </main>
+    );
+  if (ready && !session && isPublicPlacePath(pathname))
+    return (
+      <>
+        {storageError && <p role="alert" className="storage-warning">{storageError}</p>}
+        <a
+          className="skip-link"
+          href="#mainContent"
+          onClick={(e) => {
+            e.preventDefault();
+            mainRef.current?.focus();
+          }}
+        >
+          Skip to content
+        </a>
+        <div className="mx-auto flex min-h-screen w-full max-w-4xl flex-col px-4 py-4">
+          <header className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-border pb-3">
+            <Link href="/login" className="flex items-center gap-2 font-semibold text-foreground">
+              <img
+                className="h-7 w-7 rounded-full"
+                src="/assets/splash_logo.png"
+                alt="VibeSocial"
+              />
+              <span>VibeSocial</span>
+            </Link>
+            <div className="flex items-center gap-2">
+              <Button
+                variant="ghost"
+                className="theme-toggle"
+                aria-label={`Switch to ${theme === "light" ? "dark" : "light"} theme`}
+                onClick={() => setTheme(theme === "light" ? "dark" : "light")}
+              >
+                {theme === "light" ? <Moon size={16} /> : <Sun size={16} />}
+                <span>{theme === "light" ? "Dark" : "Light"} mode</span>
+              </Button>
+              <Link
+                href="/login"
+                className="inline-flex items-center rounded-md border border-border bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground"
+              >
+                Đăng nhập
+              </Link>
+            </div>
+          </header>
+          <main
+            ref={mainRef}
+            id="mainContent"
+            tabIndex={-1}
+            className="feed-column without-composer break-words [overflow-wrap:anywhere]"
+          >
+            <h1 className="sr-only">Địa điểm</h1>
+            {children}
+          </main>
+        </div>
+      </>
     );
   if (!ready || !session) return <main id="mainContent" className="empty-state" role="status">{ready ? "Opening sign in…" : "Restoring session…"}</main>;
   if (!self.id) return <main id="mainContent" className="empty-state" role="status">

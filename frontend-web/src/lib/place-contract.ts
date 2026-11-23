@@ -1,0 +1,377 @@
+import { PROPOSAL_CATEGORIES, isValidCoordinatePair } from "./proposal-contract.ts";
+
+export type PlaceBusinessStatus =
+  | "ACTIVE"
+  | "TEMPORARILY_CLOSED"
+  | "PERMANENTLY_CLOSED"
+  | "RELOCATED";
+
+export type PlaceRecordStatus = "ACTIVE" | "MERGED" | "ARCHIVED";
+
+export type PlaceLocation = {
+  address: string;
+  latitude: number | null;
+  longitude: number | null;
+};
+
+export type PlaceDetail = {
+  id: string;
+  name: string;
+  primaryCategoryId: string;
+  secondaryCategoryIds: string[];
+  businessStatus: PlaceBusinessStatus;
+  recordStatus: PlaceRecordStatus;
+  location: PlaceLocation;
+};
+
+export type PlaceRating = {
+  placeId: string;
+  rating: number | null;
+  nReview: number;
+  summaryVersion: number;
+};
+
+export type PostPermissions = {
+  canViewAuthor: boolean;
+  canReact: boolean;
+  canComment: boolean;
+  canRate: boolean;
+};
+
+export type PlacePostAuthor = {
+  id: string;
+  displayName?: string;
+};
+
+export type PlaceReviewAttribute = {
+  attributeId: string;
+  score: number;
+};
+
+export type PlaceReviewDetail = {
+  authorScore: number;
+  attributes?: PlaceReviewAttribute[];
+};
+
+export type PlacePostFull = {
+  postId: string;
+  postType: "SHARE" | "REVIEW";
+  visibility: "PUBLIC" | "FRIENDS";
+  placeId: string;
+  publishStatus: "PUBLISHED";
+  accessMode: "FULL";
+  author: PlacePostAuthor;
+  permissions: PostPermissions;
+  content?: string;
+  publishedAt?: string;
+  mediaUrls?: string[];
+  review?: PlaceReviewDetail;
+};
+
+export type PlaceAnonymousReview = {
+  postId: string;
+  postType: "REVIEW";
+  visibility: "FRIENDS";
+  placeId: string;
+  publishStatus: "PUBLISHED";
+  accessMode: "ANONYMOUS_READ_ONLY";
+  author: null;
+  authorDisplay: "Người dùng ẩn danh";
+  permissions: {
+    canViewAuthor: false;
+    canReact: false;
+    canComment: false;
+    canRate: false;
+  };
+  content?: string;
+};
+
+export type PlacePostRead = PlacePostFull | PlaceAnonymousReview;
+
+export type PlacePostPage = {
+  content: PlacePostRead[];
+  page: number;
+  size: number;
+  totalElements: number;
+  totalPages: number;
+  last: boolean;
+};
+
+const BUSINESS_STATUS_LABELS: Record<PlaceBusinessStatus, string> = {
+  ACTIVE: "Đang hoạt động",
+  TEMPORARILY_CLOSED: "Tạm đóng cửa",
+  PERMANENTLY_CLOSED: "Đóng cửa vĩnh viễn",
+  RELOCATED: "Đã chuyển địa điểm",
+};
+
+const RECORD_STATUSES = new Set<PlaceRecordStatus>(["ACTIVE", "MERGED", "ARCHIVED"]);
+
+const ANONYMOUS_ALLOWED_KEYS = new Set([
+  "postId",
+  "postType",
+  "visibility",
+  "placeId",
+  "publishStatus",
+  "accessMode",
+  "author",
+  "authorDisplay",
+  "permissions",
+  "content",
+]);
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isNonBlankString(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
+function isUniqueNonBlankStrings(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every(isNonBlankString) && new Set(value).size === value.length;
+}
+
+function isNonNegativeInt(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+export function formatCoordinate(value: number): string {
+  if (!Number.isFinite(value)) return "";
+  if (value === 0) return "0";
+  const raw = String(value);
+  if (!/[eE]/.test(raw)) return raw;
+  const match = raw.toLowerCase().match(/^(-?)(\d+)(?:\.(\d+))?e([+-]?\d+)$/);
+  if (!match) return raw;
+  const [, sign, intPart, fracPart = "", expStr] = match;
+  const digits = intPart + fracPart;
+  const point = intPart.length + Number(expStr);
+  if (point <= 0) {
+    const trimmed = (`0.${"0".repeat(-point)}${digits}`).replace(/\.?0+$/, "");
+    return trimmed === "0" ? "0" : `${sign}${trimmed}`;
+  }
+  if (point >= digits.length) {
+    return `${sign}${digits}${"0".repeat(point - digits.length)}`;
+  }
+  const formatted = `${digits.slice(0, point)}.${digits.slice(point)}`.replace(/\.?0+$/, "");
+  return `${sign}${formatted}`;
+}
+
+export function buildGoogleMapsDirectionsUrl(
+  latitude: number | null | undefined,
+  longitude: number | null | undefined,
+): string | null {
+  if (!isValidCoordinatePair(latitude, longitude)) return null;
+  const destination = `${formatCoordinate(latitude as number)},${formatCoordinate(longitude as number)}`;
+  return `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(destination)}`;
+}
+
+export function categoryLabel(categoryId: string): string {
+  return PROPOSAL_CATEGORIES.find(item => item.id === categoryId)?.label ?? categoryId;
+}
+
+export function businessStatusLabel(status: PlaceBusinessStatus): string {
+  return BUSINESS_STATUS_LABELS[status];
+}
+
+export function parsePlaceDetail(value: unknown): PlaceDetail | null {
+  if (!isPlainObject(value)) return null;
+  const {
+    id,
+    name,
+    primaryCategoryId,
+    secondaryCategoryIds,
+    businessStatus,
+    recordStatus,
+    location,
+  } = value;
+  if (!isNonBlankString(id) || !isNonBlankString(name) || !isNonBlankString(primaryCategoryId)) {
+    return null;
+  }
+  if (!isUniqueNonBlankStrings(secondaryCategoryIds) || secondaryCategoryIds.includes(primaryCategoryId)) {
+    return null;
+  }
+  if (typeof businessStatus !== "string" || !(businessStatus in BUSINESS_STATUS_LABELS)) {
+    return null;
+  }
+  if (typeof recordStatus !== "string" || !RECORD_STATUSES.has(recordStatus as PlaceRecordStatus)) {
+    return null;
+  }
+  if (!isPlainObject(location) || !isNonBlankString(location.address)) {
+    return null;
+  }
+  const { address, latitude, longitude } = location;
+  const bothNull = latitude === null && longitude === null;
+  if (!bothNull && !isValidCoordinatePair(latitude, longitude)) {
+    return null;
+  }
+  return {
+    id,
+    name,
+    primaryCategoryId,
+    secondaryCategoryIds: [...secondaryCategoryIds],
+    businessStatus: businessStatus as PlaceBusinessStatus,
+    recordStatus: recordStatus as PlaceRecordStatus,
+    location: {
+      address,
+      latitude: bothNull ? null : (latitude as number),
+      longitude: bothNull ? null : (longitude as number),
+    },
+  };
+}
+
+export function parsePlaceRating(value: unknown): PlaceRating | null {
+  if (!isPlainObject(value)) return null;
+  const { placeId, rating, nReview, summaryVersion } = value;
+  if (!isNonBlankString(placeId) || !isNonNegativeInt(nReview)) return null;
+  if (!isNonNegativeInt(summaryVersion) || summaryVersion < 1) return null;
+  if (nReview === 0) {
+    if (rating !== null) return null;
+    return { placeId, rating: null, nReview, summaryVersion };
+  }
+  if (typeof rating !== "number" || !Number.isFinite(rating) || rating < 1 || rating > 5) {
+    return null;
+  }
+  return { placeId, rating, nReview, summaryVersion };
+}
+
+function parsePermissions(value: unknown): PostPermissions | null {
+  if (!isPlainObject(value)) return null;
+  const { canViewAuthor, canReact, canComment, canRate } = value;
+  if (
+    typeof canViewAuthor !== "boolean" ||
+    typeof canReact !== "boolean" ||
+    typeof canComment !== "boolean" ||
+    typeof canRate !== "boolean"
+  ) {
+    return null;
+  }
+  return { canViewAuthor, canReact, canComment, canRate };
+}
+
+function parseReviewDetail(value: unknown): PlaceReviewDetail | null {
+  if (!isPlainObject(value)) return null;
+  const { authorScore, attributes } = value;
+  if (typeof authorScore !== "number" || !Number.isSafeInteger(authorScore) || authorScore < 1 || authorScore > 5) {
+    return null;
+  }
+  const result: PlaceReviewDetail = { authorScore };
+  if (attributes !== undefined) {
+    if (!Array.isArray(attributes)) return null;
+    const parsedAttrs: PlaceReviewAttribute[] = [];
+    for (const item of attributes) {
+      if (!isPlainObject(item) || !isNonBlankString(item.attributeId)) return null;
+      if (typeof item.score !== "number" || !Number.isSafeInteger(item.score) || item.score < 1 || item.score > 5) {
+        return null;
+      }
+      parsedAttrs.push({ attributeId: item.attributeId, score: item.score });
+    }
+    result.attributes = parsedAttrs;
+  }
+  return result;
+}
+
+export function parsePlacePostRead(value: unknown): PlacePostRead | null {
+  if (!isPlainObject(value)) return null;
+  const { postId, postType, visibility, placeId, publishStatus, accessMode, permissions, content } = value;
+  if (!isNonBlankString(postId) || !isNonBlankString(placeId) || publishStatus !== "PUBLISHED") {
+    return null;
+  }
+  if (content !== undefined && typeof content !== "string") return null;
+  const parsedPermissions = parsePermissions(permissions);
+  if (!parsedPermissions) return null;
+
+  if (accessMode === "ANONYMOUS_READ_ONLY") {
+    for (const key of Object.keys(value)) {
+      if (!ANONYMOUS_ALLOWED_KEYS.has(key)) return null;
+    }
+    if (postType !== "REVIEW" || visibility !== "FRIENDS") return null;
+    if (value.author !== null || value.authorDisplay !== "Người dùng ẩn danh") return null;
+    if (
+      parsedPermissions.canViewAuthor ||
+      parsedPermissions.canReact ||
+      parsedPermissions.canComment ||
+      parsedPermissions.canRate
+    ) {
+      return null;
+    }
+    const parsed: PlaceAnonymousReview = {
+      postId,
+      postType: "REVIEW",
+      visibility: "FRIENDS",
+      placeId,
+      publishStatus: "PUBLISHED",
+      accessMode: "ANONYMOUS_READ_ONLY",
+      author: null,
+      authorDisplay: "Người dùng ẩn danh",
+      permissions: {
+        canViewAuthor: false,
+        canReact: false,
+        canComment: false,
+        canRate: false,
+      },
+    };
+    if (content !== undefined) parsed.content = content;
+    return parsed;
+  }
+
+  if (accessMode === "FULL") {
+    if (postType !== "SHARE" && postType !== "REVIEW") return null;
+    if (visibility !== "PUBLIC" && visibility !== "FRIENDS") return null;
+    const { author, publishedAt, mediaUrls, review } = value;
+    if (!isPlainObject(author) || !isNonBlankString(author.id)) return null;
+    if (author.displayName !== undefined && !isNonBlankString(author.displayName)) return null;
+    if (publishedAt !== undefined && !isNonBlankString(publishedAt)) return null;
+    if (mediaUrls !== undefined) {
+      if (!Array.isArray(mediaUrls) || !mediaUrls.every(isNonBlankString)) return null;
+    }
+    let parsedReview: PlaceReviewDetail | undefined;
+    if (postType === "REVIEW") {
+      const r = parseReviewDetail(review);
+      if (!r) return null;
+      parsedReview = r;
+    } else if (review !== undefined) {
+      return null;
+    }
+    const parsedAuthor: PlacePostAuthor = { id: author.id };
+    if (author.displayName !== undefined) parsedAuthor.displayName = author.displayName;
+    const parsed: PlacePostFull = {
+      postId,
+      postType,
+      visibility,
+      placeId,
+      publishStatus: "PUBLISHED",
+      accessMode: "FULL",
+      author: parsedAuthor,
+      permissions: parsedPermissions,
+    };
+    if (content !== undefined) parsed.content = content;
+    if (publishedAt !== undefined) parsed.publishedAt = publishedAt;
+    if (mediaUrls !== undefined) parsed.mediaUrls = [...mediaUrls];
+    if (parsedReview !== undefined) parsed.review = parsedReview;
+    return parsed;
+  }
+
+  return null;
+}
+
+export function parsePlacePostPage(value: unknown): PlacePostPage | null {
+  if (!isPlainObject(value)) return null;
+  const { content, page, size, totalElements, totalPages, last } = value;
+  if (
+    !Array.isArray(content) ||
+    !isNonNegativeInt(page) ||
+    !isNonNegativeInt(size) ||
+    !isNonNegativeInt(totalElements) ||
+    !isNonNegativeInt(totalPages) ||
+    typeof last !== "boolean"
+  ) {
+    return null;
+  }
+  const items: PlacePostRead[] = [];
+  for (const raw of content) {
+    const parsed = parsePlacePostRead(raw);
+    if (!parsed) return null;
+    items.push(parsed);
+  }
+  return { content: items, page, size, totalElements, totalPages, last };
+}

@@ -1,0 +1,95 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import {
+  buildGoogleMapsDirectionsUrl,
+  businessStatusLabel,
+  categoryLabel,
+  formatCoordinate,
+  parsePlaceDetail,
+  parsePlacePostPage,
+  parsePlacePostRead,
+  parsePlaceRating,
+} from '../src/lib/place-contract.ts';
+
+test('AT-43 buildGoogleMapsDirectionsUrl produces exact Google Maps URL and normalizes -0 and small exponents', () => {
+  assert.equal(
+    buildGoogleMapsDirectionsUrl(10.7735, 106.6590),
+    'https://www.google.com/maps/dir/?api=1&destination=10.7735%2C106.659',
+  );
+  assert.equal(formatCoordinate(-0), '0');
+  assert.equal(formatCoordinate(1e-7), '0.0000001');
+  assert.equal(
+    buildGoogleMapsDirectionsUrl(-0, 1e-7),
+    'https://www.google.com/maps/dir/?api=1&destination=0%2C0.0000001',
+  );
+  assert.equal(buildGoogleMapsDirectionsUrl(null, null), null);
+  assert.equal(buildGoogleMapsDirectionsUrl(10.77, null), null);
+  assert.equal(buildGoogleMapsDirectionsUrl(91, 106), null);
+  assert.equal(buildGoogleMapsDirectionsUrl(Number.NaN, 106), null);
+});
+
+test('parsePlaceDetail accepts valid Place with coords or both-null coords and rejects one-sided null or bad enums', () => {
+  const valid = {
+    id: 'place/a b#1',
+    name: 'Cà phê Góc Sân',
+    primaryCategoryId: 'cafe',
+    secondaryCategoryIds: ['restaurant-food'],
+    businessStatus: 'ACTIVE',
+    recordStatus: 'ACTIVE',
+    location: { address: '227 Nguyễn Văn Cừ', latitude: 10.7735, longitude: 106.659 },
+  };
+  assert.deepEqual(parsePlaceDetail(valid), valid);
+  assert.equal(parsePlaceDetail({ ...valid, location: { address: '227 NVC', latitude: null, longitude: null } })?.location.latitude, null);
+  assert.equal(parsePlaceDetail({ ...valid, location: { address: '227 NVC', latitude: 10.77, longitude: null } }), null);
+  assert.equal(parsePlaceDetail({ ...valid, businessStatus: 'UNKNOWN' }), null);
+  assert.equal(parsePlaceDetail({ ...valid, secondaryCategoryIds: ['cafe', 'cafe'] }), null);
+  assert.equal(categoryLabel('cafe'), 'Café');
+  assert.equal(categoryLabel('future-cat'), 'future-cat');
+  assert.equal(businessStatusLabel('TEMPORARILY_CLOSED'), 'Tạm đóng cửa');
+});
+
+test('parsePlaceRating enforces PB-02 rating/nReview invariant', () => {
+  assert.deepEqual(parsePlaceRating({ placeId: 'place-1', rating: 4.5, nReview: 2, summaryVersion: 1 }), {
+    placeId: 'place-1', rating: 4.5, nReview: 2, summaryVersion: 1,
+  });
+  assert.equal(parsePlaceRating({ placeId: 'place-1', rating: null, nReview: 0, summaryVersion: 1 })?.rating, null);
+  assert.equal(parsePlaceRating({ placeId: 'place-1', rating: 4, nReview: 0, summaryVersion: 1 }), null);
+  assert.equal(parsePlaceRating({ placeId: 'place-1', rating: null, nReview: 1, summaryVersion: 1 }), null);
+  assert.equal(parsePlaceRating({ placeId: 'place-1', rating: 5.5, nReview: 1, summaryVersion: 1 }), null);
+});
+
+test('parsePlacePostRead enforces strict PostFull vs ANONYMOUS_READ_ONLY privacy boundary', () => {
+  const anon = {
+    postId: 'rev-1', postType: 'REVIEW', visibility: 'FRIENDS', placeId: 'place-1',
+    accessMode: 'ANONYMOUS_READ_ONLY', author: null, authorDisplay: 'Người dùng ẩn danh',
+    content: 'Quán yên tĩnh', publishStatus: 'PUBLISHED',
+    permissions: { canViewAuthor: false, canReact: false, canComment: false, canRate: false },
+  };
+  assert.deepEqual(parsePlacePostRead(anon), anon);
+  // Leaky ANONYMOUS_READ_ONLY variants must be rejected
+  assert.equal(parsePlacePostRead({ ...anon, author: { id: 'u1' } }), null);
+  assert.equal(parsePlacePostRead({ ...anon, mediaUrls: ['/api/media/m1/content/a.png'] }), null);
+  assert.equal(parsePlacePostRead({ ...anon, permissions: { ...anon.permissions, canReact: true } }), null);
+  assert.equal(parsePlacePostRead({ ...anon, authorDisplay: 'Real Name' }), null);
+
+  const fullReview = {
+    postId: 'rev-2', postType: 'REVIEW', visibility: 'PUBLIC', placeId: 'place-1',
+    accessMode: 'FULL', author: { id: 'u2', displayName: 'Bạn Kiểm Thử' },
+    content: 'Đồ uống ngon', publishedAt: '2026-11-22T10:00:00Z', mediaUrls: [],
+    publishStatus: 'PUBLISHED',
+    permissions: { canViewAuthor: true, canReact: true, canComment: true, canRate: true },
+    review: { authorScore: 5, attributes: [{ attributeId: 'drink-quality', score: 5 }] },
+  };
+  assert.deepEqual(parsePlacePostRead(fullReview), fullReview);
+  assert.equal(parsePlacePostRead({ ...fullReview, review: undefined }), null);
+  assert.equal(parsePlacePostRead({ ...fullReview, postType: 'SHARE' }), null);
+  assert.equal(parsePlacePostRead({ ...fullReview, review: { authorScore: 4.5 } }), null);
+  assert.equal(
+    parsePlacePostRead({ ...fullReview, review: { authorScore: 5, attributes: [{ attributeId: 'drink-quality', score: 4.5 }] } }),
+    null,
+  );
+
+  const page = parsePlacePostPage({ content: [anon, fullReview], page: 0, size: 20, totalElements: 2, totalPages: 1, last: true });
+  assert.equal(page?.content.length, 2);
+  assert.equal(parsePlacePostPage({ content: [{ bad: true }], page: 0, size: 20, totalElements: 1, totalPages: 1, last: true }), null);
+});

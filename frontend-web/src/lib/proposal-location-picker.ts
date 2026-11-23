@@ -1,122 +1,22 @@
-export type ProposalPoint = { latitude: number; longitude: number };
-type LatLng = { lat(): number; lng(): number };
-type Position = LatLng | { lat: number; lng: number };
-type Listener = { remove(): void };
-type PickerMap = {
-  getCenter(): LatLng | undefined;
-  addListener(name: string, callback: (event: { latLng?: LatLng }) => void): Listener;
-};
-type PickerMarker = {
-  position: Position | null;
-  map: PickerMap | null;
-  addListener(name: string, callback: () => void): Listener;
-};
-type MapConstructor = new (element: HTMLElement, options: object) => PickerMap;
-type MarkerConstructor = new (options: object) => PickerMarker;
-type Maps = {
-  Map?: MapConstructor;
-  marker?: { AdvancedMarkerElement: MarkerConstructor };
-  importLibrary?(name: "maps"): Promise<{ Map: MapConstructor }>;
-  importLibrary?(name: "marker"): Promise<{ AdvancedMarkerElement: MarkerConstructor }>;
-};
-type MapsWindow = Window & {
-  google?: { maps?: Maps };
-  gm_authFailure?: () => void;
-};
-export type PickerStatus = { phase: "loading" | "ready"; message: string }
-  | { phase: "error"; message: string; retryable: boolean };
+import {
+  MAPS_AUTH_MESSAGE,
+  MAPS_LOAD_MESSAGE,
+  MAPS_MISSING_KEY_MESSAGE,
+  isGoogleMapsAuthFailed,
+  loadGoogleMaps,
+  resolveMapConstructors,
+  watchGoogleMapsAuth,
+  type AdvancedMarker,
+  type GeoPoint,
+  type GoogleMap,
+  type Listener,
+  type MapStatus,
+  type MapsWindow,
+  type Position,
+} from "./google-maps-loader.ts";
 
-const authMessage = "Google Maps authentication failed. You can still use a street address. Check your API key configuration, billing, and access restrictions; save your draft before reloading the page.";
-const loadMessage = "Unable to load Google Maps. You can still use a street address or retry the map.";
-const missingKeyMessage = "Google Maps is not configured. You can still use a street address.";
-const loads = new WeakMap<MapsWindow, {
-  pending?: Promise<Maps>;
-  failedScripts: WeakSet<HTMLScriptElement>;
-  authFailed: boolean;
-  subscribers: Set<() => void>;
-  authPrevious?: () => void;
-  authHook?: () => void;
-}>();
-
-function loaderState(host: MapsWindow) {
-  let state = loads.get(host);
-  if (!state) {
-    state = { authFailed: false, failedScripts: new WeakSet(), subscribers: new Set() };
-    loads.set(host, state);
-  }
-  return state;
-}
-
-function watchAuth(host: MapsWindow, callback: () => void) {
-  const state = loaderState(host);
-  // Share the hook across open pickers and preserve another consumer's handler.
-  if (!state.subscribers.size) {
-    state.authPrevious = host.gm_authFailure;
-    const hook = () => {
-      if (host.gm_authFailure !== hook) return;
-      state.authFailed = true;
-      const previous = state.authPrevious;
-      for (const subscriber of [...state.subscribers]) subscriber();
-      previous?.();
-    };
-    state.authHook = hook;
-    host.gm_authFailure = hook;
-  }
-  state.subscribers.add(callback);
-  return () => {
-    state.subscribers.delete(callback);
-    if (!state.subscribers.size && host.gm_authFailure === state.authHook) {
-      host.gm_authFailure = state.authPrevious;
-    }
-  };
-}
-
-function loadMaps(host: MapsWindow, apiKey: string): Promise<Maps> {
-  const state = loaderState(host);
-  if (state.authFailed) return Promise.reject(new Error(authMessage));
-  if (state.pending) return state.pending;
-  if (host.google?.maps?.Map || host.google?.maps?.importLibrary) return Promise.resolve(host.google.maps);
-  if (!apiKey.trim()) return Promise.reject(new Error(missingKeyMessage));
-
-  const existing = [...host.document.querySelectorAll<HTMLScriptElement>('script[src^="https://maps.googleapis.com/maps/api/js"]')]
-    .find(script => !state.failedScripts.has(script));
-  const script = existing ?? host.document.createElement("script");
-  if (!existing) {
-    script.src = "https://maps.googleapis.com/maps/api/js?key=" + encodeURIComponent(apiKey) + "&v=weekly&libraries=marker";
-  }
-  const pending = new Promise<Maps>((resolve, reject) => {
-    let settled = false;
-    const finish = (error?: Error) => {
-      if (settled) return;
-      settled = true;
-      host.clearTimeout(timer);
-      script.removeEventListener("load", loaded);
-      script.removeEventListener("error", failed);
-      unwatch();
-      if (error || !(host.google?.maps?.Map || host.google?.maps?.importLibrary)) {
-        state.failedScripts.add(script);
-        // Only remove our own tag, and never remove an executed SDK.
-        if (!existing && !host.google?.maps) script.remove();
-        reject(error ?? new Error(loadMessage));
-      } else resolve(host.google.maps);
-    };
-    const loaded = () => finish(state.authFailed ? new Error(authMessage) : undefined);
-    const failed = () => finish(new Error(loadMessage));
-    const unwatch = watchAuth(host, () => finish(new Error(authMessage)));
-    const timer = host.setTimeout(failed, 15000);
-    script.addEventListener("load", loaded);
-    script.addEventListener("error", failed);
-    if (!existing) {
-      script.async = true;
-      script.defer = true;
-      host.document.head.appendChild(script);
-    }
-  }).finally(() => {
-    if (state.pending === pending) state.pending = undefined;
-  });
-  state.pending = pending;
-  return pending;
-}
+export type ProposalPoint = GeoPoint;
+export type PickerStatus = MapStatus;
 
 function pointFrom(position: Position | null | undefined): ProposalPoint | null {
   if (!position) return null;
@@ -143,8 +43,8 @@ export function createProposalLocationPicker({
   let active = true;
   let failure: "none" | "transient" | "auth" = "none";
   let selected = value;
-  let map: PickerMap | undefined;
-  let marker: PickerMarker | undefined;
+  let map: GoogleMap | undefined;
+  let marker: AdvancedMarker | undefined;
   let cancelInitialization: (() => void) | undefined;
   const listeners: Listener[] = [];
   const clearMap = () => {
@@ -162,7 +62,7 @@ export function createProposalLocationPicker({
     clearMap();
     onStatus({ phase: "error", message, retryable });
   };
-  const unwatch = watchAuth(host, () => fail(authMessage, false));
+  const unwatch = watchGoogleMapsAuth(host, () => fail(MAPS_AUTH_MESSAGE, false));
   const syncMarker = () => {
     if (!marker || !map) return;
     marker.position = selected ? { lat: selected.latitude, lng: selected.longitude } : null;
@@ -176,28 +76,14 @@ export function createProposalLocationPicker({
   onStatus({ phase: "loading", message: "Loading map…" });
   const ready = (async () => {
     try {
-      const maps = await loadMaps(host, apiKey);
+      const maps = await loadGoogleMaps(host, apiKey);
       if (!active || failure !== "none") return;
-      let timer: number | undefined;
-      const deadline = new Promise<never>((_, reject) => {
-        cancelInitialization = () => {
-          host.clearTimeout(timer);
-          reject(new Error(loadMessage));
-        };
-        timer = host.setTimeout(cancelInitialization, 15000);
-      });
-      const libraries = (async () => {
-        const Map = maps.Map ?? (await maps.importLibrary?.("maps"))?.Map;
-        if (!active || failure !== "none") throw new Error(loadMessage);
-        const Marker = maps.marker?.AdvancedMarkerElement ?? (await maps.importLibrary?.("marker"))?.AdvancedMarkerElement;
-        if (!Map || !Marker) throw new Error(loadMessage);
-        return { Map, Marker };
-      })();
+      const resolution = resolveMapConstructors(maps, host, () => !active || failure !== "none");
+      cancelInitialization = resolution.cancel;
       let constructors;
       try {
-        constructors = await Promise.race([libraries, deadline]);
+        constructors = await resolution.promise;
       } finally {
-        host.clearTimeout(timer);
         cancelInitialization = undefined;
       }
       if (!active || failure !== "none") return;
@@ -215,8 +101,15 @@ export function createProposalLocationPicker({
       listeners.push(marker.addListener("dragend", () => choose(pointFrom(marker?.position))));
       onStatus({ phase: "ready", message: "Click the map or place a pin at center, then drag the pin to adjust the location." });
     } catch (error) {
-      const authFailed = loaderState(host).authFailed;
-      fail(authFailed ? authMessage : error instanceof Error && error.message === missingKeyMessage ? missingKeyMessage : loadMessage, !authFailed);
+      const authFailed = isGoogleMapsAuthFailed(host);
+      fail(
+        authFailed
+          ? MAPS_AUTH_MESSAGE
+          : error instanceof Error && error.message === MAPS_MISSING_KEY_MESSAGE
+            ? MAPS_MISSING_KEY_MESSAGE
+            : MAPS_LOAD_MESSAGE,
+        !authFailed,
+      );
     }
   })();
   return {
