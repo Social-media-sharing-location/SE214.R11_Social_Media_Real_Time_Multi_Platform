@@ -42,6 +42,7 @@ export function RelationshipActions({ person }: { person: Person }) {
     toggleFollow,
     blockUser,
     unblockUser,
+    loadProfile,
   } = useSocial();
   const [pending, setPending] = useState("");
   const [error, setError] = useState("");
@@ -62,7 +63,12 @@ export function RelationshipActions({ person }: { person: Person }) {
     if (pending) return;
     setPending(key);
     setError("");
-    try { await action(); setConfirmation(null); }
+    try {
+      await action();
+      setConfirmation(null);
+      // The Backend just changed what this profile may show (AT-08), so re-read it rather than guess.
+      void loadProfile(person.id).catch(() => { /* the badge already reflects the confirmed action */ });
+    }
     catch (cause) { setError(mapRelationshipError(cause, context)); }
     finally { setPending(""); }
   }

@@ -12,7 +12,7 @@ import * as contract from '../src/lib/social-relationship-contract.ts';
 function relationshipHarness({ friendshipStatuses = {}, friends = [], following = [], blocked = [] } = {}) {
   const slots = [], effects = [];
   let cursor = 0, nodes = [];
-  const calls = [];
+  const calls = [], refreshes = [];
   const hooks = {
     useRef: initial => { const i = cursor++; return slots[i] ??= { current: initial }; },
     useState: initial => { const i = cursor++; if (!(i in slots)) slots[i] = initial; return [slots[i], value => { slots[i] = typeof value === 'function' ? value(slots[i]) : value; }]; },
@@ -33,6 +33,7 @@ function relationshipHarness({ friendshipStatuses = {}, friends = [], following 
     removeFriend: record('removeFriend'), toggleFollow: record('toggleFollow'),
     blockUser: record('blockUser'), unblockUser: record('unblockUser'),
     self: { id: 'user-1', name: 'Thiên Sơn' },
+    loadProfile: async id => { refreshes.push(id); },
   };
   const exports = {}, jsx = (type, props) => ({ type, props });
   runInNewContext(ts.transpileModule(readFileSync(new URL('../src/components/relationship-actions.tsx', import.meta.url), 'utf8'), {
@@ -62,7 +63,7 @@ function relationshipHarness({ friendshipStatuses = {}, friends = [], following 
   };
   const person = { id: 'user-2', name: 'Bạn Kiểm Thử', avatar: 'share_avatar_circle.png', bio: '', location: '' };
   const h = {
-    calls,
+    calls, refreshes,
     render() {
       cursor = 0;
       nodes = flatten(exports.RelationshipActions({ person }));
@@ -141,6 +142,7 @@ test('AC3 / AT-37: blocking requires an explicit confirmation that prior history
 
   await h.activate('confirm-block');
   assert.deepEqual(h.calls, [['blockUser', 'user-2']]);
+  assert.deepEqual(h.refreshes, ['user-2'], 'the profile is re-read because the relationship just changed');
   assert.equal(h.nodes.find(node => node.type === 'dialog').props.open, false, 'the dialog closes after the action');
 });
 
