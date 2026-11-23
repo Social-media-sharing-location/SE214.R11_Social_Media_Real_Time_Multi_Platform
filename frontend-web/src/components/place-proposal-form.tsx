@@ -13,6 +13,7 @@ import {
   type CreateProposalBody,
   type ProposalView,
 } from "@/lib/proposal-contract";
+import { rememberPendingProposal } from "@/lib/place-post-contract";
 
 type UploadedMedia = { id: string; url: string };
 type FrozenProposalRequest = { key: string; body: CreateProposalBody };
@@ -197,6 +198,8 @@ export function PlaceProposalForm() {
     pendingRequest.current = null;
     lastRejectedBody.current = null;
     clearPendingRequest(accountId);
+    // Cache the PENDING proposal so the SHARE/REVIEW composer can pick it immediately.
+    if (accountId) rememberPendingProposal(accountId, proposal, getSessionStorage());
     setName(""); setPrimaryCategoryId(""); setAddress(""); setCoordinates(null); latestCoordinates.current = null;
     setFile(null); setUploadedMedia(null); setUncertain(false); requestId.current = null;
     previewImage(null);
