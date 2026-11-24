@@ -218,3 +218,16 @@ test('AC3: a denied post renders the calm state without a raw English backend me
   assert.ok(!view.bodyText().includes('Post not found'), 'raw English internals never reach the screen');
   assert.deepEqual(view.alerts(), [], 'permanent denial is announced as status, not as an error alert');
 });
+
+test('AC3: a missing-post fallback after loadPost resolves renders Vietnamese .post-access-denied copy', async () => {
+  const social = socialFor({ posts: [], loadPost: async () => {} });
+  const view = render('PostDetail', { id: 'anon-post' }, social);
+  await settle();
+  view.render();
+  const body = view.bodyText();
+  assert.equal(view.withClass('post-access-denied').length, 1);
+  assert.ok(body.includes('Bài viết không khả dụng'), body);
+  assert.ok(body.includes('Bài viết không tồn tại hoặc bạn không có quyền xem.'), body);
+  assert.ok(body.includes('Quay lại bảng tin'), body);
+  assert.ok(!body.includes('Post not found') && !body.includes('Return to feed'), 'fallback must not show raw English copy');
+});

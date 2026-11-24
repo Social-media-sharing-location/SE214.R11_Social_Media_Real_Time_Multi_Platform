@@ -32,6 +32,7 @@ import {
   buildProfileUpdatePayload,
   formatProfileDob,
   genderLabel,
+  localTodayIso,
   mapProfileError,
   validateProfileImageFile,
 } from "@/lib/profile-contract";
@@ -1010,6 +1011,7 @@ export function SettingsScreen() {
   }
 
   function pick(kind: "AVATAR" | "COVER", event: ChangeEvent<HTMLInputElement>) {
+    event.stopPropagation?.();
     const file = event.target.files?.[0];
     // Clearing the value lets the same file be picked again after a rejected attempt.
     event.target.value = "";
@@ -1159,7 +1161,7 @@ export function SettingsScreen() {
                 type="date"
                 disabled={!!action.pending}
                 defaultValue={self.dob || ""}
-                max={new Date().toISOString().slice(0, 10)}
+                max={localTodayIso()}
               />
             </label>
             <label>

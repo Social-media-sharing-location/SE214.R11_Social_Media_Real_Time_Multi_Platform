@@ -126,7 +126,17 @@ function useSocialState() {
     const profiles = await ensureProfiles(all.map(comment => comment.authorId)), comments = all.map(comment => toComment(comment, profiles));
     setPosts(current => current.map(post => post.id === postId ? { ...post, comments, commentCount: comments.length } : post));
   }), [perform, ensureProfiles]);
-  const loadPost = useCallback((id: string) => perform(async () => { await hydratePosts([await api.request<PostDto>(`/api/posts/${encodeURIComponent(id)}`)]); }), [perform, hydratePosts]);
+  const loadPost = useCallback(async (id: string) => {
+    try {
+      await hydratePosts([await api.request<PostDto>(`/api/posts/${encodeURIComponent(id)}`)]);
+    } catch (failure) {
+      const status = (failure as { status?: unknown } | null)?.status;
+      if (!(failure instanceof SessionChangedError) && status !== 403 && status !== 404) {
+        writeToast(failure instanceof Error ? failure.message : "Thao tác thất bại.");
+      }
+      throw failure;
+    }
+  }, [hydratePosts]);
   const setRelation = useCallback((id: string, relation: FriendshipRelation) => setFriendshipStatuses(current => ({ ...current, [id]: relation })), []);
   const clearProfilePosts = useCallback((id: string) => {
     const selfId = api.getSession()?.accountId || "";

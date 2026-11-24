@@ -7,6 +7,7 @@ import {
   buildProfileUpdatePayload,
   formatProfileDob,
   genderLabel,
+  localTodayIso,
   mapProfileError,
   parseProfileGender,
   validateProfileImageFile,
@@ -114,4 +115,9 @@ test('mapProfileError names the media limit and the unsupported format', () => {
   assert.doesNotMatch(generic, /Internal Server Error|undefined/);
   assert.equal(typeof generic, 'string');
   assert.ok(generic.length > 0);
+});
+
+test('localTodayIso formats local YYYY-MM-DD with zero-padded month and day', () => {
+  assert.equal(localTodayIso(new Date(2026, 0, 5, 2, 30)), '2026-01-05');
+  assert.equal(localTodayIso(new Date(2026, 10, 24, 0, 15)), '2026-11-24');
 });

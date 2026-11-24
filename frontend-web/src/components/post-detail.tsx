@@ -30,17 +30,16 @@ export function PostDetail({ id }: { id: string }) {
     return () => { active = false; };
   }, [id, loadPost, retry]);
   if (state.id !== id || state.attempt !== retry) return <p role="status">Loading post…</p>;
-  if (state.denied) {
-    return (
-      <div className="empty-state post-access-denied" role="status">
-        <h2>Bài viết không khả dụng</h2>
-        <p>{POST_ACCESS_DENIED_MESSAGE}</p>
-        <Link className="primary-btn" href="/">
-          Quay lại bảng tin
-        </Link>
-      </div>
-    );
-  }
+  const deniedView = (
+    <div className="empty-state post-access-denied" role="status">
+      <h2>Bài viết không khả dụng</h2>
+      <p>{POST_ACCESS_DENIED_MESSAGE}</p>
+      <Link className="primary-btn" href="/">
+        Quay lại bảng tin
+      </Link>
+    </div>
+  );
+  if (state.denied) return deniedView;
   if (state.error) {
     return (
       <div className="empty-state">
@@ -51,15 +50,5 @@ export function PostDetail({ id }: { id: string }) {
     );
   }
   const post = posts.find((p) => p.id === id);
-  return post ? (
-    <PostCard key={post.id} post={post} />
-  ) : (
-    <div className="empty-state">
-      <h2>Post not found</h2>
-      <p>This post was deleted or is not available to your account.</p>
-      <Link className="primary-btn" href="/">
-        Return to feed
-      </Link>
-    </div>
-  );
+  return post ? <PostCard key={post.id} post={post} /> : deniedView;
 }

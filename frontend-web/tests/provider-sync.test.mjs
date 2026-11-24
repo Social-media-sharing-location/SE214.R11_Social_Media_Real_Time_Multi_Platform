@@ -673,3 +673,23 @@ test('AC1 / Review Focus #2: avatar and cover reject non-images and >10 MB befor
   await assert.rejects(() => state.updateCover(svg), /JPG, PNG, GIF/);
   assert.ok(!h.calls.some(([path]) => path === '/api/media/upload'), 'nothing is uploaded after a client-side rejection');
 });
+
+test('AC3: loadPost 404 and 403 reject without flashing a raw English toast', async () => {
+  const h = harness();
+  for (const [status, message, code] of [[404, 'Post not found', 'RESOURCE_NOT_FOUND'], [403, 'Forbidden', 'FORBIDDEN']]) {
+    h.setRequest((path, options, previous) => {
+      if (path === '/api/posts/denied-post') return Promise.reject(new ApiError(message, status, code));
+      return previous(path, options);
+    });
+    await assert.rejects(() => h.render().loadPost('denied-post'), error => error.status === status);
+    await tick();
+    assert.equal(h.render().toast, '', `HTTP ${status} must not emit a raw English toast`);
+  }
+  h.setRequest((path, options, previous) => {
+    if (path === '/api/posts/error-post') return Promise.reject(new ApiError('Bad gateway', 502));
+    return previous(path, options);
+  });
+  await assert.rejects(() => h.render().loadPost('error-post'), error => error.status === 502);
+  await tick();
+  assert.ok(h.render().toast.length > 0, 'transient 5xx errors still surface a toast');
+});

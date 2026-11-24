@@ -218,14 +218,25 @@ test('AC1 / Review Focus #2: avatar and cover reject a non-image or >10 MB file 
   assert.deepEqual(h.calls, [], 'an invalid file never reaches updateAvatar/updateCover');
 });
 
-test('AC1: a valid image uploads immediately and is announced', async () => {
+test('AC1: a valid image uploads immediately, stops form bubbling, and is announced', async () => {
   const h = settingsHarness();
+  for (const kind of ['avatar', 'cover']) {
+    let stopped = 0;
+    const input = h.byData('data-input', kind);
+    await input.props.onChange({
+      target: { files: [png(1024)], value: `${kind}.png` },
+      stopPropagation() { stopped += 1; },
+    });
+    await settle();
+    h.render();
+    assert.equal(stopped, 1, `${kind} change must stop bubbling to the settings form`);
+  }
   await h.pickFile('avatar', png(4096));
-  assert.equal(h.calls[0][0], 'updateAvatar');
-  assert.equal(h.calls[0][1].size, 4096);
+  assert.equal(h.calls[2][0], 'updateAvatar');
+  assert.equal(h.calls[2][1].size, 4096);
   assert.ok(h.statuses().some(text => text.includes('Đã cập nhật ảnh đại diện')), 'the avatar success is announced');
   await h.pickFile('cover', { type: 'image/webp', size: 8192, name: 'cover.webp' });
-  assert.equal(h.calls[1][0], 'updateCover');
+  assert.equal(h.calls[3][0], 'updateCover');
   assert.ok(h.statuses().some(text => text.includes('Đã cập nhật ảnh bìa')), 'the cover success is announced');
 });
 
