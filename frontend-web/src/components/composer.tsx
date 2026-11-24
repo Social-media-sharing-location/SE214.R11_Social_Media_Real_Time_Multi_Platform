@@ -279,6 +279,7 @@ export function Composer({ visible }: { visible: boolean }) {
   const focusTarget = useRef<"input" | "toggle" | null>(null);
   const retiredURLs = useRef(new Set<string>());
   const idempotency = useRef<{ fingerprint: string; key: string } | null>(null);
+  const lastHandledSignal = useRef(0);
 
   useLayoutEffect(() => {
     if (!visible || !focusTarget.current) return;
@@ -292,8 +293,9 @@ export function Composer({ visible }: { visible: boolean }) {
 
   // `/places/[id]` opens the dock with that Place already bound.
   useEffect(() => {
-    if (!visible || !composerSignal) return;
+    if (!visible || !composerSignal || composerSignal === lastHandledSignal.current) return;
     const timer = setTimeout(() => {
+      lastHandledSignal.current = composerSignal;
       setExpanded(true);
       setNotice("");
       input.current?.focus({ preventScroll: true });

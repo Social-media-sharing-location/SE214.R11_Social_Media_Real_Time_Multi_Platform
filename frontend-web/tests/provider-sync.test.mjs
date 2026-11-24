@@ -121,18 +121,22 @@ const reviewPlace = (overrides = {}) => ({
   location: { address: '227 Nguyễn Văn Cừ', latitude: 10.77, longitude: 106.66 }, ...overrides,
 });
 
-test('Critical #2: addComment reads targetOwnerId from a PB-02 PostFull author.id', async () => {
+test('Critical #2: addComment omits targetOwnerId and does not fetch /api/posts/{id}', async () => {
   const h = harness();
   h.setRequest((path, options, previous) => {
-    if (path === '/api/posts/post-9') return { postId: 'post-9', postType: 'REVIEW', accessMode: 'FULL', author: { id: 'author-7', displayName: 'Chủ quán' }, content: 'Quán ngon' };
     if (path === '/api/comments' && options?.method === 'POST') return { id: 'comment-1', authorId: 'self', content: options.body.content, createdAt: '2026-11-23T08:00:00Z' };
     if (path.startsWith('/api/comments?')) return [];
     return previous(path, options);
   });
   const state = h.render();
   await state.addComment('post-9', 'Hay quá'); await tick();
+  assert.equal(h.calls.some(([path]) => path === '/api/posts/post-9'), false, 'addComment must not request /api/posts/{id}');
   const posted = h.calls.find(([path, options]) => path === '/api/comments' && options?.method === 'POST');
-  assert.equal(posted[1].body.targetOwnerId, 'author-7', 'the comment targets the real author, not undefined');
+  assert.ok(posted, 'POST /api/comments was sent');
+  assert.equal('targetOwnerId' in posted[1].body, false, 'POST /api/comments must omit targetOwnerId');
+  assert.equal(posted[1].body.targetType, 'POST');
+  assert.equal(posted[1].body.targetId, 'post-9');
+  assert.equal(posted[1].body.content, 'Hay quá');
 });
 
 test('Important #4: openComposerForPlace resets attributes across categories and unlocks a closed Place', () => {

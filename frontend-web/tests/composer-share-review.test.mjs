@@ -101,12 +101,15 @@ function composerHarness({ responses = [], draft = {} } = {}) {
     walk(node.props?.children);
     return parts.join(' ');
   }
+  let isVisible = true;
   const h = {
     calls, toasts,
     get draft() { return composerDraft; },
-    render() {
+    setSignal(next) { social.composerSignal = next; },
+    render(visible = isVisible) {
+      isVisible = visible;
       cursor = 0;
-      nodes = flatten(exports.Composer({ visible: true }));
+      nodes = flatten(exports.Composer({ visible }));
       for (const run of effects.splice(0)) run();
       return nodes;
     },
@@ -401,4 +404,31 @@ test('PR #60 review: publishing REVIEW with unrated attributes succeeds, omits t
   assert.equal(h.calls.length, 2);
   assert.deepEqual(copy(h.calls[1].body.review), { authorScore: 3 });
   assert.ok(h.statuses().some(text => /đã bỏ qua 2 thuộc tính chưa chấm sao/.test(text)), h.statuses().join(' | '));
+});
+
+test('composerSignal expands the dock once per signal and does not re-expand on visible transitions', async () => {
+  const flushTimer = () => new Promise(resolve => setTimeout(resolve, 10));
+  const h = composerHarness();
+  assert.equal(h.byId('composerToggle').props['aria-expanded'], false);
+
+  h.setSignal(1);
+  h.render(true);
+  await flushTimer();
+  h.render(true);
+  assert.equal(h.byId('composerToggle').props['aria-expanded'], true, 'new signal expands the dock');
+
+  h.click('minimizeComposer');
+  assert.equal(h.byId('composerToggle').props['aria-expanded'], false, 'user minimizes the dock');
+
+  h.render(false);
+  h.render(true);
+  await flushTimer();
+  h.render(true);
+  assert.equal(h.byId('composerToggle').props['aria-expanded'], false, 'same signal must not re-expand after visible toggles');
+
+  h.setSignal(2);
+  h.render(true);
+  await flushTimer();
+  h.render(true);
+  assert.equal(h.byId('composerToggle').props['aria-expanded'], true, 'incremented signal expands the dock again');
 });
