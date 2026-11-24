@@ -59,12 +59,13 @@ class CommentTargetAccessServiceTest {
     }
 
     @Test
-    void hiddenTarget_rejectsInteractionWithoutAskingForTheOwner() {
-        when(posts.checkRead("friends-review", "stranger")).thenReturn(HIDDEN);
+    void hiddenTarget_rejectsInteractionInSingleRpcWithoutCallingCheckRead() {
+        when(posts.check("friends-review", "stranger")).thenReturn(MISSING);
 
         assertThatThrownBy(() -> service.requireInteractive(TargetType.POST, "friends-review", "stranger"))
                 .isInstanceOf(ResourceNotFoundException.class);
-        verify(posts, never()).check(any(), any());
+        verify(posts).check("friends-review", "stranger");
+        verify(posts, never()).checkRead(any(), any());
     }
 
     @Test
@@ -86,16 +87,18 @@ class CommentTargetAccessServiceTest {
         assertThatCode(() -> service.requireReadable(TargetType.POST, "closed-place-post", "friend"))
                 .doesNotThrowAnyException();
         assertThatThrownBy(() -> service.requireInteractive(TargetType.POST, "closed-place-post", "friend"))
-                .isInstanceOfSatisfying(ConflictException.class,
-                        ex -> assertThat(ex.getCode()).isEqualTo(ContentAccessResponse.DENIAL_PLACE_CLOSED));
+                .isInstanceOfSatisfying(ConflictException.class, ex -> {
+                    assertThat(ex.getCode()).isEqualTo(ContentAccessResponse.DENIAL_PLACE_CLOSED);
+                    assertThat(ex.getMessage()).isEqualTo("Place is closed and no longer accepts new comments");
+                });
     }
 
     @Test
-    void interactiveTarget_returnsTheServerSideOwner() {
-        when(posts.checkRead("post-1", "friend")).thenReturn(READABLE);
+    void interactiveTarget_returnsTheServerSideOwnerInSingleRpc() {
         when(posts.check("post-1", "friend")).thenReturn(new ContentAccessResponse(true, true, "owner"));
 
         assertThat(service.requireInteractive(TargetType.POST, "post-1", "friend").ownerId()).isEqualTo("owner");
+        verify(posts, never()).checkRead(any(), any());
     }
 
     @Test

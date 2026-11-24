@@ -277,6 +277,20 @@ class CommentServiceTest {
     }
 
     @Test
+    void reactionAccess_onCommentWithUnreadableParent_returnsMissingWithoutOwnerId() {
+        Comment comment = existingComment("comment-1", "comment-author", "friends-post-1");
+        when(commentRepository.findByIdAndDeletedFalse("comment-1")).thenReturn(Optional.of(comment));
+        when(targetAccessService.check(TargetType.POST, "friends-post-1", "stranger"))
+                .thenReturn(new ContentAccessResponse(false, false, null));
+
+        ContentAccessResponse access = commentService.reactionAccess("comment-1", "stranger");
+
+        assertThat(access.exists()).isFalse();
+        assertThat(access.accessible()).isFalse();
+        assertThat(access.ownerId()).isNull();
+    }
+
+    @Test
     void getTopLevelComments_readableClosedTarget_stillReturnsHistory() {
         CurrentUserContext.setForTests("friend-1", List.of("USER"));
         Pageable pageable = org.springframework.data.domain.PageRequest.of(0, 20);

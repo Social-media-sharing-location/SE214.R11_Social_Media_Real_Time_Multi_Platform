@@ -945,9 +945,14 @@ class PlaceLinkedPostPostgresTest {
             assertThat(authorAccess.denialCode()).isEqualTo(com.socialapp.common.dto.ContentAccessResponse.DENIAL_PLACE_CLOSED);
             assertCode(() -> legacy.sharePost(publicShareId, new com.socialapp.post.dto.ShareRequest("repost", com.socialapp.common.enums.Privacy.PUBLIC)), "PLACE_CLOSED");
 
-            // Reposting or commenting on an intermediate share whose shared_post_id points to the closed Place post is also blocked.
+            // Reposting or commenting on an intermediate or multi-hop share whose ancestor points to the closed Place is blocked via single CTE.
             jdbc.update("insert into posts(id,author_id,content,privacy,shared_post_id,created_at,updated_at) "
                     + "values ('intermediate-repost','sharer-1','Repost before close','PUBLIC',?,current_timestamp,current_timestamp)", publicShareId);
+            jdbc.update("insert into posts(id,author_id,content,privacy,shared_post_id,created_at,updated_at) "
+                    + "values ('multi-hop-repost','sharer-2','Hop 2 before close','PUBLIC','intermediate-repost',current_timestamp,current_timestamp)");
+            assertThat(repository.isInteractionClosed("intermediate-repost")).isTrue();
+            assertThat(repository.isInteractionClosed("multi-hop-repost")).isTrue();
+
             CurrentUserContext.setForTests("sharer-2", List.of("USER"));
             when(relationships.get("sharer-1", "sharer-2")).thenReturn(new PostRelationshipClient.Relationship(false, false));
             assertThat(legacy.commentAccess("intermediate-repost", "sharer-2").denialCode())
@@ -955,6 +960,22 @@ class PlaceLinkedPostPostgresTest {
             assertCode(() -> legacy.sharePost("intermediate-repost",
                     new com.socialapp.post.dto.ShareRequest("repost of repost", com.socialapp.common.enums.Privacy.PUBLIC)), "PLACE_CLOSED");
             CurrentUserContext.setForTests("actor", List.of("USER"));
+
+            // Cyclic shared_post_id rows and deep chains (> 32 hops) must terminate safely in PostgreSQL CTE.
+            jdbc.update("insert into posts(id,author_id,content,privacy,shared_post_id,created_at,updated_at) "
+                    + "values ('cycle-a','sharer-1','Cycle A','PUBLIC','cycle-b',current_timestamp,current_timestamp),"
+                    + "       ('cycle-b','sharer-2','Cycle B','PUBLIC','cycle-a',current_timestamp,current_timestamp)");
+            assertThat(repository.isInteractionClosed("cycle-a")).isFalse();
+
+            String prev = publicShareId;
+            for (int hop = 1; hop <= 34; hop++) {
+                String next = "deep-hop-" + hop;
+                jdbc.update("insert into posts(id,author_id,content,privacy,shared_post_id,created_at,updated_at) "
+                        + "values (?,'sharer-1','Deep hop','PUBLIC',?,current_timestamp,current_timestamp)", next, prev);
+                prev = next;
+            }
+            assertThat(repository.isInteractionClosed("deep-hop-32")).isTrue();
+            assertThat(repository.isInteractionClosed("deep-hop-34")).isFalse();
 
             jdbc.update("update places set business_status='RELOCATED' where id='place'");
             assertThat(repository.isInteractionClosed(friendsReviewId)).isTrue();

@@ -106,30 +106,33 @@ class PostServiceTest {
         when(postRepository.findById("typed")).thenReturn(Optional.of(post));
         when(postRepository.isPlaceLinked("typed")).thenReturn(true);
         when(postRepository.isInteractionClosed("typed")).thenReturn(true);
-        noBlockBetween("author", "viewer");
+        var relationships = mock(com.socialapp.post.client.PostRelationshipClient.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(postService, "typedRelationships", relationships);
+        when(relationships.get("author", "viewer"))
+                .thenReturn(new com.socialapp.post.client.PostRelationshipClient.Relationship(false, false));
 
         var access = postService.commentAccess("typed", "viewer");
         assertThat(access.exists()).isTrue();
         assertThat(access.accessible()).isFalse();
         assertThat(access.denialCode()).isEqualTo(com.socialapp.common.dto.ContentAccessResponse.DENIAL_PLACE_CLOSED);
+        // Place-linked posts must check relationship only once (inside canView, not repeated in blockedWithAuthor).
+        verify(relationships, times(1)).get("author", "viewer");
         assertThat(postService.getVisiblePost("typed", "viewer")).isSameAs(post);
     }
 
     @Test
-    void commentAccess_repostOfClosedPlace_returnsPlaceClosedDenialCode() {
-        Post placePost = existingPost("place-post-1", "author-1");
+    void commentAccess_repostOfClosedPlace_delegatesSingleQueryAndReturnsPlaceClosed() {
         Post repost = existingPost("repost-1", "sharer-1");
         repost.setSharedPostId("place-post-1");
         when(postRepository.findById("repost-1")).thenReturn(Optional.of(repost));
-        when(postRepository.findById("place-post-1")).thenReturn(Optional.of(placePost));
-        when(postRepository.isInteractionClosed("repost-1")).thenReturn(false);
-        when(postRepository.isInteractionClosed("place-post-1")).thenReturn(true);
+        when(postRepository.isInteractionClosed("repost-1")).thenReturn(true);
         noBlockBetween("sharer-1", "viewer-1");
 
         var access = postService.commentAccess("repost-1", "viewer-1");
         assertThat(access.exists()).isTrue();
         assertThat(access.accessible()).isFalse();
         assertThat(access.denialCode()).isEqualTo(com.socialapp.common.dto.ContentAccessResponse.DENIAL_PLACE_CLOSED);
+        verify(postRepository, never()).findById("place-post-1");
     }
 
     @Test
@@ -152,16 +155,13 @@ class PostServiceTest {
     }
 
     @Test
-    void sharePost_intermediateRepostOfClosedPlace_throwsPlaceClosedWithoutSaving() {
+    void sharePost_intermediateRepostOfClosedPlace_delegatesSingleQueryWithoutLoadingParentEntities() {
         CurrentUserContext.setForTests("sharer-2", List.of("USER"));
         noBlockBetween("sharer-1", "sharer-2");
-        Post placePost = existingPost("place-post-1", "author-1");
         Post intermediateShare = existingPost("repost-1", "sharer-1");
         intermediateShare.setSharedPostId("place-post-1");
         when(postRepository.findById("repost-1")).thenReturn(Optional.of(intermediateShare));
-        when(postRepository.findById("place-post-1")).thenReturn(Optional.of(placePost));
-        when(postRepository.isInteractionClosed("repost-1")).thenReturn(false);
-        when(postRepository.isInteractionClosed("place-post-1")).thenReturn(true);
+        when(postRepository.isInteractionClosed("repost-1")).thenReturn(true);
 
         assertThatThrownBy(() -> postService.sharePost("repost-1", new ShareRequest("repost chain", Privacy.PUBLIC)))
                 .isInstanceOfSatisfying(PostPayloadFailure.class, failure -> {
@@ -170,52 +170,9 @@ class PostServiceTest {
                 });
 
         assertThat(intermediateShare.getShareCount()).isZero();
+        verify(postRepository, never()).findById("place-post-1");
         verify(postRepository, never()).save(any());
         verify(kafkaTemplate, never()).send(any(), any(), any());
-    }
-
-    @Test
-    void sharePost_multiHopRepostOfClosedPlace_throwsPlaceClosedWithoutSaving() {
-        CurrentUserContext.setForTests("sharer-3", List.of("USER"));
-        noBlockBetween("sharer-2", "sharer-3");
-        Post placePost = existingPost("place-post-1", "author-1");
-        Post hop1 = existingPost("repost-1", "sharer-1");
-        hop1.setSharedPostId("place-post-1");
-        Post hop2 = existingPost("repost-2", "sharer-2");
-        hop2.setSharedPostId("repost-1");
-        when(postRepository.findById("repost-2")).thenReturn(Optional.of(hop2));
-        when(postRepository.findById("repost-1")).thenReturn(Optional.of(hop1));
-        when(postRepository.findById("place-post-1")).thenReturn(Optional.of(placePost));
-        when(postRepository.isInteractionClosed("repost-2")).thenReturn(false);
-        when(postRepository.isInteractionClosed("repost-1")).thenReturn(false);
-        when(postRepository.isInteractionClosed("place-post-1")).thenReturn(true);
-
-        assertThatThrownBy(() -> postService.sharePost("repost-2", new ShareRequest("multi hop", Privacy.PUBLIC)))
-                .isInstanceOfSatisfying(PostPayloadFailure.class, failure -> {
-                    assertThat(failure.status()).isEqualTo(409);
-                    assertThat(failure.code()).isEqualTo("PLACE_CLOSED");
-                });
-
-        assertThat(hop2.getShareCount()).isZero();
-        verify(postRepository, never()).save(any());
-        verify(kafkaTemplate, never()).send(any(), any(), any());
-    }
-
-    @Test
-    void sharePost_cyclicSharedPostIds_terminatesSafelyWhenNotClosed() {
-        CurrentUserContext.setForTests("sharer-3", List.of("USER"));
-        noBlockBetween("sharer-1", "sharer-3");
-        Post a = existingPost("cycle-a", "sharer-1");
-        a.setSharedPostId("cycle-b");
-        Post b = existingPost("cycle-b", "sharer-2");
-        b.setSharedPostId("cycle-a");
-        when(postRepository.findById("cycle-a")).thenReturn(Optional.of(a));
-        when(postRepository.findById("cycle-b")).thenReturn(Optional.of(b));
-        when(postRepository.save(any(Post.class))).thenAnswer(inv -> inv.getArgument(0));
-
-        Post saved = postService.sharePost("cycle-a", new ShareRequest("still ok", Privacy.PUBLIC));
-
-        assertThat(saved.getSharedPostId()).isEqualTo("cycle-a");
     }
 
     @Test
@@ -242,6 +199,12 @@ class PostServiceTest {
                 .isEqualTo(com.socialapp.common.dto.ContentAccessResponse.DENIAL_PLACE_CLOSED);
         assertThat(postService.commentAccess("typed-friends", "friend").denialCode())
                 .isEqualTo(com.socialapp.common.dto.ContentAccessResponse.DENIAL_PLACE_CLOSED);
+
+        // Unauthorized or blocked viewers get exists=false without authorId or PLACE_CLOSED leak
+        var strangerAccess = postService.commentAccess("typed-friends", "stranger");
+        assertThat(strangerAccess.exists()).isFalse();
+        assertThat(strangerAccess.ownerId()).isNull();
+        assertThat(strangerAccess.denialCode()).isNull();
 
         // Guest, stranger, and blocked viewer cannot read FRIENDS history
         assertThatThrownBy(() -> postService.getVisiblePost("typed-friends", null))

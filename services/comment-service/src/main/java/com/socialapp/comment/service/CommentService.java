@@ -105,8 +105,11 @@ public class CommentService {
                 .map(comment -> {
                     ContentAccessResponse target = targetAccessService.check(
                             comment.getTargetType(), comment.getTargetId(), viewerId);
-                    if (!target.exists() || !target.accessible()) {
-                        return new ContentAccessResponse(target.exists(), false, comment.getAuthorId(), target.denialCode());
+                    if (!target.exists()) {
+                        return new ContentAccessResponse(false, false, null);
+                    }
+                    if (!target.accessible()) {
+                        return new ContentAccessResponse(true, false, comment.getAuthorId(), target.denialCode());
                     }
                     // SE214-64: a block with the comment's author also refuses new reactions on it.
                     boolean accessible = !blockGuard.isBlocked(comment.getAuthorId(), viewerId);

@@ -32,11 +32,11 @@ public class ReactionTargetAccessService {
     }
 
     /**
-     * Write access for new reactions or saved items. Enforces readability first (no existence leak),
-     * then rejects closed Places with 409 PLACE_CLOSED and other interaction denials (block) with 403.
+     * Write access for new reactions or saved items via a single RPC.
+     * Upstream returns exists=false when unreadable (404, no existence leak),
+     * denialCode=PLACE_CLOSED when the Place is closed (409), and accessible=false otherwise (403 block).
      */
     public ContentAccessResponse requireInteractive(TargetType type, String targetId, String viewerId) {
-        requireReadable(type, targetId, viewerId);
         ContentAccessResponse access = check(type, targetId, viewerId);
         if (!access.exists()) {
             throw new ResourceNotFoundException("Reaction target not found");
@@ -44,7 +44,7 @@ public class ReactionTargetAccessService {
         if (!access.accessible()) {
             if (ContentAccessResponse.DENIAL_PLACE_CLOSED.equals(access.denialCode())) {
                 throw new ConflictException(ContentAccessResponse.DENIAL_PLACE_CLOSED,
-                        "Place is permanently closed and no longer accepts new reactions");
+                        "Place is closed and no longer accepts new interactions");
             }
             throw new ForbiddenException("You do not have permission to interact with this content");
         }

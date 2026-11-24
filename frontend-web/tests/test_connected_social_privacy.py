@@ -250,7 +250,7 @@ async def run(browser):
         {"targetType": "POST", "targetId": closed_post_id, "content": "Bình luận mới khi đã đóng"},
         token="access-user-1",
     )
-    assert post_status == 403, (post_status, post_comment_env)
+    assert post_status == 409 and post_comment_env.get("code") == "PLACE_CLOSED", (post_status, post_comment_env)
 
     await navigate(browser, f"/post/{closed_post_id}", f"#post{closed_post_id}")
     await hit(browser, f'#post{closed_post_id} [data-testid="post-comment-trigger"]')

@@ -3,6 +3,7 @@ package com.socialapp.reaction.service;
 import com.socialapp.common.enums.TargetType;
 import com.socialapp.common.dto.ContentAccessResponse;
 import com.socialapp.common.exception.BadRequestException;
+import com.socialapp.common.exception.ConflictException;
 import com.socialapp.common.security.CurrentUserContext;
 import com.socialapp.reaction.dto.SaveItemRequest;
 import com.socialapp.reaction.entity.SavedItem;
@@ -206,5 +207,33 @@ class SavedItemServiceTest {
         Page<SavedItem> result = savedItemService.listMine(pageable);
 
         assertThat(result.getContent()).containsExactly(existing);
+    }
+
+    @Test
+    void save_onClosedPlace_throwsPlaceClosedWithoutSaving() {
+        CurrentUserContext.setForTests("user-1", List.of("USER"));
+        when(targetAccessService.requireInteractive(TargetType.POST, "closed-post-1", "user-1"))
+                .thenThrow(new ConflictException(ContentAccessResponse.DENIAL_PLACE_CLOSED,
+                        "Place is closed and no longer accepts new interactions"));
+
+        assertThatThrownBy(() -> savedItemService.save(new SaveItemRequest(TargetType.POST, "closed-post-1", null)))
+                .isInstanceOfSatisfying(ConflictException.class,
+                        ex -> assertThat(ex.getCode()).isEqualTo(ContentAccessResponse.DENIAL_PLACE_CLOSED));
+
+        verify(savedItemRepository, never()).save(any());
+    }
+
+    @Test
+    void getMine_onClosedPlace_readsHistoryWithoutInteractiveCheck() {
+        CurrentUserContext.setForTests("user-1", List.of("USER"));
+        SavedItem existing = existingSavedItem("saved-1", "user-1");
+        when(savedItemRepository.findByTargetTypeAndTargetIdAndUserId(TargetType.POST, "closed-post-1", "user-1"))
+                .thenReturn(Optional.of(existing));
+
+        Optional<SavedItem> result = savedItemService.getMine(TargetType.POST, "closed-post-1");
+
+        assertThat(result).contains(existing);
+        verify(targetAccessService).requireReadable(TargetType.POST, "closed-post-1", "user-1");
+        verify(targetAccessService, never()).requireInteractive(any(), anyString(), any());
     }
 }

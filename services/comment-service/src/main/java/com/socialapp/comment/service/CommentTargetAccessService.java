@@ -30,12 +30,11 @@ public class CommentTargetAccessService {
     }
 
     /**
-     * Access for a new interaction (create or edit). The target must be readable first;
-     * a readable target whose Place is closed returns 409 PLACE_CLOSED, while other
-     * interaction denials (such as block) return 403 Forbidden.
+     * Access for a new interaction (create or edit) via a single RPC.
+     * PostService.commentAccess returns exists=false when unreadable (404, no existence leak),
+     * denialCode=PLACE_CLOSED when the Place is closed (409), and accessible=false otherwise (403 block).
      */
     public ContentAccessResponse requireInteractive(TargetType type, String targetId, String viewerId) {
-        requireReadable(type, targetId, viewerId);
         ContentAccessResponse result = check(type, targetId, viewerId);
         if (!result.exists()) {
             throw new ResourceNotFoundException("Comment target not found");
@@ -43,7 +42,7 @@ public class CommentTargetAccessService {
         if (!result.accessible()) {
             if (ContentAccessResponse.DENIAL_PLACE_CLOSED.equals(result.denialCode())) {
                 throw new ConflictException(ContentAccessResponse.DENIAL_PLACE_CLOSED,
-                        "Place is permanently closed and no longer accepts new comments");
+                        "Place is closed and no longer accepts new comments");
             }
             throw new ForbiddenException("This content no longer accepts new comments from you");
         }

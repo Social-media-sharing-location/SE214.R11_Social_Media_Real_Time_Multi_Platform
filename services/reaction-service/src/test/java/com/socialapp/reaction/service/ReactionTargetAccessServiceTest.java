@@ -26,6 +26,7 @@ class ReactionTargetAccessServiceTest {
 
     private static final ContentAccessResponse READABLE = new ContentAccessResponse(true, true, null);
     private static final ContentAccessResponse HIDDEN = new ContentAccessResponse(true, false, null);
+    private static final ContentAccessResponse MISSING = new ContentAccessResponse(false, false, null);
 
     private PostAccessClient posts;
     private CommentAccessClient comments;
@@ -50,7 +51,7 @@ class ReactionTargetAccessServiceTest {
     }
 
     @Test
-    void postOnClosedPlace_staysReadableForHistoryAndThrowsPlaceClosedForNewReactions() {
+    void postOnClosedPlace_staysReadableForHistoryAndThrowsPlaceClosedInSingleRpc() {
         when(posts.checkRead("closed-post-1", "viewer-1")).thenReturn(READABLE);
         when(posts.check("closed-post-1", "viewer-1")).thenReturn(
                 new ContentAccessResponse(true, false, "post-author", ContentAccessResponse.DENIAL_PLACE_CLOSED));
@@ -58,13 +59,17 @@ class ReactionTargetAccessServiceTest {
         assertThatCode(() -> service.requireReadable(TargetType.POST, "closed-post-1", "viewer-1"))
                 .doesNotThrowAnyException();
         assertThatThrownBy(() -> service.requireInteractive(TargetType.POST, "closed-post-1", "viewer-1"))
-                .isInstanceOfSatisfying(ConflictException.class,
-                        ex -> assertThat(ex.getCode()).isEqualTo(ContentAccessResponse.DENIAL_PLACE_CLOSED));
+                .isInstanceOfSatisfying(ConflictException.class, ex -> {
+                    assertThat(ex.getCode()).isEqualTo(ContentAccessResponse.DENIAL_PLACE_CLOSED);
+                    assertThat(ex.getMessage()).isEqualTo("Place is closed and no longer accepts new interactions");
+                });
+        verify(posts).checkRead("closed-post-1", "viewer-1");
+        verify(posts).check("closed-post-1", "viewer-1");
         verifyNoInteractions(comments);
     }
 
     @Test
-    void commentOnClosedPlace_staysReadableForHistoryAndThrowsPlaceClosedForNewReactions() {
+    void commentOnClosedPlace_staysReadableForHistoryAndThrowsPlaceClosedInSingleRpc() {
         when(comments.checkRead("closed-comment-1", "viewer-1")).thenReturn(READABLE);
         when(comments.check("closed-comment-1", "viewer-1")).thenReturn(
                 new ContentAccessResponse(true, false, "comment-author", ContentAccessResponse.DENIAL_PLACE_CLOSED));
@@ -72,25 +77,30 @@ class ReactionTargetAccessServiceTest {
         assertThatCode(() -> service.requireReadable(TargetType.COMMENT, "closed-comment-1", "viewer-1"))
                 .doesNotThrowAnyException();
         assertThatThrownBy(() -> service.requireInteractive(TargetType.COMMENT, "closed-comment-1", "viewer-1"))
-                .isInstanceOfSatisfying(ConflictException.class,
-                        ex -> assertThat(ex.getCode()).isEqualTo(ContentAccessResponse.DENIAL_PLACE_CLOSED));
+                .isInstanceOfSatisfying(ConflictException.class, ex -> {
+                    assertThat(ex.getCode()).isEqualTo(ContentAccessResponse.DENIAL_PLACE_CLOSED);
+                    assertThat(ex.getMessage()).isEqualTo("Place is closed and no longer accepts new interactions");
+                });
+        verify(comments).checkRead("closed-comment-1", "viewer-1");
+        verify(comments).check("closed-comment-1", "viewer-1");
         verifyNoInteractions(posts);
     }
 
     @Test
-    void blockedTarget_remainsForbiddenForNewReactions() {
-        when(posts.checkRead("legacy-post-1", "blocked-viewer")).thenReturn(READABLE);
+    void blockedTarget_remainsForbiddenForNewReactionsWithoutExtraReadRpc() {
         when(posts.check("legacy-post-1", "blocked-viewer"))
                 .thenReturn(new ContentAccessResponse(true, false, "post-author"));
 
         assertThatThrownBy(() -> service.requireInteractive(TargetType.POST, "legacy-post-1", "blocked-viewer"))
                 .isInstanceOf(ForbiddenException.class);
+        verify(posts, never()).checkRead(any(), any());
     }
 
     @Test
-    void hiddenTarget_returnsNotFoundWithoutCallingInteractiveCheck() {
+    void hiddenTarget_returnsNotFoundInSingleRpc() {
         when(posts.checkRead("friends-post", "stranger")).thenReturn(HIDDEN);
-        when(comments.checkRead("friends-comment", "stranger")).thenReturn(HIDDEN);
+        when(posts.check("friends-post", "stranger")).thenReturn(MISSING);
+        when(comments.check("friends-comment", "stranger")).thenReturn(MISSING);
 
         assertThatThrownBy(() -> service.requireReadable(TargetType.POST, "friends-post", "stranger"))
                 .isInstanceOf(ResourceNotFoundException.class);
@@ -99,16 +109,15 @@ class ReactionTargetAccessServiceTest {
         assertThatThrownBy(() -> service.requireInteractive(TargetType.COMMENT, "friends-comment", "stranger"))
                 .isInstanceOf(ResourceNotFoundException.class);
 
-        verify(posts, never()).check(any(), any());
-        verify(comments, never()).check(any(), any());
+        verify(comments, never()).checkRead(any(), any());
     }
 
     @Test
-    void interactiveTarget_returnsOwnerId() {
-        when(posts.checkRead("post-1", "viewer-1")).thenReturn(READABLE);
+    void interactiveTarget_returnsOwnerIdWithoutCallingCheckRead() {
         when(posts.check("post-1", "viewer-1")).thenReturn(new ContentAccessResponse(true, true, "post-owner"));
 
         assertThat(service.requireInteractive(TargetType.POST, "post-1", "viewer-1").ownerId())
                 .isEqualTo("post-owner");
+        verify(posts, never()).checkRead(any(), any());
     }
 }
