@@ -302,6 +302,10 @@ export function canUpgradeVisibility(
   return Boolean(post.own) && typed && post.audience === "Friends" && post.publishStatus === "PUBLISHED" && hasVersion;
 }
 
+export function canLegacyEditPost(post: { own?: boolean; postType?: string }): boolean {
+  return Boolean(post.own) && post.postType !== "SHARE" && post.postType !== "REVIEW";
+}
+
 const ERROR_MESSAGES: Record<string, string> = {
   REVIEW_COOLDOWN: "Bạn vừa đánh giá địa điểm này. Vui lòng chờ hết thời gian cooldown rồi đăng lại.",
   PLACE_CLOSED: "Địa điểm này đã đóng cửa nên không nhận bài viết mới.",

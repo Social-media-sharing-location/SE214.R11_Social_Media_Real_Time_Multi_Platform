@@ -150,6 +150,11 @@ async def run(browser):
     assert review["placeId"] == "place-1" and review["privacy"] == "PUBLIC", review
     assert review["review"]["authorScore"] == 4, review["review"]
     assert review["review"]["attributes"] == [{"attributeId": "drink-quality", "score": 5}], review["review"]
+    review_menu = await open_post_menu(browser, review["id"])
+    assert "Edit Post" not in review_menu, review_menu
+    assert "Delete Post" in review_menu, review_menu
+    await escape(browser)
+    await poll(browser, "getComputedStyle(document.body).pointerEvents !== 'none'", "menu closes and releases the page")
     print("PASS AC1/AC4 REVIEW: mandatory integer score, collapsed deep review, add/remove attributes", flush=True)
 
     # AC1 / AT-05: SHARE carries no review object and is bound to a real Place.
@@ -166,7 +171,15 @@ async def run(browser):
     assert share_body["postType"] == "SHARE" and "review" not in share_body, share_body
     assert share_body["placeId"] == "place-1" and share_body["visibility"] == "PUBLIC", share_body
     assert share_writes[-1]["headers"]["idempotencyKey"], "POST carries Idempotency-Key"
-    print("PASS AC1 SHARE: no review object, Place required, Idempotency-Key sent", flush=True)
+    share_post = next(post for post in state()["posts"] if post.get("postType") == "SHARE" and post.get("content") == "Chia sẻ quán Góc Sân")
+    share_menu = await open_post_menu(browser, share_post["id"])
+    assert "Edit Post" not in share_menu, share_menu
+    assert "Delete Post" in share_menu, share_menu
+    await browser.evaluate("[...document.querySelectorAll('[role=menuitem]')].find(el => el.textContent.trim() === 'Delete Post').click()")
+    await poll(browser, "document.querySelector('[data-testid=\"delete-post-confirm\"]') !== null", "delete confirmation opens")
+    await click(browser, '[data-testid="delete-post-confirm"]')
+    await poll(browser, f"document.querySelector('#post{share_post['id']}') === null && !document.querySelector('[role=dialog]') && getComputedStyle(document.body).pointerEvents !== 'none'", "typed SHARE post is deleted")
+    print("PASS AC1 SHARE: no review object, Place required, Idempotency-Key sent, Edit Post hidden & Delete Post works", flush=True)
 
     # AC2 / AT-30: composer exposes only PUBLIC/FRIENDS and upgrades FRIENDS one way.
     await open_composer(browser)
@@ -186,6 +199,8 @@ async def run(browser):
     assert friends_post["privacy"] == "FRIENDS", friends_post
     menu = await open_post_menu(browser, friends_id)
     assert "Chuyển sang Công khai" in menu, menu
+    assert "Edit Post" not in menu, menu
+    assert "Delete Post" in menu, menu
     await browser.evaluate("[...document.querySelectorAll('[role=menuitem]')].find(el => el.textContent.trim() === 'Chuyển sang Công khai').click()")
     await poll(browser, "!document.querySelector('[role=menu]') && !document.querySelector('" + f"#post{friends_id}" + " .card-more-btn').disabled", "upgrade settles")
     for _ in range(100):

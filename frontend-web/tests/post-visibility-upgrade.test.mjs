@@ -89,12 +89,14 @@ function postCardHarness({ post, upgrade = async () => {} }) {
     return parts.join(' ');
   }
   h.alerts = () => nodes.filter(node => node.props?.role === 'alert').map(textOf);
-  h.openEdit = () => {
-    const item = nodes.find(node => node.type === 'dropdown-item' && [].concat(node.props.children).flat().includes('Edit Post'));
-    assert.ok(item, 'edit action exists');
+  h.openMenuAction = label => {
+    const item = nodes.find(node => node.type === 'dropdown-item' && [].concat(node.props.children).flat().includes(label));
+    assert.ok(item, `${label} action exists`);
     item.props.onSelect();
     h.render();
   };
+  h.openEdit = () => h.openMenuAction('Edit Post');
+  h.openDelete = () => h.openMenuAction('Delete Post');
   return h;
 }
 
@@ -198,6 +200,20 @@ test('Important #7: an upgrade error never leaks into the Edit/Delete dialog err
   const h = postCardHarness({ post: basePost({}), upgrade: async () => { throw new ApiError('boom', 500); } });
   await h.clickUpgrade();
   assert.equal(h.toasts.length, 1);
-  h.openEdit();
+  h.openDelete();
   assert.equal(h.alerts().some(text => /boom/.test(text)), false, 'menu action error stays out of dialog state');
+});
+
+test('PR #60 review: Edit Post is shown for own legacy posts and hidden for own typed SHARE/REVIEW posts', () => {
+  const legacy = postCardHarness({ post: basePost({ postType: undefined, publishStatus: undefined, placeId: undefined, authorScore: undefined }) });
+  assert.equal(legacy.menuItems().includes('Edit Post'), true, 'own legacy post keeps Edit Post');
+  legacy.openEdit();
+
+  const share = postCardHarness({ post: basePost({ postType: 'SHARE', authorScore: undefined }) });
+  assert.equal(share.menuItems().includes('Edit Post'), false, 'own SHARE post hides Edit Post');
+  assert.equal(share.menuItems().includes('Delete Post'), true, 'own SHARE post keeps Delete Post');
+
+  const review = postCardHarness({ post: basePost({ postType: 'REVIEW' }) });
+  assert.equal(review.menuItems().includes('Edit Post'), false, 'own REVIEW post hides Edit Post');
+  assert.equal(review.menuItems().includes('Delete Post'), true, 'own REVIEW post keeps Delete Post');
 });

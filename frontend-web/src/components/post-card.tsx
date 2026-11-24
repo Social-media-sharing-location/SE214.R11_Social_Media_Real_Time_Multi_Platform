@@ -29,7 +29,12 @@ import type { Post, PostComment, Attachment } from "@/lib/types";
 import type { ApiError } from "@/lib/api-client";
 import { assetUrl } from "@/lib/adapters";
 import { SecureImage, SecureVideo } from "./secure-media";
-import { canUpgradeVisibility, createIdempotencyKey, mapTypedPostError } from "@/lib/place-post-contract";
+import {
+  canLegacyEditPost,
+  canUpgradeVisibility,
+  createIdempotencyKey,
+  mapTypedPostError,
+} from "@/lib/place-post-contract";
 const reactions = [
   ["like", "👍", "Like"],
   ["love", "❤️", "Love"],
@@ -115,6 +120,7 @@ export function PostCard({
   // One key per (post, version) so a failed retry replays the exact same PATCH.
   const upgradeKey = useRef<{ scope: string; key: string } | null>(null);
   const canUpgrade = own && canUpgradeVisibility(post);
+  const canEdit = own && canLegacyEditPost(post);
   // The upgrade lives outside the dialog actions: its failures must not leak into Edit/Delete/Report.
   async function upgradeVisibility() {
     if (pendingRef.current) return;
@@ -348,7 +354,9 @@ export function PostCard({
                     Chuyển sang Công khai
                   </DropdownMenuItem>
                 )}
-                <DropdownMenuItem onSelect={() => { setEditText(post.text); setDialog("edit"); }}>Edit Post</DropdownMenuItem>
+                {canEdit && (
+                  <DropdownMenuItem onSelect={() => { setEditText(post.text); setDialog("edit"); }}>Edit Post</DropdownMenuItem>
+                )}
                 <DropdownMenuItem onSelect={() => setDialog("delete")}>Delete Post</DropdownMenuItem>
               </>
             )}
@@ -771,17 +779,20 @@ export function PostCard({
               </form>
             </>
           ) : dialog === "edit" ? (
-            <form className="grid gap-4" onSubmit={async (event) => {
-              event.preventDefault();
-              if (await runAction("edit", () => editPost(post.id, editText))) { setDialog(null); setToast("Post updated"); }
-            }}>
-              <Textarea disabled={!!pending} aria-label="Edit post text" value={editText} maxLength={10000}
-                onChange={(event) => setEditText(event.target.value)} autoFocus />
-              <div className="flex justify-end gap-2">
-                <Button disabled={!!pending} type="button" variant="outline" onClick={() => setDialog(null)}>Cancel</Button>
-                <Button type="submit" data-testid="save-post-edit" disabled={!!pending || (!editText.trim() && !post.media?.length)}>Save changes</Button>
-              </div>
-            </form>
+            canEdit ? (
+              <form className="grid gap-4" onSubmit={async (event) => {
+                event.preventDefault();
+                if (!canEdit) return;
+                if (await runAction("edit", () => editPost(post.id, editText))) { setDialog(null); setToast("Post updated"); }
+              }}>
+                <Textarea disabled={!!pending} aria-label="Edit post text" value={editText} maxLength={10000}
+                  onChange={(event) => setEditText(event.target.value)} autoFocus />
+                <div className="flex justify-end gap-2">
+                  <Button disabled={!!pending} type="button" variant="outline" onClick={() => setDialog(null)}>Cancel</Button>
+                  <Button type="submit" data-testid="save-post-edit" disabled={!!pending || (!editText.trim() && !post.media?.length)}>Save changes</Button>
+                </div>
+              </form>
+            ) : null
           ) : dialog === "delete" ? (
             <div className="grid gap-4">
               <p>This post and its attached media will be removed.</p>

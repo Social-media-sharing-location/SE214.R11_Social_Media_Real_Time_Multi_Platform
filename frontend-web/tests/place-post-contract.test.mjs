@@ -4,6 +4,7 @@ import {
   CATEGORY_ATTRIBUTES,
   attributesForCategory,
   buildCreateTypedPostBody,
+  canLegacyEditPost,
   canPostToTarget,
   canUpgradeVisibility,
   loadRecentPendingProposals,
@@ -218,4 +219,13 @@ test('Critical #3: every PB-02 create error code maps to Vietnamese guidance', (
     assert.notEqual(message, 'raw english', `${code} must not leak the raw server message`);
     assert.doesNotMatch(message, /chưa hỗ trợ/i, `${code} is not an unsupported-PATCH error`);
   }
+});
+
+test('canLegacyEditPost allows own legacy posts and rejects non-own or typed SHARE/REVIEW posts', () => {
+  assert.equal(canLegacyEditPost({ own: true }), true);
+  assert.equal(canLegacyEditPost({ own: true, postType: undefined }), true);
+  assert.equal(canLegacyEditPost({ own: false }), false);
+  assert.equal(canLegacyEditPost({ own: false, postType: undefined }), false);
+  assert.equal(canLegacyEditPost({ own: true, postType: 'SHARE' }), false);
+  assert.equal(canLegacyEditPost({ own: true, postType: 'REVIEW' }), false);
 });
