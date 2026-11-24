@@ -89,9 +89,15 @@ public class Post {
 
     // Written only by PostRepository.addReactionDelta: an ordinary save of a stale
     // entity (edit, pin, share) must never overwrite the live reaction total.
+    // The stored value is a plain sum of +1/-1 events, so it can be briefly negative
+    // when a removal is delivered before its add; readers only see the clamped value.
     @Builder.Default
     @Column(updatable = false)
     private int reactionCount = 0;
+
+    public int getReactionCount() {
+        return Math.max(reactionCount, 0);
+    }
 
     // Explicit SQL-level DEFAULT — without it, Hibernate's ALTER TABLE ADD COLUMN
     // ... NOT NULL (no default) fails against a posts table that already has rows,
