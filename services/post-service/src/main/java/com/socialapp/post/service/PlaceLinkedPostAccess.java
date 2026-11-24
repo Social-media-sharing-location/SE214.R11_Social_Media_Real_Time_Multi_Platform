@@ -8,7 +8,7 @@ import java.util.Map;
 /** Read access to a PUBLISHED place-linked Post. */
 @Component
 public class PlaceLinkedPostAccess {
-    /** OWNER and FULL may read the Post directly; HIDDEN and BLOCKED may not (BLOCKED only for a post that is otherwise public). */
+    /** OWNER and FULL may read the Post directly; HIDDEN and BLOCKED may not. */
     public enum Mode { OWNER, FULL, HIDDEN, BLOCKED }
 
     private final PostRelationshipClient relationships;
@@ -26,8 +26,9 @@ public class PlaceLinkedPostAccess {
         if (relationship == null) {
             throw new PostPayloadFailure(503, "SERVICE_UNAVAILABLE", "Cannot verify the relationship right now, please retry");
         }
-        // A blocked viewer learns nothing extra: a post they could not read anyway stays not found, not forbidden.
-        if (relationship.blocked()) return isPublic ? Mode.BLOCKED : Mode.HIDDEN;
+        // Any block is BLOCKED, whatever the privacy, so every caller (including the actingFanpageId context)
+        // refuses it. Callers that must not reveal a non-public post map BLOCKED to "not found" themselves.
+        if (relationship.blocked()) return Mode.BLOCKED;
         return isPublic || relationship.friends() ? Mode.FULL : Mode.HIDDEN;
     }
 

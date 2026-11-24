@@ -56,7 +56,7 @@ class ReviewRatingServiceTest {
         when(posts.find("review")).thenReturn(Optional.of(review("PUBLIC")));
         when(posts.interactive("place")).thenReturn(true);
         when(idempotency.replay(anyString(), anyString(), anyString())).thenReturn(Optional.empty());
-        when(ratings.summary("review")).thenReturn(new ReviewRatingRepository.Summary(1, 3.0, 2));
+        when(ratings.summary("review")).thenReturn(Optional.of(new ReviewRatingRepository.Summary(5, 1, 3.0, 2)));
         when(ratings.ratingOf("review", "rater")).thenReturn(Optional.of(3));
     }
 
@@ -191,7 +191,7 @@ class ReviewRatingServiceTest {
 
     @Test
     void ratingSummaryWithoutVotesHasNullAverageAndWeightOne() {
-        when(ratings.summary("review")).thenReturn(ReviewRatingRepository.Summary.NONE);
+        when(ratings.summary("review")).thenReturn(Optional.of(new ReviewRatingRepository.Summary(5, 0, null, 1)));
         var guest = service.reviewRating("review", null, null);
         assertThat(guest.toString()).isEqualTo("{\"reviewId\":\"review\",\"authorScore\":5,\"communityCount\":0,"
                 + "\"communityAverage\":null,\"reviewScore\":5.0,\"weight\":1.0,\"summaryVersion\":1}");
@@ -203,6 +203,17 @@ class ReviewRatingServiceTest {
     void relationshipLookupFailureIsServiceUnavailableNotForbidden() {
         when(relationships.get("author", "rater")).thenReturn(null);
         assertCode(() -> put("{\"score\":3}"), 503, "SERVICE_UNAVAILABLE");
+    }
+
+    @Test
+    void blockedViewerCannotReadAFriendsReviewSummaryEvenInAFanpageContext() {
+        when(posts.find("review")).thenReturn(Optional.of(review("FRIENDS")));
+        when(fanpages.isOfficialFanpageManager("page", "place", "rater")).thenReturn(true);
+        when(relationships.get("author", "rater")).thenReturn(new PostRelationshipClient.Relationship(true, false));
+        assertCode(() -> service.reviewRating("review", "rater", "page"), 404, "RESOURCE_NOT_FOUND");
+        // A PUBLIC review keeps the same refusal in the Fanpage context.
+        when(posts.find("review")).thenReturn(Optional.of(review("PUBLIC")));
+        assertCode(() -> service.reviewRating("review", "rater", "page"), 404, "RESOURCE_NOT_FOUND");
     }
 
     @Test

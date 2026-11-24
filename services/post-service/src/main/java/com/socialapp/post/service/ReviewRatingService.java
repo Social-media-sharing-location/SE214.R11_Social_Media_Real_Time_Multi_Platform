@@ -85,7 +85,11 @@ public class ReviewRatingService {
         var row = publishedReview(reviewId);
         switch (access.classify(row, actor)) {
             case OWNER -> throw new PostPayloadFailure(403, "SELF_RATING_NOT_ALLOWED", "Authors cannot rate their own REVIEW");
-            case BLOCKED -> throw new PostPayloadFailure(403, "PERMISSION_DENIED", "You cannot rate this REVIEW");
+            case BLOCKED -> {
+                // A public REVIEW is readable, so the refusal is explicit; a FRIENDS REVIEW must not be revealed.
+                if (!"PUBLIC".equals(row.get("privacy"))) throw PlaceLinkedPostAccess.notFound();
+                throw new PostPayloadFailure(403, "PERMISSION_DENIED", "You cannot rate this REVIEW");
+            }
             case FULL -> { }
             default -> throw PlaceLinkedPostAccess.notFound();
         }
@@ -94,7 +98,7 @@ public class ReviewRatingService {
         }
         // Only a real change (new rater or a different score) moves the summary version; a repeat does not.
         if (ratings.upsert(reviewId, actor, score, clock.instant())) ratings.bumpSummaryVersion(reviewId);
-        var result = describe(reviewId, authorScore(row), actor, true);
+        var result = describe(reviewId, actor, true);
         idempotency.remember(actor, OPERATION, key, hash, result.toString());
         return result;
     }
@@ -109,7 +113,7 @@ public class ReviewRatingService {
             requireFanpageContext(actingFanpageId, (String) row.get("place_id"), viewer);
             if (access.classify(row, viewer) == PlaceLinkedPostAccess.Mode.BLOCKED) throw PlaceLinkedPostAccess.notFound();
         }
-        return describe(reviewId, authorScore(row), viewer, personal && viewer != null && !viewer.isBlank());
+        return describe(reviewId, viewer, personal && viewer != null && !viewer.isBlank());
     }
 
     /** GET /api/places/{id}/rating: weighted score of each author's latest valid REVIEW. */
@@ -130,8 +134,10 @@ public class ReviewRatingService {
         }
     }
 
-    private ObjectNode describe(String reviewId, int authorScore, String viewer, boolean withMyScore) {
-        var summary = ratings.summary(reviewId);
+    private ObjectNode describe(String reviewId, String viewer, boolean withMyScore) {
+        // author score, ratings and version come from one statement, so a concurrent REVIEW edit cannot split them.
+        var summary = ratings.summary(reviewId).orElseThrow(PlaceLinkedPostAccess::notFound);
+        int authorScore = summary.authorScore();
         var result = mapper.createObjectNode().put("reviewId", reviewId).put("authorScore", authorScore)
                 .put("communityCount", summary.count());
         if (summary.count() == 0 || summary.average() == null) result.putNull("communityAverage");
@@ -154,9 +160,6 @@ public class ReviewRatingService {
         return row;
     }
 
-    private static int authorScore(Map<String, Object> row) {
-        return ((Number) row.get("author_score")).intValue();
-    }
 
     /** CommunityRatingPut: exactly { "score": integer 1..5 }. */
     static int validScore(JsonNode body) {

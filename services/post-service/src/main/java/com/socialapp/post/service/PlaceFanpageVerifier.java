@@ -6,9 +6,10 @@ import org.springframework.stereotype.Component;
  * Hook for the {@code actingFanpageId} read context (PB-02): the viewer must administer that Fanpage and it must be
  * the verified Official Fanpage of the Place.
  * <p>
- * fanpage-service does not yet store a Place link or a verification flag (it only answers
- * {@code /internal/pages/{pageId}/managers/{userId}/can-post}), so no context is accepted until that data source
- * exists. Replace this bean, or its body, with a call to it once it is available.
+ * fanpage-service already exposes {@code GET /internal/pages/{pageId}/is-official/{placeId}} (is this the verified
+ * Official Fanpage of the Place) and {@code GET /internal/pages/{pageId}/managers/{userId}/can-post} (may the user act
+ * for the Fanpage). This bean is not wired to them yet and still accepts no context; whether {@code can-post} is the
+ * right "administers the Fanpage" check is a decision for the wiring change (SE214-37). Replace the body then.
  */
 @Component
 public class PlaceFanpageVerifier {

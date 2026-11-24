@@ -20,9 +20,7 @@ public class ReviewRatingRepository {
     }
 
     /** summaryVersion changes with Community Ratings and with REVIEW edits (review_data.version). */
-    public record Summary(int count, Double average, long summaryVersion) {
-        public static final Summary NONE = new Summary(0, null, 1);
-    }
+    public record Summary(int authorScore, int count, Double average, long summaryVersion) {}
 
     /**
      * Insert or replace the rater's score. Returns false when the stored score was already equal, so the caller can
@@ -42,12 +40,12 @@ public class ReviewRatingRepository {
         jdbc.update("update " + schema + "review_data set rating_summary_version = rating_summary_version + 1 where post_id = ?", reviewId);
     }
 
-    public Summary summary(String reviewId) {
-        return jdbc.query("select c.n, c.average, r.version + r.rating_summary_version - 1 from " + schema + "review_data r "
+    public Optional<Summary> summary(String reviewId) {
+        return jdbc.query("select r.author_score, c.n, c.average, r.version + r.rating_summary_version - 1 from " + schema + "review_data r "
                         + "cross join lateral (select count(*) as n, avg(score)::float8 as average from " + schema
                         + "community_ratings where review_post_id = r.post_id) c where r.post_id = ?",
-                (rs, row) -> new Summary(rs.getInt(1), rs.getObject(2) == null ? null : rs.getDouble(2), rs.getLong(3)), reviewId)
-                .stream().findFirst().orElse(Summary.NONE);
+                (rs, row) -> new Summary(rs.getInt(1), rs.getInt(2), rs.getObject(3) == null ? null : rs.getDouble(3), rs.getLong(4)), reviewId)
+                .stream().findFirst();
     }
 
     public Optional<Integer> ratingOf(String reviewId, String raterId) {
