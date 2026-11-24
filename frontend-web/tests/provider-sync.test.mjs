@@ -333,12 +333,13 @@ test('AC3 / AT-37: blockUser purges target posts but never the existing conversa
   const state = h.render();
   await state.refreshData(); await tick();
   assert.deepEqual(Array.from(h.render().blocked), ['user-2'], 'blocked list is loaded from /api/users/me/blocked');
-  assert.equal(h.render().friends.includes('user-2'), true);
+  assert.equal(h.render().friends.includes('user-2'), false, 'blocked id is filtered out of friends');
 
   await h.render().openConversation('user-2'); await tick();
 
   await h.render().unblockUser('user-2'); await tick();
   assert.deepEqual(Array.from(h.render().blocked), []);
+  assert.equal(h.render().friends.includes('user-2'), true, 'unblocked friend is restored on refresh');
   assert.ok(h.calls.some(([path, options]) => path === '/api/users/user-2/block' && options?.method === 'DELETE'));
 
   await h.render().blockUser('user-2'); await tick();
@@ -437,6 +438,7 @@ test('AC3 / AT-37: refreshData keeps a blocked id out of following even when fol
     if (path.startsWith('/api/users/me/friends')) return authorPage(friends);
     const stub = collectionStub(path); if (stub !== undefined) return stub;
     if (path.startsWith('/api/feed/me')) return [];
+    if (path.startsWith('/api/posts/author/user-2')) return authorPage([]);
     if (path === '/api/users/user-2') return { id: 'user-2', fullName: 'Bạn Kiểm Thử' };
     // FriendshipService.block does not delete the Follow row, so the Backend still answers true.
     if (path === '/api/users/user-2/follow-status') return { following: true, followerCount: 1, followingCount: 1 };
@@ -446,9 +448,15 @@ test('AC3 / AT-37: refreshData keeps a blocked id out of following even when fol
   await h.render().refreshData(); await tick();
   let current = h.render();
   assert.deepEqual(Array.from(current.blocked), ['user-2']);
+  assert.equal(current.friends.includes('user-2'), false, 'a blocked id never enters friends');
   assert.equal(current.following.includes('user-2'), false, 'a blocked id never re-enters following');
   assert.ok(!h.calls.some(([path]) => path === '/api/users/user-2/follow-status'), 'a blocked id is not polled for follow state');
   assert.deepEqual({ ...current.friendshipStatuses['user-2'] }, { status: 'NONE', friendshipId: null }, 'a blocked id is reset to NO_RELATION');
+
+  await h.render().loadProfile('user-2'); await tick();
+  current = h.render();
+  assert.equal(current.following.includes('user-2'), false, 'loadProfile skips follow-status for a blocked id');
+  assert.ok(!h.calls.some(([path]) => path === '/api/users/user-2/follow-status'), 'loadProfile never polls follow-status for a blocked id');
 
   friends = []; blocked = [];
   await h.render().refreshData(); await tick();
@@ -466,6 +474,7 @@ test('PR #64 review: blockUser best-effort unfollows so unblock does not snap ba
     if (path.startsWith('/api/users/me/friends')) return authorPage([]);
     const stub = collectionStub(path); if (stub !== undefined) return stub;
     if (path.startsWith('/api/feed/me')) return [];
+    if (path.startsWith('/api/posts/author/user-2')) return authorPage([]);
     if (path === '/api/users/user-2') return { id: 'user-2', fullName: 'Bạn Kiểm Thử' };
     if (path === '/api/users/user-2/friendship-status') return { status: 'NONE', friendshipId: null };
     if (path === '/api/users/user-2/follow-status') return { following, followerCount: following ? 1 : 0, followingCount: 0 };
@@ -512,13 +521,15 @@ test('AC2: loadProfile clears stale profilePostIds synchronously, stays absent o
       if (mode === 'slow-second') return new Promise(resolve => { holdSecondAuthor = resolve; });
     }
     if (path === '/api/users/user-2/follow-status') return { following: false, followerCount: 0, followingCount: 0 };
-    if (path === '/api/users/user-2/friendship-status') return { status: mode === 'friends' ? 'FRIENDS' : 'NONE', friendshipId: null };
+    if (path === '/api/users/user-2/friendship-status') return { status: mode === 'friends' ? 'FRIENDS' : 'NONE', friendshipId: mode === 'friends' ? 'friendship-2' : null };
     return previous(path, options);
   });
 
-  // 1. Initial load populates profilePostIds['user-2'] with the FRIENDS post.
+  // 1. Initial load populates profilePostIds['user-2'] with the FRIENDS post and syncs friends state.
   await h.render().loadProfile('user-2'); await tick();
   assert.deepEqual(Array.from(h.render().profilePostIds['user-2']), ['p-fr', 'p-pub']);
+  assert.equal(h.render().friends.includes('user-2'), true, 'loadProfile syncs FRIENDS into friends');
+  assert.deepEqual({ ...h.render().friendshipStatuses['user-2'] }, { status: 'FRIENDS', friendshipId: 'friendship-2' });
 
   // 2. Revisit with slow-first: profilePostIds['user-2'] must clear synchronously BEFORE fetch resolves.
   mode = 'slow-first';
@@ -533,6 +544,8 @@ test('AC2: loadProfile clears stale profilePostIds synchronously, stays absent o
   holdSecondAuthor(authorPage([privacyPost('p-pub', 'user-2')]));
   await newerLoad;
   assert.deepEqual(Array.from(h.render().profilePostIds['user-2']), ['p-pub']);
+  assert.equal(h.render().friends.includes('user-2'), false, 'loadProfile drops user-2 from friends when status is NONE');
+  assert.equal(h.render().friendshipStatuses['user-2'].status, 'NONE');
 
   // Now the stale first response (containing the revoked FRIENDS post) settles late and must NOT overwrite.
   holdFirstAuthor(authorPage([privacyPost('p-fr', 'user-2', 'FRIENDS'), privacyPost('p-pub', 'user-2')]));

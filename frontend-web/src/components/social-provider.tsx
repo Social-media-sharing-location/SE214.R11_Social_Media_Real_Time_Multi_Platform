@@ -71,6 +71,7 @@ function useSocialState() {
   const [chatConnected, setChatConnected] = useState(false);
   const profileCache = useRef(new Map<string, Person>()), profilePending = useRef(new Map<string, Promise<Person>>());
   const profileLoadSeqRef = useRef(new Map<string, number>());
+  const blockedRef = useRef(new Set<string>());
   const requestCache = useRef(new Map<string, FriendshipDto>());
   const conversationIndex = useRef(new Map<string, string>());
   const knownMessageIds = useRef(new Set<string>());
@@ -159,15 +160,29 @@ function useSocialState() {
       if (profileLoadSeqRef.current.get(id) !== seq) return;
       setProfilePostIds(current => ({ ...current, [id]: hydrated.map(post => post.id) }));
       if (id === api.getSession()?.accountId) return;
-      try {
-        const follow = parseFollowStatus(await api.request<FollowStatusDto>(`/api/users/${encodeURIComponent(id)}/follow-status`));
-        if (profileLoadSeqRef.current.get(id) !== seq) return;
-        if (follow) setFollowing(current => follow.following ? [...new Set([...current, id])] : current.filter(user => user !== id));
-      } catch (failure) { if (failure instanceof SessionChangedError) throw failure; }
+      if (!blockedRef.current.has(id)) {
+        try {
+          const follow = parseFollowStatus(await api.request<FollowStatusDto>(`/api/users/${encodeURIComponent(id)}/follow-status`));
+          if (profileLoadSeqRef.current.get(id) !== seq) return;
+          if (follow && !blockedRef.current.has(id)) setFollowing(current => follow.following ? [...new Set([...current, id])] : current.filter(user => user !== id));
+        } catch (failure) { if (failure instanceof SessionChangedError) throw failure; }
+      }
       try {
         const relation = parseFriendshipStatus(await api.request<FriendshipStatusDto>(`/api/users/${encodeURIComponent(id)}/friendship-status`));
         if (profileLoadSeqRef.current.get(id) !== seq) return;
-        if (relation) setRelation(id, relation);
+        if (relation) {
+          const effective = blockedRef.current.has(id) ? NO_RELATION : relation;
+          setRelation(id, effective);
+          setFriends(current => effective.status === "FRIENDS"
+            ? (current.includes(id) ? current : [...current, id])
+            : current.filter(user => user !== id));
+          if (effective.status === "PENDING_RECEIVED") {
+            setRequests(current => current.includes(id) ? current : [...current, id]);
+          } else {
+            setRequests(current => current.filter(user => user !== id));
+            requestCache.current.delete(id);
+          }
+        }
       } catch (failure) { if (failure instanceof SessionChangedError) throw failure; }
     });
   }, [perform, syncPeople, hydratePosts, setRelation]);
@@ -228,7 +243,13 @@ function useSocialState() {
         // AT-37: a block outranks every other relation, so nothing derived may keep the blocked ids.
         const blockedSet = new Set(blockedProfiles.map(profile => profile.id));
         [...friendProfiles, ...blockedProfiles, ...value(result[4], []).map(item => item.profile)].forEach(profile => profileCache.current.set(profile.id, toPerson(profile)));
-        requestCache.current = new Map(incoming.map(item => [item.requesterId, item])); setFriends(friendProfiles.map(profile => profile.id)); setRequests(incoming.map(item => item.requesterId)); await ensureProfiles(incoming.map(item => item.requesterId));
+        const activeFriends = friendProfiles.filter(profile => !blockedSet.has(profile.id));
+        const activeIncoming = incoming.filter(item => !blockedSet.has(item.requesterId));
+        requestCache.current = new Map(activeIncoming.map(item => [item.requesterId, item]));
+        setFriends(activeFriends.map(profile => profile.id));
+        setRequests(activeIncoming.map(item => item.requesterId));
+        await ensureProfiles(activeIncoming.map(item => item.requesterId));
+        blockedRef.current = blockedSet;
         setBlocked([...blockedSet]);
         setFollowing(current => { const kept = current.filter(id => !blockedSet.has(id)); return kept.length === current.length ? current : kept; });
         // Rebuilt, not merged: a FRIENDS or PENDING_RECEIVED entry the Backend no longer lists is stale
@@ -429,6 +450,7 @@ function useSocialState() {
     } catch (failure) {
       if (failure instanceof SessionChangedError) throw failure;
     }
+    blockedRef.current.add(id);
     setBlocked(current => [...new Set([...current, id])]); setFriends(current => current.filter(user => user !== id));
     setRequests(current => current.filter(user => user !== id)); setFollowing(current => current.filter(user => user !== id));
     requestCache.current.delete(id); setRelation(id, NO_RELATION);
@@ -439,6 +461,7 @@ function useSocialState() {
   }), [perform, setRelation, purgeRelationship, refreshData]);
   const unblockUser = useCallback((id: string) => perform(async () => {
     await api.request(`/api/users/${encodeURIComponent(id)}/block`, { method: "DELETE" });
+    blockedRef.current.delete(id);
     setBlocked(current => current.filter(user => user !== id));
     void refreshData().catch(() => { /* the blocked list already dropped the row */ });
     writeToast("Đã bỏ chặn người dùng.");
@@ -487,7 +510,7 @@ function useSocialState() {
     const urls = objectURLs.current;
     void Promise.resolve().then(async () => {
       if (!active) return;
-      profileCache.current.clear(); profilePending.current.clear(); profileLoadSeqRef.current.clear(); conversationIndex.current.clear(); requestCache.current.clear();
+      profileCache.current.clear(); profilePending.current.clear(); profileLoadSeqRef.current.clear(); blockedRef.current.clear(); conversationIndex.current.clear(); requestCache.current.clear();
       knownMessageIds.current.clear();
       uploadedFiles.current = new WeakMap();
       setPeople([emptySelf]); setPosts([]); setFeedIds([]); setConversations({});

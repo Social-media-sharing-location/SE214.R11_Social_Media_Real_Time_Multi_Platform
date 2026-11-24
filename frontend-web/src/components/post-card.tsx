@@ -285,7 +285,7 @@ export function PostCard({
               <MessageCircle aria-hidden="true" />Reply
             </Button>
           )}
-          {item.authorId === self.id && <Button disabled={!!pending} type="button" variant="ghost" className="comment-reply-btn"
+          {canComment && item.authorId === self.id && <Button disabled={!!pending} type="button" variant="ghost" className="comment-reply-btn"
             data-action="edit-comment" aria-label={`Edit comment by ${item.author}`}
             onClick={() => { setReplyTo(null); setEditingComment(item.id); setComment(item.text); commentInputRef.current?.focus(); }}>Edit</Button>}
           {item.authorId === self.id && <Button disabled={!!pending} type="button" variant="ghost" className="comment-reply-btn"

@@ -295,5 +295,15 @@ async def run(browser):
     await hit(browser, '[data-action="retry-profile"]')
     await poll(browser, f'''document.body.textContent.includes({json.dumps(a_public)})''', "retry loads A's PUBLIC post")
     await check(browser, f'''!document.body.textContent.includes({json.dumps(a_friends)})''', "A's FRIENDS post is gone after server-side unfriend")
+    await poll(
+        browser,
+        '''document.querySelector('[data-action="friend-request"]') !== null && !document.querySelector('[data-action="unfriend"]') && document.querySelector('.relationship-badge')?.textContent !== 'Bạn bè' ''',
+        "server-side unfriend updates controls to Kết bạn and clears Bạn bè badge",
+    )
+    await check(
+        browser,
+        '''document.querySelector('.relationship-badge')?.textContent === 'Đang theo dõi' ''',
+        "one-way follow stays visible as Đang theo dõi after server-side unfriend",
+    )
     assert await browser.evaluate("performance.timeOrigin") == spa_doc, "retry stayed in the same SPA session"
     print("PASS SE214-38 friend vs follow, backend-authoritative profile posts and AT-37 block", flush=True)

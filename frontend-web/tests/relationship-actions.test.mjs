@@ -201,3 +201,18 @@ test('AT-37: a closed dialog renders its error on the page instead', async () =>
   assert.ok(outside.every(node => /theo dõi/i.test(h.text(node))), 'the follow context copy is used');
   assert.equal(h.nodes.find(node => node.type === 'dialog').props.open, false, 'no confirmation is open for a follow');
 });
+
+test('AC1 / AC2: fetched friendshipStatuses NONE overrides a stale friends entry', () => {
+  const h = relationshipHarness({
+    friends: ['user-2'],
+    friendshipStatuses: { 'user-2': { status: 'NONE', friendshipId: null } },
+  });
+  h.render();
+  const badge = h.nodes.find(node => node.props?.['data-tone']);
+  assert.equal(badge.props['data-tone'], 'stranger');
+  assert.equal(badge.props.children, 'Chưa kết nối', 'explicit NONE overrides stale cached friends');
+  assert.doesNotMatch(h.html(), /Bạn bè/);
+  assert.ok(h.byAction('friend-request'), 'add-friend control is rendered');
+  assert.equal(h.text(h.byAction('friend-request')), 'Kết bạn');
+  assert.equal(h.byAction('unfriend'), undefined, 'unfriend control is gone once status is NONE');
+});

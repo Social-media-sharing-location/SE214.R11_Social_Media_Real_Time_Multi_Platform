@@ -188,6 +188,23 @@ test('AC2: PostCard honours backend permissions for reactions and comments', asy
   assert.equal(card.list(node => node.props?.className === 'comment-reply-btn' && textOf(node).includes('Reply')).length, 0, 'Reply buttons are hidden when canComment is false');
 });
 
+test('AC2 / AC3: own historical comment hides Edit while keeping Delete when canComment is false', async () => {
+  const postWithOwnComment = {
+    ...blockedPost({ canViewAuthor: true, canReact: false, canComment: false, canRate: false }),
+    comments: [
+      { id: 'comment-own', authorId: 'user-1', author: 'Thiên Sơn', text: 'Bình luận cũ của tôi', createdAt: '2026-11-23T08:00:00Z' },
+    ],
+  };
+  const card = postCard({ post: postWithOwnComment, addComment: async () => {}, reactToPost: async () => {} });
+  card.open();
+  card.find(node => node.props?.['data-testid'] === 'post-comment-trigger').props.onClick();
+  await tick();
+  card.open();
+  assert.match(card.text(), /Bình luận cũ của tôi/, 'own historical comment stays readable');
+  assert.equal(card.find(node => node.props?.['data-action'] === 'edit-comment'), undefined, 'Edit button is hidden when canComment is false');
+  assert.ok(card.find(node => node.props?.['data-action'] === 'delete-comment'), 'Delete button remains available for own historical comment');
+});
+
 test('AC3: PUBLIC post at a PERMANENTLY_CLOSED place shows prior comments read-only without input or Reply', async () => {
   const closedPlacePost = {
     ...blockedPost({ canViewAuthor: true, canReact: false, canComment: false, canRate: false }),

@@ -11,7 +11,6 @@ import {
 } from "@/components/ui/dialog";
 import { useSocial } from "@/components/social-provider";
 import {
-  NO_RELATION,
   mapRelationshipError,
   relationshipBadgeText,
   type FriendshipRelationStatus,
@@ -50,11 +49,11 @@ export function RelationshipActions({ person }: { person: Person }) {
   const trigger = useRef<HTMLButtonElement | null>(null);
 
   const isBlocked = blocked.includes(person.id);
-  const relation = friendshipStatuses[person.id] ?? NO_RELATION;
-  const status: FriendshipRelationStatus = friends.includes(person.id) ? "FRIENDS" : relation.status;
+  const relation = friendshipStatuses[person.id];
+  const status: FriendshipRelationStatus = relation?.status ?? (friends.includes(person.id) ? "FRIENDS" : "NONE");
   const isFollowing = following.includes(person.id);
   const badge = relationshipBadgeText({
-    friendship: { status, friendshipId: relation.friendshipId },
+    friendship: { status, friendshipId: relation?.friendshipId ?? null },
     following: isFollowing,
     blockedBySelf: isBlocked,
   });
