@@ -46,7 +46,7 @@ class ReviewRatingServiceTest {
     private final PlaceFanpageVerifier fanpages = mock(PlaceFanpageVerifier.class);
     private final Instant now = Instant.parse("2026-11-21T00:00:00Z");
     private final ReviewRatingService service = new ReviewRatingService(posts, ratings, scores, idempotency, accounts,
-            new PlaceLinkedPostAccess(relationships), fanpages, Clock.fixed(now, ZoneOffset.UTC));
+            new PlaceLinkedPostAccess(relationships), fanpages, new com.fasterxml.jackson.databind.ObjectMapper(), Clock.fixed(now, ZoneOffset.UTC));
 
     @BeforeEach
     void setup() {
@@ -152,8 +152,10 @@ class ReviewRatingServiceTest {
         when(relationships.get("author", "rater")).thenReturn(new PostRelationshipClient.Relationship(true, false));
         assertCode(() -> put("{\"score\":3}"), 403, "PERMISSION_DENIED");
 
-        when(relationships.get("author", "rater")).thenReturn(new PostRelationshipClient.Relationship(false, false));
         when(posts.find("review")).thenReturn(Optional.of(review("FRIENDS")));
+        assertCode(() -> put("{\"score\":3}"), 404, "RESOURCE_NOT_FOUND");
+
+        when(relationships.get("author", "rater")).thenReturn(new PostRelationshipClient.Relationship(false, false));
         assertCode(() -> put("{\"score\":3}"), 404, "RESOURCE_NOT_FOUND");
 
         var share = review("PUBLIC");
@@ -181,6 +183,12 @@ class ReviewRatingServiceTest {
                 + "\"communityAverage\":null,\"reviewScore\":5.0,\"weight\":1.0,\"summaryVersion\":1}");
         when(ratings.ratingOf("review", "rater")).thenReturn(Optional.empty());
         assertThat(service.reviewRating("review", "rater", null).get("myScore").isNull()).isTrue();
+    }
+
+    @Test
+    void relationshipLookupFailureIsServiceUnavailableNotForbidden() {
+        when(relationships.get("author", "rater")).thenReturn(null);
+        assertCode(() -> put("{\"score\":3}"), 503, "SERVICE_UNAVAILABLE");
     }
 
     @Test

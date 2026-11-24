@@ -35,19 +35,19 @@ public class ReviewRatingService {
     private final PostAccountClient accounts;
     private final PlaceLinkedPostAccess access;
     private final PlaceFanpageVerifier fanpages;
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper;
     private final Clock clock;
 
     @org.springframework.beans.factory.annotation.Autowired
     public ReviewRatingService(PlaceLinkedPostRepository posts, ReviewRatingRepository ratings, PlaceScoreRepository scores,
                                PostIdempotencyRepository idempotency, PostAccountClient accounts,
-                               PlaceLinkedPostAccess access, PlaceFanpageVerifier fanpages) {
-        this(posts, ratings, scores, idempotency, accounts, access, fanpages, Clock.systemUTC());
+                               PlaceLinkedPostAccess access, PlaceFanpageVerifier fanpages, ObjectMapper mapper) {
+        this(posts, ratings, scores, idempotency, accounts, access, fanpages, mapper, Clock.systemUTC());
     }
 
     ReviewRatingService(PlaceLinkedPostRepository posts, ReviewRatingRepository ratings, PlaceScoreRepository scores,
                         PostIdempotencyRepository idempotency, PostAccountClient accounts,
-                        PlaceLinkedPostAccess access, PlaceFanpageVerifier fanpages, Clock clock) {
+                        PlaceLinkedPostAccess access, PlaceFanpageVerifier fanpages, ObjectMapper mapper, Clock clock) {
         this.posts = posts;
         this.ratings = ratings;
         this.scores = scores;
@@ -55,6 +55,7 @@ public class ReviewRatingService {
         this.accounts = accounts;
         this.access = access;
         this.fanpages = fanpages;
+        this.mapper = mapper;
         this.clock = clock;
     }
 
