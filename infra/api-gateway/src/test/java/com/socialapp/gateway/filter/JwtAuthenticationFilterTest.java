@@ -241,6 +241,5 @@ class JwtAuthenticationFilterTest {
         assertThat(exchange.getResponse().getHeaders().getAccessControlAllowHeaders())
                 .anyMatch(value -> value.equalsIgnoreCase("idempotency-key"));
         assertThat(exchange.getResponse().getStatusCode()).isNotEqualTo(HttpStatus.FORBIDDEN);
-)
     }
 }
