@@ -496,3 +496,60 @@ test('PR #64 review: blockUser best-effort unfollows so unblock does not snap ba
   assert.deepEqual(Array.from(h.render().blocked), ['user-2'], 'blockUser completes even when DELETE /follow fails transiently');
   assert.equal(h.render().following.includes('user-2'), false);
 });
+
+test('AC2: loadProfile clears stale profilePostIds synchronously, stays absent on 500, and drops out-of-order responses', async () => {
+  const h = harness();
+  let mode = 'friends';
+  let holdFirstAuthor;
+  let holdSecondAuthor;
+  h.setRequest((path, options, previous) => {
+    const stub = collectionStub(path); if (stub !== undefined) return stub;
+    if (path === '/api/users/user-2') return { id: 'user-2', fullName: 'Bạn Kiểm Thử' };
+    if (path.startsWith('/api/posts/author/user-2')) {
+      if (mode === 'friends') return authorPage([privacyPost('p-fr', 'user-2', 'FRIENDS'), privacyPost('p-pub', 'user-2')]);
+      if (mode === 'fail') return Promise.reject(new ApiError('Backend error', 500));
+      if (mode === 'slow-first') return new Promise(resolve => { holdFirstAuthor = resolve; });
+      if (mode === 'slow-second') return new Promise(resolve => { holdSecondAuthor = resolve; });
+    }
+    if (path === '/api/users/user-2/follow-status') return { following: false, followerCount: 0, followingCount: 0 };
+    if (path === '/api/users/user-2/friendship-status') return { status: mode === 'friends' ? 'FRIENDS' : 'NONE', friendshipId: null };
+    return previous(path, options);
+  });
+
+  // 1. Initial load populates profilePostIds['user-2'] with the FRIENDS post.
+  await h.render().loadProfile('user-2'); await tick();
+  assert.deepEqual(Array.from(h.render().profilePostIds['user-2']), ['p-fr', 'p-pub']);
+
+  // 2. Revisit with slow-first: profilePostIds['user-2'] must clear synchronously BEFORE fetch resolves.
+  mode = 'slow-first';
+  const slowLoad = h.render().loadProfile('user-2');
+  assert.equal(h.render().profilePostIds['user-2'], undefined, 'stale profilePostIds cleared synchronously before await');
+  await tick();
+
+  // 3. A newer revisit (slow-second) starts while slow-first is still in flight; older response must be discarded.
+  mode = 'slow-second';
+  const newerLoad = h.render().loadProfile('user-2');
+  await tick();
+  holdSecondAuthor(authorPage([privacyPost('p-pub', 'user-2')]));
+  await newerLoad;
+  assert.deepEqual(Array.from(h.render().profilePostIds['user-2']), ['p-pub']);
+
+  // Now the stale first response (containing the revoked FRIENDS post) settles late and must NOT overwrite.
+  holdFirstAuthor(authorPage([privacyPost('p-fr', 'user-2', 'FRIENDS'), privacyPost('p-pub', 'user-2')]));
+  await slowLoad;
+  assert.deepEqual(Array.from(h.render().profilePostIds['user-2']), ['p-pub'], 'out-of-order stale response is discarded');
+
+  // 4. Revisit failing with 500 clears cached profilePostIds and leaves it absent.
+  mode = 'fail';
+  await assert.rejects(() => h.render().loadProfile('user-2'), err => err instanceof ApiError && err.status === 500);
+  assert.equal(h.render().profilePostIds['user-2'], undefined, 'failed loadProfile leaves profilePostIds absent');
+
+  // 5. clearProfilePosts evicts another user's cached ids and invalidates an in-flight load, while leaving self untouched.
+  mode = 'slow-first';
+  const inFlight = h.render().loadProfile('user-2');
+  await tick();
+  h.render().clearProfilePosts('user-2');
+  holdFirstAuthor(authorPage([privacyPost('p-fr', 'user-2', 'FRIENDS')]));
+  await inFlight;
+  assert.equal(h.render().profilePostIds['user-2'], undefined, 'clearProfilePosts discards settled in-flight response');
+});

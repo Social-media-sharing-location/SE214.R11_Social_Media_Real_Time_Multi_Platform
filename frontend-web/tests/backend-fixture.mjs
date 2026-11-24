@@ -80,6 +80,16 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
   // SE214-64 / AT-37: a block stops new cross-module interactions in both directions,
   // while every history row (messages, comments, reactions) stays where it is.
   const isBlockedEitherWay = (a, b) => Boolean(a && b) && state.blocks.some(block => (block.userId === a && block.targetId === b) || (block.userId === b && block.targetId === a));
+  const isPlaceInteractionLocked = placeId => {
+    if (!placeId) return false;
+    const place = state.places.find(item => item.id === placeId);
+    return Boolean(place && (place.businessStatus === 'PERMANENTLY_CLOSED' || place.businessStatus === 'RELOCATED'));
+  };
+  const withPostPermissions = post => (
+    post.placeId && isPlaceInteractionLocked(post.placeId)
+      ? { ...post, permissions: { canViewAuthor: true, canReact: false, canComment: false, canRate: false } }
+      : post
+  );
   const placeView = p => ({
     id: p.id,
     name: p.name,
@@ -109,7 +119,7 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
       };
     }
     const authorProfile = state.profiles.find(item => item.id === post.authorId);
-    const canInteract = Boolean(actor);
+    const canInteract = Boolean(actor) && !isPlaceInteractionLocked(post.placeId);
     return {
       postId: post.postId,
       postType: post.postType,
@@ -128,6 +138,7 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
   // Typed posts answer with the PB-02 `PostFull` shape (postId / visibility / publishedAt / author).
   const postFullView = post => {
     const authorProfile = state.profiles.find(item => item.id === post.authorId);
+    const canInteract = !isPlaceInteractionLocked(post.placeId);
     return {
       postId: post.id,
       postType: post.postType,
@@ -143,7 +154,7 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
       ...(post.content !== undefined ? { content: post.content } : {}),
       ...(post.mediaUrls?.length ? { mediaUrls: [...post.mediaUrls] } : {}),
       ...(post.review !== undefined ? { review: post.review } : {}),
-      permissions: { canViewAuthor: true, canReact: true, canComment: true, canRate: true },
+      permissions: { canViewAuthor: true, canReact: canInteract, canComment: canInteract, canRate: canInteract },
     };
   };
   const isAdmin = uid => accounts.find(item => item.id === uid)?.role === 'ADMIN';
@@ -314,11 +325,11 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
       }
     }
     if ((match = path.match(/^\/api\/users\/([^/]+)$/)) && method === 'GET') return find('profiles', match[1]);
-    if (path === '/api/feed/me' && method === 'GET') return page(state.posts.filter(p => !p.groupId && !p.pageId && visibleTo(p, actor)), query).content;
+    if (path === '/api/feed/me' && method === 'GET') return page(state.posts.filter(p => !p.groupId && !p.pageId && visibleTo(p, actor)), query).content.map(withPostPermissions);
     if (path === '/api/feed/seen' && method === 'POST') return null;
-    if (path === '/api/posts/batch' && method === 'GET') return state.posts.filter(p => (query.get('ids') || '').split(',').includes(p.id));
-    if (path === '/api/posts/search' && method === 'GET') return page(state.posts.filter(p => p.privacy === 'PUBLIC' && p.content.toLowerCase().includes((query.get('q') || '').toLowerCase())), query);
-    if ((match = path.match(/^\/api\/posts\/(author|page)\/([^/]+)$/)) && method === 'GET') return page(state.posts.filter(p => p[`${match[1]}Id`] === match[2] && visibleTo(p, actor)), query);
+    if (path === '/api/posts/batch' && method === 'GET') return state.posts.filter(p => (query.get('ids') || '').split(',').includes(p.id)).map(withPostPermissions);
+    if (path === '/api/posts/search' && method === 'GET') return page(state.posts.filter(p => p.privacy === 'PUBLIC' && p.content.toLowerCase().includes((query.get('q') || '').toLowerCase())).map(withPostPermissions), query);
+    if ((match = path.match(/^\/api\/posts\/(author|page)\/([^/]+)$/)) && method === 'GET') return page(state.posts.filter(p => p[`${match[1]}Id`] === match[2] && visibleTo(p, actor)).map(withPostPermissions), query);
     if (path === '/api/posts' && method === 'POST' && body && typeof body === 'object' && body.postType !== undefined) return createTypedPost(body, actor, headers);
     if ((match = path.match(/^\/api\/posts\/([^/]+)\/visibility$/)) && method === 'PATCH') {
       const key = requireIdempotencyKey(headers.idempotencyKey);
@@ -356,7 +367,7 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
     }
     if ((match = path.match(/^\/api\/posts\/([^/]+)(\/pin)?$/))) {
       const post = find('posts', match[1]);
-      if (method === 'GET' && !match[2]) return post.postType !== undefined ? postFullView(post) : post;
+      if (method === 'GET' && !match[2]) return post.postType !== undefined ? postFullView(post) : withPostPermissions(post);
       valid(post.authorId === actor, 'Only author may change post', 403);
       if (match[2] && ['PUT', 'DELETE'].includes(method)) { post.pinned = method === 'PUT'; return post; }
       if (method === 'PUT') { for (const field of ['content', 'mediaUrls', 'privacy', 'customAudienceUserIds', 'taggedUserIds']) if (body[field] != null) post[field] = body[field]; post.updatedAt = stamp(); return post; }
@@ -368,6 +379,7 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
     if (path === '/api/comments' && method === 'POST') {
       valid(body.content?.trim(), 'content must not be blank'); valid(body.targetType !== 'COMMENT', 'Comments cannot be content targets');
       const parent = target(body.targetType, body.targetId);
+      valid(!(body.targetType === 'POST' && isPlaceInteractionLocked(parent.placeId)), 'Không thể bình luận: địa điểm đã đóng cửa', 403, 'PLACE_CLOSED');
       valid(!isBlockedEitherWay(actor, parent.authorId), 'Không thể bình luận: đang có chặn giữa hai bên', 403);
       if (body.parentCommentId) {
         const c = find('comments', body.parentCommentId); valid(!c.deleted, 'Comment not found', 404); valid(c.targetId === body.targetId && c.targetType === body.targetType, 'Reply parent mismatch');
@@ -392,6 +404,7 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
       if (method === 'DELETE') { state[collection] = state[collection].filter(r => !pair(r)); if (collection === 'reactions') counts(query.get('targetType'), query.get('targetId')); return null; }
       if (method === 'PUT') {
         const content = target(body.targetType, body.targetId); if (collection === 'reactions') valid(['LIKE', 'LOVE', 'HAHA', 'WOW', 'SAD', 'ANGRY'].includes(body.type), 'Invalid reaction');
+        if (collection === 'reactions') valid(!(body.targetType === 'POST' && isPlaceInteractionLocked(content.placeId)), 'Không thể bày tỏ cảm xúc: địa điểm đã đóng cửa', 403, 'PLACE_CLOSED');
         if (collection === 'reactions') valid(!isBlockedEitherWay(actor, content.authorId), 'Không thể bày tỏ cảm xúc: đang có chặn giữa hai bên', 403);
         if (existing) { if (collection === 'reactions') existing.type = body.type; return existing; }
         const row = { id: id(collection === 'saved' ? 'saved' : 'reaction'), ...body, targetOwnerId: content.authorId, userId: actor, createdAt: stamp() };

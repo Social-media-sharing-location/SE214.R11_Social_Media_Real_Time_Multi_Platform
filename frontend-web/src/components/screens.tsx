@@ -724,11 +724,18 @@ export function ProfileScreen({ name = "" }: { name?: string }) {
     blocked,
     profilePostIds,
     loadProfile,
+    clearProfilePosts,
   } = useSocial();
   const action = useAsyncAction();
   const { run } = action;
   const profileId = name || self.id;
-  useEffect(() => { if (profileId) void run("profile", () => loadProfile(profileId)); }, [profileId, loadProfile, run]);
+  useEffect(() => {
+    if (!profileId) return;
+    void run("profile", () => loadProfile(profileId));
+    return () => {
+      if (profileId && profileId !== self.id) clearProfilePosts?.(profileId);
+    };
+  }, [profileId, self.id, loadProfile, clearProfilePosts, run]);
   const [tab, setTab] = useState("posts");
   const contentMotion = useAnimationControls();
   const previousTab = useRef(tab);
@@ -747,11 +754,15 @@ export function ProfileScreen({ name = "" }: { name?: string }) {
   // AC2: only the latest `GET /api/posts/author/{id}` answer may decide what this page renders.
   // Another user's page never falls back to the global cache — that is the leak this fixes.
   const authorizedIds = profileId ? profilePostIds[profileId] : undefined;
-  const ownPosts: Post[] = person
-    ? (authorizedIds ?? (isSelf ? null : [])) === null
-      ? posts.filter((post) => post.authorId === person.id)
-      : (authorizedIds || []).map((id) => posts.find((post) => post.id === id)).filter((post): post is Post => !!post)
-    : [];
+  const ownPosts: Post[] = !person
+    ? []
+    : isSelf
+      ? authorizedIds === undefined
+        ? posts.filter((post) => post.authorId === person.id)
+        : authorizedIds.map((id) => posts.find((post) => post.id === id)).filter((post): post is Post => !!post)
+      : action.pending === "profile" || !!action.error || authorizedIds === undefined
+        ? []
+        : authorizedIds.map((id) => posts.find((post) => post.id === id)).filter((post): post is Post => !!post);
   const list =
     tab === "saved" && isSelf
       ? posts.filter((post) => saved.includes(post.id))
@@ -853,7 +864,29 @@ export function ProfileScreen({ name = "" }: { name?: string }) {
           </nav>
           <ActionFeedback {...action} />
           <motion.div id="profilePosts" animate={contentMotion}>
-            {tab === "photos" ? (
+            {!isSelf && action.pending === "profile" ? (
+              <Empty title="Đang tải bài viết…">
+                Đang xác minh quyền xem từ máy chủ…
+              </Empty>
+            ) : !isSelf && action.error ? (
+              <div className="empty-state">
+                <span className="empty-symbol" aria-hidden="true">
+                  ✳
+                </span>
+                <h2>Không tải được bài viết</h2>
+                <p>Không thể xác minh quyền xem từ máy chủ lúc này.</p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  data-action="retry-profile"
+                  onClick={() => {
+                    if (profileId) void run("profile", () => loadProfile(profileId));
+                  }}
+                >
+                  Thử tải lại
+                </Button>
+              </div>
+            ) : tab === "photos" ? (
               photos.length ? (
                 <MediaGrid items={photos} />
               ) : (
@@ -882,6 +915,16 @@ export function ProfileScreen({ name = "" }: { name?: string }) {
         <>
           <ActionFeedback {...action} />
           <Empty title={action.pending ? "Loading profile…" : "Profile not found"}>Find more people in Friends.</Empty>
+          {action.error && profileId && (
+            <Button
+              type="button"
+              variant="outline"
+              data-action="retry-profile"
+              onClick={() => void run("profile", () => loadProfile(profileId))}
+            >
+              Thử tải lại
+            </Button>
+          )}
           <Link className="text-link" href="/friends">
             Discover people →
           </Link>

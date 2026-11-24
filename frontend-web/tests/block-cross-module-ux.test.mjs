@@ -188,6 +188,29 @@ test('AC2: PostCard honours backend permissions for reactions and comments', asy
   assert.equal(card.list(node => node.props?.className === 'comment-reply-btn' && textOf(node).includes('Reply')).length, 0, 'Reply buttons are hidden when canComment is false');
 });
 
+test('AC3: PUBLIC post at a PERMANENTLY_CLOSED place shows prior comments read-only without input or Reply', async () => {
+  const closedPlacePost = {
+    ...blockedPost({ canViewAuthor: true, canReact: false, canComment: false, canRate: false }),
+    id: 'post-closed-place',
+    postType: 'SHARE',
+    placeId: 'place-closed-1',
+    audience: 'Public',
+    comments: [{ id: 'c-old', authorId: 'user-2', author: 'Bạn Kiểm Thử', text: 'Bình luận trước khi đóng cửa', createdAt: '2026-11-23T08:00:00Z' }],
+  };
+  const card = postCard({ post: closedPlacePost, addComment: async () => {}, reactToPost: async () => {} });
+  card.open();
+  const trigger = card.find(node => node.props?.['data-testid'] === 'post-comment-trigger');
+  assert.equal(Boolean(trigger.props.disabled), false);
+  trigger.props.onClick();
+  await tick();
+  card.open();
+  assert.match(card.text(), /Bình luận trước khi đóng cửa/);
+  const notice = card.find(node => node.props?.role === 'status' && String(node.props?.className).includes('relationship-notice'));
+  assert.ok(notice, 'read-only banner is shown for locked closed-place post');
+  assert.equal(card.find(node => node.props?.className === 'comment-input-wrap'), undefined);
+  assert.equal(card.list(node => node.props?.className === 'comment-reply-btn' && textOf(node).includes('Reply')).length, 0);
+});
+
 test('PostCard scopes interact permission copy away from edit, delete, and report', async () => {
   const ownPost = { ...blockedPost({ canViewAuthor: true, canReact: true, canComment: true, canRate: true }), authorId: 'user-1', author: 'Thiên Sơn', own: true };
   const forbidden = () => Object.assign(new Error('Không có quyền thực hiện thao tác này'), { status: 403 });

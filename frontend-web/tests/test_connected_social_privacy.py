@@ -24,9 +24,13 @@ FRIENDS_POST_3 = "Bài bạn bè của người gửi"
 PRIOR_COMMENT = "Bình luận cũ của Kiểm Thử"
 
 
-def request(path, body=None, method="POST", token=None):
+def request(path, body=None, method="POST", token=None, extra_headers=None):
     payload = None if body is None else json.dumps(body).encode()
-    headers = {"Content-Type": "application/json", **({"Authorization": f"Bearer {token}"} if token else {})}
+    headers = {
+        "Content-Type": "application/json",
+        **({"Authorization": f"Bearer {token}"} if token else {}),
+        **(extra_headers or {}),
+    }
     req = urllib.request.Request(FIXTURE + path, data=payload, headers=headers, method=method)
     try:
         with urllib.request.urlopen(req, timeout=10) as response:
@@ -54,12 +58,12 @@ async def seed_history():
     assert status == 200, (status, envelope)
 
 
-async def login(browser):
+async def login(browser, email="son@example.test"):
     await navigate(browser, "/login", "#login-email")
-    await input_text(browser, "#login-email", "son@example.test")
+    await input_text(browser, "#login-email", email)
     await input_text(browser, "#login-password", "Passw0rd!test")
     await submit(browser, ".login-form")
-    await poll(browser, "location.pathname === '/' && document.querySelector('.nav-item')", "signed in through the login form", timeout=30)
+    await poll(browser, "location.pathname === '/' && document.querySelector('.nav-item')", f"signed in as {email} through the login form", timeout=30)
 
 
 async def hit(browser, selector):
@@ -208,4 +212,88 @@ async def run(browser):
     await check(browser, "document.querySelector('.relationship-notice') === null && document.querySelector('[data-action=\\'follow\\']') !== null", "an unblocked profile returns to normal")
     await navigate(browser, "/messages/user-2", '[data-form="message"]')
     await poll(browser, '!document.querySelector(\'[name="message"]\').disabled', "messaging works again after unblocking")
+
+    # --- AC3: PUBLIC post on a PERMANENTLY_CLOSED Place keeps old comments readable and rejects new ones ---
+    closed_place = {
+        "id": "place-closed-1",
+        "name": "Quán Cũ Đã Đóng",
+        "primaryCategoryId": "cafe",
+        "secondaryCategoryIds": [],
+        "businessStatus": "ACTIVE",
+        "recordStatus": "ACTIVE",
+        "location": {"address": "101 Lê Lợi", "latitude": 10.77, "longitude": 106.66},
+    }
+    status, _ = request("/__test/seed-place", {"place": closed_place})
+    assert status == 200, status
+    status, closed_post_env = request(
+        "/api/posts",
+        {"postType": "SHARE", "visibility": "PUBLIC", "placeId": "place-closed-1", "content": "Bài công khai tại địa điểm sắp đóng"},
+        token="access-user-2",
+        extra_headers={"Idempotency-Key": "closed-place-post-1"},
+    )
+    assert status == 201, (status, closed_post_env)
+    closed_post_id = closed_post_env["data"]["postId"]
+    old_place_comment = "Bình luận trước khi đóng cửa"
+    status, _ = request(
+        "/api/comments",
+        {"targetType": "POST", "targetId": closed_post_id, "targetOwnerId": "user-2", "content": old_place_comment},
+        token="access-user-1",
+    )
+    assert status == 201, status
+    status, _ = request("/__test/seed-place", {"place": {**closed_place, "businessStatus": "PERMANENTLY_CLOSED"}})
+    assert status == 200, status
+
+    get_status, get_comments_env = request(f"/api/comments?targetType=POST&targetId={closed_post_id}", method="GET", token="access-user-1")
+    assert get_status == 200 and any(c["content"] == old_place_comment for c in get_comments_env["data"]["content"]), (get_status, get_comments_env)
+    post_status, post_comment_env = request(
+        "/api/comments",
+        {"targetType": "POST", "targetId": closed_post_id, "targetOwnerId": "user-2", "content": "Bình luận mới khi đã đóng"},
+        token="access-user-1",
+    )
+    assert post_status == 403, (post_status, post_comment_env)
+
+    await navigate(browser, f"/post/{closed_post_id}", f"#post{closed_post_id}")
+    await hit(browser, f'#post{closed_post_id} [data-testid="post-comment-trigger"]')
+    await poll(browser, f'''[...document.querySelectorAll('[role="dialog"]')].some(d => d.textContent.includes({json.dumps(old_place_comment)}))''', "closed-place post opens comment dialog with historical comment")
+    await check(browser, '''[...document.querySelectorAll('[role="dialog"]')].some(d => d.textContent.includes('Không thể bình luận mới'))''', "closed-place comment dialog shows read-only notice")
+    await check(browser, '''!document.querySelector('[role="dialog"] .comment-input-wrap') && ![...document.querySelectorAll('[role="dialog"] .comment-reply-btn')].some(el => el.textContent?.includes('Reply'))''', "closed-place comment dialog hides input and Reply buttons")
+
+    # --- AC2: Server-side unfriend (A unfriends B) in the same SPA session ---
+    status, _ = request("/__test/reset")
+    assert status == 200, status
+    a_public = "Bài công khai của A"
+    a_friends = "Bài bạn bè bí mật của A"
+    for privacy, content in (("PUBLIC", a_public), ("FRIENDS", a_friends)):
+        status, env = request("/api/posts", {"content": content, "privacy": privacy}, token="access-user-1")
+        assert status == 201, (status, env)
+
+    await browser.evaluate("sessionStorage.clear()")
+    await login(browser, "friend@example.test")
+    spa_doc = await browser.evaluate("performance.timeOrigin")
+    await hit(browser, '.nav-item[href="/friends"]')
+    await poll(browser, '''location.pathname === '/friends' && document.querySelector('a[href="/profile/user-1"]') !== null''', "SPA navigation to /friends shows A in friend list")
+    await hit(browser, 'a.text-link[href="/profile/user-1"]')
+    await poll(browser, f'''location.pathname === '/profile/user-1' && document.body.textContent.includes({json.dumps(a_friends)}) && document.body.textContent.includes({json.dumps(a_public)})''', "B sees A's FRIENDS and PUBLIC posts while friends")
+    assert await browser.evaluate("performance.timeOrigin") == spa_doc, "expected SPA navigation without full reload"
+
+    # A unfriends B on the server (B never clicked unfriend).
+    status, _ = request("/api/users/friends/user-2", method="DELETE", token="access-user-1")
+    assert status == 200, status
+
+    # B navigates away and re-opens /profile/user-1 in the same SPA session while author posts fetch fails.
+    await hit(browser, '.nav-item[href="/friends"]')
+    await poll(browser, '''location.pathname === '/friends' && document.querySelector('a.text-link[href="/profile/user-1"]') !== null''', "SPA navigation back to /friends")
+    status, _ = request("/__test/fail-next", {"path": "/api/posts/author/user-1", "method": "GET", "status": 500, "message": "Lỗi tải bài viết"})
+    assert status == 200, status
+
+    await hit(browser, 'a.text-link[href="/profile/user-1"]')
+    await poll(browser, '''location.pathname === '/profile/user-1' && document.querySelector('[data-action="retry-profile"]') !== null''', "failed revisit shows retry button instead of stale posts")
+    assert await browser.evaluate("performance.timeOrigin") == spa_doc, "revisit happened in the same SPA session"
+    await check(browser, f'''!document.body.textContent.includes({json.dumps(a_friends)}) && !document.body.textContent.includes({json.dumps(a_public)})''', "stale cached posts do not appear when author fetch fails")
+
+    # Retry succeeds: only A's PUBLIC post appears and A's FRIENDS post stays gone.
+    await hit(browser, '[data-action="retry-profile"]')
+    await poll(browser, f'''document.body.textContent.includes({json.dumps(a_public)})''', "retry loads A's PUBLIC post")
+    await check(browser, f'''!document.body.textContent.includes({json.dumps(a_friends)})''', "A's FRIENDS post is gone after server-side unfriend")
+    assert await browser.evaluate("performance.timeOrigin") == spa_doc, "retry stayed in the same SPA session"
     print("PASS SE214-38 friend vs follow, backend-authoritative profile posts and AT-37 block", flush=True)

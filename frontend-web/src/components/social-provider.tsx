@@ -70,6 +70,7 @@ function useSocialState() {
   const [shareFlight, setShareFlight] = useState<{ id: number; from: { x: number; y: number } } | null>(null), shareCounter = useRef(0);
   const [chatConnected, setChatConnected] = useState(false);
   const profileCache = useRef(new Map<string, Person>()), profilePending = useRef(new Map<string, Promise<Person>>());
+  const profileLoadSeqRef = useRef(new Map<string, number>());
   const requestCache = useRef(new Map<string, FriendshipDto>());
   const conversationIndex = useRef(new Map<string, string>());
   const knownMessageIds = useRef(new Set<string>());
@@ -125,22 +126,51 @@ function useSocialState() {
   }), [perform, ensureProfiles]);
   const loadPost = useCallback((id: string) => perform(async () => { await hydratePosts([await api.request<PostDto>(`/api/posts/${encodeURIComponent(id)}`)]); }), [perform, hydratePosts]);
   const setRelation = useCallback((id: string, relation: FriendshipRelation) => setFriendshipStatuses(current => ({ ...current, [id]: relation })), []);
-  const loadProfile = useCallback((id: string) => perform(async () => {
-    const profile = await api.request<ProfileDto>(`/api/users/${encodeURIComponent(id)}`), authored = await pages<PostDto>(`/api/posts/author/${encodeURIComponent(id)}`);
-    profileCache.current.set(id, toPerson(profile)); syncPeople(); const hydrated = await hydratePosts(authored);
-    // AC2: the latest author response is the only authority on what this profile may render —
-    // the global `posts` cache keeps older FRIENDS posts and must never decide this.
-    setProfilePostIds(current => ({ ...current, [id]: hydrated.map(post => post.id) }));
-    if (id === api.getSession()?.accountId) return;
-    try {
-      const follow = parseFollowStatus(await api.request<FollowStatusDto>(`/api/users/${encodeURIComponent(id)}/follow-status`));
-      if (follow) setFollowing(current => follow.following ? [...new Set([...current, id])] : current.filter(user => user !== id));
-    } catch (failure) { if (failure instanceof SessionChangedError) throw failure; }
-    try {
-      const relation = parseFriendshipStatus(await api.request<FriendshipStatusDto>(`/api/users/${encodeURIComponent(id)}/friendship-status`));
-      if (relation) setRelation(id, relation);
-    } catch (failure) { if (failure instanceof SessionChangedError) throw failure; }
-  }), [perform, syncPeople, hydratePosts, setRelation]);
+  const clearProfilePosts = useCallback((id: string) => {
+    const selfId = api.getSession()?.accountId || "";
+    if (!id || id === selfId) return;
+    const nextSeq = (profileLoadSeqRef.current.get(id) ?? 0) + 1;
+    profileLoadSeqRef.current.set(id, nextSeq);
+    setProfilePostIds(current => {
+      if (!(id in current)) return current;
+      const next = { ...current };
+      delete next[id];
+      return next;
+    });
+  }, []);
+  const loadProfile = useCallback((id: string) => {
+    const isOther = id !== (api.getSession()?.accountId || "");
+    const seq = (profileLoadSeqRef.current.get(id) ?? 0) + 1;
+    profileLoadSeqRef.current.set(id, seq);
+    if (isOther) {
+      setProfilePostIds(current => {
+        if (!(id in current)) return current;
+        const next = { ...current };
+        delete next[id];
+        return next;
+      });
+    }
+    return perform(async () => {
+      const profile = await api.request<ProfileDto>(`/api/users/${encodeURIComponent(id)}`), authored = await pages<PostDto>(`/api/posts/author/${encodeURIComponent(id)}`);
+      if (profileLoadSeqRef.current.get(id) !== seq) return;
+      profileCache.current.set(id, toPerson(profile)); syncPeople(); const hydrated = await hydratePosts(authored);
+      // AC2: the latest author response is the only authority on what this profile may render —
+      // the global `posts` cache keeps older FRIENDS posts and must never decide this.
+      if (profileLoadSeqRef.current.get(id) !== seq) return;
+      setProfilePostIds(current => ({ ...current, [id]: hydrated.map(post => post.id) }));
+      if (id === api.getSession()?.accountId) return;
+      try {
+        const follow = parseFollowStatus(await api.request<FollowStatusDto>(`/api/users/${encodeURIComponent(id)}/follow-status`));
+        if (profileLoadSeqRef.current.get(id) !== seq) return;
+        if (follow) setFollowing(current => follow.following ? [...new Set([...current, id])] : current.filter(user => user !== id));
+      } catch (failure) { if (failure instanceof SessionChangedError) throw failure; }
+      try {
+        const relation = parseFriendshipStatus(await api.request<FriendshipStatusDto>(`/api/users/${encodeURIComponent(id)}/friendship-status`));
+        if (profileLoadSeqRef.current.get(id) !== seq) return;
+        if (relation) setRelation(id, relation);
+      } catch (failure) { if (failure instanceof SessionChangedError) throw failure; }
+    });
+  }, [perform, syncPeople, hydratePosts, setRelation]);
   const searchPeople = useCallback((text: string) => perform(async () => {
     if (!text.trim()) return;
     const result = await api.request<PageDto<ProfileDto>>(`/api/users/search?${query({ q: text.trim(), page: 0, size: 50 })}`);
@@ -457,7 +487,7 @@ function useSocialState() {
     const urls = objectURLs.current;
     void Promise.resolve().then(async () => {
       if (!active) return;
-      profileCache.current.clear(); profilePending.current.clear(); conversationIndex.current.clear(); requestCache.current.clear();
+      profileCache.current.clear(); profilePending.current.clear(); profileLoadSeqRef.current.clear(); conversationIndex.current.clear(); requestCache.current.clear();
       knownMessageIds.current.clear();
       uploadedFiles.current = new WeakMap();
       setPeople([emptySelf]); setPosts([]); setFeedIds([]); setConversations({});
@@ -552,12 +582,16 @@ function useSocialState() {
     toast, setToast, shareFlight, clearShareFlight, chatConnected,
     createPost, createTypedPost, upgradePostVisibility, openComposerForPlace, composerSignal,
     editPost, deletePost, addComment, loadComments, editComment, deleteComment, reactToPost, toggleSave, reportPost,
-    loadPost, loadProfile, searchPeople, updateProfile, toggleFollow, acceptFriend, declineFriend, cancelFriendRequest, requestFriend, removeFriend, blockUser, unblockUser,
+    loadPost, loadProfile, clearProfilePosts, searchPeople, updateProfile, toggleFollow, acceptFriend, declineFriend, cancelFriendRequest, requestFriend, removeFriend, blockUser, unblockUser,
     openConversation, sendMessage, sharePost, readNotifications,
     uploadMedia, trackObjectURL, releaseObjectURL,
   };
 }
-const SocialContext = createContext<ReturnType<typeof useSocialState> | null>(null);
+type RawSocialState = ReturnType<typeof useSocialState>;
+export type SocialContextValue = Omit<RawSocialState, "clearProfilePosts"> & {
+  clearProfilePosts?: RawSocialState["clearProfilePosts"];
+};
+const SocialContext = createContext<SocialContextValue | null>(null);
 export function SocialProvider({ children }: { children: ReactNode }) {
   const state = useSocialState();
   return <SocialContext.Provider value={state}><MotionConfig reducedMotion="user">{state.ready ? children : <main className="empty-state" role="status" aria-busy="true">Đang khôi phục phiên…</main>}</MotionConfig></SocialContext.Provider>;

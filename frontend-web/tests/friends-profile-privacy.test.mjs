@@ -117,6 +117,17 @@ test('AC2 / Review Focus #1: the profile renders only the posts the Backend stil
   assert.match(html, /data-action="follow"/);
 });
 
+test('AC2: another profile renders zero cached FRIENDS posts when profilePostIds is undefined even if posts caches them', () => {
+  const screens = loadScreens(socialState({
+    posts: [post('p-fr', 'user-2', 'Friends'), post('p-pub', 'user-2', 'Public')],
+    profilePostIds: {},
+  }));
+  const html = renderToStaticMarkup(React.createElement(screens.ProfileScreen, { name: 'user-2' }));
+  assert.doesNotMatch(html, /id="postp-fr"/, 'cached FRIENDS post must not leak when profilePostIds is cleared/undefined');
+  assert.doesNotMatch(html, /id="postp-pub"/, 'no cached posts render before the current visit is authorized');
+  assert.match(html, /0 posts/);
+});
+
 test('AC3 / AT-37: a blocked profile states the block, keeps no posts and offers only unblock', () => {
   const screens = loadScreens(socialState({
     blocked: ['user-4'],
