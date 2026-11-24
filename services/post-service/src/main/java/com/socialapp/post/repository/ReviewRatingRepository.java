@@ -41,9 +41,9 @@ public class ReviewRatingRepository {
     }
 
     public Summary summary(String reviewId) {
-        return jdbc.query("select (select count(*) from " + schema + "community_ratings c where c.review_post_id = r.post_id), "
-                        + "(select avg(score)::float8 from " + schema + "community_ratings c where c.review_post_id = r.post_id), "
-                        + "r.version + r.rating_summary_version - 1 from " + schema + "review_data r where r.post_id = ?",
+        return jdbc.query("select c.n, c.average, r.version + r.rating_summary_version - 1 from " + schema + "review_data r "
+                        + "cross join lateral (select count(*) as n, avg(score)::float8 as average from " + schema
+                        + "community_ratings where review_post_id = r.post_id) c where r.post_id = ?",
                 (rs, row) -> new Summary(rs.getInt(1), rs.getObject(2) == null ? null : rs.getDouble(2), rs.getLong(3)), reviewId)
                 .stream().findFirst().orElse(Summary.NONE);
     }

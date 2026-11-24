@@ -31,7 +31,8 @@ public class PlaceScoreRepository {
 
     /**
      * Monotonic version of the Place score inputs: 1 with no REVIEW, then +1 for every REVIEW published, edited
-     * (review_data.version), rated or re-rated (rating_summary_version) and removed. Rows are never hard-deleted.
+     * (review_data.version), rated or re-rated (rating_summary_version) and removed. Hard-deleting a REVIEW drops its
+     * contribution, so the value can decrease then; callers must treat it as a change token, not a strict counter.
      */
     public long summaryVersion(String placeId) {
         Long version = jdbc.queryForObject("select 1 + coalesce(sum(r.version + r.rating_summary_version - 1"
@@ -52,7 +53,7 @@ public class PlaceScoreRepository {
                 join %1$sreview_data r on r.post_id = p.id
                 cross join lateral (select count(*) as n, avg(score)::float8 as average
                                     from %1$scommunity_ratings where review_post_id = p.id) c
-                where p.post_type = 'REVIEW' and p.publish_status = 'PUBLISHED' and p.place_id in (:places)
+                where p.post_type = 'REVIEW' and p.publish_status = 'PUBLISHED' and p.published_at is not null and p.place_id in (:places)
                 """.formatted(schema), new MapSqlParameterSource("places", placeIds),
                 (rs, i) -> new Row(rs.getString("place_id"), new ReviewScoring.ReviewInput(rs.getString("id"),
                         rs.getString("author_id"), rs.getTimestamp("published_at").toInstant(), rs.getString("publish_status"),
