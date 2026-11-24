@@ -118,7 +118,8 @@ export function PostCard({
   // The upgrade lives outside the dialog actions: its failures must not leak into Edit/Delete/Report.
   async function upgradeVisibility() {
     if (pendingRef.current) return;
-    const expectedVersion = post.version ?? 1;
+    if (typeof post.version !== "number" || !Number.isSafeInteger(post.version) || post.version < 1) return;
+    const expectedVersion = post.version;
     const scope = `${post.id}:${expectedVersion}`;
     if (upgradeKey.current?.scope !== scope) upgradeKey.current = { scope, key: createIdempotencyKey() };
     pendingRef.current = true;

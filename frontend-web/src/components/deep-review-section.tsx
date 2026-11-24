@@ -43,6 +43,7 @@ export function DeepReviewSection({
   const options = attributesForCategory(categoryId);
   const labels = new Map(options.map(attribute => [attribute.id, attribute.label]));
   const available = options.filter(attribute => !rows.some(row => row.attributeId === attribute.id));
+  const unratedCount = rows.filter(row => row.score === null).length;
 
   function update(next: DeepReviewDraftRow[]) {
     onChange(next);
@@ -79,7 +80,7 @@ export function DeepReviewSection({
       </Button>
 
       {expanded && (
-        <div id="deepReviewPanel" className="space-y-2">
+        <div id="deepReviewPanel" className="flex flex-col gap-2">
           {rows.length === 0 && (
             <p className="text-sm text-muted-foreground">
               Chưa chọn thuộc tính nào. Bài đánh giá chỉ gửi điểm sao tổng.
@@ -108,6 +109,11 @@ export function DeepReviewSection({
                     </Button>
                   ))}
                 </div>
+                {row.score === null && (
+                  <span data-attribute-unrated="true" className="text-xs text-muted-foreground">
+                    Chưa chọn sao — sẽ không gửi kèm
+                  </span>
+                )}
                 <Button
                   type="button"
                   variant="ghost"
@@ -123,12 +129,17 @@ export function DeepReviewSection({
               </div>
             );
           })}
+          {unratedCount > 0 && (
+            <p role="status" data-testid="deep-review-unrated-summary" className="text-xs text-muted-foreground">
+              {`Có ${unratedCount} thuộc tính chưa chọn sao — các mục này sẽ bị bỏ qua khi đăng.`}
+            </p>
+          )}
           <Button
             type="button"
             id="deepReviewAdd"
             variant="outline"
             size="sm"
-            className="h-auto"
+            className="h-auto self-start"
             disabled={disabled || available.length === 0}
             onClick={addAttribute}
           >

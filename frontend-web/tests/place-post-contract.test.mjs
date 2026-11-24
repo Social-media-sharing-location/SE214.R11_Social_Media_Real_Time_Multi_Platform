@@ -173,11 +173,14 @@ test('Review Focus #1 & #3 & #4: blocks wrong-category attributes, closed places
 });
 
 test('AC2 / AT-30: visibility upgrade is one-way and only for the owner of a published FRIENDS post', () => {
-  assert.equal(canUpgradeVisibility({ own: true, audience: 'Friends', postType: 'REVIEW', publishStatus: 'PUBLISHED' }), true);
-  assert.equal(canUpgradeVisibility({ own: true, audience: 'Friends', postType: 'SHARE', publishStatus: 'PUBLISHED' }), true);
-  assert.equal(canUpgradeVisibility({ own: true, audience: 'Public', postType: 'REVIEW', publishStatus: 'PUBLISHED' }), false);
-  assert.equal(canUpgradeVisibility({ own: false, audience: 'Friends', postType: 'REVIEW', publishStatus: 'PUBLISHED' }), false);
-  assert.equal(canUpgradeVisibility({ own: true, audience: 'Friends', postType: 'REVIEW', publishStatus: 'PENDING_PLACE' }), false);
+  assert.equal(canUpgradeVisibility({ own: true, audience: 'Friends', postType: 'REVIEW', publishStatus: 'PUBLISHED', version: 1 }), true);
+  assert.equal(canUpgradeVisibility({ own: true, audience: 'Friends', postType: 'SHARE', publishStatus: 'PUBLISHED', version: 2 }), true);
+  assert.equal(canUpgradeVisibility({ own: true, audience: 'Friends', postType: 'REVIEW', publishStatus: 'PUBLISHED' }), false);
+  assert.equal(canUpgradeVisibility({ own: true, audience: 'Friends', postType: 'REVIEW', publishStatus: 'PUBLISHED', version: 0 }), false);
+  assert.equal(canUpgradeVisibility({ own: true, audience: 'Friends', postType: 'REVIEW', publishStatus: 'PUBLISHED', version: 1.5 }), false);
+  assert.equal(canUpgradeVisibility({ own: true, audience: 'Public', postType: 'REVIEW', publishStatus: 'PUBLISHED', version: 1 }), false);
+  assert.equal(canUpgradeVisibility({ own: false, audience: 'Friends', postType: 'REVIEW', publishStatus: 'PUBLISHED', version: 1 }), false);
+  assert.equal(canUpgradeVisibility({ own: true, audience: 'Friends', postType: 'REVIEW', publishStatus: 'PENDING_PLACE', version: 1 }), false);
 });
 
 test('maps PB-02 server error codes to clear Vietnamese feedback', () => {

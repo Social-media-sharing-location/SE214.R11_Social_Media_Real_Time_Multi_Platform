@@ -294,11 +294,12 @@ export function createIdempotencyKey(): string {
 }
 
 export function canUpgradeVisibility(
-  post: { own?: boolean; audience?: string; postType?: string; publishStatus?: string },
+  post: { own?: boolean; audience?: string; postType?: string; publishStatus?: string; version?: number },
 ): boolean {
-  // Only typed, published posts may be promoted; legacy posts have no visibility contract (FR-09).
+  // Only typed, published posts with a valid server version may be promoted (FR-09).
   const typed = post.postType === "SHARE" || post.postType === "REVIEW";
-  return Boolean(post.own) && typed && post.audience === "Friends" && post.publishStatus === "PUBLISHED";
+  const hasVersion = typeof post.version === "number" && Number.isSafeInteger(post.version) && post.version >= 1;
+  return Boolean(post.own) && typed && post.audience === "Friends" && post.publishStatus === "PUBLISHED" && hasVersion;
 }
 
 const ERROR_MESSAGES: Record<string, string> = {

@@ -270,14 +270,14 @@ test('AC3 / AT-06/07: adapters refuse ANONYMOUS_READ_ONLY projections from Feed 
 test('Critical #1: PB-02 PostFull hydrates visibility and publishedAt without legacy fields', () => {
   const dto = adapters.normalizePostDto({
     postId: 'post-full-1', postType: 'SHARE', visibility: 'FRIENDS', placeId: 'place-1',
-    publishStatus: 'PUBLISHED', publishedAt: '2026-11-23T08:00:00Z', accessMode: 'FULL',
+    publishStatus: 'PUBLISHED', publishedAt: '2026-11-23T08:00:00Z', accessMode: 'FULL', version: 1,
     author: { id: 'user-2', displayName: 'Ngọc Hà' }, content: 'Chia sẻ quán',
   });
   const post = adapters.toPost(dto, [], 'user-2');
   assert.equal(post.audience, 'Friends', 'visibility drives audience when privacy is absent');
   assert.ok(post.time.length > 0, 'publishedAt drives the timestamp when createdAt is absent');
   assert.equal(post.author, 'Ngọc Hà');
-  assert.equal(postContract.canUpgradeVisibility(post), true, 'a FRIENDS PostFull is upgradeable');
+  assert.equal(postContract.canUpgradeVisibility(post), true, 'a FRIENDS PostFull with version is upgradeable');
 });
 
 test('Critical #3: a 404 while creating a post is a place error, not "PATCH unsupported"', () => {
@@ -351,4 +351,54 @@ test('Minor #11: more than 20 media attachments are rejected before any upload',
   });
   assert.ok(errors?.mediaIds, 'mediaIds above the PB-02 limit are a field error');
   assert.match(errors.mediaIds, /20/);
+});
+
+test('PR #60 review: publishing REVIEW with unrated attributes succeeds, omits them, and informs user', async () => {
+  const h = composerHarness({
+    responses: [
+      { postId: 'post-rev-1', postType: 'REVIEW', visibility: 'PUBLIC', placeId: 'place-1', publishStatus: 'PUBLISHED', editCount: 0, version: 1 },
+      { postId: 'post-rev-2', postType: 'REVIEW', visibility: 'FRIENDS', placeProposalId: 'proposal-2', publishStatus: 'PENDING_PLACE', editCount: 0, version: 1 },
+    ],
+  });
+  h.click('composerToggle');
+  h.click('postTypeTabREVIEW');
+  h.type('Đánh giá có thuộc tính bỏ trống');
+  h.selectTarget({ kind: 'place', place: ACTIVE_PLACE });
+  h.node(node => node.type === 'deep-review').props.onChange([
+    { attributeId: 'drink-quality', score: 5 },
+    { attributeId: 'quiet-space', score: null },
+  ]);
+  h.render();
+  h.list(node => node.props?.['data-author-score'] === 4)[0].props.onClick();
+  h.render();
+
+  await h.send();
+  assert.equal(h.calls.length, 1);
+  assert.deepEqual(copy(h.calls[0].body.review), {
+    authorScore: 4,
+    attributes: [{ attributeId: 'drink-quality', score: 5 }],
+  });
+  assert.ok(h.toasts.some(text => /đã bỏ qua 1 thuộc tính chưa chấm sao/.test(text)), h.toasts.join(' | '));
+
+  h.click('postTypeTabREVIEW');
+  h.type('Đánh giá đề xuất có 2 mục bỏ trống');
+  h.selectTarget({
+    kind: 'proposal',
+    proposal: {
+      id: 'proposal-2', status: 'PENDING', name: 'Quán mới', primaryCategoryId: 'cafe',
+      imageIds: ['media-1'], address: '12 Lê Lợi', latitude: 10.77, longitude: 106.7, createdAt: '2026-11-23T00:00:00Z',
+    },
+  });
+  h.node(node => node.type === 'deep-review').props.onChange([
+    { attributeId: 'drink-quality', score: null },
+    { attributeId: 'quiet-space', score: null },
+  ]);
+  h.render();
+  h.list(node => node.props?.['data-author-score'] === 3)[0].props.onClick();
+  h.render();
+
+  await h.send();
+  assert.equal(h.calls.length, 2);
+  assert.deepEqual(copy(h.calls[1].body.review), { authorScore: 3 });
+  assert.ok(h.statuses().some(text => /đã bỏ qua 2 thuộc tính chưa chấm sao/.test(text)), h.statuses().join(' | '));
 });

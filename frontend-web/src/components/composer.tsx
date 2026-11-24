@@ -438,13 +438,15 @@ export function Composer({ visible }: { visible: boolean }) {
       }
       const created = await createTypedPost(body, idempotency.current.key);
       idempotency.current = null;
+      const skippedAttributes = postType === "REVIEW" ? attributes.filter(row => row.score === null).length : 0;
+      const skippedSuffix = skippedAttributes > 0 ? ` (đã bỏ qua ${skippedAttributes} thuộc tính chưa chấm sao)` : "";
       if (created.publishStatus === "PENDING_PLACE") {
         clearDraft();
-        setNotice("Bài viết đã được lưu ở trạng thái chờ duyệt địa điểm.");
-        setToast("Bài viết đang chờ duyệt địa điểm.");
+        setNotice(`Bài viết đã được lưu ở trạng thái chờ duyệt địa điểm.${skippedSuffix}`);
+        setToast(`Bài viết đang chờ duyệt địa điểm.${skippedSuffix}`);
       } else {
         clearDraft();
-        setToast("🎉 Bài viết đã được đăng lên bảng tin.");
+        setToast(`🎉 Bài viết đã được đăng lên bảng tin.${skippedSuffix}`);
       }
       input.current?.focus({ preventScroll: true });
     } catch (cause) {

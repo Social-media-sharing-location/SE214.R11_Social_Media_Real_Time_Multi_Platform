@@ -88,6 +88,16 @@ test('AC4 / BR-41: deep review is collapsed by default and suggests exactly one 
   assert.equal(h.attributeRows().length, 1);
   assert.equal(h.scoreButtons().length, 5, 'one suggested attribute exposes 5 star buttons');
   assert.equal(h.scoreButtons().filter(button => button.props['aria-pressed']).length, 0, 'no score is pre-selected (never a default 3)');
+  const unratedRows = nodes => nodes.filter(node => node.props?.['data-attribute-unrated'] === 'true');
+  const summaryNode = nodes => nodes.find(node => node.props?.['data-testid'] === 'deep-review-unrated-summary');
+  const currentNodes = h.render();
+  assert.equal(unratedRows(currentNodes).length, 1, 'unrated attribute shows inline hint');
+  assert.match(String(summaryNode(currentNodes)?.props?.children), /1 thuộc tính chưa chọn sao/);
+
+  h.score('drink-quality', 4);
+  const scoredNodes = h.render();
+  assert.equal(unratedRows(scoredNodes).length, 0, 'inline hint disappears once scored');
+  assert.equal(summaryNode(scoredNodes), undefined, 'summary notice disappears when all rows are scored');
 });
 
 test('AC4: attributes are added one at a time up to 4 and can be removed individually or entirely', () => {

@@ -168,6 +168,12 @@ test('Important #6: legacy posts never offer "Chuyển sang Công khai"', () => 
 
   const pending = postCardHarness({ post: basePost({ publishStatus: 'PENDING_PLACE' }) });
   assert.equal(pending.upgradeItem(), undefined, 'a pending proposal post has nothing to upgrade');
+
+  const missingVersion = postCardHarness({ post: basePost({ version: undefined }) });
+  assert.equal(missingVersion.upgradeItem(), undefined, 'a FRIENDS post without server version cannot upgrade');
+
+  const zeroVersion = postCardHarness({ post: basePost({ version: 0 }) });
+  assert.equal(zeroVersion.upgradeItem(), undefined, 'a FRIENDS post with version 0 cannot upgrade');
 });
 
 test('Important #7: IDEMPOTENCY_KEY_REUSED rotates the key so the retry is not deadlocked', async () => {
