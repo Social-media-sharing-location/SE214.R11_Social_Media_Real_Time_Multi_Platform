@@ -40,7 +40,7 @@ public class RateLimitResponseDecoratorFilter implements GlobalFilter, Ordered {
     private final MeterRegistry meterRegistry;
 
     public RateLimitResponseDecoratorFilter(ObjectProvider<MeterRegistry> meterRegistryProvider) {
-        this.objectMapper = new ObjectMapper().registerModule(new JavaTimeModule());
+        this.objectMapper = com.socialapp.gateway.util.GatewayJsonUtil.mapper();
         this.meterRegistry = meterRegistryProvider.getIfAvailable();
     }
 
@@ -51,9 +51,15 @@ public class RateLimitResponseDecoratorFilter implements GlobalFilter, Ordered {
 
             private final AtomicBoolean hasWritten = new AtomicBoolean(false);
 
+            private boolean isGatewayRateLimit() {
+                // If CLIENT_RESPONSE_ATTR is present, 429 originates from a downstream service (e.g. auth-service OTP lockout).
+                // Only wrap 429 produced directly by API Gateway's RequestRateLimiter filter.
+                return exchange.getAttribute(ServerWebExchangeUtils.CLIENT_RESPONSE_ATTR) == null;
+            }
+
             @Override
             public Mono<Void> setComplete() {
-                if (HttpStatus.TOO_MANY_REQUESTS.equals(getStatusCode())) {
+                if (HttpStatus.TOO_MANY_REQUESTS.equals(getStatusCode()) && isGatewayRateLimit()) {
                     return writeRateLimitResponse();
                 }
                 return super.setComplete();
@@ -61,7 +67,7 @@ public class RateLimitResponseDecoratorFilter implements GlobalFilter, Ordered {
 
             @Override
             public Mono<Void> writeWith(Publisher<? extends DataBuffer> body) {
-                if (HttpStatus.TOO_MANY_REQUESTS.equals(getStatusCode())) {
+                if (HttpStatus.TOO_MANY_REQUESTS.equals(getStatusCode()) && isGatewayRateLimit()) {
                     return writeRateLimitResponse();
                 }
                 return super.writeWith(body);
@@ -86,12 +92,14 @@ public class RateLimitResponseDecoratorFilter implements GlobalFilter, Ordered {
                 try {
                     byte[] bytes = objectMapper.writeValueAsBytes(
                             ApiResponse.error("Too many requests. Please try again later."));
+                    getHeaders().setContentLength(bytes.length);
                     DataBuffer buffer = bufferFactory().wrap(bytes);
                     return getDelegate().writeWith(Mono.just(buffer));
                 } catch (Exception e) {
                     log.error("Failed to serialize rate limit error response", e);
                     byte[] fallback = "{\"success\":false,\"message\":\"Too many requests. Please try again later.\"}"
                             .getBytes(StandardCharsets.UTF_8);
+                    getHeaders().setContentLength(fallback.length);
                     return getDelegate().writeWith(Mono.just(bufferFactory().wrap(fallback)));
                 }
             }

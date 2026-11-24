@@ -35,12 +35,15 @@ class GatewayErrorWebExceptionHandlerTest {
 
         assertThat(exchange.getResponse().getStatusCode()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
         assertThat(exchange.getResponse().getHeaders().getContentType()).isEqualTo(MediaType.APPLICATION_JSON);
+        assertThat(exchange.getResponse().getHeaders().getContentLength()).isGreaterThan(0);
 
         String body = exchange.getResponse().getBodyAsString().block();
         JsonNode json = objectMapper.readTree(body);
         assertThat(json.get("success").asBoolean()).isFalse();
         assertThat(json.get("message").asText()).isEqualTo("Downstream service unavailable");
         assertThat(json.has("timestamp")).isTrue();
+        assertThat(json.get("timestamp").isTextual()).isTrue();
+        assertThat(json.get("timestamp").asText()).contains("T");
     }
 
     @Test

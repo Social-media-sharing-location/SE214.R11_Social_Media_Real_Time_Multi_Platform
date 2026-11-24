@@ -47,7 +47,7 @@ public class JwtAuthenticationFilter implements GlobalFilter, Ordered {
     );
 
     private final JwtTokenProvider jwtTokenProvider;
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = com.socialapp.gateway.util.GatewayJsonUtil.mapper();
     private final AntPathMatcher pathMatcher = new AntPathMatcher();
 
     public JwtAuthenticationFilter(JwtTokenProvider jwtTokenProvider) {
@@ -128,10 +128,12 @@ public class JwtAuthenticationFilter implements GlobalFilter, Ordered {
         response.getHeaders().setContentType(MediaType.APPLICATION_JSON);
         try {
             byte[] bytes = objectMapper.writeValueAsBytes(ApiResponse.error("Missing or invalid access token"));
+            response.getHeaders().setContentLength(bytes.length);
             DataBuffer buffer = response.bufferFactory().wrap(bytes);
             return response.writeWith(Mono.just(buffer));
         } catch (Exception e) {
             byte[] fallback = "{\"success\":false,\"message\":\"Unauthorized\"}".getBytes(StandardCharsets.UTF_8);
+            response.getHeaders().setContentLength(fallback.length);
             return response.writeWith(Mono.just(response.bufferFactory().wrap(fallback)));
         }
     }

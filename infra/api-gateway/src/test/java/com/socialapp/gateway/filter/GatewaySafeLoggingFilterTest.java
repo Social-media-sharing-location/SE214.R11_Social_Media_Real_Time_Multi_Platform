@@ -103,4 +103,20 @@ class GatewaySafeLoggingFilterTest {
         filter.filter(errorExchange, chain).block();
         assertThat(errorExchange.getResponse().getStatusCode()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR);
     }
+
+    @Test
+    void runsAtOrderMinus200BeforeJwtAuthFilter() {
+        assertThat(filter.getOrder()).isEqualTo(-200);
+    }
+
+    @Test
+    void logsSafelyWhenDownstreamThrowsConnectionException() {
+        MockServerWebExchange exchange = MockServerWebExchange.from(
+                MockServerHttpRequest.get("/api/places").build());
+        when(chain.filter(any(ServerWebExchange.class))).thenReturn(Mono.error(new java.net.ConnectException("Connection refused")));
+
+        filter.filter(exchange, chain).onErrorResume(e -> Mono.empty()).block();
+
+        assertThat(exchange.getResponse().getHeaders().getFirst("X-Trace-Id")).isNotBlank();
+    }
 }

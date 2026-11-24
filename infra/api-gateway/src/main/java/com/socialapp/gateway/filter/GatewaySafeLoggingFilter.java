@@ -47,15 +47,31 @@ public class GatewaySafeLoggingFilter implements GlobalFilter, Ordered {
 
         String traceId = resolveTraceId(request);
 
+        // Store traceId in exchange attributes for error handler and downstream filters
+        exchange.getAttributes().put("GATEWAY_TRACE_ID", traceId);
+
         // Add traceId to response header for client/operator traceability
-        exchange.getResponse().getHeaders().set("X-Trace-Id", traceId);
+        if (!exchange.getResponse().getHeaders().containsKey("X-Trace-Id")) {
+            exchange.getResponse().getHeaders().set("X-Trace-Id", traceId);
+        }
+        exchange.getResponse().beforeCommit(() -> {
+            if (!exchange.getResponse().getHeaders().containsKey("X-Trace-Id")) {
+                exchange.getResponse().getHeaders().set("X-Trace-Id", traceId);
+            }
+            return Mono.empty();
+        });
 
         return chain.filter(exchange)
                 .doFinally(signalType -> {
                     long duration = System.currentTimeMillis() - startTime;
-                    int status = exchange.getResponse().getStatusCode() != null
-                            ? exchange.getResponse().getStatusCode().value()
-                            : 200;
+                    int status;
+                    if (exchange.getResponse().getStatusCode() != null) {
+                        status = exchange.getResponse().getStatusCode().value();
+                    } else if (reactor.core.publisher.SignalType.ON_ERROR.equals(signalType)) {
+                        status = 503;
+                    } else {
+                        status = 200;
+                    }
 
                     // Log safely: strictly NO authorization headers, NO cookies, NO token/password in logs
                     if (status >= 500) {
@@ -91,7 +107,7 @@ public class GatewaySafeLoggingFilter implements GlobalFilter, Ordered {
 
     @Override
     public int getOrder() {
-        // Runs after JwtAuthenticationFilter (-100)
-        return -90;
+        // Runs before JwtAuthenticationFilter (-100) so that 401s also get X-Trace-Id and safe logging
+        return -200;
     }
 }

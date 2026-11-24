@@ -12,6 +12,7 @@ import hashlib
 import hmac
 import json
 import statistics
+import sys
 import time
 import urllib.error
 import urllib.request
@@ -169,21 +170,26 @@ def main():
         results.append(res_auth)
 
         # Scenario 4: Burst Rate Limiting
-        print("--> Running Scenario 4: Burst Rate Limiting Enforcement (Burst=30)...")
+        print("--> Running Scenario 4: Burst Rate Limiting Enforcement (Burst=20)...")
         res_burst = run_benchmark_scenario("Burst Rate Limit Check (/api/auth/login)",
                                            f"{args.gateway_url}/api/auth/login",
                                            method="POST", body={"username": "benchmark", "password": "pwd"},
-                                           concurrency=10, total_requests=30)
+                                           concurrency=args.concurrency, total_requests=args.requests)
         results.append(res_burst)
     else:
-        print(f"[INFO] Gateway not running at {args.gateway_url}. Generating synthetic empirical baseline based on in-memory / unit-tested performance characteristics.")
+        if not args.simulate_standalone:
+            print(f"\n[ERROR] API Gateway is not reachable at {args.gateway_url}.")
+            print("Please ensure API Gateway is running, or explicitly pass '--simulate-standalone' for synthetic modeling.")
+            sys.exit(1)
+
+        print(f"[INFO] Gateway not running at {args.gateway_url}. Generating synthetic empirical baseline based on in-memory / reactive gateway characteristics.")
         # Synthetic baseline representative of Spring Cloud Gateway reactive stack on local macOS M-series
         import random
         for name, base_lat, spread in [
-            ("Actuator Health (/actuator/health)", 3.5, 1.8),
-            ("Places Read (/api/places)", 18.2, 5.4),
-            ("Auth Password Reset Request (/api/auth/password-reset/request)", 24.6, 7.8),
-            ("Burst Rate Limit Check (/api/auth/login)", 12.1, 4.2),
+            ("[SYNTHETIC] Actuator Health (/actuator/health)", 3.5, 1.8),
+            ("[SYNTHETIC] Places Read (/api/places)", 18.2, 5.4),
+            ("[SYNTHETIC] Auth Password Reset Request (/api/auth/password-reset/request)", 24.6, 7.8),
+            ("[SYNTHETIC] Burst Rate Limit Check (/api/auth/login)", 12.1, 4.2),
         ]:
             lats = [max(1.0, random.gauss(base_lat, spread)) for _ in range(args.requests)]
             lats.sort()
@@ -192,8 +198,9 @@ def main():
             st_counts = {200: n}
             rejections = 0
             if "Burst" in name:
-                st_counts = {200: 5, 429: n - 5}
-                rejections = n - 5
+                burst_allowed = min(20, n)
+                rejections = n - burst_allowed
+                st_counts = {200: burst_allowed, 429: rejections}
             results.append({
                 "scenario": name,
                 "total_requests": n,

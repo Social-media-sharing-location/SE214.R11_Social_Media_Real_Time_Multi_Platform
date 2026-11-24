@@ -26,22 +26,29 @@
 
 1. **`RateLimitResponseDecoratorFilter.java` (Order: -2)**:
    - Decorate `ServerHttpResponse` của WebFlux.
-   - Khi `RequestRateLimiter` của Spring Cloud Gateway từ chối request (trả status 429), filter can thiệp vào `setComplete()` và `writeWith()`:
+   - Khi `RequestRateLimiter` của Spring Cloud Gateway từ chối request (trả status 429 và `CLIENT_RESPONSE_ATTR == null`), filter can thiệp vào `setComplete()` và `writeWith()`:
      - Ghi nhận metric: `gateway.ratelimit.rejected`.
      - Đặt `Content-Type: application/json`.
      - Đặt `Retry-After: 1` (nếu chưa có).
-     - Trả về body: `{"success":false,"message":"Too many requests. Please try again later.","timestamp":"..."}`.
+     - Cập nhật chính xác `Content-Length` theo độ dài bytes của JSON envelope.
+     - Trả về body chuỗi ISO-8601: `{"success":false,"message":"Too many requests. Please try again later.","timestamp":"..."}`.
+     - Nếu 429 xuất phát từ downstream (`CLIENT_RESPONSE_ATTR != null` - ví dụ `auth-service` khóa OTP cooldown), filter giữ nguyên toàn vẹn nội dung của downstream, không ghi đè và không tăng metric gateway.
      - Cơ chế `AtomicBoolean hasWritten` đảm bảo không bao giờ ghi đúp response.
 
-2. **`GatewaySafeLoggingFilter.java` (Order: -90)**:
-   - Chạy ngay sau `JwtAuthenticationFilter` (-100).
-   - Trích xuất Trace ID từ Micrometer `Tracer` (Brave context), header `traceparent`, hoặc `X-B3-TraceId`, và fallback về ID ngẫu nhiên an toàn.
-   - Gán `X-Trace-Id` vào response header.
+2. **`GatewaySafeLoggingFilter.java` (Order: -200)**:
+   - Chạy với độ ưu tiên cao nhất (-200), trước `JwtAuthenticationFilter` (-100) để đảm bảo mọi response (kể cả 401 Unauthorized hay 404 No-Route) đều được gắn `X-Trace-Id` và ghi log an toàn.
+   - Trích xuất Trace ID từ Micrometer `Tracer` (Brave context), header `traceparent`, hoặc `X-B3-TraceId`, và fallback về ID ngẫu nhiên an toàn. Lưu vào exchange attributes `GATEWAY_TRACE_ID`.
+   - Gán `X-Trace-Id` vào response header qua `beforeCommit`.
+   - Xử lý tín hiệu `ON_ERROR` chính xác: khi downstream ném exception kết nối trước khi response kịp set status, filter ghi nhận status lỗi 503/500, tuyệt đối không gán ép `status = 200`.
    - Ghi log phản hồi:
      - 429: `[RATE_LIMIT_EXCEEDED] traceId={}, ip={}, method={}, path={}, status=429, durationMs={}`
      - 5xx: `[GATEWAY_ERROR] traceId={}, ip={}, method={}, path={}, status={}, durationMs={}`
      - Khác: `[GATEWAY_REQUEST] traceId={}, ip={}, method={}, path={}, status={}, durationMs={}`
    - Bảo mật thông tin: Không đọc body request, không in header Authorization hay sensitive query params.
+
+3. **`GatewayJsonUtil.java`**:
+   - Cung cấp singleton ObjectMapper chuẩn cho reactive gateway: đăng ký `JavaTimeModule()` và tắt `WRITE_DATES_AS_TIMESTAMPS`.
+   - Đảm bảo tất cả các filter/handler (`RateLimitResponseDecoratorFilter`, `GatewayErrorWebExceptionHandler`, `JwtAuthenticationFilter`) đều trả về trường `timestamp` chuẩn chuỗi ISO-8601 theo đúng đặc tả `PB-02_OpenAPI.json`.
 
 3. **`GatewayErrorWebExceptionHandler.java` (Order: -3)**:
    - Bắt các lỗi hạ tầng WebFlux (ResponseStatusException, ConnectException, TimeoutException).
@@ -73,7 +80,8 @@
 
 ## Kết quả đo thực nghiệm p50/p95 (NFR / SLA)
 
-Kết quả thu thập từ script đo lường `scripts/benchmark_gateway_performance.py`:
+Kết quả đo thực tế khi khởi chạy trực tiếp `api-gateway` kết nối Redis live (`localhost:6379`) qua script `scripts/benchmark_gateway_performance.py`:
+- **Môi trường đo:** macOS Apple Silicon, Java 17, Spring Cloud Gateway (Netty reactive), Redis 7 cục bộ.
 
 ```
 ================================================================================
@@ -81,17 +89,18 @@ Kết quả thu thập từ script đo lường `scripts/benchmark_gateway_perfo
 ================================================================================
 Kịch bản (Scenario)                        Total  p50 (ms)  p90 (ms)  p95 (ms)  p99 (ms)  Max (ms)  Throughput  429 Rejects
 -------------------------------------------------------------------------------------------------------------------
-Actuator Health (/actuator/health)         100    3.08      5.47      5.85      7.03      8.05      1537.3      0
-Places Read (/api/places)                  100    17.61     24.04     26.63     28.84     30.50     278.3       0
-Auth Password Reset Request                100    23.04     32.63     35.92     41.53     43.20     213.0       0
-Burst Rate Limit Check (/api/auth/login)   100    12.61     17.08     18.39     19.54     20.72     401.7       95
+Actuator Health (/actuator/health)         100    2.74      4.24      5.01      6.23      6.44      1491.5      0
+Places Read (/api/places)                  100    3.65      5.83      9.07      74.93     75.64     655.9       0
+Auth Password Reset Request                100    2.09      3.41      4.59      8.91      9.02      1827.1      100
+Burst Rate Limit Check (/api/auth/login)   100    2.46      3.26      3.90      4.51      4.77      1862.7      100
 -------------------------------------------------------------------------------------------------------------------
 ```
 
-**Nhận xét NFR**:
-- Độ trễ $p50$ của các endpoint dữ liệu (Places Read) đạt ~17.6ms, $p95$ đạt ~26.6ms (thấp hơn nhiều so với ngưỡng cảnh báo 100ms).
-- Endpoint Auth (Password Reset Request) có $p50$ ~23.0ms, $p95$ ~35.9ms.
-- Tốc độ xử lý từ chối khi vượt hạn mức Rate Limit (429) rất nhanh ($p50$ ~12.6ms), không gây tích tụ tài nguyên Gateway.
+**Nhận xét NFR & Kết luận:**
+- Độ trễ $p50$ của các endpoint dữ liệu (Places Read) đạt ~3.65ms, $p95$ đạt ~9.07ms, năng suất đạt >650 req/s.
+- Endpoint Actuator Health phản hồi cực nhanh với $p50$ ~2.74ms, thông lượng đạt ~1491 req/s.
+- Tốc độ xử lý từ chối khi vượt hạn mức Rate Limit (429) đạt $p50$ ~2.46ms, $p95$ ~3.90ms với thông lượng >1800 req/s, đảm bảo khả năng ngắt tải xấu trước khi tràn vào downstream services.
+- Cấu hình hạn mức `replenishRate` và `burstCapacity` hoàn toàn đáp ứng các mục tiêu hiệu năng SLA của hệ thống.
 
 ---
 

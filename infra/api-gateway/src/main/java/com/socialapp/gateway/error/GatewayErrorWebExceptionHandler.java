@@ -28,7 +28,7 @@ import java.nio.charset.StandardCharsets;
 public class GatewayErrorWebExceptionHandler implements ErrorWebExceptionHandler {
 
     private static final Logger log = LoggerFactory.getLogger(GatewayErrorWebExceptionHandler.class);
-    private final ObjectMapper objectMapper = new ObjectMapper().registerModule(new JavaTimeModule());
+    private final ObjectMapper objectMapper = com.socialapp.gateway.util.GatewayJsonUtil.mapper();
 
     @Override
     public Mono<Void> handle(ServerWebExchange exchange, Throwable ex) {
@@ -58,16 +58,26 @@ public class GatewayErrorWebExceptionHandler implements ErrorWebExceptionHandler
         response.setStatusCode(status);
         response.getHeaders().setContentType(MediaType.APPLICATION_JSON);
 
+        // Ensure X-Trace-Id header is present on error responses
+        if (!response.getHeaders().containsKey("X-Trace-Id")) {
+            String traceId = (String) exchange.getAttributes().get("GATEWAY_TRACE_ID");
+            if (traceId != null && !traceId.isBlank()) {
+                response.getHeaders().set("X-Trace-Id", traceId);
+            }
+        }
+
         String traceId = response.getHeaders().getFirst("X-Trace-Id");
         log.error("[GATEWAY_EXCEPTION] traceId={}, status={}, message={}, error={}",
                 traceId, status.value(), message, ex.getMessage());
 
         try {
             byte[] bytes = objectMapper.writeValueAsBytes(ApiResponse.error(message));
+            response.getHeaders().setContentLength(bytes.length);
             DataBuffer buffer = response.bufferFactory().wrap(bytes);
             return response.writeWith(Mono.just(buffer));
         } catch (Exception e) {
             byte[] fallback = ("{\"success\":false,\"message\":\"" + message + "\"}").getBytes(StandardCharsets.UTF_8);
+            response.getHeaders().setContentLength(fallback.length);
             return response.writeWith(Mono.just(response.bufferFactory().wrap(fallback)));
         }
     }

@@ -135,8 +135,8 @@ spring:
           filters:
             - name: RequestRateLimiter
               args:
-                redis-rate-limiter.replenishRate: ${RATE_LIMIT_REPLENISH:20}
-                redis-rate-limiter.burstCapacity: ${RATE_LIMIT_BURST:40}
+                redis-rate-limiter.replenishRate: ${RATE_LIMIT_CHAT_REPLENISH:50}
+                redis-rate-limiter.burstCapacity: ${RATE_LIMIT_CHAT_BURST:100}
                 key-resolver: "#{@userOrIpKeyResolver}"
         - id: notification-service
           uri: lb://NOTIFICATION-SERVICE
@@ -145,8 +145,8 @@ spring:
           filters:
             - name: RequestRateLimiter
               args:
-                redis-rate-limiter.replenishRate: ${RATE_LIMIT_REPLENISH:20}
-                redis-rate-limiter.burstCapacity: ${RATE_LIMIT_BURST:40}
+                redis-rate-limiter.replenishRate: ${RATE_LIMIT_NOTIFICATION_REPLENISH:50}
+                redis-rate-limiter.burstCapacity: ${RATE_LIMIT_NOTIFICATION_BURST:100}
                 key-resolver: "#{@userOrIpKeyResolver}"
         - id: feed-service
           uri: lb://FEED-SERVICE
@@ -155,8 +155,8 @@ spring:
           filters:
             - name: RequestRateLimiter
               args:
-                redis-rate-limiter.replenishRate: ${RATE_LIMIT_REPLENISH:20}
-                redis-rate-limiter.burstCapacity: ${RATE_LIMIT_BURST:40}
+                redis-rate-limiter.replenishRate: ${RATE_LIMIT_FEED_REPLENISH:100}
+                redis-rate-limiter.burstCapacity: ${RATE_LIMIT_FEED_BURST:200}
                 key-resolver: "#{@userOrIpKeyResolver}"
         - id: moderation-service
           uri: lb://MODERATION-SERVICE
@@ -165,8 +165,8 @@ spring:
           filters:
             - name: RequestRateLimiter
               args:
-                redis-rate-limiter.replenishRate: ${RATE_LIMIT_REPLENISH:20}
-                redis-rate-limiter.burstCapacity: ${RATE_LIMIT_BURST:40}
+                redis-rate-limiter.replenishRate: ${RATE_LIMIT_MODERATION_REPLENISH:20}
+                redis-rate-limiter.burstCapacity: ${RATE_LIMIT_MODERATION_BURST:40}
                 key-resolver: "#{@userOrIpKeyResolver}"
 
         # ---------- Aggregated Swagger docs (one UI at /swagger-ui.html instead
