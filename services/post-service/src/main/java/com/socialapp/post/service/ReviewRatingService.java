@@ -92,7 +92,8 @@ public class ReviewRatingService {
         if (!posts.interactive((String) row.get("place_id"))) {
             throw new PostPayloadFailure(422, "REVIEW_NOT_RATEABLE", "The REVIEW's Place no longer accepts ratings");
         }
-        ratings.upsert(reviewId, actor, score, clock.instant());
+        // Only a real change (new rater or a different score) moves the summary version; a repeat does not.
+        if (ratings.upsert(reviewId, actor, score, clock.instant())) ratings.bumpSummaryVersion(reviewId);
         var result = describe(reviewId, authorScore(row), actor, true);
         idempotency.remember(actor, OPERATION, key, hash, result.toString());
         return result;

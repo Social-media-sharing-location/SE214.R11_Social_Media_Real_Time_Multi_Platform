@@ -53,15 +53,22 @@ class ReviewRatingPostgresTest {
         jdbc.update("insert into review_data(post_id,author_score) values (?,?)", id, score);
     }
 
+    /** Mirrors ReviewRatingService: the summary version moves only when the upsert really changed a row. */
+    private boolean rate(String reviewId, String rater, int score) {
+        boolean changed = ratings.upsert(reviewId, rater, score, now);
+        if (changed) ratings.bumpSummaryVersion(reviewId);
+        return changed;
+    }
+
     @Test
     void upsertKeepsOneRatingPerRaterAndVersionsOnlyRealChanges() {
         review("old", "alice", 0, "PUBLISHED", 3);
         review("new", "alice", 40, "PUBLISHED", 5);
         assertThat(ratings.summary("new")).isEqualTo(new ReviewRatingRepository.Summary(0, null, 1));
         assertThat(scores.summaryVersion("place")).isEqualTo(3);
-        assertThat(ratings.upsert("new", "rater", 1, now)).isTrue();
-        assertThat(ratings.upsert("new", "rater", 3, now)).isTrue();
-        assertThat(ratings.upsert("new", "rater", 3, now)).isFalse();
+        assertThat(rate("new", "rater", 1)).isTrue();
+        assertThat(rate("new", "rater", 3)).isTrue();
+        assertThat(rate("new", "rater", 3)).isFalse();
         assertThat(ratings.summary("new")).isEqualTo(new ReviewRatingRepository.Summary(1, 3.0, 3));
         assertThat(ratings.ratingOf("new", "rater")).contains(3);
         assertThat(scores.summaryVersion("place")).isEqualTo(5);

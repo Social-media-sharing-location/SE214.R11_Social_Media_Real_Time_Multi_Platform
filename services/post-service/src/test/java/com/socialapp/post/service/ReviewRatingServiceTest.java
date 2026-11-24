@@ -106,6 +106,20 @@ class ReviewRatingServiceTest {
     }
 
     @Test
+    void summaryVersionMovesOnlyWhenTheUpsertReallyChangedTheScore() {
+        when(ratings.upsert("review", "rater", 3, now)).thenReturn(true);
+        put("{\"score\":3}");
+        verify(ratings).bumpSummaryVersion("review");
+    }
+
+    @Test
+    void repeatedSameScoreDoesNotMoveTheSummaryVersion() {
+        when(ratings.upsert("review", "rater", 3, now)).thenReturn(false);
+        put("{\"score\":3}");
+        verify(ratings, never()).bumpSummaryVersion(anyString());
+    }
+
+    @Test
     void sameKeyReplaysAndDifferentPayloadIsRejected() {
         var first = put("{\"score\":3}");
         var hash = org.mockito.ArgumentCaptor.forClass(String.class);

@@ -25,8 +25,8 @@ public class ReviewRatingRepository {
     }
 
     /**
-     * Insert or replace the rater's score. Returns false when the stored score was already equal, so a repeated
-     * request neither adds a rating nor bumps the summary version.
+     * Insert or replace the rater's score. Returns false when the stored score was already equal, so the caller can
+     * tell a real change from a repeated request. Whether that bumps the summary version is the service's decision.
      */
     public boolean upsert(String reviewId, String raterId, int score, Instant now) {
         int changed = jdbc.update("insert into " + schema + "community_ratings as cr (review_post_id,rater_id,score,created_at,updated_at) "
@@ -34,10 +34,12 @@ public class ReviewRatingRepository {
                         + "do update set score = excluded.score, updated_at = excluded.updated_at "
                         + "where cr.score <> excluded.score",
                 reviewId, raterId, score, Timestamp.from(now), Timestamp.from(now));
-        if (changed > 0) {
-            jdbc.update("update " + schema + "review_data set rating_summary_version = rating_summary_version + 1 where post_id = ?", reviewId);
-        }
         return changed > 0;
+    }
+
+    /** Moves the REVIEW's rating_summary_version forward by one. */
+    public void bumpSummaryVersion(String reviewId) {
+        jdbc.update("update " + schema + "review_data set rating_summary_version = rating_summary_version + 1 where post_id = ?", reviewId);
     }
 
     public Summary summary(String reviewId) {
