@@ -26,6 +26,7 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.SliceImpl;
 import org.springframework.kafka.core.KafkaTemplate;
 
 import java.util.List;
@@ -473,36 +474,119 @@ class PostServiceTest {
     }
 
     @Test
-    void applyReactionDelta_added_incrementsCount() {
-        Post post = existingPost("post-1", "author-1");
-        post.setReactionCount(4);
-        when(postRepository.findById("post-1")).thenReturn(Optional.of(post));
+    void recentVisibleByAuthor_followOnlyViewerNeverQueriesFriendsPosts() {
+        Post publicPost = existingPost("public-1", "author-1");
+        when(userServiceClient.getFriendIds("author-1")).thenReturn(List.of("friend-1"));
+        when(postRepository.findByAuthorIdAndPrivacyIn(eq("author-1"), any(), any(Pageable.class)))
+                .thenReturn(new SliceImpl<>(List.of(publicPost)));
 
+        assertThat(postService.getRecentVisibleByAuthor("author-1", "follower-1", 20)).containsExactly(publicPost);
+
+        verify(postRepository).findByAuthorIdAndPrivacyIn(eq("author-1"),
+                eq(java.util.Set.of(Privacy.PUBLIC, Privacy.CUSTOM)), any(Pageable.class));
+    }
+
+    @Test
+    void recentVisibleByAuthor_friendAlsoQueriesFriendsPosts() {
+        Post friendsPost = existingPost("friends-1", "author-1");
+        friendsPost.setPrivacy(Privacy.FRIENDS);
+        Post publicPost = existingPost("public-1", "author-1");
+        when(userServiceClient.getFriendIds("author-1")).thenReturn(List.of("friend-1"));
+        when(postRepository.findByAuthorIdAndPrivacyIn(eq("author-1"), any(), any(Pageable.class)))
+                .thenReturn(new SliceImpl<>(List.of(friendsPost, publicPost)));
+
+        assertThat(postService.getRecentVisibleByAuthor("author-1", "friend-1", 20))
+                .containsExactly(friendsPost, publicPost);
+        verify(postRepository).findByAuthorIdAndPrivacyIn(eq("author-1"),
+                eq(java.util.Set.of(Privacy.PUBLIC, Privacy.FRIENDS, Privacy.CUSTOM)), any(Pageable.class));
+    }
+
+    @Test
+    void recentVisibleByAuthor_readsNextPagesUntilLimitReadablePostsAreFound() {
+        // The newest 20 candidates are CUSTOM posts the follower is not in, so none is readable.
+        List<Post> unreadable = java.util.stream.IntStream.range(0, 20).mapToObj(i -> {
+            Post post = existingPost("custom-" + i, "author-1");
+            post.setPrivacy(Privacy.CUSTOM);
+            post.setCustomAudienceUserIds(List.of("someone-else"));
+            return post;
+        }).toList();
+        List<Post> readable = java.util.stream.IntStream.range(0, 25)
+                .mapToObj(i -> existingPost("public-" + i, "author-1")).toList();
+        when(userServiceClient.getFriendIds("author-1")).thenReturn(List.of());
+        when(postRepository.findByAuthorIdAndPrivacyIn(eq("author-1"), any(), any(Pageable.class)))
+                .thenAnswer(inv -> {
+                    Pageable pageable = inv.getArgument(2);
+                    List<Post> page = switch (pageable.getPageNumber()) {
+                        case 0 -> unreadable;
+                        case 1 -> readable.subList(0, 20);
+                        default -> readable.subList(20, 25);
+                    };
+                    return new SliceImpl<>(page, pageable, pageable.getPageNumber() < 2);
+                });
+
+        List<Post> result = postService.getRecentVisibleByAuthor("author-1", "follower-1", 20);
+
+        assertThat(result).hasSize(20).containsExactlyElementsOf(readable.subList(0, 20));
+        ArgumentCaptor<Pageable> captor = ArgumentCaptor.forClass(Pageable.class);
+        verify(postRepository, times(2)).findByAuthorIdAndPrivacyIn(eq("author-1"), any(), captor.capture());
+        assertThat(captor.getAllValues()).extracting(Pageable::getPageNumber).containsExactly(0, 1);
+    }
+
+    @Test
+    void recentVisibleByAuthor_stopsAtLastPageWithFewerPosts() {
+        Post publicPost = existingPost("public-1", "author-1");
+        when(userServiceClient.getFriendIds("author-1")).thenReturn(List.of());
+        when(postRepository.findByAuthorIdAndPrivacyIn(eq("author-1"), any(), any(Pageable.class)))
+                .thenReturn(new SliceImpl<>(List.of(publicPost), PageRequest.of(0, 20), false));
+
+        assertThat(postService.getRecentVisibleByAuthor("author-1", "follower-1", 20)).containsExactly(publicPost);
+        verify(postRepository, times(1)).findByAuthorIdAndPrivacyIn(eq("author-1"), any(), any(Pageable.class));
+    }
+
+    @Test
+    void recentVisibleByAuthor_requestsNewestFirstWithinABoundedPage() {
+        when(userServiceClient.getFriendIds("author-1")).thenReturn(List.of());
+        when(postRepository.findByAuthorIdAndPrivacyIn(eq("author-1"), any(), any(Pageable.class)))
+                .thenReturn(new SliceImpl<>(List.of()));
+
+        postService.getRecentVisibleByAuthor("author-1", "follower-1", 10_000);
+
+        ArgumentCaptor<Pageable> captor = ArgumentCaptor.forClass(Pageable.class);
+        verify(postRepository).findByAuthorIdAndPrivacyIn(eq("author-1"), any(), captor.capture());
+        assertThat(captor.getValue().getPageSize()).isEqualTo(50);
+        assertThat(captor.getValue().getSort().getOrderFor("createdAt").isDescending()).isTrue();
+    }
+
+    @Test
+    void applyReactionDelta_added_incrementsAtomicallyInSql() {
         postService.applyReactionDelta("post-1", false);
 
-        assertThat(post.getReactionCount()).isEqualTo(5);
+        verify(postRepository).addReactionDelta("post-1", 1);
+        verify(postRepository, never()).save(any());
     }
 
     @Test
-    void applyReactionDelta_removed_decrementsCount() {
-        Post post = existingPost("post-1", "author-1");
-        post.setReactionCount(4);
-        when(postRepository.findById("post-1")).thenReturn(Optional.of(post));
-
+    void applyReactionDelta_removed_decrementsAtomicallyInSql() {
         postService.applyReactionDelta("post-1", true);
 
-        assertThat(post.getReactionCount()).isEqualTo(3);
+        verify(postRepository).addReactionDelta("post-1", -1);
+        verify(postRepository, never()).save(any());
     }
 
     @Test
-    void applyReactionDelta_removedAtZero_clampsAtZeroInsteadOfGoingNegative() {
+    void reactionCount_transientNegativeSumIsReadAsZero() {
         Post post = existingPost("post-1", "author-1");
-        post.setReactionCount(0);
-        when(postRepository.findById("post-1")).thenReturn(Optional.of(post));
-
-        postService.applyReactionDelta("post-1", true);
+        post.setReactionCount(-1);
 
         assertThat(post.getReactionCount()).isZero();
+    }
+
+    @Test
+    void reactionCount_isNotWrittenByOrdinaryPostSaves() throws Exception {
+        var column = Post.class.getDeclaredField("reactionCount").getAnnotation(jakarta.persistence.Column.class);
+
+        assertThat(column).isNotNull();
+        assertThat(column.updatable()).isFalse();
     }
 
     @Test

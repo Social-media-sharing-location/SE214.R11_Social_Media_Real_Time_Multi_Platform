@@ -31,10 +31,23 @@ public interface PostRepository extends JpaRepository<Post, String> {
     @Query("select p from Post p where p.authorId = :authorId and (p.publishStatus is null or p.publishStatus = 'PUBLISHED')")
     Page<Post> findByAuthorId(@Param("authorId") String authorId, Pageable pageable);
 
+    // Privacy is narrowed in SQL so posts the viewer can never read do not use up the page.
+    @Query("select p from Post p where p.authorId = :authorId and p.privacy in :privacies "
+            + "and (p.publishStatus is null or p.publishStatus = 'PUBLISHED')")
+    org.springframework.data.domain.Slice<Post> findByAuthorIdAndPrivacyIn(@Param("authorId") String authorId,
+            @Param("privacies") java.util.Collection<com.socialapp.common.enums.Privacy> privacies, Pageable pageable);
+
     @Query("select p from Post p where p.pageId = :pageId and (p.publishStatus is null or p.publishStatus = 'PUBLISHED') order by p.createdAt desc")
     Page<Post> findByPageIdOrderByCreatedAtDesc(@Param("pageId") String pageId, Pageable pageable);
 
     List<Post> findByIdIn(List<String> ids);
+
+    @org.springframework.data.jpa.repository.Modifying
+    @org.springframework.transaction.annotation.Transactional
+    // No clamp here: a clamp makes the result depend on delivery order (-1 then +1 from 0
+    // would end at 1). A plain sum always ends at the number of stored reactions.
+    @Query(value = "update {h-schema}posts set reaction_count = reaction_count + :delta where id = :id", nativeQuery = true)
+    int addReactionDelta(@Param("id") String id, @Param("delta") int delta);
 
     // Global search only ever searches PUBLIC posts — see PostService.searchPublicPosts.
     @Query("select p from Post p where lower(p.content) like lower(concat('%', :content, '%')) and p.privacy = :privacy "

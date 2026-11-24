@@ -4,8 +4,10 @@ import com.socialapp.common.enums.ReactionType;
 import com.socialapp.common.enums.TargetType;
 import com.socialapp.reaction.entity.Reaction;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
 import java.util.Optional;
@@ -15,6 +17,12 @@ public interface ReactionRepository extends JpaRepository<Reaction, String> {
     Optional<Reaction> findByTargetTypeAndTargetIdAndUserId(TargetType targetType, String targetId, String userId);
 
     void deleteByTargetTypeAndTargetIdAndUserId(TargetType targetType, String targetId, String userId);
+
+    /** Returns 1 only for the request that actually removed the row, so a removal is counted once. */
+    @Modifying
+    @Transactional
+    @Query("delete from Reaction r where r.id = :id")
+    int deleteOne(@Param("id") String id);
 
     @Query("select r.type as type, count(r) as count from Reaction r " +
             "where r.targetType = :targetType and r.targetId = :targetId group by r.type")

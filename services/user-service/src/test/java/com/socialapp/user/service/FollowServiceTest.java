@@ -150,4 +150,38 @@ class FollowServiceTest {
 
         verify(followRepository, org.mockito.Mockito.times(1)).save(any(Follow.class));
     }
+
+    @Test
+    void follow_whenBlockExistsEitherWay_isRejectedWithoutRowOrEvent() {
+        when(followRepository.existsByFollowerIdAndFolloweeId("user-1", "user-2")).thenReturn(false);
+        when(blockRepository.existsEitherDirection("user-1", "user-2")).thenReturn(true);
+
+        assertThatThrownBy(() -> followService.follow("user-1", "user-2")).isInstanceOf(ConflictException.class);
+
+        verify(followRepository, never()).save(any());
+        verify(kafkaTemplate, never()).send(any(String.class), any());
+    }
+
+    @Test
+    void followerIds_excludesUsersOnEitherSideOfABlock() {
+        com.socialapp.user.entity.Block authorBlocked = com.socialapp.user.entity.Block.builder()
+                .blockerId("author").blockedId("blocked-by-author").build();
+        com.socialapp.user.entity.Block blockedAuthor = com.socialapp.user.entity.Block.builder()
+                .blockerId("blocker-of-author").blockedId("author").build();
+        when(blockRepository.findByBlockerIdOrBlockedId("author", "author"))
+                .thenReturn(java.util.List.of(authorBlocked, blockedAuthor));
+        when(followRepository.findAllByFolloweeId("author")).thenReturn(java.util.List.of(
+                Follow.builder().followerId("follower").followeeId("author").build(),
+                Follow.builder().followerId("blocked-by-author").followeeId("author").build(),
+                Follow.builder().followerId("blocker-of-author").followeeId("author").build()));
+
+        assertThat(followService.followerIds("author")).containsExactly("follower");
+    }
+
+    @Test
+    void followerIds_noFollowers_isEmpty() {
+        when(followRepository.findAllByFolloweeId("author")).thenReturn(java.util.List.of());
+
+        assertThat(followService.followerIds("author")).isEmpty();
+    }
 }
