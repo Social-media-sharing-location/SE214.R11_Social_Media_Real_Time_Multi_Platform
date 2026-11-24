@@ -194,6 +194,9 @@ function Get-ServiceProcessEnvironment {
         if ($Cloud.ContainsKey('STORAGE_PRIVATE_BUCKET') -and $Cloud.STORAGE_PRIVATE_BUCKET) {
             $environment.CLOUD_STORAGE_PRIVATE_BUCKET = [string]$Cloud.STORAGE_PRIVATE_BUCKET
         }
+        if ($Cloud.ContainsKey('MEDIA_LEGACY_MIGRATION_MODE') -and $Cloud.MEDIA_LEGACY_MIGRATION_MODE) {
+            $environment.MEDIA_LEGACY_MIGRATION_MODE = [string]$Cloud.MEDIA_LEGACY_MIGRATION_MODE
+        }
         $environment.CLOUD_STORAGE_S3_ENDPOINT = [string]$Cloud.STORAGE_S3_ENDPOINT
         $environment.CLOUD_STORAGE_PUBLIC_ENDPOINT = ([string]$Cloud.STORAGE_PUBLIC_ENDPOINT).TrimEnd('/')
         $environment.CLOUD_STORAGE_ACCESS_KEY = [string]$Cloud.STORAGE_ACCESS_KEY

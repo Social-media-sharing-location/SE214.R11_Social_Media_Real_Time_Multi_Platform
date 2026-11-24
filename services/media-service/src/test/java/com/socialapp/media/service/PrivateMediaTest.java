@@ -23,11 +23,11 @@ class PrivateMediaTest {
     }
     @AfterEach void cleanup(){CurrentUserContext.clearForTests();}
     MediaFile file(){return MediaFile.builder().id("media-1").ownerId("alice").purpose(MediaPurpose.POST)
-        .url("/api/media/media-1/content/image.png").storageBucket("post-private").objectKey("POST/key").contentType("image/png").sizeBytes(3).build();}
+        .url("/api/media/media-1/content/media.png").storageBucket("post-private").objectKey("POST/key").contentType("image/png").sizeBytes(3).build();}
     @Test void postUploadUsesPrivateBucketAndDoesNotExposeStorageUrl() throws Exception {
         when(repository.save(any())).thenAnswer(i->i.getArgument(0));
         var response=service.upload("alice",new MockMultipartFile("file","image.png","image/png",new byte[]{1}),"POST");
-        assertThat(response.url()).startsWith("/api/media/").endsWith("/content/image.png").doesNotContain("storage.test","alice");
+        assertThat(response.url()).startsWith("/api/media/").endsWith("/content/media.png").doesNotContain("storage.test","alice","image");
         var captured=org.mockito.ArgumentCaptor.forClass(MediaFile.class);verify(repository).save(captured.capture());
         assertThat(captured.getValue().getStorageBucket()).isEqualTo("post-private");
     }
@@ -65,6 +65,44 @@ class PrivateMediaTest {
         when(access.canRead(anyString(),anyString(),anyString())).thenThrow(new IllegalStateException("down"));
         assertThatThrownBy(()->service.content("media-1","friend")).isInstanceOf(com.socialapp.common.exception.ApiException.class);
         verifyNoInteractions(storage);
+    }
+    @Test void reusedUrlFromAnotherSessionGetsTheSameAnswerAsMissingMedia() {
+        var file=file();when(repository.findById("media-1")).thenReturn(Optional.of(file));
+        when(repository.findById("missing")).thenReturn(Optional.empty());
+        when(access.canRead(file.getUrl(),"alice","stranger")).thenReturn(false);
+        String denied=catchThrowable(()->service.content("media-1","stranger")).getMessage();
+        assertThat(catchThrowable(()->service.content("missing","stranger")))
+            .isInstanceOf(com.socialapp.common.exception.ResourceNotFoundException.class).hasMessage(denied);
+        CurrentUserContext.setForTests("stranger",List.of("USER"));
+        assertThat(catchThrowable(()->service.get("media-1"))).hasMessage(denied);
+        assertThat(catchThrowable(()->service.get("missing"))).hasMessage(denied);
+        assertThat(denied).doesNotContain("media-1","missing");
+        var publicFile=file();publicFile.setPurpose(MediaPurpose.AVATAR);publicFile.setStorageBucket(null);
+        when(repository.findById("avatar")).thenReturn(Optional.of(publicFile));
+        assertThat(catchThrowable(()->service.content("avatar","stranger"))).hasMessage(denied);
+        verifyNoInteractions(storage);
+    }
+    @Test void friendSeesMediaMetadataWithoutUploaderIdWhileOwnerKeepsIt() {
+        var file=file();when(repository.findById("media-1")).thenReturn(Optional.of(file));
+        when(access.canRead(file.getUrl(),"alice","friend")).thenReturn(true);
+        CurrentUserContext.setForTests("friend",List.of("USER"));
+        var seen=service.get("media-1");
+        assertThat(seen.ownerId()).isNull();
+        assertThat(seen.url()).isEqualTo(file.getUrl()).doesNotContain("alice");
+        CurrentUserContext.setForTests("alice",List.of("USER"));
+        assertThat(service.get("media-1").ownerId()).isEqualTo("alice");
+        var response=new MediaController(service).get("media-1");
+        assertThat(response.getHeaders().getCacheControl()).contains("no-store","private");
+        assertThat(response.getHeaders().getFirst("Vary")).isEqualTo("Authorization");
+    }
+    @Test void bytesResponseNamesNoFileAndSendsNoReferrer() throws Exception {
+        when(repository.findById("media-1")).thenReturn(Optional.of(file()));
+        when(storage.getObject("post-private","POST/key")).thenAnswer(i->new ByteArrayInputStream(new byte[]{1,2,3}));
+        CurrentUserContext.setForTests("alice",List.of("USER"));
+        var headers=new MediaController(service).content("media-1").getHeaders();
+        assertThat(headers.getFirst("Content-Disposition")).isEqualTo("inline");
+        assertThat(headers.getFirst("Referrer-Policy")).isEqualTo("no-referrer");
+        assertThat(headers.toSingleValueMap().values()).noneMatch(value->value.contains("alice"));
     }
     @Test void internalMetadataRemainsUsableWithoutGrantingByteAccess() {
         when(repository.findById("media-1")).thenReturn(Optional.of(file()));

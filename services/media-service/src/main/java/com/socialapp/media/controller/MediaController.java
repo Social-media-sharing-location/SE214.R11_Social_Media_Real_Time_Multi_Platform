@@ -46,6 +46,7 @@ public class MediaController {
             .header("Vary","Authorization")
             .header("X-Content-Type-Options","nosniff")
             .header("Content-Disposition","inline")
+            .header("Referrer-Policy","no-referrer")
             .contentLength(content.size())
             .contentType(org.springframework.http.MediaType.parseMediaType(content.contentType()))
             .body(new org.springframework.core.io.InputStreamResource(content.stream()));
@@ -53,6 +54,10 @@ public class MediaController {
 
     @GetMapping("/{id}")
     public ResponseEntity<ApiResponse<MediaFileResponse>> get(@PathVariable String id) {
-        return ResponseEntity.ok(ApiResponse.success(mediaService.get(id)));
+        // The answer depends on who asks, so no shared cache may keep it.
+        return ResponseEntity.ok()
+            .header("Cache-Control","private, no-store, max-age=0")
+            .header("Vary","Authorization")
+            .body(ApiResponse.success(mediaService.get(id)));
     }
 }
