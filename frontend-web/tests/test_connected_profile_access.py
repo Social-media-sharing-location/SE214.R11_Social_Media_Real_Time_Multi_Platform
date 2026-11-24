@@ -435,6 +435,23 @@ async def run(browser):
     )
     await assert_post_denied(browser, shared["friends_share_id"], FRIENDS_SHARE_TEXT, "Blocked viewer direct FRIENDS SHARE denied")
     await assert_post_denied(browser, shared["public_id"], PUBLIC_POST_TEXT, "Blocked viewer direct PUBLIC post denied")
+    blocked_place_status, blocked_place_body = request("/api/places/place-1/posts", method="GET", token="access-user-2")
+    assert blocked_place_status == 200 and blocked_place_body["data"]["content"] == [], (blocked_place_status, blocked_place_body)
+    await navigate(browser, "/places/place-1", '[data-testid="place-directions-link"]')
+    await poll(
+        browser,
+        "document.body.innerText.includes('Chưa có bài viết nào tại địa điểm này.')",
+        "Blocked viewer sees zero posts from blocker on /places/place-1",
+        timeout=15,
+    )
+    await check(
+        browser,
+        f"""!document.body.innerText.includes({json.dumps(FRIENDS_REVIEW_TEXT)})
+            && !document.body.innerText.includes({json.dumps(FRIENDS_SHARE_TEXT)})
+            && !document.body.innerText.includes({json.dumps(PUBLIC_POST_TEXT)})
+            && !document.body.innerText.includes('Người dùng ẩn danh')""",
+        "Blocked viewer sees neither FRIENDS SHARE nor anonymous FRIENDS REVIEW on /places/place-1",
+    )
     await logout(browser)
 
     # =========================================================================

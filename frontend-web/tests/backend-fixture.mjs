@@ -103,6 +103,7 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
       : { address: p.address, latitude: p.latitude ?? null, longitude: p.longitude ?? null },
   });
   const placePostView = (post, actor) => {
+    if (actor && isBlockedEitherWay(post.authorId, actor)) return null;
     const canSeeFull = post.visibility === 'PUBLIC' || (actor && (actor === post.authorId || friends(actor).includes(post.authorId)));
     if (!canSeeFull) {
       if (post.postType !== 'REVIEW') return null;

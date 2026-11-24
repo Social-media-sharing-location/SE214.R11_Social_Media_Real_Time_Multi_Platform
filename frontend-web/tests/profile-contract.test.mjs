@@ -52,7 +52,7 @@ test('buildProfileUpdatePayload rejects a blank name, a malformed date and a fut
     assert.deepEqual(buildProfileUpdatePayload({ ...base, dob }), { ok: false, error: 'Ngày sinh phải theo định dạng YYYY-MM-DD và là ngày có thật.' }, dob);
   }
   assert.deepEqual(buildProfileUpdatePayload({ ...base, dob: '2999-01-01' }), { ok: false, error: 'Ngày sinh không được ở tương lai.' });
-  const today = new Date().toISOString().slice(0, 10);
+  const today = localTodayIso();
   assert.equal(buildProfileUpdatePayload({ ...base, dob: today }).ok, true);
 });
 

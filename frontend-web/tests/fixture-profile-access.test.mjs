@@ -243,7 +243,7 @@ test('direct GET /api/posts/{id} enforces 6-role matrix matching PlaceLinkedPost
   }
 });
 
-test('GET /api/places/{id}/posts returns FRIENDS REVIEW only as ANONYMOUS_READ_ONLY for follow-only, stranger, and guest, and never FRIENDS SHARE', async () => {
+test('GET /api/places/{id}/posts returns FRIENDS REVIEW only as ANONYMOUS_READ_ONLY for follow-only, stranger, and guest, never FRIENDS SHARE, and hides all author posts from blocked viewer', async () => {
   const { friendsShareId, friendsReviewId } = await seedPlaceAndPosts();
 
   await call('/api/users/friend-requests/friendship-1/decline', { method: 'PUT', token: 'access-user-3' });
@@ -260,4 +260,28 @@ test('GET /api/places/{id}/posts returns FRIENDS REVIEW only as ANONYMOUS_READ_O
     assert.equal(review.authorDisplay, 'Người dùng ẩn danh');
     assert.equal(review.author, null);
   }
+
+  // Seed a PUBLIC place post too so we verify blocked viewer receives zero posts (neither FRIENDS nor PUBLIC)
+  const publicPlacePost = await call('/api/posts', {
+    method: 'POST',
+    token: 'access-user-1',
+    idempotencyKey: 'key-public-share-1',
+    body: {
+      postType: 'SHARE',
+      visibility: 'PUBLIC',
+      placeId: 'place-1',
+      content: 'Chia sẻ công khai tại Góc Sân',
+    },
+  });
+  assert.equal(publicPlacePost.response.status, 201);
+  const publicPlacePostId = publicPlacePost.payload.data.postId;
+
+  const block = await call('/api/users/user-2/block', { method: 'POST', token: 'access-user-1' });
+  assert.equal(block.response.status, 200);
+
+  const blockedPlacePosts = await call('/api/places/place-1/posts', { token: 'access-user-2' });
+  assert.equal(blockedPlacePosts.response.status, 200);
+  const blockedItems = blockedPlacePosts.payload.data.content;
+  assert.equal(blockedItems.length, 0);
+  assert.ok(!blockedItems.some(item => [friendsShareId, friendsReviewId, publicPlacePostId].includes(item.postId)));
 });
