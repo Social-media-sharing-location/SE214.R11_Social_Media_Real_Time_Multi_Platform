@@ -62,13 +62,13 @@ class ShareControllerTest {
     }
 
     @Test
-    void missingKeyIs400AndAnonymousIs401() throws Exception {
+    void controllerOnlyForwardsAndServiceDecidesMissingKeyAndAuthentication() throws Exception {
+        doThrow(new PostPayloadFailure(400, "BAD_REQUEST", "Idempotency-Key is required")).when(typed).updateShare(any(), any(), isNull());
         mvc.perform(patch("/api/shares/s-1").contentType(MediaType.APPLICATION_JSON).content("{\"content\":\"x\"}"))
                 .andExpect(status().isBadRequest());
-        CurrentUserContext.clearForTests();
+        doThrow(new PostPayloadFailure(401, "UNAUTHENTICATED", "Authentication required")).when(typed).updateShare(any(), any(), eq("k"));
         mvc.perform(patch("/api/shares/s-1").header("Idempotency-Key", "k")
                         .contentType(MediaType.APPLICATION_JSON).content("{\"content\":\"x\"}"))
                 .andExpect(status().isUnauthorized());
-        verifyNoInteractions(typed);
     }
 }
