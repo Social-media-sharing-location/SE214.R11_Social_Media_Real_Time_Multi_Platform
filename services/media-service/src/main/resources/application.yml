@@ -53,3 +53,6 @@ object-storage:
 
 media:
   private-bucket: ${CLOUD_STORAGE_PRIVATE_BUCKET:}
+  legacy-migration:
+    # OFF | DRY_RUN | APPLY — moves Post media uploaded before private storage.
+    mode: ${MEDIA_LEGACY_MIGRATION_MODE:OFF}

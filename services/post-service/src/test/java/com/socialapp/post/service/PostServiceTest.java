@@ -35,6 +35,7 @@ import java.util.Optional;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -856,6 +857,50 @@ class PostServiceTest {
         assertThat(authenticatedMediaRead("alice")).isTrue();
         assertThat(postService.canReadMedia("/api/media/x/content/x.png","mallory","stranger")).isFalse();
     }
+    @Test
+    void friendsReviewMediaAtPlaceIsReadableOnlyByFriendsWithoutBlock() {
+        String url = "/api/media/r-1/content/media.jpg";
+        var review = Post.builder().id("review").authorId("alice").privacy(Privacy.FRIENDS).mediaUrls(List.of(url)).build();
+        when(postRepository.findOwnedMediaPosts(url, "alice")).thenReturn(List.of(review));
+        when(postRepository.isPlaceLinked("review")).thenReturn(true);
+        when(userServiceClient.getFriendIds("alice")).thenReturn(List.of("friend", "blocked-friend"));
+        var relationships = mock(com.socialapp.post.client.PostRelationshipClient.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(postService, "typedRelationships", relationships);
+        when(relationships.get("alice", "friend"))
+                .thenReturn(new com.socialapp.post.client.PostRelationshipClient.Relationship(false, true));
+        when(relationships.get("alice", "stranger"))
+                .thenReturn(new com.socialapp.post.client.PostRelationshipClient.Relationship(false, false));
+        when(relationships.get("alice", "blocked-friend"))
+                .thenReturn(new com.socialapp.post.client.PostRelationshipClient.Relationship(true, true));
+
+        assertThat(postService.canReadMedia(url, "alice", "friend")).isTrue();
+        // A stranger may read the review anonymously at the Place, but never its media.
+        assertThat(postService.canReadMedia(url, "alice", "stranger")).isFalse();
+        assertThat(postService.canReadMedia(url, "alice", "blocked-friend")).isFalse();
+        assertThat(postService.canReadMedia(url, "alice", "")).isFalse();
+        when(postRepository.isUnpublished("review")).thenReturn(true);
+        assertThat(postService.canReadMedia(url, "alice", "friend")).isFalse();
+    }
+
+    @Test
+    void mediaReferenceRewriteOnlyReplacesLegacyUrlsWithProtectedApiUrls() {
+        String legacy = "http://storage.test/social-media/POST/alice/u-photo.png";
+        when(postRepository.rewriteMediaUrl(legacy, "/api/media/m-1/content/media.png")).thenReturn(2);
+        assertThat(postService.rewriteMediaReference(legacy, "/api/media/m-1/content/media.png")).isEqualTo(2);
+
+        for (String[] invalid : new String[][]{
+                {legacy, "http://storage.test/social-media/POST/other.png"},
+                {legacy, "/api/media/m-1/content/alice.png"},
+                {legacy, "/api/media/m-1/content/media.png?x=1"},
+                {"/api/media/m-2/content/media.png", "/api/media/m-1/content/media.png"},
+                {null, "/api/media/m-1/content/media.png"},
+                {legacy, null}}) {
+            assertThatThrownBy(() -> postService.rewriteMediaReference(invalid[0], invalid[1]))
+                    .isInstanceOf(BadRequestException.class);
+        }
+        verify(postRepository, times(1)).rewriteMediaUrl(anyString(), anyString());
+    }
+
     private boolean authenticatedMediaRead(String viewer) {
         return postService.canReadMedia("/api/media/x/content/x.png","alice",viewer);
     }

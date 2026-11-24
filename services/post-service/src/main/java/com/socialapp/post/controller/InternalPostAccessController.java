@@ -27,6 +27,12 @@ public class InternalPostAccessController {
         return postService.canReadMedia(mediaUrl,ownerId,viewerId);
     }
 
+    /** Used once per file by the media-service legacy migration; returns the rows changed. */
+    @org.springframework.web.bind.annotation.PostMapping("/media-references")
+    public int rewriteMediaReference(@RequestParam String from, @RequestParam String to) {
+        return postService.rewriteMediaReference(from, to);
+    }
+
     @GetMapping("/{id}/comment-access")
     public ContentAccessResponse commentAccess(@PathVariable String id, @RequestParam String viewerId) {
         return postService.commentAccess(id, viewerId);

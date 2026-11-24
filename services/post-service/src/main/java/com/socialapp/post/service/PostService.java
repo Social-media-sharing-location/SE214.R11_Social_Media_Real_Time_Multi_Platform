@@ -158,6 +158,22 @@ public class PostService {
         return postRepository.findOwnedMediaPosts(mediaUrl,ownerId).stream().anyMatch(post -> canView(post,viewerId));
     }
 
+    private static final java.util.regex.Pattern PROTECTED_MEDIA_URL =
+            java.util.regex.Pattern.compile("/api/media/[A-Za-z0-9-]+/content/media(\\.[a-z0-9]+)?");
+
+    /**
+     * Replaces a legacy public media URL with its protected API URL in every Post that holds
+     * it. Only legacy absolute URLs may be replaced, and only by a protected API URL, so this
+     * cannot be used to attach someone's media to other Posts or to make media public again.
+     */
+    public int rewriteMediaReference(String from, String to) {
+        if (from == null || !(from.startsWith("http://") || from.startsWith("https://"))
+                || to == null || !PROTECTED_MEDIA_URL.matcher(to).matches()) {
+            throw new BadRequestException("Invalid media reference rewrite");
+        }
+        return postRepository.rewriteMediaUrl(from, to);
+    }
+
     private String blankToNull(String value) {
         return value == null || value.isBlank() ? null : value;
     }

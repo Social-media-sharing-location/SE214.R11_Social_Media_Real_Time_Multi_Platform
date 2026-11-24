@@ -98,8 +98,10 @@ public class MediaService {
         }
         String id = UUID.randomUUID().toString();
         String targetBucket = protectedPost ? privateBucket : bucket;
-        String originalFilename = sanitize(file.getOriginalFilename());
-        String objectKey = "%s/%s/%s-%s".formatted(purpose.name(), currentUserId, UUID.randomUUID(), originalFilename);
+        // Post media URLs travel with the Post to every reader, so neither the URL nor the
+        // private object key carries the uploader's ID or original filename.
+        String objectKey = protectedPost ? privateObjectKey(id)
+                : "%s/%s/%s-%s".formatted(purpose.name(), currentUserId, UUID.randomUUID(), sanitize(file.getOriginalFilename()));
 
         try (InputStream inputStream = file.getInputStream()) {
             objectStorageClient.putObject(targetBucket, objectKey, inputStream, file.getSize(), file.getContentType());
@@ -107,7 +109,7 @@ public class MediaService {
             throw new BadRequestException("Failed to upload file");
         }
 
-        String url = protectedPost ? "/api/media/" + id + "/content/" + originalFilename
+        String url = protectedPost ? privateContentUrl(id, file.getContentType())
                 : publicEndpoint + "/" + bucket + "/" + objectKey;
 
         MediaFile mediaFile = MediaFile.builder()
@@ -149,33 +151,64 @@ public class MediaService {
         // Existing internal Feign callers read metadata without a viewer on the loopback network.
         // The public gateway always authenticates /api/media and injects viewer identity.
         // This exception never returns bytes, object keys or a storage URL for new Post media.
-        if (file.getPurpose() == MediaPurpose.POST && viewer != null) authorize(file, viewer);
-        return MediaFileResponse.from(file);
+        if (file.getPurpose() != MediaPurpose.POST || viewer == null) return MediaFileResponse.from(file);
+        authorize(file, viewer);
+        // A reader of the Post learns who wrote it from the Post itself, under the Post's own
+        // rules. Media metadata never adds the uploader's ID on top of that.
+        return viewer.equals(file.getOwnerId()) ? MediaFileResponse.from(file) : MediaFileResponse.withoutOwner(file);
     }
 
     public record Content(InputStream stream, String contentType, long size) {}
 
     public Content content(String id, String viewerId) {
-        MediaFile file = findOrThrow(id);
+        MediaFile file = mediaFileRepository.findById(id).orElseThrow(MediaService::notFound);
         if (file.getPurpose() != MediaPurpose.POST || privateBucket.isBlank() || !privateBucket.equals(file.getStorageBucket()))
-            throw new ResourceNotFoundException("Private media not found");
+            throw notFound();
         authorize(file, viewerId);
         try { return new Content(objectStorageClient.getObject(file.getStorageBucket(),file.getObjectKey()),file.getContentType(),file.getSizeBytes()); }
         catch (Exception ex) { throw new com.socialapp.common.exception.ApiException(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,"Media is temporarily unavailable"); }
     }
 
+    /** Private object key of a Post media file; derived from the media ID only. */
+    public static String privateObjectKey(String mediaId) {
+        return MediaPurpose.POST.name() + "/" + mediaId;
+    }
+
+    /** Canonical API URL of a Post media file; the file name is fixed by content type, never user input. */
+    public static String privateContentUrl(String mediaId, String contentType) {
+        return "/api/media/" + mediaId + "/content/media" + extension(contentType);
+    }
+
+    private static String extension(String contentType) {
+        return switch (contentType == null ? "" : contentType) {
+            case "image/jpeg" -> ".jpg";
+            case "image/png" -> ".png";
+            case "image/gif" -> ".gif";
+            case "image/webp" -> ".webp";
+            case "video/mp4" -> ".mp4";
+            case "video/webm" -> ".webm";
+            case "video/quicktime" -> ".mov";
+            default -> "";
+        };
+    }
+
+    // Missing, not private and not permitted all answer the same way, so a URL or ID taken
+    // from another session cannot be used to learn whether the media exists.
+    private static ResourceNotFoundException notFound() {
+        return new ResourceNotFoundException("Media not found");
+    }
+
     private void authorize(MediaFile file,String viewerId) {
-        if (viewerId == null || viewerId.isBlank()) throw new ResourceNotFoundException("Media not found");
+        if (viewerId == null || viewerId.isBlank()) throw notFound();
         if (viewerId.equals(file.getOwnerId())) return;
         boolean allowed;
         try { allowed = postAccess.canRead(file.getUrl(),file.getOwnerId(),viewerId); }
         catch (RuntimeException ex) { throw new com.socialapp.common.exception.ApiException(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,"Media access could not be verified"); }
-        if (!allowed) throw new ResourceNotFoundException("Media not found");
+        if (!allowed) throw notFound();
     }
 
     private MediaFile findOrThrow(String id) {
-        return mediaFileRepository.findById(id)
-                .orElseThrow(() -> new ResourceNotFoundException("Media file not found: " + id));
+        return mediaFileRepository.findById(id).orElseThrow(MediaService::notFound);
     }
 
     private MediaPurpose parsePurpose(String raw) {

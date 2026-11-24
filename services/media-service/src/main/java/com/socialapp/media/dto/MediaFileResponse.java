@@ -18,4 +18,10 @@ public record MediaFileResponse(
         return new MediaFileResponse(m.getId(), m.getOwnerId(), m.getUrl(), m.getContentType(),
                 m.getPurpose(), m.getSizeBytes(), m.getCreatedAt());
     }
+
+    /** Metadata for a reader who is not the uploader: same fields, no uploader ID. */
+    public static MediaFileResponse withoutOwner(MediaFile m) {
+        return new MediaFileResponse(m.getId(), null, m.getUrl(), m.getContentType(),
+                m.getPurpose(), m.getSizeBytes(), m.getCreatedAt());
+    }
 }

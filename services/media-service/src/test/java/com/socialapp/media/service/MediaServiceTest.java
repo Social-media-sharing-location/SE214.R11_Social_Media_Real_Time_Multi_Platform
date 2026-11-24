@@ -115,13 +115,28 @@ class MediaServiceTest {
         MultipartFile file = new MockMultipartFile("file", "my photo!@#.png", "image/png", "hello".getBytes());
         when(mediaFileRepository.save(any(MediaFile.class))).thenAnswer(inv -> inv.getArgument(0));
 
-        mediaService.upload("user-1", file, "post");
+        mediaService.upload("user-1", file, "avatar");
+
+        ArgumentCaptor<String> objectKeyCaptor = ArgumentCaptor.forClass(String.class);
+        verify(objectStorageClient).putObject(eq(BUCKET), objectKeyCaptor.capture(), any(InputStream.class),
+                eq(file.getSize()), eq(file.getContentType()));
+        assertThat(objectKeyCaptor.getValue()).doesNotContain(" ", "!", "@", "#");
+        assertThat(objectKeyCaptor.getValue()).endsWith("-my_photo___.png");
+    }
+
+    @Test
+    void upload_postMediaKeyAndUrlCarryNeitherUploaderNorOriginalFilename() throws Exception {
+        MultipartFile file = new MockMultipartFile("file", "Nguyen Van A - CCCD.jpg", "image/jpeg", "hello".getBytes());
+        when(mediaFileRepository.save(any(MediaFile.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        var response = mediaService.upload("user-1", file, "post");
 
         ArgumentCaptor<String> objectKeyCaptor = ArgumentCaptor.forClass(String.class);
         verify(objectStorageClient).putObject(eq("post-private"), objectKeyCaptor.capture(), any(InputStream.class),
                 eq(file.getSize()), eq(file.getContentType()));
-        assertThat(objectKeyCaptor.getValue()).doesNotContain(" ", "!", "@", "#");
-        assertThat(objectKeyCaptor.getValue()).endsWith("-my_photo___.png");
+        assertThat(objectKeyCaptor.getValue()).isEqualTo("POST/" + response.id());
+        assertThat(response.url()).isEqualTo("/api/media/" + response.id() + "/content/media.jpg");
+        assertThat(response.url() + objectKeyCaptor.getValue()).doesNotContain("user-1", "Nguyen", "CCCD");
     }
 
     @Test

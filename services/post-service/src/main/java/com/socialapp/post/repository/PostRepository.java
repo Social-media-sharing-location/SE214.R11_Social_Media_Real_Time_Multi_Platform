@@ -44,6 +44,11 @@ public interface PostRepository extends JpaRepository<Post, String> {
 
     @org.springframework.data.jpa.repository.Modifying
     @org.springframework.transaction.annotation.Transactional
+    @Query(value = "update {h-schema}post_media_urls set media_url = :to where media_url = :from", nativeQuery = true)
+    int rewriteMediaUrl(@Param("from") String from, @Param("to") String to);
+
+    @org.springframework.data.jpa.repository.Modifying
+    @org.springframework.transaction.annotation.Transactional
     // No clamp here: a clamp makes the result depend on delivery order (-1 then +1 from 0
     // would end at 1). A plain sum always ends at the number of stored reactions.
     @Query(value = "update {h-schema}posts set reaction_count = reaction_count + :delta where id = :id", nativeQuery = true)
