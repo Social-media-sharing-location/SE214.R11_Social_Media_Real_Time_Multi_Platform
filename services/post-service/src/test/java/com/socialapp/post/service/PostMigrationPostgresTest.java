@@ -290,7 +290,7 @@ class PostMigrationPostgresTest {
             Flyway.configure().dataSource(url, user, password).defaultSchema(schema).target("4").load().migrate();
             execute(schema, "insert into place_proposals(id,proposer_id,name,primary_category_id) values ('p','author','Cafe','cafe')");
             execute(schema, "insert into posts(id,author_id,privacy,post_type,place_proposal_id,publish_status,edit_count,version) values ('pending','author','FRIENDS','SHARE','p','PENDING_PLACE',0,1)");
-            assertThat(flyway(schema, false).migrate().migrationsExecuted).isEqualTo(1);
+            assertThat(flyway(schema, false).migrate().migrationsExecuted).isEqualTo(migrationCount() - 4);
             var jdbc = new JdbcTemplate(new DriverManagerDataSource(url, user, password));
             assertThat(jdbc.queryForObject("select publish_status from " + schema + ".posts where id='pending'", String.class)).isEqualTo("PENDING_PLACE");
             assertThat(jdbc.queryForObject("select privacy from " + schema + ".posts where id='pending'", String.class)).isEqualTo("FRIENDS");
