@@ -52,6 +52,8 @@ $CloudEnvironment = @{
     STORAGE_BUCKET = "social-media"
     # Dedicated PRIVATE bucket; enable only after legacy Post media migration.
     STORAGE_PRIVATE_BUCKET = ""
+    # One-off move of legacy Post media into the private bucket: OFF | DRY_RUN | APPLY.
+    MEDIA_LEGACY_MIGRATION_MODE = "OFF"
 
     JWT_SECRET = "__GENERATED_JWT_SECRET__"
     # Exact browser origin(s), comma separated. Set to the public HTTPS origin for deployment.
@@ -72,10 +74,10 @@ $CloudEnvironment = @{
     SMTP_STARTTLS = "true"
     RATE_LIMIT_REPLENISH = "50"
     RATE_LIMIT_BURST = "100"
-    RATE_LIMIT_AUTH_REPLENISH = "1"
-    RATE_LIMIT_AUTH_BURST = "5"
-    RATE_LIMIT_WS_REPLENISH = "5"
-    RATE_LIMIT_WS_BURST = "10"
+    RATE_LIMIT_AUTH_REPLENISH = "10"
+    RATE_LIMIT_AUTH_BURST = "20"
+    RATE_LIMIT_WS_REPLENISH = "50"
+    RATE_LIMIT_WS_BURST = "100"
     JAVA_OPTS = "-Xms32m -Xmx384m -XX:+UseG1GC"
 
     # Values shown in the Grafana Cloud connection pages. Disable only while

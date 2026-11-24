@@ -1,3 +1,5 @@
+import type { DeepReviewDraftRow, PlaceTarget } from "./place-post-contract.ts";
+import type { ProfileGender } from "./profile-contract.ts";
 export type Person = {
   id: string;
   cover?: string;
@@ -5,6 +7,11 @@ export type Person = {
   avatar: string;
   bio: string;
   location: string;
+  /** `LocalDate` from `UserProfileResponse`, ISO `YYYY-MM-DD`. */
+  dob?: string;
+  gender?: ProfileGender;
+  workplace?: string;
+  readReceiptsEnabled?: boolean;
 };
 export type SharedPost = {
   id: string;
@@ -27,6 +34,7 @@ export type Attachment = {
   url: string;
   type: "image" | "video" | "document";
   name: string;
+  mediaId?: string;
   postId?: string;
   author?: Person;
 };
@@ -38,8 +46,23 @@ export type PostComment = {
   createdAt: string;
   parentId?: string;
 };
+/** Backend-declared capabilities (`PostFull.permissions`). `false` is a hard no, never a hint. */
+export type PostPermissions = {
+  canViewAuthor: boolean;
+  canReact: boolean;
+  canComment: boolean;
+  canRate: boolean;
+};
 export type Post = {
+  permissions?: PostPermissions;
   authorId?: string;
+  postType?: "SHARE" | "REVIEW";
+  placeId?: string;
+  placeProposalId?: string;
+  publishStatus?: string;
+  version?: number;
+  authorScore?: number;
+  accessMode?: string;
   sharedPostId?: string;
   commentCount?: number;
   id: string;
@@ -58,9 +81,13 @@ export type Post = {
 export type Preview = Attachment & { layoutId?: string };
 export type ComposerDraft = {
   text: string;
-  attachment: Attachment | null;
+  attachments: Attachment[];
   location?: string;
   audience: string | null;
+  postType?: "SHARE" | "REVIEW";
+  target?: PlaceTarget | null;
+  authorScore?: number | null;
+  attributes?: DeepReviewDraftRow[];
 };
 export type LocalReport = {
   postId: string;

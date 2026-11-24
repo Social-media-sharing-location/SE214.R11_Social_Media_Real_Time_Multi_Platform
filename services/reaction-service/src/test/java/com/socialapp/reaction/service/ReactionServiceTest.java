@@ -80,7 +80,7 @@ class ReactionServiceTest {
         UpsertReactionRequest request = new UpsertReactionRequest(TargetType.POST, "post-1", "forged-owner", ReactionType.LIKE);
         when(reactionRepository.findByTargetTypeAndTargetIdAndUserId(TargetType.POST, "post-1", "user-1"))
                 .thenReturn(Optional.empty());
-        when(reactionRepository.save(any(Reaction.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(reactionRepository.saveAndFlush(any(Reaction.class))).thenAnswer(inv -> inv.getArgument(0));
 
         Reaction saved = reactionService.upsert(request);
 
@@ -117,10 +117,65 @@ class ReactionServiceTest {
         verify(reactionRepository).save(captor.capture());
         assertThat(captor.getValue().getId()).isEqualTo("reaction-1");
 
-        ArgumentCaptor<ReactionEvent> eventCaptor = ArgumentCaptor.forClass(ReactionEvent.class);
-        verify(kafkaTemplate).send(eq(KafkaTopics.REACTION), eq("post-1"), eventCaptor.capture());
-        assertThat(eventCaptor.getValue().removed()).isFalse();
-        assertThat(eventCaptor.getValue().reactionType()).isEqualTo("LOVE");
+        // Changing LIKE -> LOVE keeps one reaction: no event, so the post total is not +1 again.
+        verify(kafkaTemplate, never()).send(any(String.class), any(), any());
+    }
+
+    @Test
+    void upsert_sameTypeAgain_isIdempotentWithoutSaveOrEvent() {
+        CurrentUserContext.setForTests("user-1", List.of("USER"));
+        Reaction existing = existingReaction("reaction-1", "user-1", ReactionType.LIKE);
+        when(reactionRepository.findByTargetTypeAndTargetIdAndUserId(TargetType.POST, "post-1", "user-1"))
+                .thenReturn(Optional.of(existing));
+
+        Reaction result = reactionService.upsert(
+                new UpsertReactionRequest(TargetType.POST, "post-1", null, ReactionType.LIKE));
+
+        assertThat(result).isSameAs(existing);
+        verify(reactionRepository, never()).save(any());
+        verify(reactionRepository, never()).saveAndFlush(any());
+        verify(kafkaTemplate, never()).send(any(String.class), any(), any());
+    }
+
+    @Test
+    void upsert_concurrentFirstReaction_losingRequestBecomesTypeChangeWithoutEvent() {
+        CurrentUserContext.setForTests("user-1", List.of("USER"));
+        Reaction winner = existingReaction("reaction-1", "user-1", ReactionType.LIKE);
+        when(reactionRepository.findByTargetTypeAndTargetIdAndUserId(TargetType.POST, "post-1", "user-1"))
+                .thenReturn(Optional.empty(), Optional.of(winner));
+        when(reactionRepository.saveAndFlush(any(Reaction.class)))
+                .thenThrow(new org.springframework.dao.DataIntegrityViolationException("uk_reaction_target_user"));
+        when(reactionRepository.save(any(Reaction.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        Reaction result = reactionService.upsert(
+                new UpsertReactionRequest(TargetType.POST, "post-1", null, ReactionType.HAHA));
+
+        assertThat(result.getId()).isEqualTo("reaction-1");
+        assertThat(result.getType()).isEqualTo(ReactionType.HAHA);
+        verify(kafkaTemplate, never()).send(any(String.class), any(), any());
+    }
+
+    @Test
+    void addChangeRemove_sequence_publishesExactlyOnePlusAndOneMinus() {
+        CurrentUserContext.setForTests("user-1", List.of("USER"));
+        Reaction[] stored = new Reaction[1];
+        when(reactionRepository.findByTargetTypeAndTargetIdAndUserId(TargetType.POST, "post-1", "user-1"))
+                .thenAnswer(inv -> Optional.ofNullable(stored[0]));
+        when(reactionRepository.saveAndFlush(any(Reaction.class))).thenAnswer(inv -> stored[0] = inv.getArgument(0));
+        when(reactionRepository.save(any(Reaction.class))).thenAnswer(inv -> stored[0] = inv.getArgument(0));
+        when(reactionRepository.deleteOne(any())).thenAnswer(inv -> { stored[0] = null; return 1; });
+
+        reactionService.upsert(new UpsertReactionRequest(TargetType.POST, "post-1", null, ReactionType.LIKE));
+        reactionService.upsert(new UpsertReactionRequest(TargetType.POST, "post-1", null, ReactionType.LOVE));
+        reactionService.upsert(new UpsertReactionRequest(TargetType.POST, "post-1", null, ReactionType.WOW));
+        reactionService.upsert(new UpsertReactionRequest(TargetType.POST, "post-1", null, ReactionType.WOW));
+        reactionService.delete(TargetType.POST, "post-1");
+
+        ArgumentCaptor<ReactionEvent> captor = ArgumentCaptor.forClass(ReactionEvent.class);
+        verify(kafkaTemplate, org.mockito.Mockito.times(2)).send(eq(KafkaTopics.REACTION), eq("post-1"), captor.capture());
+        assertThat(captor.getAllValues()).extracting(ReactionEvent::removed).containsExactly(false, true);
+        int net = captor.getAllValues().stream().mapToInt(event -> event.removed() ? -1 : 1).sum();
+        assertThat(net).isZero();
     }
 
     @Test
@@ -161,9 +216,11 @@ class ReactionServiceTest {
         when(reactionRepository.findByTargetTypeAndTargetIdAndUserId(TargetType.POST, "post-1", "user-1"))
                 .thenReturn(Optional.of(existing));
 
+        when(reactionRepository.deleteOne("reaction-1")).thenReturn(1);
+
         reactionService.delete(TargetType.POST, "post-1");
 
-        verify(reactionRepository).delete(existing);
+        verify(reactionRepository).deleteOne("reaction-1");
 
         ArgumentCaptor<ReactionEvent> captor = ArgumentCaptor.forClass(ReactionEvent.class);
         verify(kafkaTemplate).send(eq(KafkaTopics.REACTION), eq("post-1"), captor.capture());
@@ -179,7 +236,19 @@ class ReactionServiceTest {
 
         reactionService.delete(TargetType.POST, "post-1");
 
-        verify(reactionRepository, never()).delete(any(Reaction.class));
+        verify(reactionRepository, never()).deleteOne(any());
+        verify(kafkaTemplate, never()).send(any(String.class), any(), any());
+    }
+
+    @Test
+    void delete_concurrentRemovalAlreadyDeletedRow_doesNotPublishSecondMinus() {
+        CurrentUserContext.setForTests("user-1", List.of("USER"));
+        when(reactionRepository.findByTargetTypeAndTargetIdAndUserId(TargetType.POST, "post-1", "user-1"))
+                .thenReturn(Optional.of(existingReaction("reaction-1", "user-1", ReactionType.LIKE)));
+        when(reactionRepository.deleteOne("reaction-1")).thenReturn(0);
+
+        reactionService.delete(TargetType.POST, "post-1");
+
         verify(kafkaTemplate, never()).send(any(String.class), any(), any());
     }
 

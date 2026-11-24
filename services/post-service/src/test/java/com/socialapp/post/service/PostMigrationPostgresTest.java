@@ -93,6 +93,37 @@ class PostMigrationPostgresTest {
     }
 
     @Test
+    void legacyMediaRewritePointsEveryPostAtTheProtectedUrl() throws Exception {
+        inSchema(schema -> {
+            flyway(schema,false).migrate();
+            String legacy="http://storage.test/social-media/POST/alice/u-photo.png";
+            String url="/api/media/m-1/content/media.png";
+            try(var factory=hibernate(schema,"validate");var session=factory.openSession()) {
+                var tx=session.beginTransaction();
+                session.persist(Post.builder().id("friends-post").authorId("alice").privacy(Privacy.FRIENDS).mediaUrls(List.of(legacy)).build());
+                session.persist(Post.builder().id("second-post").authorId("alice").privacy(Privacy.FRIENDS)
+                        .mediaUrls(List.of(legacy,"https://storage.test/other.png")).build());
+                tx.commit();session.clear();
+                var repository=new JpaRepositoryFactory(session).getRepository(PostRepository.class);
+                var users=mock(UserServiceClient.class);when(users.getFriendIds("alice")).thenReturn(List.of("friend"));
+                var service=new PostService(repository, null, users, null);
+                tx=session.beginTransaction();
+                assertThat(service.rewriteMediaReference(legacy,url)).isEqualTo(2);
+                tx.commit();session.clear();
+                assertThat(repository.findById("friends-post").orElseThrow().getMediaUrls()).containsExactly(url);
+                assertThat(repository.findById("second-post").orElseThrow().getMediaUrls())
+                        .containsExactlyInAnyOrder(url,"https://storage.test/other.png");
+                assertThat(service.canReadMedia(url,"alice","friend")).isTrue();
+                assertThat(service.canReadMedia(url,"alice","stranger")).isFalse();
+                assertThat(service.canReadMedia(legacy,"alice","friend")).isFalse();
+                tx=session.beginTransaction();
+                assertThat(service.rewriteMediaReference(legacy,url)).isZero();
+                tx.commit();
+            }
+        });
+    }
+
+    @Test
     void legacyUpgradePreservesRowsAndViewerRules() throws Exception {
         inSchema(schema -> {
             // Generate the starting schema from the unchanged legacy JPA mapping, not V1 SQL.

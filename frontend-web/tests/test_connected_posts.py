@@ -43,13 +43,25 @@ async def run(browser):
     assert await browser.evaluate("document.querySelector('#postpost-1 .author-name').getAttribute('href') === '/profile/user-2'")
     print("PASS authenticated server feed, ID route and preserved failed-login form", flush=True)
     other_session = control("/api/auth/login", {"email": "friend@example.test", "password": "Passw0rd!test"})["data"]
-    control("/api/comments", {"targetType": "POST", "targetId": "post-2", "targetOwnerId": "user-1", "content": "Comment by another author"}, other_session["accessToken"])
+    control("/api/comments", {"targetType": "POST", "targetId": "post-2", "content": "Comment by another author"}, other_session["accessToken"])
     await click(browser, '#postpost-2 [data-testid="post-comment-trigger"]')
     await poll(browser, "[...document.querySelectorAll('.comment-text')].some(el => el.textContent === 'Comment by another author')", "other author's comment loads")
     assert await browser.evaluate("!document.querySelector('[data-comment-author=\"Bạn Kiểm Thử\"] [data-action=delete-comment]')"), "post owner cannot delete another author's comment"
     await escape(browser)
 
+    control("/__test/seed-place", {"place": {
+        "id": "place-1", "name": "Cà phê Góc Sân", "primaryCategoryId": "cafe", "secondaryCategoryIds": [],
+        "businessStatus": "ACTIVE", "recordStatus": "ACTIVE",
+        "location": {"address": "227 Nguyễn Văn Cừ", "latitude": 10.77, "longitude": 106.66},
+    }})
     await click(browser, "#composerToggle")
+    await poll(browser, "document.querySelector('#composerPanel')?.getClientRects().length > 0", "composer opens")
+    await click(browser, "#placeTargetBtn")
+    await poll(browser, "document.querySelector('#placeTargetSearch') !== null", "place picker opens")
+    await input_text(browser, "#placeTargetSearch", "Góc Sân")
+    await poll(browser, "document.querySelector('[data-place-id=\"place-1\"]') !== null", "seeded place is searchable", 15)
+    await click(browser, '[data-place-id="place-1"]')
+    await poll(browser, "document.querySelector('[aria-label^=\"Đổi địa điểm\"]') !== null", "composer binds the place", 15)
     await input_text(browser, "#shareTextInput", "Fixture post draft")
     fail("/api/posts")
     await click(browser, "#sendPostBtn")
@@ -155,4 +167,6 @@ async def run(browser):
         assert any(item["method"] == method and item["path"] == path and 200 <= item["status"] < 300 for item in requests), (method, path)
     report = next(item for item in reversed(requests) if item["path"] == "/api/moderation/reports")
     assert report["body"]["targetId"] == "post-1" and report["body"]["reason"] == "SPAM"
+    comment_writes = [item for item in requests if item["method"] == "POST" and item["path"] == "/api/comments"]
+    assert comment_writes and all("targetOwnerId" not in item["body"] for item in comment_writes), "comment writes must not send the post owner"
     print("PASS edit failure/retry, delete and direct post fetch; HTTP request audit", flush=True)

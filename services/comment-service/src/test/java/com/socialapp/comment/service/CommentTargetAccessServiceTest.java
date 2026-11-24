@@ -1,26 +1,95 @@
 package com.socialapp.comment.service;
 
 import com.socialapp.comment.client.PostAccessClient;
+import com.socialapp.common.dto.ContentAccessResponse;
 import com.socialapp.common.enums.TargetType;
+import com.socialapp.common.exception.ForbiddenException;
 import com.socialapp.common.exception.ResourceNotFoundException;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 
 class CommentTargetAccessServiceTest {
+
+    private static final ContentAccessResponse MISSING = new ContentAccessResponse(false, false, null);
+    private static final ContentAccessResponse HIDDEN = new ContentAccessResponse(true, false, null);
+    private static final ContentAccessResponse READABLE = new ContentAccessResponse(true, true, null);
+
+    private PostAccessClient posts;
+    private CommentTargetAccessService service;
+
+    @BeforeEach
+    void setUp() {
+        posts = mock(PostAccessClient.class);
+        service = new CommentTargetAccessService(posts);
+    }
 
     /** Reels/Stories were removed from SE214 P0: legacy targets must read as "not found". */
     @ParameterizedTest
     @EnumSource(value = TargetType.class, names = {"REEL", "STORY"})
     void retiredTargets_areTreatedAsMissing(TargetType type) {
-        PostAccessClient posts = mock(PostAccessClient.class);
-        CommentTargetAccessService service = new CommentTargetAccessService(posts);
-
         assertThatThrownBy(() -> service.requireReadable(type, "legacy-1", "viewer-1"))
                 .isInstanceOf(ResourceNotFoundException.class);
+        assertThatThrownBy(() -> service.requireInteractive(type, "legacy-1", "viewer-1"))
+                .isInstanceOf(ResourceNotFoundException.class);
         verifyNoInteractions(posts);
+    }
+
+    @Test
+    void hiddenTarget_looksExactlyLikeAMissingOne() {
+        when(posts.checkRead("friends-review", "stranger")).thenReturn(HIDDEN);
+        when(posts.checkRead("missing", "stranger")).thenReturn(MISSING);
+
+        assertThatThrownBy(() -> service.requireReadable(TargetType.POST, "friends-review", "stranger"))
+                .isInstanceOf(ResourceNotFoundException.class).hasMessage("Comment target not found");
+        assertThatThrownBy(() -> service.requireReadable(TargetType.POST, "missing", "stranger"))
+                .isInstanceOf(ResourceNotFoundException.class).hasMessage("Comment target not found");
+    }
+
+    @Test
+    void hiddenTarget_rejectsInteractionWithoutAskingForTheOwner() {
+        when(posts.checkRead("friends-review", "stranger")).thenReturn(HIDDEN);
+
+        assertThatThrownBy(() -> service.requireInteractive(TargetType.POST, "friends-review", "stranger"))
+                .isInstanceOf(ResourceNotFoundException.class);
+        verify(posts, never()).check(any(), any());
+    }
+
+    @Test
+    void readableButClosedOrBlockedTarget_isForbiddenForNewComments() {
+        when(posts.checkRead("closed", "friend")).thenReturn(READABLE);
+        when(posts.check("closed", "friend")).thenReturn(new ContentAccessResponse(true, false, "owner"));
+
+        assertThatCode(() -> service.requireReadable(TargetType.POST, "closed", "friend")).doesNotThrowAnyException();
+        assertThatThrownBy(() -> service.requireInteractive(TargetType.POST, "closed", "friend"))
+                .isInstanceOf(ForbiddenException.class);
+    }
+
+    @Test
+    void interactiveTarget_returnsTheServerSideOwner() {
+        when(posts.checkRead("post-1", "friend")).thenReturn(READABLE);
+        when(posts.check("post-1", "friend")).thenReturn(new ContentAccessResponse(true, true, "owner"));
+
+        assertThat(service.requireInteractive(TargetType.POST, "post-1", "friend").ownerId()).isEqualTo("owner");
+    }
+
+    @Test
+    void guestViewer_isSentAsBlankId() {
+        when(posts.checkRead("public", "")).thenReturn(READABLE);
+
+        service.requireReadable(TargetType.POST, "public", null);
+
+        verify(posts).checkRead("public", "");
     }
 }

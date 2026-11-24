@@ -2,10 +2,28 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { MotionConfig } from "motion/react";
 import { api, ApiError, SessionChangedError } from "@/lib/api-client";
-import { privacyToApi, toComment, toMessage, toPerson, toPost } from "@/lib/adapters";
+import { normalizePostDto, privacyToApi, toComment, toMessage, toPerson, toPost } from "@/lib/adapters";
+import { buildProfileUpdatePayload, validateProfileImageFile, type ProfileUpdateInput } from "@/lib/profile-contract";
 import { StompConnection } from "@/lib/realtime";
-import type { CommentDto, ConversationDto, FriendshipDto, MessageDto, NotificationDto, PageDto, PostDto, ProfileDto } from "@/lib/backend";
+import { normalizeAudiencePreference, openComposerDraftForPlace, parseTypedPostCreated, type CreateTypedPostBody, type TypedPostDraft, type TypedPostCreatedResponse } from "@/lib/place-post-contract";
+import type { PlaceDetail } from "@/lib/place-contract";
+import type { CommentDto, ConversationDto, FollowStatusDto, FriendshipDto, FriendshipStatusDto, MessageDto, NotificationDto, PageDto, PostDto, ProfileDto } from "@/lib/backend";
+import { NO_RELATION, mapRelationshipError, parseFollowStatus, parseFriendshipStatus, revokedPostIds, type FriendshipRelation } from "@/lib/social-relationship-contract";
 import type { Attachment, ComposerDraft, Conversation, Message, Person, Post, Preview } from "@/lib/types";
+
+/** Drafts persisted by older sessions may lack the typed fields; fill them before merging. */
+function typedDraftOf(draft: ComposerDraft): ComposerDraft & TypedPostDraft {
+  return {
+    ...draft,
+    postType: draft.postType === "REVIEW" ? "REVIEW" : "SHARE",
+    target: draft.target ?? null,
+    authorScore: draft.authorScore ?? null,
+    attributes: draft.attributes ?? [],
+    visibility: normalizeAudiencePreference(draft.audience) === "Friends" ? "FRIENDS" : "PUBLIC",
+    content: draft.text,
+    mediaIds: draft.attachments.map(attachment => attachment.mediaId).filter((id): id is string => !!id),
+  };
+}
 
 const emptySelf: Person = { id: "", name: "", avatar: "share_avatar_circle.png", bio: "", location: "" };
 const subscribeSession = (listener: () => void) => api.subscribe(listener);
@@ -34,9 +52,17 @@ function useSocialState() {
   const [conversations, setConversations] = useState<Record<string, Conversation>>({});
   const [friends, setFriends] = useState<string[]>([]), [requests, setRequests] = useState<string[]>([]), [following, setFollowing] = useState<string[]>([]);
   const [saved, setSaved] = useState<string[]>([]);
+  /** AC3/AT-37: users this account blocked, straight from `GET /api/users/me/blocked`. */
+  const [blocked, setBlocked] = useState<string[]>([]);
+  const [friendshipStatuses, setFriendshipStatuses] = useState<Record<string, FriendshipRelation>>({});
+  /** AC2: exact ordered post ids of the latest `GET /api/posts/author/{id}` answer per profile. */
+  const [profilePostIds, setProfilePostIds] = useState<Record<string, string[]>>({});
+  // Latest committed post cache, read by purges that finish after an await (never a stale closure).
+  const postCache = useRef<{ posts: Post[]; feedIds: string[]; profilePostIds: Record<string, string[]> }>({ posts: [], feedIds: [], profilePostIds: {} });
   const [notifications, setNotifications] = useState<NotificationView[]>([]);
   const [preferences, setPreferences] = useState({ audience: "Public", notifications: true }), [theme, setTheme] = useState("light");
-  const [composerDraft, setComposerDraft] = useState<ComposerDraft>({ text: "", attachment: null, audience: null });
+  const [composerDraft, setComposerDraft] = useState<ComposerDraft>({ text: "", attachments: [], audience: null });
+  const [composerSignal, setComposerSignal] = useState(0);
   const [messageDrafts, setMessageDrafts] = useState<Record<string, string>>({}), [draftAccount, setDraftAccount] = useState("");
   const [storageError, setStorageError] = useState("");
   const [toast, writeToast] = useState("");
@@ -45,6 +71,8 @@ function useSocialState() {
   const [shareFlight, setShareFlight] = useState<{ id: number; from: { x: number; y: number } } | null>(null), shareCounter = useRef(0);
   const [chatConnected, setChatConnected] = useState(false);
   const profileCache = useRef(new Map<string, Person>()), profilePending = useRef(new Map<string, Promise<Person>>());
+  const profileLoadSeqRef = useRef(new Map<string, number>());
+  const blockedRef = useRef(new Set<string>());
   const requestCache = useRef(new Map<string, FriendshipDto>());
   const conversationIndex = useRef(new Map<string, string>());
   const knownMessageIds = useRef(new Set<string>());
@@ -74,13 +102,16 @@ function useSocialState() {
     syncPeople(); return [...profileCache.current.values()];
   }, [syncPeople]);
   const hydratePosts = useCallback(async (data: PostDto[]) => {
-    const version = api.getVersion(), selfId = api.getSession()?.accountId || "", profiles = await ensureProfiles(data.map(post => post.authorId));
-    const mapped = await Promise.all(data.map(async dto => {
+    const incoming = data.map(normalizePostDto).filter((dto): dto is PostDto => dto !== null);
+    const version = api.getVersion(), selfId = api.getSession()?.accountId || "", profiles = await ensureProfiles(incoming.map(post => post.authorId));
+    const mapped = (await Promise.all(incoming.map(async dto => {
       const post = toPost(dto, profiles, selfId);
+      // ANONYMOUS_READ_ONLY belongs to /places/[id]; never hydrate it into Feed/Profile state (AT-06/07).
+      if (!post) return null;
       try { const reaction = await api.request<{ type: string } | undefined>(`/api/reactions/me?${query({ targetType: "POST", targetId: dto.id })}`); post.reaction = reaction?.type.toLowerCase(); }
       catch (failure) { if (failure instanceof SessionChangedError) throw failure; }
       return post;
-    }));
+    }))).filter((post): post is Post => post !== null);
     if (version !== api.getVersion()) throw new SessionChangedError();
     setPosts(current => { const next = new Map(current.map(post => [post.id, post])); for (const post of mapped) next.set(post.id, { ...post, comments: next.get(post.id)?.comments || [] }); return [...next.values()]; });
     return mapped;
@@ -95,12 +126,77 @@ function useSocialState() {
     const profiles = await ensureProfiles(all.map(comment => comment.authorId)), comments = all.map(comment => toComment(comment, profiles));
     setPosts(current => current.map(post => post.id === postId ? { ...post, comments, commentCount: comments.length } : post));
   }), [perform, ensureProfiles]);
-  const loadPost = useCallback((id: string) => perform(async () => { await hydratePosts([await api.request<PostDto>(`/api/posts/${encodeURIComponent(id)}`)]); }), [perform, hydratePosts]);
-  const loadProfile = useCallback((id: string) => perform(async () => {
-    const profile = await api.request<ProfileDto>(`/api/users/${encodeURIComponent(id)}`), authored = await pages<PostDto>(`/api/posts/author/${encodeURIComponent(id)}`);
-    profileCache.current.set(id, toPerson(profile)); syncPeople(); await hydratePosts(authored);
-    if (id !== api.getSession()?.accountId) { const follow = await api.request<{ following: boolean }>(`/api/users/${encodeURIComponent(id)}/follow-status`); setFollowing(current => follow.following ? [...new Set([...current, id])] : current.filter(user => user !== id)); }
-  }), [perform, syncPeople, hydratePosts]);
+  const loadPost = useCallback(async (id: string) => {
+    try {
+      await hydratePosts([await api.request<PostDto>(`/api/posts/${encodeURIComponent(id)}`)]);
+    } catch (failure) {
+      const status = (failure as { status?: unknown } | null)?.status;
+      if (!(failure instanceof SessionChangedError) && status !== 403 && status !== 404) {
+        writeToast(failure instanceof Error ? failure.message : "Thao tác thất bại.");
+      }
+      throw failure;
+    }
+  }, [hydratePosts]);
+  const setRelation = useCallback((id: string, relation: FriendshipRelation) => setFriendshipStatuses(current => ({ ...current, [id]: relation })), []);
+  const clearProfilePosts = useCallback((id: string) => {
+    const selfId = api.getSession()?.accountId || "";
+    if (!id || id === selfId) return;
+    const nextSeq = (profileLoadSeqRef.current.get(id) ?? 0) + 1;
+    profileLoadSeqRef.current.set(id, nextSeq);
+    setProfilePostIds(current => {
+      if (!(id in current)) return current;
+      const next = { ...current };
+      delete next[id];
+      return next;
+    });
+  }, []);
+  const loadProfile = useCallback((id: string) => {
+    const isOther = id !== (api.getSession()?.accountId || "");
+    const seq = (profileLoadSeqRef.current.get(id) ?? 0) + 1;
+    profileLoadSeqRef.current.set(id, seq);
+    if (isOther) {
+      setProfilePostIds(current => {
+        if (!(id in current)) return current;
+        const next = { ...current };
+        delete next[id];
+        return next;
+      });
+    }
+    return perform(async () => {
+      const profile = await api.request<ProfileDto>(`/api/users/${encodeURIComponent(id)}`), authored = await pages<PostDto>(`/api/posts/author/${encodeURIComponent(id)}`);
+      if (profileLoadSeqRef.current.get(id) !== seq) return;
+      profileCache.current.set(id, toPerson(profile)); syncPeople(); const hydrated = await hydratePosts(authored);
+      // AC2: the latest author response is the only authority on what this profile may render —
+      // the global `posts` cache keeps older FRIENDS posts and must never decide this.
+      if (profileLoadSeqRef.current.get(id) !== seq) return;
+      setProfilePostIds(current => ({ ...current, [id]: hydrated.map(post => post.id) }));
+      if (id === api.getSession()?.accountId) return;
+      if (!blockedRef.current.has(id)) {
+        try {
+          const follow = parseFollowStatus(await api.request<FollowStatusDto>(`/api/users/${encodeURIComponent(id)}/follow-status`));
+          if (profileLoadSeqRef.current.get(id) !== seq) return;
+          if (follow && !blockedRef.current.has(id)) setFollowing(current => follow.following ? [...new Set([...current, id])] : current.filter(user => user !== id));
+        } catch (failure) { if (failure instanceof SessionChangedError) throw failure; }
+      }
+      try {
+        const relation = parseFriendshipStatus(await api.request<FriendshipStatusDto>(`/api/users/${encodeURIComponent(id)}/friendship-status`));
+        if (profileLoadSeqRef.current.get(id) !== seq) return;
+        if (relation) {
+          const effective = blockedRef.current.has(id) ? NO_RELATION : relation;
+          setRelation(id, effective);
+          setFriends(current => effective.status === "FRIENDS"
+            ? (current.includes(id) ? current : [...current, id])
+            : current.filter(user => user !== id));
+          if (effective.status === "PENDING_RECEIVED") {
+            setRequests(current => current.includes(id) ? current : [...current, id]);
+          } else {
+            setRequests(current => current.filter(user => user !== id));
+            requestCache.current.delete(id);
+          }
+        }
+      } catch (failure) { if (failure instanceof SessionChangedError) throw failure; }
+    });
+  }, [perform, syncPeople, hydratePosts, setRelation]);
   const searchPeople = useCallback((text: string) => perform(async () => {
     if (!text.trim()) return;
     const result = await api.request<PageDto<ProfileDto>>(`/api/users/search?${query({ q: text.trim(), page: 0, size: 50 })}`);
@@ -148,20 +244,48 @@ function useSocialState() {
         const result = await Promise.allSettled([
           api.request<ProfileDto>("/api/users/me"), api.request<PostDto[]>("/api/feed/me?page=0&size=20"), pages<ProfileDto>("/api/users/me/friends"), pages<FriendshipDto>("/api/users/me/friend-requests"),
           api.request<{ profile: ProfileDto }[]>("/api/users/me/suggestions?limit=20"), pages<{ id: string; targetId: string; targetType: string }>("/api/saved/mine"),
+          pages<ProfileDto>("/api/users/me/blocked"),
         ] as const);
         if (version !== api.getVersion()) throw new SessionChangedError();
         if (result[0].status === "rejected") throw result[0].reason;
         const value = <T,>(entry: PromiseSettledResult<T>, fallback: T): T => entry.status === "fulfilled" ? entry.value : fallback;
         const self = toPerson(result[0].value); profileCache.current.set(self.id, self);
-        const friendProfiles = value(result[2], []), incoming = value(result[3], []);
-        [...friendProfiles, ...value(result[4], []).map(item => item.profile)].forEach(profile => profileCache.current.set(profile.id, toPerson(profile)));
-        requestCache.current = new Map(incoming.map(item => [item.requesterId, item])); setFriends(friendProfiles.map(profile => profile.id)); setRequests(incoming.map(item => item.requesterId)); await ensureProfiles(incoming.map(item => item.requesterId));
+        const friendProfiles = value(result[2], []), incoming = value(result[3], []), blockedProfiles = value(result[6], []);
+        // AT-37: a block outranks every other relation, so nothing derived may keep the blocked ids.
+        const blockedSet = new Set(blockedProfiles.map(profile => profile.id));
+        [...friendProfiles, ...blockedProfiles, ...value(result[4], []).map(item => item.profile)].forEach(profile => profileCache.current.set(profile.id, toPerson(profile)));
+        const activeFriends = friendProfiles.filter(profile => !blockedSet.has(profile.id));
+        const activeIncoming = incoming.filter(item => !blockedSet.has(item.requesterId));
+        requestCache.current = new Map(activeIncoming.map(item => [item.requesterId, item]));
+        setFriends(activeFriends.map(profile => profile.id));
+        setRequests(activeIncoming.map(item => item.requesterId));
+        await ensureProfiles(activeIncoming.map(item => item.requesterId));
+        blockedRef.current = blockedSet;
+        setBlocked([...blockedSet]);
+        setFollowing(current => { const kept = current.filter(id => !blockedSet.has(id)); return kept.length === current.length ? current : kept; });
+        // Rebuilt, not merged: a FRIENDS or PENDING_RECEIVED entry the Backend no longer lists is stale
+        // (the friendship was removed elsewhere). PENDING_SENT is client-owned — no endpoint lists outgoing
+        // requests — and an explicit NONE is a resolved fact, so both survive unless the id is blocked.
+        setFriendshipStatuses(current => {
+          const next: Record<string, FriendshipRelation> = {};
+          for (const [id, relation] of Object.entries(current)) {
+            if (blockedSet.has(id)) continue;
+            if (relation.status === "PENDING_SENT" || relation.status === "NONE") next[id] = relation;
+          }
+          for (const id of blockedSet) next[id] = NO_RELATION;
+          // A block outranks the friendship it removed, even if a stale list still carries the id.
+          for (const profile of friendProfiles) if (!blockedSet.has(profile.id)) next[profile.id] = { status: "FRIENDS", friendshipId: current[profile.id]?.friendshipId ?? null };
+          for (const request of incoming) if (!blockedSet.has(request.requesterId)) next[request.requesterId] = { status: "PENDING_RECEIVED", friendshipId: request.id };
+          return next;
+        });
         const savedItems = value(result[5], []).filter(item => item.targetType === "POST"); setSaved(savedItems.map(item => item.targetId));
-        const feed = value(result[1], []); await hydratePosts(feed); setFeedIds(feed.map(post => post.id)); feedPage.current = 0; setHasMoreFeed(feed.length === 20);
+        const feed = value(result[1], []); const hydrated = await hydratePosts(feed); setFeedIds(hydrated.map(post => post.id)); feedPage.current = 0; setHasMoreFeed(feed.length === 20);
         if (savedItems.length) await hydratePosts(await api.request<PostDto[]>(`/api/posts/batch?${query({ ids: savedItems.map(item => item.targetId).join(",") })}`));
         const extra = await Promise.allSettled([refreshNotifications(), loadConversations(),
-          ...[...profileCache.current.keys()].filter(id => id !== self.id).map(async id => { const status = await api.request<{ following: boolean }>(`/api/users/${encodeURIComponent(id)}/follow-status`); setFollowing(current => status.following ? [...new Set([...current, id])] : current.filter(user => user !== id)); }),
+          // FriendshipService.block keeps the Follow row, so polling a blocked id would re-add it.
+          ...[...profileCache.current.keys()].filter(id => id !== self.id && !blockedSet.has(id)).map(async id => { const status = await api.request<{ following: boolean }>(`/api/users/${encodeURIComponent(id)}/follow-status`); setFollowing(current => status.following ? [...new Set([...current, id])] : current.filter(user => user !== id)); }),
         ]);
+        setFollowing(current => { const kept = current.filter(id => !blockedSet.has(id)); return kept.length === current.length ? current : kept; });
         if (version !== api.getVersion()) throw new SessionChangedError();
         const failures = [...result, ...extra].filter(entry => entry.status === "rejected"); if (failures.length) setError(`Có ${failures.length} phần dữ liệu chưa tải được. Bấm thử lại để tải từ backend.`);
       } catch (failure) { if (version === api.getVersion()) setError(failure instanceof Error ? failure.message : "Không tải được dữ liệu backend."); throw failure; }
@@ -173,18 +297,23 @@ function useSocialState() {
     feedPending.current = true;
     try {
       const next = feedPage.current + 1, data = await api.request<PostDto[]>(`/api/feed/me?page=${next}&size=20`);
-      await hydratePosts(data); setFeedIds(current => [...new Set([...current, ...data.map(post => post.id)])]); feedPage.current = next; setHasMoreFeed(data.length === 20);
+      const hydrated = await hydratePosts(data); setFeedIds(current => [...new Set([...current, ...hydrated.map(post => post.id)])]); feedPage.current = next; setHasMoreFeed(data.length === 20);
     } finally { feedPending.current = false; }
   }), [perform, hydratePosts]);
   const uploadMedia = useCallback((file: File, purpose: string) => perform(async (): Promise<Attachment> => {
     const previous = uploadedFiles.current.get(file)?.get(purpose);
     if (previous) return previous;
+    // MediaService.java:56-61 keeps AVATAR/COVER image-only at <= 10 MB; fail here, not at the servlet.
+    if (purpose === "AVATAR" || purpose === "COVER") {
+      const rejection = validateProfileImageFile(file, purpose);
+      if (rejection) throw new ApiError(rejection, 0);
+    }
     const image = ["image/jpeg", "image/png", "image/gif", "image/webp"].includes(file.type), video = ["video/mp4", "video/webm", "video/quicktime"].includes(file.type);
     if (file.size >= 50 * 1024 * 1024 - 65536) throw new ApiError("Tệp phải nhỏ hơn 50 MB để gửi multipart.", 0);
     if (purpose !== "CHAT" && !image && !video) throw new ApiError("Mục này chỉ nhận ảnh JPEG/PNG/GIF/WebP hoặc video MP4/WebM/MOV.", 0);
     const body = new FormData(); body.append("file", file); body.append("purpose", purpose);
     const uploaded = await api.request<{ id: string; url: string }>("/api/media/upload", { method: "POST", body });
-    const attachment: Attachment = { url: uploaded.url, name: file.name, type: image ? "image" : video ? "video" : "document" };
+    const attachment: Attachment = { url: uploaded.url, mediaId: uploaded.id, name: file.name, type: image ? "image" : video ? "video" : "document" };
     const cached = uploadedFiles.current.get(file) || new Map<string, Attachment>();
     cached.set(purpose, attachment); uploadedFiles.current.set(file, cached);
     return attachment;
@@ -195,6 +324,37 @@ function useSocialState() {
     const dto = await api.request<PostDto>("/api/posts", { method: "POST", body: { content: input.text.trim(), mediaUrls: attachment ? [attachment.url] : [], privacy: privacyToApi(input.audience) } });
     const [post] = await hydratePosts([dto]); setFeedIds(current => [post.id, ...current.filter(id => id !== post.id)]); return post;
   }), [perform, uploadMedia, hydratePosts]);
+  const createTypedPost = useCallback((body: CreateTypedPostBody, idempotencyKey: string) => perform(async (): Promise<TypedPostCreatedResponse> => {
+    const created = parseTypedPostCreated(await api.request<unknown>("/api/posts", {
+      method: "POST", headers: { "Idempotency-Key": idempotencyKey }, body,
+    }));
+    if (!created) throw new ApiError("Máy chủ trả kết quả tạo bài không hợp lệ.", 0);
+    // PENDING_PLACE stays out of the public Feed until the proposal is approved.
+    if (created.publishStatus === "PUBLISHED" && created.placeId) {
+      try {
+        const raw = await api.request<PostDto>(`/api/posts/${encodeURIComponent(created.postId)}`);
+        // The read-back PostFull carries the real version; fall back to the create response.
+        const [post] = await hydratePosts([{ ...raw, version: raw?.version ?? created.version }]);
+        if (post) setFeedIds(current => [post.id, ...current.filter(id => id !== post.id)]);
+      } catch (failure) {
+        if (failure instanceof SessionChangedError) throw failure;
+        // The post exists on the server; a failed read must not invite a duplicate create.
+        setToast("Đã tạo bài viết. Chưa tải lại được nội dung từ backend.");
+      }
+    }
+    return created;
+  }), [perform, hydratePosts, setToast]);
+  const upgradePostVisibility = useCallback((postId: string, expectedVersion: number, idempotencyKey: string) => perform(async () => {
+    const updated = await api.request<{ version?: number } | undefined>(`/api/posts/${encodeURIComponent(postId)}/visibility`, {
+      method: "PATCH", headers: { "Idempotency-Key": idempotencyKey }, body: { visibility: "PUBLIC", expectedVersion },
+    });
+    const version = typeof updated?.version === "number" ? updated.version : expectedVersion + 1;
+    setPosts(current => current.map(post => post.id === postId ? { ...post, audience: "Public", version } : post));
+  }), [perform]);
+  const openComposerForPlace = useCallback((place: PlaceDetail) => {
+    setComposerDraft(current => openComposerDraftForPlace(typedDraftOf(current), place));
+    setComposerSignal(value => value + 1);
+  }, []);
   const editPost = useCallback((id: string, text: string) => perform(async () => {
     const dto = await api.request<PostDto>(`/api/posts/${encodeURIComponent(id)}`, { method: "PUT", body: { content: text.trim() } }); await hydratePosts([dto]); return true;
   }), [perform, hydratePosts]);
@@ -203,8 +363,8 @@ function useSocialState() {
     setPosts(current => current.filter(post => post.id !== id)); setFeedIds(current => current.filter(post => post !== id)); setSaved(current => current.filter(post => post !== id));
   }), [perform]);
   const addComment = useCallback((postId: string, text: string, parentId?: string) => perform(async () => {
-    const post = await api.request<PostDto>(`/api/posts/${encodeURIComponent(postId)}`);
-    const dto = await api.request<CommentDto>("/api/comments", { method: "POST", body: { targetType: "POST", targetId: postId, targetOwnerId: post.authorId, content: text.trim(), parentCommentId: parentId } });
+    // The backend resolves the post owner and checks access itself; a REVIEW reader never needs the reviewer's ID.
+    const dto = await api.request<CommentDto>("/api/comments", { method: "POST", body: { targetType: "POST", targetId: postId, content: text.trim(), parentCommentId: parentId } });
     const comment = toComment(dto, [...profileCache.current.values()]);
     setPosts(current => current.map(item => item.id === postId ? { ...item, comments: unique([...item.comments, comment]), commentCount: (item.commentCount ?? item.comments.length) + 1 } : item));
     // The POST is confirmed. A failed synchronization must not invite a duplicate POST.
@@ -239,23 +399,108 @@ function useSocialState() {
   const reportPost = useCallback((id: string, reason: string, details: string) => perform(async () => {
     await api.request("/api/moderation/reports", { method: "POST", body: { targetType: "POST", targetId: id, reason: ({ Spam: "SPAM", Harassment: "HARASSMENT", "Inappropriate content": "OTHER" } as Record<string, string>)[reason] || reason, description: details } });
   }), [perform]);
-  const updateProfile = useCallback((input: { name: string; bio: string; location: string }) => perform(async () => {
-    const dto = await api.request<ProfileDto>("/api/users/me", { method: "PUT", body: { fullName: input.name, bio: input.bio, location: input.location } }); profileCache.current.set(dto.id, toPerson(dto)); syncPeople();
+  const updateProfile = useCallback((input: ProfileUpdateInput) => perform(async () => {
+    // Review Focus #1: never let `dob: ""` / `gender: ""` reach Spring's `LocalDate` / `Gender` binding.
+    const built = buildProfileUpdatePayload(input);
+    if (!built.ok) throw new ApiError(built.error, 0);
+    const dto = await api.request<ProfileDto>("/api/users/me", { method: "PUT", body: built.payload }); profileCache.current.set(dto.id, toPerson(dto)); syncPeople();
     setPosts(current => current.map(post => ({ ...post, author: profileCache.current.get(post.authorId || "")?.name || post.author, comments: post.comments.map(comment => ({ ...comment, author: profileCache.current.get(comment.authorId || "")?.name || comment.author })) })));
   }), [perform, syncPeople]);
+  /** `POST /api/media/upload (purpose=AVATAR)` then `PUT /api/users/me/avatar`. */
+  const updateAvatar = useCallback((file: File) => perform(async () => {
+    const rejection = validateProfileImageFile(file, "AVATAR");
+    if (rejection) throw new ApiError(rejection, 0);
+    const attachment = await uploadMedia(file, "AVATAR");
+    const dto = await api.request<ProfileDto>("/api/users/me/avatar", { method: "PUT", body: { mediaUrl: attachment.url } });
+    profileCache.current.set(dto.id, toPerson(dto)); syncPeople();
+  }), [perform, syncPeople, uploadMedia]);
+  /** `POST /api/media/upload (purpose=COVER)` then `PUT /api/users/me/cover`. */
+  const updateCover = useCallback((file: File) => perform(async () => {
+    const rejection = validateProfileImageFile(file, "COVER");
+    if (rejection) throw new ApiError(rejection, 0);
+    const attachment = await uploadMedia(file, "COVER");
+    const dto = await api.request<ProfileDto>("/api/users/me/cover", { method: "PUT", body: { mediaUrl: attachment.url } });
+    profileCache.current.set(dto.id, toPerson(dto)); syncPeople();
+  }), [perform, syncPeople, uploadMedia]);
   const toggleFollow = useCallback((id: string) => perform(async () => {
     const status = await api.request<{ following: boolean }>(`/api/users/${encodeURIComponent(id)}/follow-status`); await api.request(`/api/users/${encodeURIComponent(id)}/follow`, { method: status.following ? "DELETE" : "POST" }); setFollowing(current => status.following ? current.filter(user => user !== id) : [...new Set([...current, id])]);
   }), [perform]);
+  /**
+   * Review Focus #2: accept/decline/cancel all address the same row. `FriendshipService.decline`
+   * (`FriendshipService.java:91-113`) serves both addressee decline and requester cancel, so the
+   * id comes from the pending-request cache, else the cached relation, else Backend on reload.
+   */
+  const friendshipIdOf = useCallback(async (id: string) => {
+    const cached = requestCache.current.get(id)?.id || friendshipStatuses[id]?.friendshipId;
+    if (cached) return cached;
+    const relation = parseFriendshipStatus(await api.request<FriendshipStatusDto>(`/api/users/${encodeURIComponent(id)}/friendship-status`));
+    if (relation?.friendshipId) return relation.friendshipId;
+    throw new ApiError("Lời mời không còn tồn tại. Hãy tải lại.", 404);
+  }, [friendshipStatuses]);
   const acceptFriend = useCallback((id: string) => perform(async () => {
-    const request = requestCache.current.get(id); if (!request) throw new ApiError("Lời mời không còn tồn tại. Hãy tải lại.", 404);
-    await api.request(`/api/users/friend-requests/${encodeURIComponent(request.id)}/accept`, { method: "PUT" }); setFriends(current => [...new Set([...current, id])]); setFollowing(current => [...new Set([...current, id])]); setRequests(current => current.filter(user => user !== id)); requestCache.current.delete(id);
-  }), [perform]);
+    const friendshipId = await friendshipIdOf(id);
+    await api.request(`/api/users/friend-requests/${encodeURIComponent(friendshipId)}/accept`, { method: "PUT" });
+    setFriends(current => [...new Set([...current, id])]); setFollowing(current => [...new Set([...current, id])]); setRequests(current => current.filter(user => user !== id)); requestCache.current.delete(id); setRelation(id, { status: "FRIENDS", friendshipId });
+  }), [perform, friendshipIdOf, setRelation]);
   const declineFriend = useCallback((id: string) => perform(async () => {
-    const request = requestCache.current.get(id); if (!request) throw new ApiError("Lời mời không còn tồn tại. Hãy tải lại.", 404);
-    await api.request(`/api/users/friend-requests/${encodeURIComponent(request.id)}/decline`, { method: "PUT" }); setRequests(current => current.filter(user => user !== id)); requestCache.current.delete(id);
-  }), [perform]);
-  const requestFriend = useCallback((id: string) => perform(async () => { await api.request(`/api/users/${encodeURIComponent(id)}/friend-request`, { method: "POST" }); writeToast("Đã gửi lời mời kết bạn."); }), [perform]);
-  const removeFriend = useCallback((id: string) => perform(async () => { await api.request(`/api/users/friends/${encodeURIComponent(id)}`, { method: "DELETE" }); setFriends(current => current.filter(user => user !== id)); }), [perform]);
+    const friendshipId = await friendshipIdOf(id);
+    await api.request(`/api/users/friend-requests/${encodeURIComponent(friendshipId)}/decline`, { method: "PUT" });
+    setRequests(current => current.filter(user => user !== id)); requestCache.current.delete(id); setRelation(id, NO_RELATION);
+  }), [perform, friendshipIdOf, setRelation]);
+  const cancelFriendRequest = useCallback((id: string) => perform(async () => {
+    const friendshipId = await friendshipIdOf(id);
+    await api.request(`/api/users/friend-requests/${encodeURIComponent(friendshipId)}/decline`, { method: "PUT" });
+    setRequests(current => current.filter(user => user !== id)); requestCache.current.delete(id); setRelation(id, NO_RELATION);
+  }), [perform, friendshipIdOf, setRelation]);
+  const requestFriend = useCallback((id: string) => perform(async () => {
+    const dto = await api.request<FriendshipDto>(`/api/users/${encodeURIComponent(id)}/friend-request`, { method: "POST" });
+    setRelation(id, { status: "PENDING_SENT", friendshipId: dto?.id || null }); writeToast("Đã gửi lời mời kết bạn.");
+  }), [perform, setRelation]);
+  // AC2: a revoked relationship must drop what Backend just hid, not merely stop painting it.
+  // The ids are read from the latest committed cache and the writes are functional, so a
+  // hydratePosts/loadProfile commit that lands while the request is in flight survives.
+  const purgeRelationship = useCallback((targetId: string, change: "unfriend" | "block") => {
+    const revoked = revokedPostIds({ posts: postCache.current.posts, feedIds: postCache.current.feedIds, profilePostIds: postCache.current.profilePostIds }, targetId, change);
+    if (revoked.size) {
+      setPosts(current => current.filter(post => !revoked.has(post.id)));
+      setFeedIds(current => current.filter(id => !revoked.has(id)));
+    }
+    setProfilePostIds(current => {
+      const cached = current[targetId];
+      if (change === "block") return cached && !cached.length ? current : { ...current, [targetId]: [] };
+      if (cached === undefined) return current;
+      const kept = cached.filter(id => !revoked.has(id));
+      return kept.length === cached.length ? current : { ...current, [targetId]: kept };
+    });
+  }, []);
+  const removeFriend = useCallback((id: string) => perform(async () => {
+    await api.request(`/api/users/friends/${encodeURIComponent(id)}`, { method: "DELETE" });
+    setFriends(current => current.filter(user => user !== id)); setRelation(id, NO_RELATION); purgeRelationship(id, "unfriend");
+    void refreshData().catch(() => { /* the purge already removed what Backend revoked */ });
+  }), [perform, setRelation, purgeRelationship, refreshData]);
+  const blockUser = useCallback((id: string) => perform(async () => {
+    await api.request(`/api/users/${encodeURIComponent(id)}/block`, { method: "POST" });
+    try {
+      await api.request(`/api/users/${encodeURIComponent(id)}/follow`, { method: "DELETE" });
+    } catch (failure) {
+      if (failure instanceof SessionChangedError) throw failure;
+    }
+    blockedRef.current.add(id);
+    setBlocked(current => [...new Set([...current, id])]); setFriends(current => current.filter(user => user !== id));
+    setRequests(current => current.filter(user => user !== id)); setFollowing(current => current.filter(user => user !== id));
+    requestCache.current.delete(id); setRelation(id, NO_RELATION);
+    // AT-37: `conversations[id]` is deliberately untouched — prior chat history stays readable.
+    purgeRelationship(id, "block");
+    void refreshData().catch(() => { /* the purge already removed what Backend revoked */ });
+    writeToast("Đã chặn người dùng. Tin nhắn và bình luận trước đó vẫn được giữ lại.");
+  }), [perform, setRelation, purgeRelationship, refreshData]);
+  const unblockUser = useCallback((id: string) => perform(async () => {
+    await api.request(`/api/users/${encodeURIComponent(id)}/block`, { method: "DELETE" });
+    blockedRef.current.delete(id);
+    setBlocked(current => current.filter(user => user !== id));
+    void refreshData().catch(() => { /* the blocked list already dropped the row */ });
+    writeToast("Đã bỏ chặn người dùng.");
+  }), [perform, refreshData]);
   const openConversation = useCallback((userId: string) => perform(async () => {
     const selfId = api.getSession()?.accountId || ""; await ensureProfiles([userId]);
     const dto = await api.request<ConversationDto>("/api/chat/conversations", { method: "POST", body: { participantIds: [userId] } }), data = await pages<MessageDto>(`/api/chat/conversations/${encodeURIComponent(dto.id)}/messages`);
@@ -300,18 +545,20 @@ function useSocialState() {
     const urls = objectURLs.current;
     void Promise.resolve().then(async () => {
       if (!active) return;
-      profileCache.current.clear(); profilePending.current.clear(); conversationIndex.current.clear(); requestCache.current.clear();
+      profileCache.current.clear(); profilePending.current.clear(); profileLoadSeqRef.current.clear(); blockedRef.current.clear(); conversationIndex.current.clear(); requestCache.current.clear();
       knownMessageIds.current.clear();
       uploadedFiles.current = new WeakMap();
       setPeople([emptySelf]); setPosts([]); setFeedIds([]); setConversations({});
       setFriends([]); setRequests([]); setFollowing([]); setSaved([]); setNotifications([]); setError(""); setLoading(false);
+      // Review Focus #5: Account A's blocks and relations must never survive into Account B.
+      setBlocked([]); setFriendshipStatuses({}); setProfilePostIds({});
       writePreview(null); setDraftAccount(""); setPreferences({ audience: "Public", notifications: true });
-      if (!session?.accountId) { setComposerDraft({ text: "", attachment: null, audience: null }); setMessageDrafts({}); return; }
+      if (!session?.accountId) { setComposerDraft({ text: "", attachments: [], audience: null }); setMessageDrafts({}); return; }
       try {
         const raw = localStorage.getItem(`vibesocial.drafts.${session.accountId}`), stored = raw ? JSON.parse(raw) : {};
-        setComposerDraft({ text: typeof stored.text === "string" ? stored.text : "", attachment: null, audience: ["Public", "Friends", "Only Me"].includes(stored.audience) ? stored.audience : null });
+        setComposerDraft({ text: typeof stored.text === "string" ? stored.text : "", attachments: [], audience: typeof stored.audience === "string" ? normalizeAudiencePreference(stored.audience) : null });
         setMessageDrafts(stored.messages && typeof stored.messages === "object" ? Object.fromEntries(Object.entries(stored.messages).filter((entry): entry is [string, string] => typeof entry[1] === "string")) : {});
-        if (stored.preferences && ["Public", "Friends", "Only Me"].includes(stored.preferences.audience)) setPreferences({ audience: stored.preferences.audience, notifications: stored.preferences.notifications !== false });
+        if (stored.preferences && typeof stored.preferences.audience === "string") setPreferences({ audience: normalizeAudiencePreference(stored.preferences.audience), notifications: stored.preferences.notifications !== false });
         setTheme(localStorage.getItem("vibesocial_theme") === "dark" ? "dark" : "light");
       } catch { setStorageError("Không đọc được tùy chọn trình duyệt. Dữ liệu server không bị ảnh hưởng."); }
       setDraftAccount(session.accountId);
@@ -337,7 +584,17 @@ function useSocialState() {
           pendingSends.current.forEach(pending => { clearTimeout(pending.timeout); pending.reject(new ApiError("Kết nối chat bị ngắt trước khi xác nhận. Nội dung vẫn được giữ lại.", 0)); });
           pendingSends.current.clear();
         }
-      }, onMessage: data => { void receiveMessage(data as MessageDto).catch(() => {}); }, onError: writeToast });
+      }, onMessage: data => { void receiveMessage(data as MessageDto).catch(() => {}); },
+      // AT-37: a remote block arrives as a STOMP ERROR frame and the socket closes immediately after,
+      // so the reason has to be attached to every in-flight send before onStatus(false) overwrites it
+      // with the generic disconnect copy. A real network drop never carries a reason.
+      onError: message => {
+        const translated = mapRelationshipError(message, "message");
+        writeToast(translated);
+        const status = /block|blocked|chặn/i.test(message) ? 403 : 0;
+        pendingSends.current.forEach(pending => { clearTimeout(pending.timeout); pending.reject(new ApiError(translated, status)); });
+        pendingSends.current.clear();
+      } });
       const notify = new StompConnection({ url: () => endpoint("/ws-notifications"), destination: "/user/queue/notifications", onMessage: () => { void refreshNotifications().catch(() => {}); } });
       chatSocket.current = chat; notificationSocket.current = notify; void chat.connect().catch(() => {}); void notify.connect().catch(() => {});
     }).catch(failure => {
@@ -361,6 +618,7 @@ function useSocialState() {
     try { localStorage.setItem(`vibesocial.drafts.${draftAccount}`, JSON.stringify({ text: composerDraft.text, audience: composerDraft.audience, messages: messageDrafts, preferences })); }
     catch { /* A failed draft save must never replace server data. */ }
   }, [draftAccount, session?.accountId, composerDraft.text, composerDraft.audience, messageDrafts, preferences]);
+  useEffect(() => { postCache.current = { posts, feedIds, profilePostIds }; }, [posts, feedIds, profilePostIds]);
   useEffect(() => { document.documentElement.dataset.theme = theme; document.documentElement.classList.toggle("dark", theme === "dark"); try { localStorage.setItem("vibesocial_theme", theme); } catch {} }, [theme]);
   useEffect(() => { if (!toast) return; const timer = setTimeout(() => writeToast(""), 4200); return () => clearTimeout(timer); }, [toast]);
   const setPreview = useCallback((value: Preview | null) => { if (value) previewFocus.current = document.activeElement as HTMLElement; writePreview(value); }, []);
@@ -375,17 +633,23 @@ function useSocialState() {
     session, ready, loading: loading || !!session && people[0].id !== session.accountId, error, refreshData, login, register, logout,
     people, self: people.find(person => person.id === session?.accountId) || emptySelf,
     posts, feedPosts, hasMoreFeed, loadMoreFeed, conversations, friends, requests, following, saved,
+    blocked, friendshipStatuses, profilePostIds,
     notifications, preferences, setPreferences, theme, setTheme,
     preview, setPreview, previewFocus, composerDraft, setComposerDraft, messageDrafts, setMessageDrafts,
     storageStatus: "Bản nháp/tùy chọn lưu theo tài khoản trên trình duyệt; dữ liệu nghiệp vụ lưu ở backend.", storageError,
     toast, setToast, shareFlight, clearShareFlight, chatConnected,
-    createPost, editPost, deletePost, addComment, loadComments, editComment, deleteComment, reactToPost, toggleSave, reportPost,
-    loadPost, loadProfile, searchPeople, updateProfile, toggleFollow, acceptFriend, declineFriend, requestFriend, removeFriend,
+    createPost, createTypedPost, upgradePostVisibility, openComposerForPlace, composerSignal,
+    editPost, deletePost, addComment, loadComments, editComment, deleteComment, reactToPost, toggleSave, reportPost,
+    loadPost, loadProfile, clearProfilePosts, searchPeople, updateProfile, updateAvatar, updateCover, toggleFollow, acceptFriend, declineFriend, cancelFriendRequest, requestFriend, removeFriend, blockUser, unblockUser,
     openConversation, sendMessage, sharePost, readNotifications,
     uploadMedia, trackObjectURL, releaseObjectURL,
   };
 }
-const SocialContext = createContext<ReturnType<typeof useSocialState> | null>(null);
+type RawSocialState = ReturnType<typeof useSocialState>;
+export type SocialContextValue = Omit<RawSocialState, "clearProfilePosts"> & {
+  clearProfilePosts?: RawSocialState["clearProfilePosts"];
+};
+const SocialContext = createContext<SocialContextValue | null>(null);
 export function SocialProvider({ children }: { children: ReactNode }) {
   const state = useSocialState();
   return <SocialContext.Provider value={state}><MotionConfig reducedMotion="user">{state.ready ? children : <main className="empty-state" role="status" aria-busy="true">Đang khôi phục phiên…</main>}</MotionConfig></SocialContext.Provider>;

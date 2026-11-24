@@ -5,7 +5,8 @@ const SESSION_KEY = "vibesocial.session.v1";
 
 export class ApiError extends Error {
   status: number;
-  constructor(message: string, status: number) { super(message); this.status = status; this.name = "ApiError"; }
+  code?: string;
+  constructor(message: string, status: number, code?: string) { super(message); this.status = status; if (code) this.code = code; this.name = "ApiError"; }
 }
 export class SessionChangedError extends Error {
   constructor() { super("Phiên đăng nhập đã thay đổi. Vui lòng thử lại."); this.name = "SessionChangedError"; }
@@ -135,14 +136,16 @@ export class ApiClient {
       return this.request<T>(path, { ...options, retryAuth: false });
     }
     if (response.status === 204) return undefined as T;
-    let envelope: { success?: boolean; message?: string; data?: T };
+    let envelope: { success?: boolean; message?: string; code?: string; data?: T };
     try { envelope = await response.json(); }
     catch { throw new ApiError(`API không trả JSON (HTTP ${response.status}). Kiểm tra gateway/proxy.`, response.status); }
     if (epoch !== this.epoch) throw new SessionChangedError();
     if (!envelope || typeof envelope !== "object" || Array.isArray(envelope)) throw new ApiError("API trả JSON không đúng định dạng.", response.status);
     if (!response.ok || envelope.success !== true) {
       if (response.status === 401 && !anonymous) this.setSession(null);
-      throw new ApiError(envelope.message || `Yêu cầu thất bại (HTTP ${response.status}).`, response.status);
+      // PB-02 error envelopes carry a stable machine-readable `code` (e.g. INVALID_ATTRIBUTE).
+      const code = typeof envelope.code === "string" && envelope.code.trim() ? envelope.code : undefined;
+      throw new ApiError(envelope.message || `Yêu cầu thất bại (HTTP ${response.status}).`, response.status, code);
     }
     return envelope.data as T;
   }

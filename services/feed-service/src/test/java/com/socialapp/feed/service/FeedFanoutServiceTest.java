@@ -3,7 +3,10 @@ package com.socialapp.feed.service;
 import com.socialapp.common.dto.ApiResponse;
 import com.socialapp.common.dto.PageResponse;
 import com.socialapp.common.event.PostCreatedEvent;
+import com.socialapp.common.event.FollowEvent;
 import com.socialapp.feed.client.FanpageClient;
+import com.socialapp.feed.client.PostClient;
+import com.socialapp.feed.dto.PostDto;
 import com.socialapp.feed.client.UserClient;
 import com.socialapp.feed.dto.PageFollowerDto;
 import org.junit.jupiter.api.BeforeEach;
@@ -46,13 +49,15 @@ class FeedFanoutServiceTest {
     private FanpageClient fanpageClient;
     @Mock
     private UserClient userClient;
+    @Mock
+    private PostClient postClient;
 
     private FeedFanoutService feedFanoutService;
 
     @BeforeEach
     void setUp() {
         lenient().when(redisTemplate.opsForZSet()).thenReturn(zSetOperations);
-        feedFanoutService = new FeedFanoutService(redisTemplate, fanpageClient, userClient);
+        feedFanoutService = new FeedFanoutService(redisTemplate, fanpageClient, userClient, postClient);
     }
 
     private static PostCreatedEvent groupEvent(String postId, String authorId, String groupId) {
@@ -174,6 +179,85 @@ class FeedFanoutServiceTest {
 
         verify(zSetOperations).add(eq("feed:author1"), eq("post1"), anyDouble());
         verify(zSetOperations).add(anyString(), anyString(), anyDouble());
+    }
+
+    // ---------- one-way follow ----------
+
+    @Test
+    void fanout_personalPost_public_reachesFollowersWithoutBeingFriends() {
+        when(userClient.getFriendIds("author1")).thenReturn(List.of("friend1"));
+        when(userClient.getFollowerIds("author1")).thenReturn(List.of("follower1", "friend1"));
+
+        feedFanoutService.fanout(personalEvent("post1", "author1", "PUBLIC"));
+
+        verify(zSetOperations).add(eq("feed:author1"), eq("post1"), anyDouble());
+        verify(zSetOperations).add(eq("feed:friend1"), eq("post1"), anyDouble());
+        verify(zSetOperations).add(eq("feed:follower1"), eq("post1"), anyDouble());
+        // friend1 also follows: still pushed exactly once.
+        verify(zSetOperations, org.mockito.Mockito.times(3)).add(anyString(), anyString(), anyDouble());
+    }
+
+    @Test
+    void fanout_personalPost_friends_neverReachesFollowOnlyUsers() {
+        when(userClient.getFriendIds("author1")).thenReturn(List.of("friend1"));
+
+        feedFanoutService.fanout(personalEvent("post1", "author1", "FRIENDS"));
+
+        verify(zSetOperations).add(eq("feed:friend1"), eq("post1"), anyDouble());
+        verify(zSetOperations, never()).add(eq("feed:follower1"), any(), anyDouble());
+        verify(userClient, never()).getFollowerIds(any());
+    }
+
+    @Test
+    void fanout_personalPost_private_neverReachesFollowers() {
+        feedFanoutService.fanout(personalEvent("post1", "author1", "PRIVATE"));
+
+        verify(userClient, never()).getFollowerIds(any());
+        verify(zSetOperations).add(anyString(), anyString(), anyDouble());
+    }
+
+    @Test
+    void fanout_personalPost_public_followerFallbackNull_stillReachesFriends() {
+        when(userClient.getFriendIds("author1")).thenReturn(List.of("friend1"));
+        when(userClient.getFollowerIds("author1")).thenReturn(null);
+
+        feedFanoutService.fanout(personalEvent("post1", "author1", "PUBLIC"));
+
+        verify(zSetOperations).add(eq("feed:friend1"), eq("post1"), anyDouble());
+    }
+
+    private static PostDto post(String id, Instant createdAt) {
+        return new PostDto(id, "author1", "c", List.of(), "PUBLIC", List.of(), null, null, null,
+                0, 0, false, 0, createdAt);
+    }
+
+    @Test
+    void backfillFollow_addsOnlyPostsPostServiceAllowsAtTheirCreationTime() {
+        Instant created = Instant.parse("2026-11-20T10:00:00Z");
+        when(postClient.getRecentByAuthor("author1", "follower1", FeedFanoutService.FOLLOW_BACKFILL_LIMIT))
+                .thenReturn(ApiResponse.success(List.of(post("public-1", created))));
+
+        feedFanoutService.backfillFollow(new FollowEvent("follower1", "author1", Instant.now()));
+
+        verify(zSetOperations).addIfAbsent("feed:follower1", "public-1", (double) created.toEpochMilli());
+        verify(zSetOperations).removeRange("feed:follower1", 0, -501);
+    }
+
+    @Test
+    void backfillFollow_nothingReadable_touchesNoFeed() {
+        when(postClient.getRecentByAuthor(any(), any(), anyInt())).thenReturn(ApiResponse.success(List.of()));
+
+        feedFanoutService.backfillFollow(new FollowEvent("follower1", "author1", Instant.now()));
+
+        verifyNoInteractions(zSetOperations);
+    }
+
+    @Test
+    void backfillFollow_selfFollowOrMissingIds_isIgnored() {
+        feedFanoutService.backfillFollow(new FollowEvent("user1", "user1", Instant.now()));
+        feedFanoutService.backfillFollow(new FollowEvent(null, "user1", Instant.now()));
+
+        verifyNoInteractions(postClient, zSetOperations);
     }
 
     @Test

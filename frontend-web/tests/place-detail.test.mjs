@@ -4,6 +4,7 @@ import { runInNewContext } from 'node:vm';
 import { test as nodeTest } from 'node:test';
 import ts from 'typescript';
 import * as placeContract from '../src/lib/place-contract.ts';
+import * as placePostContract from '../src/lib/place-post-contract.ts';
 
 const test = (name, run) => nodeTest(name, { timeout: 1500 }, run);
 const jsx = (type, props) => ({ type, props });
@@ -11,7 +12,7 @@ const flatten = tree => Array.isArray(tree) ? tree.flatMap(flatten) : tree && ty
 const tick = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
 
 function mountPlaceDetail({ responder, session = null }) {
-  const slots = [], pendingEffects = [], calls = [], requests = [], listeners = new Set();
+  const slots = [], pendingEffects = [], calls = [], requests = [], listeners = new Set(), opened = [];
   let cursor = 0, version = 1;
   const hooks = {
     useRef: v => (slots[cursor++] ??= { current: v }),
@@ -60,17 +61,18 @@ function mountPlaceDetail({ responder, session = null }) {
         if (name === 'react/jsx-runtime') return { jsx, jsxs: jsx, Fragment: 'fragment' };
         if (name === 'next/link') return { default: 'a' };
         if (name === '@/lib/api-client') return { api, ApiError, SessionChangedError };
-        if (name === './social-provider' || name === '@/components/social-provider') return { useSocial: () => ({ session }) };
+        if (name === './social-provider' || name === '@/components/social-provider') return { useSocial: () => ({ session, openComposerForPlace: place => opened.push(place) }) };
         if (name === './place-map' || name === '@/components/place-map') return { PlaceMap: 'PlaceMap' };
         if (name === './secure-media' || name === '@/components/secure-media') return { SecureImage: 'SecureImage' };
         if (name === '@/components/ui/button' || name === './ui/button') return { Button: 'button' };
         if (name === '@/lib/place-contract') return placeContract;
+        if (name === '@/lib/place-post-contract') return placePostContract;
         return new Proxy({}, { get: (_, k) => k });
       },
     },
   );
   return {
-    calls, requests, ApiError,
+    calls, requests, opened, ApiError,
     get subscriberCount() { return listeners.size; },
     bumpVersion: () => { version++; listeners.forEach(fn => fn()); },
     setSession: next => { session = next; },

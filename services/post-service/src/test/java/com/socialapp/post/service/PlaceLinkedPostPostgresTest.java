@@ -296,6 +296,108 @@ class PlaceLinkedPostPostgresTest {
             assertThat(authorPage.getContent()).isEmpty();
             assertThat(authorPage.getTotalElements()).isZero();
             assertThat(legacy.commentAccess(id, "actor").accessible()).isFalse();
+            assertThat(legacy.commentReadAccess(id, "actor").accessible()).isFalse();
+        }
+    }
+
+    @Test
+    void permanentlyClosedPlaceKeepsCommentHistoryReadableButRejectsNewComments() throws Exception {
+        String id = service.create(body("REVIEW", false), "closed-history").path("postId").asText();
+        jdbc.update("update places set business_status='PERMANENTLY_CLOSED'");
+        try (var factory = new org.hibernate.cfg.Configuration()
+                .addAnnotatedClass(com.socialapp.post.entity.Post.class)
+                .setPhysicalNamingStrategy(new org.hibernate.boot.model.naming.CamelCaseToUnderscoresNamingStrategy())
+                .setProperty("hibernate.connection.url", System.getenv("POST_TEST_POSTGRES_URL"))
+                .setProperty("hibernate.connection.username", System.getenv().getOrDefault("POST_TEST_POSTGRES_USER", "postgres"))
+                .setProperty("hibernate.connection.password", System.getenv().getOrDefault("POST_TEST_POSTGRES_PASSWORD", ""))
+                .setProperty("hibernate.default_schema", schema)
+                .setProperty("hibernate.hbm2ddl.auto", "validate")
+                .buildSessionFactory(); var session = factory.openSession()) {
+            var repository = new org.springframework.data.jpa.repository.support.JpaRepositoryFactory(session)
+                    .getRepository(com.socialapp.post.repository.PostRepository.class);
+            var legacy = new PostService(repository, null, null, null);
+            assertThat(legacy.commentReadAccess(id, "actor").accessible()).isTrue();
+            assertThat(legacy.commentAccess(id, "actor").accessible()).isFalse();
+            jdbc.update("update places set business_status='ACTIVE'");
+            assertThat(legacy.commentAccess(id, "actor").accessible()).isTrue();
+        }
+    }
+
+    @Test
+    void reactionCounterIsAtomicOrderIndependentAndNotOverwrittenByStalePostSave() throws Exception {
+        String id = service.create(body("SHARE", false), "reaction-counter").path("postId").asText();
+        try (var factory = new org.hibernate.cfg.Configuration()
+                .addAnnotatedClass(com.socialapp.post.entity.Post.class)
+                .setPhysicalNamingStrategy(new org.hibernate.boot.model.naming.CamelCaseToUnderscoresNamingStrategy())
+                .setProperty("hibernate.connection.url", System.getenv("POST_TEST_POSTGRES_URL"))
+                .setProperty("hibernate.connection.username", System.getenv().getOrDefault("POST_TEST_POSTGRES_USER", "postgres"))
+                .setProperty("hibernate.connection.password", System.getenv().getOrDefault("POST_TEST_POSTGRES_PASSWORD", ""))
+                .setProperty("hibernate.default_schema", schema)
+                .setProperty("hibernate.hbm2ddl.auto", "validate")
+                .buildSessionFactory(); var session = factory.openSession()) {
+            var repository = new org.springframework.data.jpa.repository.support.JpaRepositoryFactory(session)
+                    .getRepository(com.socialapp.post.repository.PostRepository.class);
+            var tx = session.beginTransaction();
+            var stale = repository.findById(id).orElseThrow();
+            assertThat(repository.addReactionDelta(id, 1)).isEqualTo(1);
+            assertThat(repository.addReactionDelta(id, 1)).isEqualTo(1);
+            stale.setContent("edited while reactions arrived");
+            repository.save(stale);
+            session.flush();
+            tx.commit();
+        }
+        assertThat(jdbc.queryForObject("select reaction_count from posts where id=?", Integer.class, id)).isEqualTo(2);
+        assertThat(jdbc.queryForObject("select content from posts where id=?", String.class, id))
+                .isEqualTo("edited while reactions arrived");
+        jdbc.update("update posts set reaction_count=0 where id=?", id);
+        try (var factory = new org.hibernate.cfg.Configuration()
+                .addAnnotatedClass(com.socialapp.post.entity.Post.class)
+                .setPhysicalNamingStrategy(new org.hibernate.boot.model.naming.CamelCaseToUnderscoresNamingStrategy())
+                .setProperty("hibernate.connection.url", System.getenv("POST_TEST_POSTGRES_URL"))
+                .setProperty("hibernate.connection.username", System.getenv().getOrDefault("POST_TEST_POSTGRES_USER", "postgres"))
+                .setProperty("hibernate.connection.password", System.getenv().getOrDefault("POST_TEST_POSTGRES_PASSWORD", ""))
+                .setProperty("hibernate.default_schema", schema)
+                .setProperty("hibernate.hbm2ddl.auto", "validate")
+                .buildSessionFactory(); var session = factory.openSession()) {
+            var repository = new org.springframework.data.jpa.repository.support.JpaRepositoryFactory(session)
+                    .getRepository(com.socialapp.post.repository.PostRepository.class);
+            var tx = session.beginTransaction();
+            // Removal delivered before its add: the stored sum dips to -1 (read as 0) ...
+            repository.addReactionDelta(id, -1);
+            tx.commit();
+            session.clear();
+            assertThat(jdbc.queryForObject("select reaction_count from posts where id=?", Integer.class, id)).isEqualTo(-1);
+            assertThat(repository.findById(id).orElseThrow().getReactionCount()).isZero();
+            // ... and the late +1 brings it back to 0, matching the 0 reactions actually stored.
+            tx = session.beginTransaction();
+            repository.addReactionDelta(id, 1);
+            tx.commit();
+        }
+        assertThat(jdbc.queryForObject("select reaction_count from posts where id=?", Integer.class, id)).isZero();
+    }
+
+    @Test
+    void recentByAuthorQueryFiltersPrivacyInSqlNewestFirst() throws Exception {
+        String id = service.create(body("SHARE", false), "recent-author").path("postId").asText();
+        try (var factory = new org.hibernate.cfg.Configuration()
+                .addAnnotatedClass(com.socialapp.post.entity.Post.class)
+                .setPhysicalNamingStrategy(new org.hibernate.boot.model.naming.CamelCaseToUnderscoresNamingStrategy())
+                .setProperty("hibernate.connection.url", System.getenv("POST_TEST_POSTGRES_URL"))
+                .setProperty("hibernate.connection.username", System.getenv().getOrDefault("POST_TEST_POSTGRES_USER", "postgres"))
+                .setProperty("hibernate.connection.password", System.getenv().getOrDefault("POST_TEST_POSTGRES_PASSWORD", ""))
+                .setProperty("hibernate.default_schema", schema)
+                .setProperty("hibernate.hbm2ddl.auto", "validate")
+                .buildSessionFactory(); var session = factory.openSession()) {
+            var repository = new org.springframework.data.jpa.repository.support.JpaRepositoryFactory(session)
+                    .getRepository(com.socialapp.post.repository.PostRepository.class);
+            var post = repository.findById(id).orElseThrow();
+            var newestFirst = org.springframework.data.domain.PageRequest.of(0, 20,
+                    org.springframework.data.domain.Sort.by(org.springframework.data.domain.Sort.Direction.DESC, "createdAt", "id"));
+            var own = java.util.EnumSet.of(post.getPrivacy());
+            var others = java.util.EnumSet.complementOf(own);
+            assertThat(repository.findByAuthorIdAndPrivacyIn(post.getAuthorId(), own, newestFirst).getContent())
+                    .extracting(com.socialapp.post.entity.Post::getId).containsExactly(id);
+            assertThat(repository.findByAuthorIdAndPrivacyIn(post.getAuthorId(), others, newestFirst).getContent()).isEmpty();
         }
     }
 

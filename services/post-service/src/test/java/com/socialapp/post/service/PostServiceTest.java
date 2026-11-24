@@ -26,6 +26,7 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.SliceImpl;
 import org.springframework.kafka.core.KafkaTemplate;
 
 import java.util.List;
@@ -34,6 +35,7 @@ import java.util.Optional;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -473,36 +475,119 @@ class PostServiceTest {
     }
 
     @Test
-    void applyReactionDelta_added_incrementsCount() {
-        Post post = existingPost("post-1", "author-1");
-        post.setReactionCount(4);
-        when(postRepository.findById("post-1")).thenReturn(Optional.of(post));
+    void recentVisibleByAuthor_followOnlyViewerNeverQueriesFriendsPosts() {
+        Post publicPost = existingPost("public-1", "author-1");
+        when(userServiceClient.getFriendIds("author-1")).thenReturn(List.of("friend-1"));
+        when(postRepository.findByAuthorIdAndPrivacyIn(eq("author-1"), any(), any(Pageable.class)))
+                .thenReturn(new SliceImpl<>(List.of(publicPost)));
 
+        assertThat(postService.getRecentVisibleByAuthor("author-1", "follower-1", 20)).containsExactly(publicPost);
+
+        verify(postRepository).findByAuthorIdAndPrivacyIn(eq("author-1"),
+                eq(java.util.Set.of(Privacy.PUBLIC, Privacy.CUSTOM)), any(Pageable.class));
+    }
+
+    @Test
+    void recentVisibleByAuthor_friendAlsoQueriesFriendsPosts() {
+        Post friendsPost = existingPost("friends-1", "author-1");
+        friendsPost.setPrivacy(Privacy.FRIENDS);
+        Post publicPost = existingPost("public-1", "author-1");
+        when(userServiceClient.getFriendIds("author-1")).thenReturn(List.of("friend-1"));
+        when(postRepository.findByAuthorIdAndPrivacyIn(eq("author-1"), any(), any(Pageable.class)))
+                .thenReturn(new SliceImpl<>(List.of(friendsPost, publicPost)));
+
+        assertThat(postService.getRecentVisibleByAuthor("author-1", "friend-1", 20))
+                .containsExactly(friendsPost, publicPost);
+        verify(postRepository).findByAuthorIdAndPrivacyIn(eq("author-1"),
+                eq(java.util.Set.of(Privacy.PUBLIC, Privacy.FRIENDS, Privacy.CUSTOM)), any(Pageable.class));
+    }
+
+    @Test
+    void recentVisibleByAuthor_readsNextPagesUntilLimitReadablePostsAreFound() {
+        // The newest 20 candidates are CUSTOM posts the follower is not in, so none is readable.
+        List<Post> unreadable = java.util.stream.IntStream.range(0, 20).mapToObj(i -> {
+            Post post = existingPost("custom-" + i, "author-1");
+            post.setPrivacy(Privacy.CUSTOM);
+            post.setCustomAudienceUserIds(List.of("someone-else"));
+            return post;
+        }).toList();
+        List<Post> readable = java.util.stream.IntStream.range(0, 25)
+                .mapToObj(i -> existingPost("public-" + i, "author-1")).toList();
+        when(userServiceClient.getFriendIds("author-1")).thenReturn(List.of());
+        when(postRepository.findByAuthorIdAndPrivacyIn(eq("author-1"), any(), any(Pageable.class)))
+                .thenAnswer(inv -> {
+                    Pageable pageable = inv.getArgument(2);
+                    List<Post> page = switch (pageable.getPageNumber()) {
+                        case 0 -> unreadable;
+                        case 1 -> readable.subList(0, 20);
+                        default -> readable.subList(20, 25);
+                    };
+                    return new SliceImpl<>(page, pageable, pageable.getPageNumber() < 2);
+                });
+
+        List<Post> result = postService.getRecentVisibleByAuthor("author-1", "follower-1", 20);
+
+        assertThat(result).hasSize(20).containsExactlyElementsOf(readable.subList(0, 20));
+        ArgumentCaptor<Pageable> captor = ArgumentCaptor.forClass(Pageable.class);
+        verify(postRepository, times(2)).findByAuthorIdAndPrivacyIn(eq("author-1"), any(), captor.capture());
+        assertThat(captor.getAllValues()).extracting(Pageable::getPageNumber).containsExactly(0, 1);
+    }
+
+    @Test
+    void recentVisibleByAuthor_stopsAtLastPageWithFewerPosts() {
+        Post publicPost = existingPost("public-1", "author-1");
+        when(userServiceClient.getFriendIds("author-1")).thenReturn(List.of());
+        when(postRepository.findByAuthorIdAndPrivacyIn(eq("author-1"), any(), any(Pageable.class)))
+                .thenReturn(new SliceImpl<>(List.of(publicPost), PageRequest.of(0, 20), false));
+
+        assertThat(postService.getRecentVisibleByAuthor("author-1", "follower-1", 20)).containsExactly(publicPost);
+        verify(postRepository, times(1)).findByAuthorIdAndPrivacyIn(eq("author-1"), any(), any(Pageable.class));
+    }
+
+    @Test
+    void recentVisibleByAuthor_requestsNewestFirstWithinABoundedPage() {
+        when(userServiceClient.getFriendIds("author-1")).thenReturn(List.of());
+        when(postRepository.findByAuthorIdAndPrivacyIn(eq("author-1"), any(), any(Pageable.class)))
+                .thenReturn(new SliceImpl<>(List.of()));
+
+        postService.getRecentVisibleByAuthor("author-1", "follower-1", 10_000);
+
+        ArgumentCaptor<Pageable> captor = ArgumentCaptor.forClass(Pageable.class);
+        verify(postRepository).findByAuthorIdAndPrivacyIn(eq("author-1"), any(), captor.capture());
+        assertThat(captor.getValue().getPageSize()).isEqualTo(50);
+        assertThat(captor.getValue().getSort().getOrderFor("createdAt").isDescending()).isTrue();
+    }
+
+    @Test
+    void applyReactionDelta_added_incrementsAtomicallyInSql() {
         postService.applyReactionDelta("post-1", false);
 
-        assertThat(post.getReactionCount()).isEqualTo(5);
+        verify(postRepository).addReactionDelta("post-1", 1);
+        verify(postRepository, never()).save(any());
     }
 
     @Test
-    void applyReactionDelta_removed_decrementsCount() {
-        Post post = existingPost("post-1", "author-1");
-        post.setReactionCount(4);
-        when(postRepository.findById("post-1")).thenReturn(Optional.of(post));
-
+    void applyReactionDelta_removed_decrementsAtomicallyInSql() {
         postService.applyReactionDelta("post-1", true);
 
-        assertThat(post.getReactionCount()).isEqualTo(3);
+        verify(postRepository).addReactionDelta("post-1", -1);
+        verify(postRepository, never()).save(any());
     }
 
     @Test
-    void applyReactionDelta_removedAtZero_clampsAtZeroInsteadOfGoingNegative() {
+    void reactionCount_transientNegativeSumIsReadAsZero() {
         Post post = existingPost("post-1", "author-1");
-        post.setReactionCount(0);
-        when(postRepository.findById("post-1")).thenReturn(Optional.of(post));
-
-        postService.applyReactionDelta("post-1", true);
+        post.setReactionCount(-1);
 
         assertThat(post.getReactionCount()).isZero();
+    }
+
+    @Test
+    void reactionCount_isNotWrittenByOrdinaryPostSaves() throws Exception {
+        var column = Post.class.getDeclaredField("reactionCount").getAnnotation(jakarta.persistence.Column.class);
+
+        assertThat(column).isNotNull();
+        assertThat(column.updatable()).isFalse();
     }
 
     @Test
@@ -772,6 +857,50 @@ class PostServiceTest {
         assertThat(authenticatedMediaRead("alice")).isTrue();
         assertThat(postService.canReadMedia("/api/media/x/content/x.png","mallory","stranger")).isFalse();
     }
+    @Test
+    void friendsReviewMediaAtPlaceIsReadableOnlyByFriendsWithoutBlock() {
+        String url = "/api/media/r-1/content/media.jpg";
+        var review = Post.builder().id("review").authorId("alice").privacy(Privacy.FRIENDS).mediaUrls(List.of(url)).build();
+        when(postRepository.findOwnedMediaPosts(url, "alice")).thenReturn(List.of(review));
+        when(postRepository.isPlaceLinked("review")).thenReturn(true);
+        when(userServiceClient.getFriendIds("alice")).thenReturn(List.of("friend", "blocked-friend"));
+        var relationships = mock(com.socialapp.post.client.PostRelationshipClient.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(postService, "typedRelationships", relationships);
+        when(relationships.get("alice", "friend"))
+                .thenReturn(new com.socialapp.post.client.PostRelationshipClient.Relationship(false, true));
+        when(relationships.get("alice", "stranger"))
+                .thenReturn(new com.socialapp.post.client.PostRelationshipClient.Relationship(false, false));
+        when(relationships.get("alice", "blocked-friend"))
+                .thenReturn(new com.socialapp.post.client.PostRelationshipClient.Relationship(true, true));
+
+        assertThat(postService.canReadMedia(url, "alice", "friend")).isTrue();
+        // A stranger may read the review anonymously at the Place, but never its media.
+        assertThat(postService.canReadMedia(url, "alice", "stranger")).isFalse();
+        assertThat(postService.canReadMedia(url, "alice", "blocked-friend")).isFalse();
+        assertThat(postService.canReadMedia(url, "alice", "")).isFalse();
+        when(postRepository.isUnpublished("review")).thenReturn(true);
+        assertThat(postService.canReadMedia(url, "alice", "friend")).isFalse();
+    }
+
+    @Test
+    void mediaReferenceRewriteOnlyReplacesLegacyUrlsWithProtectedApiUrls() {
+        String legacy = "http://storage.test/social-media/POST/alice/u-photo.png";
+        when(postRepository.rewriteMediaUrl(legacy, "/api/media/m-1/content/media.png")).thenReturn(2);
+        assertThat(postService.rewriteMediaReference(legacy, "/api/media/m-1/content/media.png")).isEqualTo(2);
+
+        for (String[] invalid : new String[][]{
+                {legacy, "http://storage.test/social-media/POST/other.png"},
+                {legacy, "/api/media/m-1/content/alice.png"},
+                {legacy, "/api/media/m-1/content/media.png?x=1"},
+                {"/api/media/m-2/content/media.png", "/api/media/m-1/content/media.png"},
+                {null, "/api/media/m-1/content/media.png"},
+                {legacy, null}}) {
+            assertThatThrownBy(() -> postService.rewriteMediaReference(invalid[0], invalid[1]))
+                    .isInstanceOf(BadRequestException.class);
+        }
+        verify(postRepository, times(1)).rewriteMediaUrl(anyString(), anyString());
+    }
+
     private boolean authenticatedMediaRead(String viewer) {
         return postService.canReadMedia("/api/media/x/content/x.png","alice",viewer);
     }

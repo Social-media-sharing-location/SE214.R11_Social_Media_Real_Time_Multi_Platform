@@ -375,3 +375,34 @@ export function parsePlacePostPage(value: unknown): PlacePostPage | null {
   }
   return { content: items, page, size, totalElements, totalPages, last };
 }
+
+export type PlacePage = {
+  content: PlaceDetail[];
+  page: number;
+  size: number;
+  totalElements: number;
+  totalPages: number;
+  last: boolean;
+};
+
+export function parsePlacePage(value: unknown): PlacePage | null {
+  if (!isPlainObject(value)) return null;
+  const { content, page, size, totalElements, totalPages, last } = value;
+  if (
+    !Array.isArray(content) ||
+    !isNonNegativeInt(page) ||
+    !isNonNegativeInt(size) ||
+    !isNonNegativeInt(totalElements) ||
+    !isNonNegativeInt(totalPages) ||
+    typeof last !== "boolean"
+  ) {
+    return null;
+  }
+  const items: PlaceDetail[] = [];
+  for (const raw of content) {
+    const parsed = parsePlaceDetail(raw);
+    if (!parsed) return null;
+    items.push(parsed);
+  }
+  return { content: items, page, size, totalElements, totalPages, last };
+}

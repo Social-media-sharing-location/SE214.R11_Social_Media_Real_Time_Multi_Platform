@@ -227,4 +227,23 @@ class JwtAuthenticationFilterTest {
                 .anyMatch(value -> value.equalsIgnoreCase("idempotency-key"));
         assertThat(exchange.getResponse().getStatusCode()).isNotEqualTo(HttpStatus.FORBIDDEN);
     }
+
+    @Test
+    void unauthorizedResponseReturnsIso8601TimestampInApiResponse() throws Exception {
+        var exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/api/posts").build());
+        filter.filter(exchange, chain).block();
+
+        assertThat(exchange.getResponse().getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(exchange.getResponse().getHeaders().getContentLength()).isGreaterThan(0);
+
+        String body = exchange.getResponse().getBodyAsString().block();
+        assertThat(body).isNotBlank();
+
+        com.fasterxml.jackson.databind.JsonNode json = new com.fasterxml.jackson.databind.ObjectMapper().readTree(body);
+        assertThat(json.get("success").asBoolean()).isFalse();
+        assertThat(json.get("message").asText()).isEqualTo("Missing or invalid access token");
+        assertThat(json.has("timestamp")).isTrue();
+        assertThat(json.get("timestamp").isTextual()).isTrue();
+        assertThat(json.get("timestamp").asText()).contains("T");
+    }
 }

@@ -145,6 +145,17 @@ public class PostService {
                 .orElseGet(() -> new ContentAccessResponse(false, false, null));
     }
 
+    /**
+     * Private Feign endpoint for reading comment history. A closed Place keeps its
+     * history readable for viewers who may still see the post. No owner ID is returned
+     * because readers never need it.
+     */
+    public ContentAccessResponse commentReadAccess(String id, String viewerId) {
+        return postRepository.findById(id)
+                .map(post -> new ContentAccessResponse(true, canView(post, blankToNull(viewerId)), null))
+                .orElseGet(() -> new ContentAccessResponse(false, false, null));
+    }
+
     private boolean blockedWithAuthor(Post post, String viewerId) {
         if (viewerId == null || post.getAuthorId().equals(viewerId)) {
             return false;
@@ -156,6 +167,22 @@ public class PostService {
     public boolean canReadMedia(String mediaUrl, String ownerId, String viewerId) {
         if (mediaUrl == null || ownerId == null || viewerId == null || viewerId.isBlank()) return false;
         return postRepository.findOwnedMediaPosts(mediaUrl,ownerId).stream().anyMatch(post -> canView(post,viewerId));
+    }
+
+    private static final java.util.regex.Pattern PROTECTED_MEDIA_URL =
+            java.util.regex.Pattern.compile("/api/media/[A-Za-z0-9-]+/content/media(\\.[a-z0-9]+)?");
+
+    /**
+     * Replaces a legacy public media URL with its protected API URL in every Post that holds
+     * it. Only legacy absolute URLs may be replaced, and only by a protected API URL, so this
+     * cannot be used to attach someone's media to other Posts or to make media public again.
+     */
+    public int rewriteMediaReference(String from, String to) {
+        if (from == null || !(from.startsWith("http://") || from.startsWith("https://"))
+                || to == null || !PROTECTED_MEDIA_URL.matcher(to).matches()) {
+            throw new BadRequestException("Invalid media reference rewrite");
+        }
+        return postRepository.rewriteMediaUrl(from, to);
     }
 
     private String blankToNull(String value) {
@@ -303,12 +330,61 @@ public class PostService {
         });
     }
 
+    /** Atomic in SQL, so concurrent events and unrelated Post saves cannot lose an update. */
     public void applyReactionDelta(String postId, boolean removed) {
-        postRepository.findById(postId).ifPresent(post -> {
-            int newCount = removed ? post.getReactionCount() - 1 : post.getReactionCount() + 1;
-            post.setReactionCount(Math.max(newCount, 0));
-            postRepository.save(post);
-        });
+        postRepository.addReactionDelta(postId, removed ? -1 : 1);
+    }
+
+    /** Upper bound on candidate posts read for one back-fill, so one call stays cheap. */
+    static final int RECENT_VISIBLE_SCAN_LIMIT = 500;
+
+    /**
+     * Newest posts of an author that the viewer may read, used to fill a new follower's
+     * feed. Same privacy rule as every other read: PUBLIC for a follower, FRIENDS only
+     * for a friend. The limit applies after the access check: privacies the viewer can
+     * never read are excluded in SQL, and further pages are read until {@code limit}
+     * readable posts are found or the author has no more posts.
+     */
+    public List<Post> getRecentVisibleByAuthor(String authorId, String viewerId, int limit) {
+        int size = Math.max(1, Math.min(limit, 50));
+        String viewer = blankToNull(viewerId);
+        Set<Privacy> privacies = candidatePrivacies(authorId, viewer);
+        Pageable pageable = org.springframework.data.domain.PageRequest.of(0, size,
+                org.springframework.data.domain.Sort.by(org.springframework.data.domain.Sort.Direction.DESC, "createdAt")
+                        .and(org.springframework.data.domain.Sort.by(org.springframework.data.domain.Sort.Direction.DESC, "id")));
+        var visible = new java.util.LinkedHashMap<String, Post>();
+        int scanned = 0;
+        while (scanned < RECENT_VISIBLE_SCAN_LIMIT) {
+            var slice = postRepository.findByAuthorIdAndPrivacyIn(authorId, privacies, pageable);
+            for (Post post : slice.getContent()) {
+                if (canView(post, viewer)) {
+                    visible.putIfAbsent(post.getId(), post);
+                    if (visible.size() == size) {
+                        return List.copyOf(visible.values());
+                    }
+                }
+            }
+            scanned += slice.getNumberOfElements();
+            if (!slice.hasNext() || slice.getNumberOfElements() == 0) {
+                break;
+            }
+            pageable = pageable.next();
+        }
+        return List.copyOf(visible.values());
+    }
+
+    /** Privacies that can possibly be readable by this viewer; canView still decides per post. */
+    private Set<Privacy> candidatePrivacies(String authorId, String viewer) {
+        if (viewer == null) {
+            return Set.of(Privacy.PUBLIC);
+        }
+        if (viewer.equals(authorId)) {
+            return Set.of(Privacy.values());
+        }
+        List<String> friendIds = userServiceClient.getFriendIds(authorId);
+        return friendIds != null && friendIds.contains(viewer)
+                ? Set.of(Privacy.PUBLIC, Privacy.FRIENDS, Privacy.CUSTOM)
+                : Set.of(Privacy.PUBLIC, Privacy.CUSTOM);
     }
 
     /** Driven by moderation-service's ContentRemovedEvent — idempotent, a no-op if already gone. */
