@@ -145,6 +145,17 @@ public class PostService {
                 .orElseGet(() -> new ContentAccessResponse(false, false, null));
     }
 
+    /**
+     * Private Feign endpoint for reading comment history. A closed Place keeps its
+     * history readable for viewers who may still see the post. No owner ID is returned
+     * because readers never need it.
+     */
+    public ContentAccessResponse commentReadAccess(String id, String viewerId) {
+        return postRepository.findById(id)
+                .map(post -> new ContentAccessResponse(true, canView(post, blankToNull(viewerId)), null))
+                .orElseGet(() -> new ContentAccessResponse(false, false, null));
+    }
+
     private boolean blockedWithAuthor(Post post, String viewerId) {
         if (viewerId == null || post.getAuthorId().equals(viewerId)) {
             return false;

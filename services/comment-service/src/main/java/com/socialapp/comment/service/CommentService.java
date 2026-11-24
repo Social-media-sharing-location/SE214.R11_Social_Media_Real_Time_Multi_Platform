@@ -41,9 +41,6 @@ public class CommentService {
         if (request.targetId() == null || request.targetId().isBlank()) {
             throw new BadRequestException("targetId is required");
         }
-        if (request.targetOwnerId() == null || request.targetOwnerId().isBlank()) {
-            throw new BadRequestException("targetOwnerId is required");
-        }
         if (request.content() == null || request.content().isBlank()) {
             throw new BadRequestException("content must not be blank");
         }
@@ -53,7 +50,9 @@ public class CommentService {
         if (authorId == null) {
             throw new UnauthorizedException("Authentication required");
         }
-        ContentAccessResponse target = targetAccessService.requireReadable(
+        // The owner comes from post-service, never from the client: a REVIEW reader
+        // does not know (and must not need) the reviewer's identity to comment.
+        ContentAccessResponse target = targetAccessService.requireInteractive(
                 request.targetType(), request.targetId(), authorId);
 
         if (request.parentCommentId() != null && !request.parentCommentId().isBlank()) {
@@ -134,7 +133,7 @@ public class CommentService {
         if (!comment.getAuthorId().equals(currentUserId)) {
             throw new ForbiddenException("Only the author can edit this comment");
         }
-        targetAccessService.requireReadable(comment.getTargetType(), comment.getTargetId(), currentUserId);
+        targetAccessService.requireInteractive(comment.getTargetType(), comment.getTargetId(), currentUserId);
         rejectIfProfane(request.content());
         comment.setContent(request.content());
         comment.setUpdatedAt(Instant.now());

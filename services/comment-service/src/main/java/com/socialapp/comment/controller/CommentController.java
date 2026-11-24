@@ -1,8 +1,8 @@
 package com.socialapp.comment.controller;
 
+import com.socialapp.comment.dto.CommentResponse;
 import com.socialapp.comment.dto.CreateCommentRequest;
 import com.socialapp.comment.dto.UpdateCommentRequest;
-import com.socialapp.comment.entity.Comment;
 import com.socialapp.comment.service.CommentService;
 import com.socialapp.common.dto.ApiResponse;
 import com.socialapp.common.dto.PageResponse;
@@ -31,36 +31,39 @@ public class CommentController {
     private final CommentService commentService;
 
     @PostMapping
-    public ResponseEntity<ApiResponse<Comment>> createComment(@RequestBody CreateCommentRequest request) {
-        Comment comment = commentService.createComment(request);
+    public ResponseEntity<ApiResponse<CommentResponse>> createComment(@RequestBody CreateCommentRequest request) {
+        CommentResponse comment = CommentResponse.from(commentService.createComment(request));
         return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.success("Comment created", comment));
     }
 
     // Was /post/{postId}; the target is a
     // (targetType, targetId) pair instead of an implicit "always a post" path.
     @GetMapping
-    public ResponseEntity<ApiResponse<PageResponse<Comment>>> getTopLevelComments(
+    public ResponseEntity<ApiResponse<PageResponse<CommentResponse>>> getTopLevelComments(
             @RequestParam TargetType targetType,
             @RequestParam String targetId,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size) {
         Pageable pageable = PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, "createdAt"));
         return ResponseEntity.ok(ApiResponse.success(
-                PageResponse.from(commentService.getTopLevelComments(targetType, targetId, pageable))));
+                PageResponse.from(commentService.getTopLevelComments(targetType, targetId, pageable)
+                        .map(CommentResponse::from))));
     }
 
     @GetMapping("/{id}/replies")
-    public ResponseEntity<ApiResponse<PageResponse<Comment>>> getReplies(
+    public ResponseEntity<ApiResponse<PageResponse<CommentResponse>>> getReplies(
             @PathVariable String id,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size) {
         Pageable pageable = PageRequest.of(page, size, Sort.by(Sort.Direction.ASC, "createdAt"));
-        return ResponseEntity.ok(ApiResponse.success(PageResponse.from(commentService.getReplies(id, pageable))));
+        return ResponseEntity.ok(ApiResponse.success(PageResponse.from(
+                commentService.getReplies(id, pageable).map(CommentResponse::from))));
     }
 
     @PutMapping("/{id}")
-    public ResponseEntity<ApiResponse<Comment>> updateComment(@PathVariable String id, @RequestBody UpdateCommentRequest request) {
-        return ResponseEntity.ok(ApiResponse.success("Comment updated", commentService.updateComment(id, request)));
+    public ResponseEntity<ApiResponse<CommentResponse>> updateComment(@PathVariable String id, @RequestBody UpdateCommentRequest request) {
+        return ResponseEntity.ok(ApiResponse.success("Comment updated",
+                CommentResponse.from(commentService.updateComment(id, request))));
     }
 
     @DeleteMapping("/{id}")

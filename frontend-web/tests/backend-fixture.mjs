@@ -195,18 +195,20 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
       if (method === 'PUT') { for (const field of ['content', 'mediaUrls', 'privacy', 'customAudienceUserIds', 'taggedUserIds']) if (body[field] != null) post[field] = body[field]; post.updatedAt = stamp(); return post; }
       if (method === 'DELETE') { state.posts = state.posts.filter(p => p !== post); return null; }
     }
-    if (path === '/api/comments' && method === 'GET') return page(state.comments.filter(c => !c.deleted && !c.parentCommentId && c.targetType === query.get('targetType') && c.targetId === query.get('targetId')), query);
+    // Mirrors comment-service: the public payload never carries the target owner or the soft-delete flag.
+    const publicComment = ({ targetOwnerId, deleted, ...comment }) => comment;
+    if (path === '/api/comments' && method === 'GET') return page(state.comments.filter(c => !c.deleted && !c.parentCommentId && c.targetType === query.get('targetType') && c.targetId === query.get('targetId')).map(publicComment), query);
     if (path === '/api/comments' && method === 'POST') {
-      valid(body.content?.trim() && body.targetOwnerId, 'content and targetOwnerId are required'); valid(body.targetType !== 'COMMENT', 'Comments cannot be content targets');
+      valid(body.content?.trim(), 'content must not be blank'); valid(body.targetType !== 'COMMENT', 'Comments cannot be content targets');
       const parent = target(body.targetType, body.targetId);
       if (body.parentCommentId) { const c = find('comments', body.parentCommentId); valid(!c.deleted, 'Comment not found', 404); valid(c.targetId === body.targetId && c.targetType === body.targetType, 'Reply parent mismatch'); }
       const comment = { id: id('comment'), ...body, targetOwnerId: parent.authorId, parentCommentId: body.parentCommentId || null, authorId: actor, createdAt: stamp(), updatedAt: stamp(), deleted: false };
-      state.comments.unshift(comment); if (body.targetType === 'POST') parent.commentCount++; return comment;
+      state.comments.unshift(comment); if (body.targetType === 'POST') parent.commentCount++; return publicComment(comment);
     }
-    if ((match = path.match(/^\/api\/comments\/([^/]+)\/replies$/)) && method === 'GET') { valid(!find('comments', match[1]).deleted, 'Comment not found', 404); return page(state.comments.filter(c => !c.deleted && c.parentCommentId === match[1]).reverse(), query); }
+    if ((match = path.match(/^\/api\/comments\/([^/]+)\/replies$/)) && method === 'GET') { valid(!find('comments', match[1]).deleted, 'Comment not found', 404); return page(state.comments.filter(c => !c.deleted && c.parentCommentId === match[1]).reverse().map(publicComment), query); }
     if ((match = path.match(/^\/api\/comments\/([^/]+)$/))) {
       const comment = find('comments', match[1]); valid(!comment.deleted, 'Comment not found', 404); valid(comment.authorId === actor, 'Only author may change comment', 403);
-      if (method === 'PUT') { comment.content = body.content; comment.updatedAt = stamp(); return comment; }
+      if (method === 'PUT') { comment.content = body.content; comment.updatedAt = stamp(); return publicComment(comment); }
       if (method === 'DELETE') { comment.deleted = true; comment.updatedAt = stamp(); return null; }
     }
     if (path === '/api/reactions/summary' && method === 'GET') { const result = {}; for (const r of state.reactions.filter(r => r.targetType === query.get('targetType') && r.targetId === query.get('targetId'))) result[r.type] = (result[r.type] || 0) + 1; return { counts: result, total: Object.values(result).reduce((a, b) => a + b, 0) }; }
