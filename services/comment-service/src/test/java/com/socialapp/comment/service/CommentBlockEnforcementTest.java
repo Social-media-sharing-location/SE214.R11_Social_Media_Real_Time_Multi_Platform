@@ -65,7 +65,7 @@ class CommentBlockEnforcementTest {
     @Test
     void reply_toCommentOfBlockedAuthor_isForbiddenWithoutSaveOrEvent() {
         CurrentUserContext.setForTests("blocked-user", List.of("USER"));
-        when(targetAccessService.requireReadable(TargetType.POST, "post-1", "blocked-user"))
+        when(targetAccessService.requireInteractive(TargetType.POST, "post-1", "blocked-user"))
                 .thenReturn(new ContentAccessResponse(true, true, "post-owner"));
         when(commentRepository.findByIdAndDeletedFalse("parent-1"))
                 .thenReturn(Optional.of(comment("parent-1", "comment-author")));
@@ -84,7 +84,7 @@ class CommentBlockEnforcementTest {
     @Test
     void reply_toCommentOfUnblockedAuthor_isSaved() {
         CurrentUserContext.setForTests("viewer", List.of("USER"));
-        when(targetAccessService.requireReadable(TargetType.POST, "post-1", "viewer"))
+        when(targetAccessService.requireInteractive(TargetType.POST, "post-1", "viewer"))
                 .thenReturn(new ContentAccessResponse(true, true, "post-owner"));
         when(commentRepository.findByIdAndDeletedFalse("parent-1"))
                 .thenReturn(Optional.of(comment("parent-1", "comment-author")));
@@ -101,7 +101,7 @@ class CommentBlockEnforcementTest {
     @Test
     void reply_whenUserServiceIsDown_failsClosedWith503() {
         CurrentUserContext.setForTests("viewer", List.of("USER"));
-        when(targetAccessService.requireReadable(TargetType.POST, "post-1", "viewer"))
+        when(targetAccessService.requireInteractive(TargetType.POST, "post-1", "viewer"))
                 .thenReturn(new ContentAccessResponse(true, true, "post-owner"));
         when(commentRepository.findByIdAndDeletedFalse("parent-1"))
                 .thenReturn(Optional.of(comment("parent-1", "comment-author")));
