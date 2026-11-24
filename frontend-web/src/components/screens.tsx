@@ -24,8 +24,10 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { RelationshipActions } from "@/components/relationship-actions";
+import { mapRelationshipError, type RelationshipActionContext } from "@/lib/social-relationship-contract";
 import { assetUrl } from "@/lib/adapters";
-import type { Person } from "@/lib/types";
+import type { Person, Post } from "@/lib/types";
 
 const path = (page: string, value = "") =>
   `${page === "feed" ? "" : `/${page}`}${value ? `/${encodeURIComponent(value)}` : ""}` ||
@@ -33,16 +35,19 @@ const path = (page: string, value = "") =>
 const matches = (text: string, query: string) =>
   text.toLowerCase().includes(query.trim().toLowerCase());
 
-function useAsyncAction() {
+/** `context` turns a Backend block rejection into the copy that belongs to that surface (AT-37). */
+function useAsyncAction(context?: RelationshipActionContext) {
   const [pending, setPending] = useState("");
   const [error, setError] = useState("");
-  const run = useCallback(async (key: string, action: () => Promise<unknown>) => {
+  // `override` covers a screen whose row mixes contexts (friend, follow, block) behind one hook.
+  const run = useCallback(async (key: string, action: () => Promise<unknown>, override?: RelationshipActionContext) => {
     setPending(key);
     setError("");
+    const forError = override ?? context;
     try { await action(); }
-    catch (cause) { setError(cause instanceof Error ? cause.message : "Please try again."); }
+    catch (cause) { setError(forError ? mapRelationshipError(cause, forError) : cause instanceof Error ? cause.message : "Please try again."); }
     finally { setPending(""); }
-  }, []);
+  }, [context]);
   return { pending, error, run };
 }
 
@@ -161,8 +166,10 @@ export function MessagesScreen({ name = "" }: { name?: string }) {
     setMessageDrafts,
     loadProfile,
     searchPeople,
+    blocked,
+    unblockUser,
   } = useSocial();
-  const action = useAsyncAction();
+  const action = useAsyncAction("message");
   const { run } = action;
   const [query, setQuery] = useState("");
   const message = messageDrafts[name] ?? "";
@@ -176,6 +183,7 @@ export function MessagesScreen({ name = "" }: { name?: string }) {
     (person) => person.id === name && person.id !== self.id,
   );
   const chat = person ? conversations[person.id] : undefined;
+  const isBlocked = !!person && blocked.includes(person.id);
 
   useEffect(() => {
     if (!name || name === self.id) return;
@@ -197,14 +205,16 @@ export function MessagesScreen({ name = "" }: { name?: string }) {
   const visible = Object.entries(conversations).filter(([id, conversation]) =>
     matches(`${people.find((person) => person.id === id)?.name || ""} ${conversation.messages.at(-1)?.text || ""}`, query),
   );
+  // AT-37: a blocked user cannot start a new conversation; the existing one stays readable above.
   const choices = people.filter(
     (person) =>
       person.id !== self.id &&
+      !blocked.includes(person.id) &&
       matches(`${person.name} ${person.location}`, pickerQuery),
   );
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!person || !message.trim()) return;
+    if (!person || !message.trim() || isBlocked) return;
     void run("send", async () => {
       await sendMessage(person.id, message.slice(0, 2000));
       setMessage("");
@@ -337,6 +347,24 @@ export function MessagesScreen({ name = "" }: { name?: string }) {
                   </Empty>
                 )}
               </div>
+              {isBlocked && (
+                <div className="chat-blocked" role="status">
+                  <p>
+                    <strong>Bạn đã chặn {person.name}.</strong> Tin nhắn cũ vẫn được giữ lại và vẫn đọc được;
+                    hãy bỏ chặn để nhắn tiếp.
+                  </p>
+                  <Button
+                    type="button"
+                    data-action="unblock"
+                    data-value={person.id}
+                    className="secondary-btn h-auto"
+                    disabled={!!action.pending}
+                    onClick={() => void run("unblock", () => unblockUser(person.id), "block")}
+                  >
+                    Bỏ chặn
+                  </Button>
+                </div>
+              )}
               <form
                 data-form="message"
                 className="message-form"
@@ -346,9 +374,9 @@ export function MessagesScreen({ name = "" }: { name?: string }) {
                   ref={input}
                   className="h-auto"
                   name="message"
-                  disabled={!!action.pending}
+                  disabled={!!action.pending || isBlocked}
                   aria-label="Message"
-                  placeholder="Write a message…"
+                  placeholder={isBlocked ? "Đang chặn người dùng này" : "Write a message…"}
                   required
                   maxLength={2000}
                   autoComplete="off"
@@ -358,7 +386,7 @@ export function MessagesScreen({ name = "" }: { name?: string }) {
                 <Button
                   type="submit"
                   className="primary-btn h-auto"
-                  disabled={!message.trim() || !!action.pending}
+                  disabled={!message.trim() || !!action.pending || isBlocked}
                 >
                   Send
                 </Button>
@@ -443,24 +471,30 @@ export function FriendsScreen({ filter = "all" }: { filter?: string }) {
     friends,
     requests,
     following,
+    blocked,
+    friendshipStatuses,
     self,
     acceptFriend,
     declineFriend,
+    cancelFriendRequest,
     requestFriend,
     removeFriend,
+    unblockUser,
     searchPeople,
     toggleFollow,
   } = useSocial();
-  const action = useAsyncAction();
+  const action = useAsyncAction("friend");
   const { run } = action;
   const [query, setQuery] = useState("");
-  const selected = ["all", "requests", "suggestions", "following"].includes(
+  const selected = ["all", "requests", "suggestions", "following", "blocked"].includes(
     filter,
   )
     ? filter
     : "all";
+  // AT-37: a blocked user is reachable only from its own tab, never mixed into a relationship tab.
   const list = people
     .filter((person) => person.id !== self.id)
+    .filter((person) => selected === "blocked" ? blocked.includes(person.id) : !blocked.includes(person.id))
     .filter((person) =>
       selected === "requests"
         ? requests.includes(person.id)
@@ -468,7 +502,9 @@ export function FriendsScreen({ filter = "all" }: { filter?: string }) {
           ? following.includes(person.id)
           : selected === "all"
             ? friends.includes(person.id)
-            : !friends.includes(person.id) && !requests.includes(person.id),
+            : selected === "blocked"
+              ? true
+              : !friends.includes(person.id) && !requests.includes(person.id),
     );
   const visible = list.filter((person) =>
     matches(`${person.name} ${person.location}`, query),
@@ -490,6 +526,7 @@ export function FriendsScreen({ filter = "all" }: { filter?: string }) {
           ["requests", `Requests (${requests.length})`],
           ["suggestions", "Suggestions"],
           ["following", "Following"],
+          ["blocked", `Blocked (${blocked.length})`],
         ]}
       />
       <Search label="Search people" value={query} onChange={setQuery} />
@@ -512,7 +549,18 @@ export function FriendsScreen({ filter = "all" }: { filter?: string }) {
                 <p>{person.location}</p>
               </div>
               <div className="row-actions">
-                {selected === "requests" ? (
+                {selected === "blocked" ? (
+                  <Button
+                    type="button"
+                    data-action="unblock"
+                    data-value={person.id}
+                    className="secondary-btn h-auto"
+                    disabled={!!action.pending}
+                    onClick={() => void run("unblock", () => unblockUser(person.id), "block")}
+                  >
+                    Bỏ chặn
+                  </Button>
+                ) : selected === "requests" ? (
                   <>
                     <Button
                       type="button"
@@ -545,8 +593,13 @@ export function FriendsScreen({ filter = "all" }: { filter?: string }) {
                   </>
                 ) : (
                   <>
-                  {selected === "suggestions" && <Button type="button" className="secondary-btn h-auto"
-                    disabled={!!action.pending} onClick={() => void run("request", () => requestFriend(person.id))}>Add friend</Button>}
+                  {selected === "suggestions" && (friendshipStatuses[person.id]?.status === "PENDING_SENT" ? (
+                    <Button type="button" data-action="cancel-request" data-value={person.id} className="secondary-btn h-auto"
+                      disabled={!!action.pending} onClick={() => void run("cancel", () => cancelFriendRequest(person.id))}>Hủy lời mời</Button>
+                  ) : (
+                    <Button type="button" data-action="friend-request" data-value={person.id} className="secondary-btn h-auto"
+                      disabled={!!action.pending} onClick={() => void run("request", () => requestFriend(person.id))}>Add friend</Button>
+                  ))}
                   <Button
                     type="button"
                     data-action="follow"
@@ -554,7 +607,7 @@ export function FriendsScreen({ filter = "all" }: { filter?: string }) {
                     className={`${following.includes(person.id) ? "secondary-btn" : "primary-btn"} h-auto`}
                     aria-pressed={following.includes(person.id)}
                     disabled={!!action.pending}
-                    onClick={() => void run("follow", () => toggleFollow(person.id))}
+                    onClick={() => void run("follow", () => toggleFollow(person.id), "follow")}
                   >
                     {following.includes(person.id) ? "Following" : "Follow"}
                   </Button>
@@ -572,10 +625,14 @@ export function FriendsScreen({ filter = "all" }: { filter?: string }) {
               title={
                 selected === "requests"
                   ? "All caught up"
-                  : "No connections here yet"
+                  : selected === "blocked"
+                    ? "Không có ai bị chặn"
+                    : "No connections here yet"
               }
             >
-              Explore suggestions to find someone new.
+              {selected === "blocked"
+                ? "Người bạn chặn sẽ xuất hiện ở đây để bỏ chặn. Lịch sử trò chuyện trước đó vẫn được giữ lại."
+                : "Explore suggestions to find someone new."}
             </Empty>
           ))}
       </div>
@@ -664,13 +721,21 @@ export function ProfileScreen({ name = "" }: { name?: string }) {
     friends,
     following,
     saved,
+    blocked,
+    profilePostIds,
     loadProfile,
-    toggleFollow,
+    clearProfilePosts,
   } = useSocial();
   const action = useAsyncAction();
   const { run } = action;
   const profileId = name || self.id;
-  useEffect(() => { if (profileId) void run("profile", () => loadProfile(profileId)); }, [profileId, loadProfile, run]);
+  useEffect(() => {
+    if (!profileId) return;
+    void run("profile", () => loadProfile(profileId));
+    return () => {
+      if (profileId && profileId !== self.id) clearProfilePosts?.(profileId);
+    };
+  }, [profileId, self.id, loadProfile, clearProfilePosts, run]);
   const [tab, setTab] = useState("posts");
   const contentMotion = useAnimationControls();
   const previousTab = useRef(tab);
@@ -685,9 +750,19 @@ export function ProfileScreen({ name = "" }: { name?: string }) {
   }, [contentMotion, tab]);
   const person = people.find((person) => person.id === profileId);
   const isSelf = person?.id === self.id;
-  const ownPosts = posts.filter((post) =>
-    post.authorId === person?.id,
-  );
+  const isBlocked = !!person && blocked.includes(person.id);
+  // AC2: only the latest `GET /api/posts/author/{id}` answer may decide what this page renders.
+  // Another user's page never falls back to the global cache — that is the leak this fixes.
+  const authorizedIds = profileId ? profilePostIds[profileId] : undefined;
+  const ownPosts: Post[] = !person
+    ? []
+    : isSelf
+      ? authorizedIds === undefined
+        ? posts.filter((post) => post.authorId === person.id)
+        : authorizedIds.map((id) => posts.find((post) => post.id === id)).filter((post): post is Post => !!post)
+      : action.pending === "profile" || !!action.error || authorizedIds === undefined
+        ? []
+        : authorizedIds.map((id) => posts.find((post) => post.id === id)).filter((post): post is Post => !!post);
   const list =
     tab === "saved" && isSelf
       ? posts.filter((post) => saved.includes(post.id))
@@ -728,27 +803,20 @@ export function ProfileScreen({ name = "" }: { name?: string }) {
                     <Link href="/settings">Edit profile</Link>
                   </Button>
                 ) : (
-                  <>
-                    <Button
-                      type="button"
-                      data-action="follow"
-                      data-value={person.id}
-                      className={`${following.includes(person.id) ? "secondary-btn" : "primary-btn"} h-auto`}
-                      aria-pressed={following.includes(person.id)}
-                      disabled={!!action.pending}
-                      onClick={() => void run("follow", () => toggleFollow(person.id))}
-                    >
-                      {following.includes(person.id) ? "Following" : "Follow"}
-                    </Button>
-                    <Button asChild className="secondary-btn h-auto">
-                      <Link href={path("messages", person.id)}>Message</Link>
-                    </Button>
-                  </>
+                  <RelationshipActions person={person} />
                 )}
               </div>
             </div>
             <p>{person.bio}</p>
             <p className="muted">{person.location}</p>
+            {isBlocked && (
+              <div className="relationship-notice" role="status">
+                <p>
+                  <strong>Bạn đã chặn {person.name}.</strong> Lời mời kết bạn, theo dõi, bình luận cảm xúc và tin
+                  nhắn mới đang bị dừng. Lịch sử trước đó vẫn được giữ lại.
+                </p>
+              </div>
+            )}
             <div className="profile-stats">
               {isSelf ? (
                 <>
@@ -796,7 +864,29 @@ export function ProfileScreen({ name = "" }: { name?: string }) {
           </nav>
           <ActionFeedback {...action} />
           <motion.div id="profilePosts" animate={contentMotion}>
-            {tab === "photos" ? (
+            {!isSelf && action.pending === "profile" ? (
+              <Empty title="Đang tải bài viết…">
+                Đang xác minh quyền xem từ máy chủ…
+              </Empty>
+            ) : !isSelf && action.error ? (
+              <div className="empty-state">
+                <span className="empty-symbol" aria-hidden="true">
+                  ✳
+                </span>
+                <h2>Không tải được bài viết</h2>
+                <p>Không thể xác minh quyền xem từ máy chủ lúc này.</p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  data-action="retry-profile"
+                  onClick={() => {
+                    if (profileId) void run("profile", () => loadProfile(profileId));
+                  }}
+                >
+                  Thử tải lại
+                </Button>
+              </div>
+            ) : tab === "photos" ? (
               photos.length ? (
                 <MediaGrid items={photos} />
               ) : (
@@ -825,6 +915,16 @@ export function ProfileScreen({ name = "" }: { name?: string }) {
         <>
           <ActionFeedback {...action} />
           <Empty title={action.pending ? "Loading profile…" : "Profile not found"}>Find more people in Friends.</Empty>
+          {action.error && profileId && (
+            <Button
+              type="button"
+              variant="outline"
+              data-action="retry-profile"
+              onClick={() => void run("profile", () => loadProfile(profileId))}
+            >
+              Thử tải lại
+            </Button>
+          )}
           <Link className="text-link" href="/friends">
             Discover people →
           </Link>

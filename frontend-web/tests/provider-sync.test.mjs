@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import ts from 'typescript';
 import * as adapters from '../src/lib/adapters.ts';
 import * as postContract from '../src/lib/place-post-contract.ts';
+import * as socialContract from '../src/lib/social-relationship-contract.ts';
 import { ApiError, SessionChangedError } from '../src/lib/api-client.ts';
 
 // Execute the actual hook with controlled HTTP/socket scheduling. Only expose
@@ -36,12 +37,18 @@ function harness() {
     + '\nexport { useSocialState };';
   const exports = {};
   runInNewContext(ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText, {
-    exports, require: name => name === 'react' ? hooks : name.includes('api-client') ? { api, ApiError, SessionChangedError } : name.includes('adapters') ? adapters : name.includes('place-post-contract') ? postContract : name.includes('realtime') ? { StompConnection: Socket } : {},
+    exports, require: name => name === 'react' ? hooks : name.includes('api-client') ? { api, ApiError, SessionChangedError } : name.includes('adapters') ? adapters : name.includes('place-post-contract') ? postContract : name.includes('social-relationship-contract') ? socialContract : name.includes('realtime') ? { StompConnection: Socket } : {},
     window: { location: { pathname: '/messages/friend', origin: 'http://localhost' } }, process: { env: {} }, URL, URLSearchParams,
     setTimeout: (...args) => { const timer = setTimeout(...args); timer.unref(); return timer; }, clearTimeout,
     setInterval: () => 1, clearInterval,
   });
-  const render = () => { cursor = 0; effects.length = 0; return exports.useSocialState(); };
+  const render = () => {
+    cursor = 0; effects.length = 0;
+    const state = exports.useSocialState();
+    // React flushes commit-time effects; the post-cache snapshot must be current before any action.
+    for (const effect of effects) if (String(effect).includes('postCache.current =')) effect();
+    return state;
+  };
   return { render, effects, sockets, calls, setRequest: fn => { const previous = request; request = (path, options) => fn(path, options, previous); } };
 }
 const message = (id, extra = {}) => ({ id, conversationId: 'chat', senderId: 'self', content: 'same text', sentAt: '2026-10-25T01:00:00Z', ...extra });
@@ -211,4 +218,351 @@ test('Important #5: the server version survives create and visibility upgrade', 
   const upgraded = h.render().feedPosts.find(post => post.id === 'post-friends');
   assert.equal(upgraded.audience, 'Public');
   assert.equal(upgraded.version, 9, 'the PATCH response version is the source of truth');
+});
+
+// --- SE214-38 (#42) friendship, follow, block & privacy matrix ---------------
+
+const privacyPost = (id, authorId, privacy = 'PUBLIC') =>
+  ({ id, authorId, content: `post ${id}`, privacy, createdAt: '2026-11-23T08:00:00Z' });
+const authorPage = content => ({ content, page: 0, size: 50, totalElements: content.length, totalPages: 1, last: true });
+
+test('AC2 / Review Focus #1: loadProfile keeps only the latest backend-authoritative author post ids', async () => {
+  const h = harness();
+  let authored = [privacyPost('p-fr', 'user-2', 'FRIENDS'), privacyPost('p-pub', 'user-2')];
+  h.setRequest((path, options, previous) => {
+    const stub = collectionStub(path); if (stub !== undefined) return stub;
+    if (path === '/api/users/user-2') return { id: 'user-2', fullName: 'Bạn Kiểm Thử' };
+    if (path.startsWith('/api/posts/author/user-2')) return authorPage(authored);
+    if (path === '/api/users/user-2/follow-status') return { following: true, followerCount: 1, followingCount: 2 };
+    if (path === '/api/users/user-2/friendship-status') return { status: 'FRIENDS', friendshipId: 'friendship-2' };
+    return previous(path, options);
+  });
+  const state = h.render();
+  await state.loadProfile('user-2'); await tick();
+  let current = h.render();
+  assert.deepEqual(Array.from(current.profilePostIds['user-2']), ['p-fr', 'p-pub']);
+  assert.deepEqual({ ...current.friendshipStatuses['user-2'] }, { status: 'FRIENDS', friendshipId: 'friendship-2' });
+  assert.equal(current.following.includes('user-2'), true);
+
+  authored = [privacyPost('p-pub', 'user-2')]; // Backend stops authorizing the FRIENDS post.
+  await h.render().loadProfile('user-2'); await tick();
+  current = h.render();
+  assert.deepEqual(Array.from(current.profilePostIds['user-2']), ['p-pub'], 'profile ids follow the Backend answer, not the global cache');
+});
+
+test('AC1 / Review Focus #2: requestFriend caches PENDING_SENT and cancelFriendRequest reads the server friendship id', async () => {
+  let status = { status: 'PENDING_SENT', friendshipId: 'friendship-9' };
+  const handle = (path, options, previous) => {
+    const stub = collectionStub(path); if (stub !== undefined) return stub;
+    if (path === '/api/users/user-3/friend-request' && options?.method === 'POST') return { id: 'friendship-9', requesterId: 'self', addresseeId: 'user-3', status: 'PENDING' };
+    if (path === '/api/users/user-3/friendship-status') return status;
+    if (path === '/api/users/friend-requests/friendship-9/decline' && options?.method === 'PUT') return { id: 'friendship-9', status: 'DECLINED' };
+    if (path === '/api/users/friend-requests/friendship-11/decline' && options?.method === 'PUT') return { id: 'friendship-11', status: 'DECLINED' };
+    return previous(path, options);
+  };
+  const h = harness(); h.setRequest(handle);
+  const state = h.render();
+  await state.requestFriend('user-3'); await tick();
+  assert.deepEqual({ ...h.render().friendshipStatuses['user-3'] }, { status: 'PENDING_SENT', friendshipId: 'friendship-9' });
+
+  await h.render().cancelFriendRequest('user-3'); await tick();
+  assert.ok(h.calls.some(([path, options]) => path === '/api/users/friend-requests/friendship-9/decline' && options?.method === 'PUT'), 'cancel reuses the cached friendship id');
+  assert.deepEqual({ ...h.render().friendshipStatuses['user-3'] }, { status: 'NONE', friendshipId: null });
+
+  // Reload path: no locally cached friendshipId, so the id comes from friendship-status instead of a 404.
+  const reloaded = harness(); reloaded.setRequest(handle);
+  reloaded.render();
+  status = { status: 'PENDING_SENT', friendshipId: 'friendship-11' };
+  await reloaded.render().cancelFriendRequest('user-3'); await tick();
+  assert.ok(reloaded.calls.some(([path]) => path === '/api/users/user-3/friendship-status'), 'friendship id is recovered from the Backend');
+  assert.ok(reloaded.calls.some(([path, options]) => path === '/api/users/friend-requests/friendship-11/decline' && options?.method === 'PUT'));
+});
+
+test('AC2: removeFriend purges the target FRIENDS posts from posts, feedIds and profilePostIds', async () => {
+  const h = harness();
+  let feed = [privacyPost('p-pub', 'user-2'), privacyPost('p-fr', 'user-2', 'FRIENDS')];
+  h.setRequest((path, options, previous) => {
+    const stub = collectionStub(path); if (stub !== undefined) return stub;
+    if (path === '/api/users/user-2') return { id: 'user-2', fullName: 'Bạn Kiểm Thử' };
+    if (path.startsWith('/api/feed/me')) return feed;
+    if (path.startsWith('/api/posts/author/user-2')) return authorPage([...feed]);
+    if (path === '/api/users/user-2/follow-status') return { following: true, followerCount: 1, followingCount: 1 };
+    if (path === '/api/users/user-2/friendship-status') return { status: 'FRIENDS', friendshipId: 'friendship-2' };
+    if (path === '/api/users/friends/user-2' && options?.method === 'DELETE') { feed = [privacyPost('p-pub', 'user-2')]; return null; }
+    return previous(path, options);
+  });
+  const state = h.render();
+  await state.refreshData(); await tick();
+  await h.render().loadProfile('user-2'); await tick();
+  assert.deepEqual(Array.from(h.render().feedPosts).map(post => post.id), ['p-pub', 'p-fr']);
+
+  await h.render().removeFriend('user-2'); await tick();
+  const current = h.render();
+  assert.ok(h.calls.some(([path, options]) => path === '/api/users/friends/user-2' && options?.method === 'DELETE'));
+  assert.deepEqual(Array.from(current.posts).map(post => post.id).filter(id => id.startsWith('p-')), ['p-pub'], 'revoked FRIENDS post leaves the global cache');
+  assert.deepEqual(Array.from(current.feedPosts).map(post => post.id), ['p-pub']);
+  assert.deepEqual(Array.from(current.profilePostIds['user-2']), ['p-pub']);
+  assert.deepEqual({ ...current.friendshipStatuses['user-2'] }, { status: 'NONE', friendshipId: null });
+  assert.equal(current.friends.includes('user-2'), false);
+});
+
+test('AC3 / AT-37: blockUser purges target posts but never the existing conversation history', async () => {
+  const h = harness();
+  let blocked = ['user-2'], feed = [privacyPost('p-pub', 'user-2'), privacyPost('p-fr', 'user-2', 'FRIENDS')];
+  const history = { id: 'message-1', conversationId: 'conversation-1', senderId: 'user-2', content: 'Tin nhắn từ backend', sentAt: '2026-11-23T08:00:00Z', readBy: [] };
+  h.setRequest((path, options, previous) => {
+    if (path.startsWith('/api/users/me/blocked')) return { content: blocked.map(id => ({ id, fullName: 'Blocked' })), page: 0, size: 50, totalElements: blocked.length, totalPages: blocked.length ? 1 : 0, last: true };
+    if (path.startsWith('/api/users/me/friends')) return authorPage([{ id: 'user-2', fullName: 'Bạn Kiểm Thử' }]);
+    if (path.startsWith('/api/users/me/friend-requests')) return authorPage([{ id: 'friendship-1', requesterId: 'user-3', addresseeId: 'self', status: 'PENDING' }]);
+    if (path === '/api/users/user-3') return { id: 'user-3', fullName: 'C' };
+    const stub = collectionStub(path); if (stub !== undefined) return stub;
+    if (path === '/api/users/user-2') return { id: 'user-2', fullName: 'Bạn Kiểm Thử' };
+    if (path.startsWith('/api/feed/me')) return feed;
+    if (path.startsWith('/api/posts/author/user-2')) return authorPage([...feed]);
+    if (path === '/api/users/user-2/follow-status') return { following: true, followerCount: 1, followingCount: 1 };
+    if (path === '/api/users/user-2/friendship-status') return { status: 'FRIENDS', friendshipId: 'friendship-2' };
+    if (path === '/api/users/user-2/block' && ['POST', 'DELETE'].includes(options?.method)) {
+      if (options.method === 'POST') { blocked = ['user-2']; feed = []; } else { blocked = []; }
+      return null;
+    }
+    if (path === '/api/chat/conversations' && options?.method === 'POST') return { id: 'conversation-1', type: 'PRIVATE', participantIds: ['self', 'user-2'] };
+    if (path.startsWith('/api/chat/conversations/conversation-1/messages')) return authorPage([history]);
+    if (path === '/api/chat/conversations/conversation-1/read') return null;
+    return previous(path, options);
+  });
+  const state = h.render();
+  await state.refreshData(); await tick();
+  assert.deepEqual(Array.from(h.render().blocked), ['user-2'], 'blocked list is loaded from /api/users/me/blocked');
+  assert.equal(h.render().friends.includes('user-2'), false, 'blocked id is filtered out of friends');
+
+  await h.render().openConversation('user-2'); await tick();
+
+  await h.render().unblockUser('user-2'); await tick();
+  assert.deepEqual(Array.from(h.render().blocked), []);
+  assert.equal(h.render().friends.includes('user-2'), true, 'unblocked friend is restored on refresh');
+  assert.ok(h.calls.some(([path, options]) => path === '/api/users/user-2/block' && options?.method === 'DELETE'));
+
+  await h.render().blockUser('user-2'); await tick();
+  const current = h.render();
+  assert.ok(h.calls.some(([path, options]) => path === '/api/users/user-2/block' && options?.method === 'POST'));
+  assert.deepEqual(Array.from(current.blocked), ['user-2']);
+  assert.equal(current.friends.includes('user-2'), false, 'a block clears the friendship row (FriendshipService.block)');
+  assert.equal(current.requests.includes('user-3'), true, 'an unrelated pending request survives a block on someone else');
+  assert.equal(current.following.includes('user-2'), false);
+  assert.deepEqual(Array.from(current.profilePostIds['user-2']), []);
+  assert.deepEqual(Array.from(current.posts).map(post => post.id).filter(id => id.startsWith('p-')), [], 'every cached post of the blocked user is purged');
+  assert.deepEqual(Array.from(current.conversations['user-2'].messages).map(item => item.text), ['Tin nhắn từ backend'], 'AT-37 keeps prior chat history');
+});
+
+test('AC3 / Review Focus #5: account reset clears blocked, friendshipStatuses and profilePostIds', async () => {
+  const h = harness();
+  let blocked = [];
+  h.setRequest((path, options, previous) => {
+    if (path.startsWith('/api/users/me/blocked')) return { content: blocked.map(id => ({ id, fullName: 'Blocked' })), page: 0, size: 50, totalElements: blocked.length, totalPages: blocked.length ? 1 : 0, last: true };
+    const stub = collectionStub(path); if (stub !== undefined) return stub;
+    if (path === '/api/users/user-2/block' && options?.method === 'POST') { blocked = ['user-2']; return null; }
+    if (path === '/api/users/user-2/block' && options?.method === 'DELETE') { blocked = []; return null; }
+    if (path === '/api/users/user-2') return { id: 'user-2', fullName: 'B' };
+    if (path === '/api/users/user-3') return { id: 'user-3', fullName: 'C' };
+    if (path.startsWith('/api/posts/author/')) return authorPage([privacyPost('p-a', 'user-3')]);
+    if (path.endsWith('/friendship-status')) return { status: 'NONE', friendshipId: null };
+    if (path.endsWith('/follow-status')) return { following: false, followerCount: 0, followingCount: 0 };
+    return previous(path, options);
+  });
+  const first = h.render();
+  await first.blockUser('user-2'); await tick();
+  await h.render().loadProfile('user-3'); await tick();
+  assert.deepEqual(Array.from(h.render().blocked), ['user-2']);
+  assert.deepEqual(Array.from(h.render().profilePostIds['user-3']), ['p-a']);
+
+  h.render().__test.setReady(true);
+  h.render();
+  h.setRequest(() => Promise.reject(new Error('signed out')));
+  const reset = h.effects.find(effect => effect.toString().includes('profileCache.current.clear'));
+  assert.ok(reset, 'session reset effect located');
+  reset(); await tick();
+  const current = h.render();
+  assert.deepEqual(Array.from(current.blocked), []);
+  assert.deepEqual(Object.keys(current.friendshipStatuses), []);
+  assert.deepEqual(Object.keys(current.profilePostIds), []);
+});
+
+
+test('AC3 / AT-37: a STOMP ERROR frame rejects the in-flight send with the translated block reason', async () => {
+  const h = harness(); h.render().__test.setReady(true); const state = h.render();
+  const socketEffect = h.effects.find(effect => effect.toString().includes('new realtime_1.StompConnection'));
+  assert.ok(socketEffect, 'socket lifecycle effect located');
+  h.setRequest((path, options, previous) => {
+    if (path === '/api/chat/conversations' && options?.method === 'POST') return { id: 'chat', type: 'PRIVATE', participantIds: ['self', 'friend'] };
+    if (path.includes('/messages')) return authorPage([{ id: 'old', conversationId: 'chat', senderId: 'friend', content: 'Tin nhắn từ backend', sentAt: '2026-11-23T08:00:00Z' }]);
+    return previous(path, options);
+  });
+  socketEffect(); await tick();
+  await state.__test.loadConversations(); await tick();
+  assert.deepEqual(Array.from(h.render().conversations.friend.messages).map(item => item.text), ['Tin nhắn từ backend']);
+
+  let settled;
+  const sending = state.sendMessage('friend', 'Tin bị chặn').then(() => (settled = 'resolved'), error => (settled = error));
+  await tick();
+  h.sockets[0].options.onError('You cannot message this user because a block exists between you');
+  const toastAfterFrame = h.render().toast;
+  await sending;
+  assert.equal(settled instanceof Error, true, 'the pending send is rejected, never confirmed');
+  assert.equal(settled.status, 403, 'a block rejection carries Forbidden, not the network code');
+  assert.match(settled.message, /chặn/i, 'the reason is the Vietnamese block copy, not the raw English frame body');
+  assert.match(toastAfterFrame, /chặn/i, 'the toast names the block as well');
+  assert.deepEqual(Array.from(h.render().conversations.friend.messages).map(item => item.text), ['Tin nhắn từ backend'],
+    'AT-37: prior chat history survives a rejected send');
+});
+
+test('AT-37: a plain socket drop still reports the generic disconnect copy', async () => {
+  const h = harness(); h.render().__test.setReady(true); const state = h.render();
+  const socketEffect = h.effects.find(effect => effect.toString().includes('new realtime_1.StompConnection'));
+  socketEffect(); await tick();
+  await state.__test.loadConversations(); await tick();
+  let settled;
+  const sending = state.sendMessage('friend', 'Tin chờ xác nhận').then(() => (settled = 'resolved'), error => (settled = error));
+  await tick();
+  h.sockets[0].options.onStatus(false);
+  await sending;
+  assert.equal(settled instanceof Error, true);
+  assert.equal(settled.status, 0, 'a real drop is not a block');
+  assert.match(settled.message, /Kết nối chat bị ngắt/, 'the generic disconnect copy is preserved');
+});
+
+test('AC3 / AT-37: refreshData keeps a blocked id out of following even when follow-status still says true', async () => {
+  const h = harness();
+  let friends = [{ id: 'user-2', fullName: 'Bạn Kiểm Thử' }], blocked = [{ id: 'user-2', fullName: 'Bạn Kiểm Thử' }];
+  h.setRequest((path, options, previous) => {
+    if (path.startsWith('/api/users/me/blocked')) return authorPage(blocked);
+    if (path.startsWith('/api/users/me/friends')) return authorPage(friends);
+    const stub = collectionStub(path); if (stub !== undefined) return stub;
+    if (path.startsWith('/api/feed/me')) return [];
+    if (path.startsWith('/api/posts/author/user-2')) return authorPage([]);
+    if (path === '/api/users/user-2') return { id: 'user-2', fullName: 'Bạn Kiểm Thử' };
+    // FriendshipService.block does not delete the Follow row, so the Backend still answers true.
+    if (path === '/api/users/user-2/follow-status') return { following: true, followerCount: 1, followingCount: 1 };
+    if (path === '/api/users/user-2/friendship-status') return { status: 'FRIENDS', friendshipId: 'friendship-2' };
+    return previous(path, options);
+  });
+  await h.render().refreshData(); await tick();
+  let current = h.render();
+  assert.deepEqual(Array.from(current.blocked), ['user-2']);
+  assert.equal(current.friends.includes('user-2'), false, 'a blocked id never enters friends');
+  assert.equal(current.following.includes('user-2'), false, 'a blocked id never re-enters following');
+  assert.ok(!h.calls.some(([path]) => path === '/api/users/user-2/follow-status'), 'a blocked id is not polled for follow state');
+  assert.deepEqual({ ...current.friendshipStatuses['user-2'] }, { status: 'NONE', friendshipId: null }, 'a blocked id is reset to NO_RELATION');
+
+  await h.render().loadProfile('user-2'); await tick();
+  current = h.render();
+  assert.equal(current.following.includes('user-2'), false, 'loadProfile skips follow-status for a blocked id');
+  assert.ok(!h.calls.some(([path]) => path === '/api/users/user-2/follow-status'), 'loadProfile never polls follow-status for a blocked id');
+
+  friends = []; blocked = [];
+  await h.render().refreshData(); await tick();
+  current = h.render();
+  assert.equal(current.friendshipStatuses['user-3'], undefined, 'an unknown id gets no invented entry');
+  assert.equal(current.friendshipStatuses['user-2']?.status, 'NONE', 'a FRIENDS entry the Backend no longer lists never survives as FRIENDS');
+  assert.deepEqual(Array.from(current.friends), []);
+});
+
+test('PR #64 review: blockUser best-effort unfollows so unblock does not snap back to following', async () => {
+  const h = harness();
+  let blocked = [], following = true, failUnfollow = false;
+  h.setRequest((path, options, previous) => {
+    if (path.startsWith('/api/users/me/blocked')) return authorPage(blocked.map(id => ({ id, fullName: 'Bạn Kiểm Thử' })));
+    if (path.startsWith('/api/users/me/friends')) return authorPage([]);
+    const stub = collectionStub(path); if (stub !== undefined) return stub;
+    if (path.startsWith('/api/feed/me')) return [];
+    if (path.startsWith('/api/posts/author/user-2')) return authorPage([]);
+    if (path === '/api/users/user-2') return { id: 'user-2', fullName: 'Bạn Kiểm Thử' };
+    if (path === '/api/users/user-2/friendship-status') return { status: 'NONE', friendshipId: null };
+    if (path === '/api/users/user-2/follow-status') return { following, followerCount: following ? 1 : 0, followingCount: 0 };
+    if (path === '/api/users/user-2/follow' && options?.method === 'DELETE') {
+      if (failUnfollow) return Promise.reject(new ApiError('Transient error', 503));
+      following = false;
+      return null;
+    }
+    if (path === '/api/users/user-2/block' && options?.method === 'POST') { blocked = ['user-2']; return null; }
+    if (path === '/api/users/user-2/block' && options?.method === 'DELETE') { blocked = []; return null; }
+    return previous(path, options);
+  });
+
+  await h.render().blockUser('user-2'); await tick();
+  const blockIdx = h.calls.findIndex(([path, options]) => path === '/api/users/user-2/block' && options?.method === 'POST');
+  const unfollowIdx = h.calls.findIndex(([path, options]) => path === '/api/users/user-2/follow' && options?.method === 'DELETE');
+  assert.ok(blockIdx >= 0 && unfollowIdx > blockIdx, 'POST /block is followed by DELETE /follow');
+  assert.equal(following, false);
+
+  await h.render().unblockUser('user-2'); await tick();
+  await h.render().refreshData(); await tick();
+  assert.equal(h.render().following.includes('user-2'), false, 'unblocking does not snap back to following');
+
+  // Best-effort: transient DELETE /follow failure must not fail blockUser itself.
+  following = true;
+  failUnfollow = true;
+  await h.render().blockUser('user-2'); await tick();
+  assert.deepEqual(Array.from(h.render().blocked), ['user-2'], 'blockUser completes even when DELETE /follow fails transiently');
+  assert.equal(h.render().following.includes('user-2'), false);
+});
+
+test('AC2: loadProfile clears stale profilePostIds synchronously, stays absent on 500, and drops out-of-order responses', async () => {
+  const h = harness();
+  let mode = 'friends';
+  let holdFirstAuthor;
+  let holdSecondAuthor;
+  h.setRequest((path, options, previous) => {
+    const stub = collectionStub(path); if (stub !== undefined) return stub;
+    if (path === '/api/users/user-2') return { id: 'user-2', fullName: 'Bạn Kiểm Thử' };
+    if (path.startsWith('/api/posts/author/user-2')) {
+      if (mode === 'friends') return authorPage([privacyPost('p-fr', 'user-2', 'FRIENDS'), privacyPost('p-pub', 'user-2')]);
+      if (mode === 'fail') return Promise.reject(new ApiError('Backend error', 500));
+      if (mode === 'slow-first') return new Promise(resolve => { holdFirstAuthor = resolve; });
+      if (mode === 'slow-second') return new Promise(resolve => { holdSecondAuthor = resolve; });
+    }
+    if (path === '/api/users/user-2/follow-status') return { following: false, followerCount: 0, followingCount: 0 };
+    if (path === '/api/users/user-2/friendship-status') return { status: mode === 'friends' ? 'FRIENDS' : 'NONE', friendshipId: mode === 'friends' ? 'friendship-2' : null };
+    return previous(path, options);
+  });
+
+  // 1. Initial load populates profilePostIds['user-2'] with the FRIENDS post and syncs friends state.
+  await h.render().loadProfile('user-2'); await tick();
+  assert.deepEqual(Array.from(h.render().profilePostIds['user-2']), ['p-fr', 'p-pub']);
+  assert.equal(h.render().friends.includes('user-2'), true, 'loadProfile syncs FRIENDS into friends');
+  assert.deepEqual({ ...h.render().friendshipStatuses['user-2'] }, { status: 'FRIENDS', friendshipId: 'friendship-2' });
+
+  // 2. Revisit with slow-first: profilePostIds['user-2'] must clear synchronously BEFORE fetch resolves.
+  mode = 'slow-first';
+  const slowLoad = h.render().loadProfile('user-2');
+  assert.equal(h.render().profilePostIds['user-2'], undefined, 'stale profilePostIds cleared synchronously before await');
+  await tick();
+
+  // 3. A newer revisit (slow-second) starts while slow-first is still in flight; older response must be discarded.
+  mode = 'slow-second';
+  const newerLoad = h.render().loadProfile('user-2');
+  await tick();
+  holdSecondAuthor(authorPage([privacyPost('p-pub', 'user-2')]));
+  await newerLoad;
+  assert.deepEqual(Array.from(h.render().profilePostIds['user-2']), ['p-pub']);
+  assert.equal(h.render().friends.includes('user-2'), false, 'loadProfile drops user-2 from friends when status is NONE');
+  assert.equal(h.render().friendshipStatuses['user-2'].status, 'NONE');
+
+  // Now the stale first response (containing the revoked FRIENDS post) settles late and must NOT overwrite.
+  holdFirstAuthor(authorPage([privacyPost('p-fr', 'user-2', 'FRIENDS'), privacyPost('p-pub', 'user-2')]));
+  await slowLoad;
+  assert.deepEqual(Array.from(h.render().profilePostIds['user-2']), ['p-pub'], 'out-of-order stale response is discarded');
+
+  // 4. Revisit failing with 500 clears cached profilePostIds and leaves it absent.
+  mode = 'fail';
+  await assert.rejects(() => h.render().loadProfile('user-2'), err => err instanceof ApiError && err.status === 500);
+  assert.equal(h.render().profilePostIds['user-2'], undefined, 'failed loadProfile leaves profilePostIds absent');
+
+  // 5. clearProfilePosts evicts another user's cached ids and invalidates an in-flight load, while leaving self untouched.
+  mode = 'slow-first';
+  const inFlight = h.render().loadProfile('user-2');
+  await tick();
+  h.render().clearProfilePosts('user-2');
+  holdFirstAuthor(authorPage([privacyPost('p-fr', 'user-2', 'FRIENDS')]));
+  await inFlight;
+  assert.equal(h.render().profilePostIds['user-2'], undefined, 'clearProfilePosts discards settled in-flight response');
 });
