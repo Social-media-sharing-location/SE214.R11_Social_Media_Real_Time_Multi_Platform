@@ -92,6 +92,8 @@ public class ReviewRatingService {
                 throw new PostPayloadFailure(403, "PERMISSION_DENIED", "You cannot rate this REVIEW");
             }
             case FULL -> { }
+            // AT-06: an outsider who may only read a FRIENDS REVIEW anonymously cannot rate it.
+            case ANONYMOUS -> throw new PostPayloadFailure(422, "REVIEW_NOT_RATEABLE", "REVIEW không thể nhận điểm");
             default -> throw PlaceLinkedPostAccess.notFound();
         }
         if (!posts.interactive((String) row.get("place_id"))) {

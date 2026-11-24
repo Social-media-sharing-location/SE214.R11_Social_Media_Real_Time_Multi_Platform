@@ -192,7 +192,7 @@ class FriendsReviewAnonymityTest {
     @Test
     void outsiderCannotRateFriendsReview() throws Exception {
         CurrentUserContext.setForTests("stranger", List.of("USER"));
-        assertCode(() -> rate(), 404, "RESOURCE_NOT_FOUND");
+        assertCode(() -> rate(), 422, "REVIEW_NOT_RATEABLE");
         CurrentUserContext.setForTests("blocked", List.of("USER"));
         assertCode(() -> rate(), 404, "RESOURCE_NOT_FOUND");
         CurrentUserContext.setForTests("friend", List.of("USER"));
