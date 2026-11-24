@@ -248,7 +248,7 @@ async def main():
             supported_modules = ['test_connected_posts', 'test_connected_screens', 'test_connected_chat',
                                  'test_connected_password_reset', 'test_connected_private_media', 'test_connected_proposals',
                                  'test_connected_places', 'test_connected_share_review',
-                                 'test_connected_social_privacy']
+                                 'test_connected_social_privacy', 'test_connected_profile_access']
             modules = sys.argv[1:] or supported_modules
             assert set(modules) <= set(supported_modules), 'Unknown connected test module'
             for name in modules:
