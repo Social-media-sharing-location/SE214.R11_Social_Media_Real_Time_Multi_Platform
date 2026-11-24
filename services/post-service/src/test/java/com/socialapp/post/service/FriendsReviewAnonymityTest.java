@@ -70,7 +70,7 @@ class FriendsReviewAnonymityTest {
         service = new PlaceLinkedPostService(posts, mock(PostMediaClient.class), accounts, relationships, mapper, clock);
         service.setAccess(access);
         ratings = new ReviewRatingService(posts, ratingRows, mock(PlaceScoreRepository.class), idempotency, accounts,
-                access, fanpages, clock);
+                access, fanpages, mapper, clock);
         audienceService = new PostAudienceService(audience, idempotency, service, access, accounts, clock);
 
         relate("friend", false, true);
@@ -194,7 +194,7 @@ class FriendsReviewAnonymityTest {
         CurrentUserContext.setForTests("stranger", List.of("USER"));
         assertCode(() -> rate(), 404, "RESOURCE_NOT_FOUND");
         CurrentUserContext.setForTests("blocked", List.of("USER"));
-        assertCode(() -> rate(), 403, "PERMISSION_DENIED");
+        assertCode(() -> rate(), 404, "RESOURCE_NOT_FOUND");
         CurrentUserContext.setForTests("friend", List.of("USER"));
         rate();
         verify(ratingRows).upsert("review", "friend", 4, now);
