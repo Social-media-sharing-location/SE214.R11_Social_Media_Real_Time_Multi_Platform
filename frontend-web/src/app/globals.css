@@ -518,13 +518,17 @@ select:focus-visible {
   color: var(--text-sub);
 }
 .settings-form .profile-media-field {
+  position: relative;
   grid-area: field;
   min-width: 0;
   margin: 0;
 }
-/* The native input stays focusable for keyboard users; only its box is clipped. */
-.settings-form .profile-media-input {
+/* The native input stays focusable for keyboard users; only its box is clipped.
+   Beat `.screen-content form input:not([type="checkbox"])` specificity so width: 100%
+   never leaks an invisible absolute box past the viewport edge. */
+.screen-content .settings-form input.profile-media-input {
   position: absolute;
+  inset: 0 auto auto 0;
   width: 1px;
   height: 1px;
   margin: -1px;
