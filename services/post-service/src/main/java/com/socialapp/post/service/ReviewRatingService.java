@@ -10,6 +10,7 @@ import com.socialapp.post.repository.PlaceScoreRepository;
 import com.socialapp.post.repository.PostIdempotencyRepository;
 import com.socialapp.post.repository.ReviewRatingRepository;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.nio.charset.StandardCharsets;
@@ -105,8 +106,10 @@ public class ReviewRatingService {
 
     /** GET /api/reviews/{id}/rating-summary for a viewer who may read the REVIEW directly. */
     public ObjectNode reviewRating(String reviewId, String viewer, String actingFanpageId) {
-        var row = publishedReview(reviewId);
         boolean personal = actingFanpageId == null;
+        // Refuse a guest before any lookup, so the answer never tells apart a real REVIEW id from an unknown one.
+        if (!personal) requireFanpageCaller(actingFanpageId, viewer);
+        var row = publishedReview(reviewId);
         if (personal) {
             access.resolve(row, viewer);
         } else {
@@ -117,6 +120,8 @@ public class ReviewRatingService {
     }
 
     /** GET /api/places/{id}/rating: weighted score of each author's latest valid REVIEW. */
+    // One snapshot for the Place check, the REVIEW rows and summaryVersion, so a concurrent rating cannot split them.
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public ObjectNode placeRating(String placeId) {
         if (!scores.placeVisible(placeId)) throw new PostPayloadFailure(404, "PLACE_NOT_FOUND", "Place not found");
         var score = ReviewScoring.placeScore(scores.publishedReviews(List.of(placeId)).getOrDefault(placeId, List.of()));
@@ -128,10 +133,16 @@ public class ReviewRatingService {
 
     /** Verifies an actingFanpageId read context (no data source yet, see {@link PlaceFanpageVerifier}). */
     void requireFanpageContext(String fanpageId, String placeId, String viewer) {
-        if (viewer == null || viewer.isBlank()) throw new PostPayloadFailure(401, "UNAUTHENTICATED", "Authentication required");
-        if (fanpageId.isBlank() || !fanpages.isOfficialFanpageManager(fanpageId, placeId, viewer)) {
+        requireFanpageCaller(fanpageId, viewer);
+        if (!fanpages.isOfficialFanpageManager(fanpageId, placeId, viewer)) {
             throw new PostPayloadFailure(403, "PERMISSION_DENIED", "Not a manager of this Place's Official Fanpage");
         }
+    }
+
+    /** The checks that need no data: a signed-in caller and a non-blank Fanpage id. */
+    private void requireFanpageCaller(String fanpageId, String viewer) {
+        if (viewer == null || viewer.isBlank()) throw new PostPayloadFailure(401, "UNAUTHENTICATED", "Authentication required");
+        if (fanpageId.isBlank()) throw new PostPayloadFailure(403, "PERMISSION_DENIED", "Not a manager of this Place's Official Fanpage");
     }
 
     private ObjectNode describe(String reviewId, String viewer, boolean withMyScore) {

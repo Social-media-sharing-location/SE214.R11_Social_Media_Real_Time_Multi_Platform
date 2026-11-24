@@ -226,6 +226,14 @@ class ReviewRatingServiceTest {
     }
 
     @Test
+    void guestWithFanpageContextIsRefusedBeforeAnyReviewLookup() {
+        assertCode(() -> service.reviewRating("unknown", null, "page"), 401, "UNAUTHENTICATED");
+        assertCode(() -> service.reviewRating("review", "", "page"), 401, "UNAUTHENTICATED");
+        assertCode(() -> service.reviewRating("review", "rater", " "), 403, "PERMISSION_DENIED");
+        verify(posts, never()).find(anyString());
+    }
+
+    @Test
     void fanpageContextRequiresVerifiedOfficialFanpageAndHidesMyScore() {
         when(posts.find("review")).thenReturn(Optional.of(review("FRIENDS")));
         assertCode(() -> service.reviewRating("review", null, "page"), 401, "UNAUTHENTICATED");
