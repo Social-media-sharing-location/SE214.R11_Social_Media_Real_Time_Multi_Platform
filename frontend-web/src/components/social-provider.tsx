@@ -3,6 +3,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { MotionConfig } from "motion/react";
 import { api, ApiError, SessionChangedError } from "@/lib/api-client";
 import { normalizePostDto, privacyToApi, toComment, toMessage, toPerson, toPost } from "@/lib/adapters";
+import { buildProfileUpdatePayload, validateProfileImageFile, type ProfileUpdateInput } from "@/lib/profile-contract";
 import { StompConnection } from "@/lib/realtime";
 import { normalizeAudiencePreference, openComposerDraftForPlace, parseTypedPostCreated, type CreateTypedPostBody, type TypedPostDraft, type TypedPostCreatedResponse } from "@/lib/place-post-contract";
 import type { PlaceDetail } from "@/lib/place-contract";
@@ -125,7 +126,17 @@ function useSocialState() {
     const profiles = await ensureProfiles(all.map(comment => comment.authorId)), comments = all.map(comment => toComment(comment, profiles));
     setPosts(current => current.map(post => post.id === postId ? { ...post, comments, commentCount: comments.length } : post));
   }), [perform, ensureProfiles]);
-  const loadPost = useCallback((id: string) => perform(async () => { await hydratePosts([await api.request<PostDto>(`/api/posts/${encodeURIComponent(id)}`)]); }), [perform, hydratePosts]);
+  const loadPost = useCallback(async (id: string) => {
+    try {
+      await hydratePosts([await api.request<PostDto>(`/api/posts/${encodeURIComponent(id)}`)]);
+    } catch (failure) {
+      const status = (failure as { status?: unknown } | null)?.status;
+      if (!(failure instanceof SessionChangedError) && status !== 403 && status !== 404) {
+        writeToast(failure instanceof Error ? failure.message : "Thao tác thất bại.");
+      }
+      throw failure;
+    }
+  }, [hydratePosts]);
   const setRelation = useCallback((id: string, relation: FriendshipRelation) => setFriendshipStatuses(current => ({ ...current, [id]: relation })), []);
   const clearProfilePosts = useCallback((id: string) => {
     const selfId = api.getSession()?.accountId || "";
@@ -292,6 +303,11 @@ function useSocialState() {
   const uploadMedia = useCallback((file: File, purpose: string) => perform(async (): Promise<Attachment> => {
     const previous = uploadedFiles.current.get(file)?.get(purpose);
     if (previous) return previous;
+    // MediaService.java:56-61 keeps AVATAR/COVER image-only at <= 10 MB; fail here, not at the servlet.
+    if (purpose === "AVATAR" || purpose === "COVER") {
+      const rejection = validateProfileImageFile(file, purpose);
+      if (rejection) throw new ApiError(rejection, 0);
+    }
     const image = ["image/jpeg", "image/png", "image/gif", "image/webp"].includes(file.type), video = ["video/mp4", "video/webm", "video/quicktime"].includes(file.type);
     if (file.size >= 50 * 1024 * 1024 - 65536) throw new ApiError("Tệp phải nhỏ hơn 50 MB để gửi multipart.", 0);
     if (purpose !== "CHAT" && !image && !video) throw new ApiError("Mục này chỉ nhận ảnh JPEG/PNG/GIF/WebP hoặc video MP4/WebM/MOV.", 0);
@@ -383,10 +399,29 @@ function useSocialState() {
   const reportPost = useCallback((id: string, reason: string, details: string) => perform(async () => {
     await api.request("/api/moderation/reports", { method: "POST", body: { targetType: "POST", targetId: id, reason: ({ Spam: "SPAM", Harassment: "HARASSMENT", "Inappropriate content": "OTHER" } as Record<string, string>)[reason] || reason, description: details } });
   }), [perform]);
-  const updateProfile = useCallback((input: { name: string; bio: string; location: string }) => perform(async () => {
-    const dto = await api.request<ProfileDto>("/api/users/me", { method: "PUT", body: { fullName: input.name, bio: input.bio, location: input.location } }); profileCache.current.set(dto.id, toPerson(dto)); syncPeople();
+  const updateProfile = useCallback((input: ProfileUpdateInput) => perform(async () => {
+    // Review Focus #1: never let `dob: ""` / `gender: ""` reach Spring's `LocalDate` / `Gender` binding.
+    const built = buildProfileUpdatePayload(input);
+    if (!built.ok) throw new ApiError(built.error, 0);
+    const dto = await api.request<ProfileDto>("/api/users/me", { method: "PUT", body: built.payload }); profileCache.current.set(dto.id, toPerson(dto)); syncPeople();
     setPosts(current => current.map(post => ({ ...post, author: profileCache.current.get(post.authorId || "")?.name || post.author, comments: post.comments.map(comment => ({ ...comment, author: profileCache.current.get(comment.authorId || "")?.name || comment.author })) })));
   }), [perform, syncPeople]);
+  /** `POST /api/media/upload (purpose=AVATAR)` then `PUT /api/users/me/avatar`. */
+  const updateAvatar = useCallback((file: File) => perform(async () => {
+    const rejection = validateProfileImageFile(file, "AVATAR");
+    if (rejection) throw new ApiError(rejection, 0);
+    const attachment = await uploadMedia(file, "AVATAR");
+    const dto = await api.request<ProfileDto>("/api/users/me/avatar", { method: "PUT", body: { mediaUrl: attachment.url } });
+    profileCache.current.set(dto.id, toPerson(dto)); syncPeople();
+  }), [perform, syncPeople, uploadMedia]);
+  /** `POST /api/media/upload (purpose=COVER)` then `PUT /api/users/me/cover`. */
+  const updateCover = useCallback((file: File) => perform(async () => {
+    const rejection = validateProfileImageFile(file, "COVER");
+    if (rejection) throw new ApiError(rejection, 0);
+    const attachment = await uploadMedia(file, "COVER");
+    const dto = await api.request<ProfileDto>("/api/users/me/cover", { method: "PUT", body: { mediaUrl: attachment.url } });
+    profileCache.current.set(dto.id, toPerson(dto)); syncPeople();
+  }), [perform, syncPeople, uploadMedia]);
   const toggleFollow = useCallback((id: string) => perform(async () => {
     const status = await api.request<{ following: boolean }>(`/api/users/${encodeURIComponent(id)}/follow-status`); await api.request(`/api/users/${encodeURIComponent(id)}/follow`, { method: status.following ? "DELETE" : "POST" }); setFollowing(current => status.following ? current.filter(user => user !== id) : [...new Set([...current, id])]);
   }), [perform]);
@@ -605,7 +640,7 @@ function useSocialState() {
     toast, setToast, shareFlight, clearShareFlight, chatConnected,
     createPost, createTypedPost, upgradePostVisibility, openComposerForPlace, composerSignal,
     editPost, deletePost, addComment, loadComments, editComment, deleteComment, reactToPost, toggleSave, reportPost,
-    loadPost, loadProfile, clearProfilePosts, searchPeople, updateProfile, toggleFollow, acceptFriend, declineFriend, cancelFriendRequest, requestFriend, removeFriend, blockUser, unblockUser,
+    loadPost, loadProfile, clearProfilePosts, searchPeople, updateProfile, updateAvatar, updateCover, toggleFollow, acceptFriend, declineFriend, cancelFriendRequest, requestFriend, removeFriend, blockUser, unblockUser,
     openConversation, sendMessage, sharePost, readNotifications,
     uploadMedia, trackObjectURL, releaseObjectURL,
   };

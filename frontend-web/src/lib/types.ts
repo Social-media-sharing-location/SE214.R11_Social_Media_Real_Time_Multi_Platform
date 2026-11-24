@@ -1,4 +1,5 @@
 import type { DeepReviewDraftRow, PlaceTarget } from "./place-post-contract.ts";
+import type { ProfileGender } from "./profile-contract.ts";
 export type Person = {
   id: string;
   cover?: string;
@@ -6,6 +7,11 @@ export type Person = {
   avatar: string;
   bio: string;
   location: string;
+  /** `LocalDate` from `UserProfileResponse`, ISO `YYYY-MM-DD`. */
+  dob?: string;
+  gender?: ProfileGender;
+  workplace?: string;
+  readReceiptsEnabled?: boolean;
 };
 export type SharedPost = {
   id: string;

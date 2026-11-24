@@ -12,6 +12,7 @@ const accounts = [
   { email: 'son@example.test', id: own, role: 'USER' },
   { email: 'friend@example.test', id: 'user-2', role: 'USER' },
   { email: 'sender@example.test', id: 'user-3', role: 'USER' },
+  { email: 'stranger@example.test', id: 'user-4', role: 'USER' },
   { email: 'admin@example.test', id: 'admin-1', role: 'ADMIN' },
 ];
 const accessTokens = accounts.map(account => `access-${account.id}`);
@@ -60,7 +61,7 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
     const profile = (uid, name) => ({ id: uid, fullName: name, avatarUrl: `${origin}/media/avatar.png`, coverUrl: `${origin}/media/cover.png`, bio: 'Hồ sơ từ backend', location: 'TP. Hồ Chí Minh', workplace: 'UIT', dob: '2000-01-01', gender: 'OTHER', readReceiptsEnabled: true, createdAt: now, updatedAt: now });
     const post = (pid, authorId, content, extra = {}) => ({ id: pid, authorId, content, mediaUrls: [], privacy: 'PUBLIC', customAudienceUserIds: [], taggedUserIds: [], groupId: null, pageId: null, sharedPostId: null, sharedReelId: null, pinned: false, commentCount: 0, reactionCount: 0, shareCount: 0, createdAt: now, updatedAt: now, ...extra });
     state = {
-      requests: [], wsEvents: [], profiles: [profile(own, 'Thiên Sơn'), profile('user-2', 'Bạn Kiểm Thử'), profile('user-3', 'Người gửi lời mời'), profile('admin-1', 'Fixture Admin')],
+      requests: [], wsEvents: [], profiles: [profile(own, 'Thiên Sơn'), profile('user-2', 'Bạn Kiểm Thử'), profile('user-3', 'Người gửi lời mời'), profile('user-4', 'Người Lạ Kiểm Thử'), profile('admin-1', 'Fixture Admin')],
       posts: [post('post-1', 'user-2', 'Bài viết từ backend'), post('post-2', own, 'Bài viết của Thiên Sơn')],
       comments: [], reactions: [], saved: [], reports: [], uploads: [], placeProposals: [], places: [], placePosts: [], placeRatings: Object.create(null), proposalIdempotency: Object.create(null), postIdempotency: Object.create(null),
       friendships: [{ id: 'friendship-1', requesterId: 'user-3', addresseeId: own, status: 'PENDING', createdAt: now, respondedAt: null }, { id: 'friendship-2', requesterId: 'user-2', addresseeId: own, status: 'ACCEPTED', createdAt: now, respondedAt: now }],
@@ -102,6 +103,7 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
       : { address: p.address, latitude: p.latitude ?? null, longitude: p.longitude ?? null },
   });
   const placePostView = (post, actor) => {
+    if (actor && isBlockedEitherWay(post.authorId, actor)) return null;
     const canSeeFull = post.visibility === 'PUBLIC' || (actor && (actor === post.authorId || friends(actor).includes(post.authorId)));
     if (!canSeeFull) {
       if (post.postType !== 'REVIEW') return null;
@@ -279,6 +281,9 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
     if (path === '/api/auth/me' && method === 'GET') { const account = accounts.find(item => item.id === actor); return { id: actor, email: account.email, roles: [account.role], status: 'ACTIVE' }; }
     if (path === '/api/users/me' && method === 'GET') return find('profiles', actor);
     if (path === '/api/users/me' && method === 'PUT') {
+      // Mirrors Spring Jackson binding for LocalDate dob and Gender enum: blank "" is HTTP 400.
+      valid(!('dob' in body) || body.dob == null || typeof body.dob === 'string' && body.dob !== '', 'Invalid dob', 400, 'INVALID_REQUEST');
+      valid(!('gender' in body) || body.gender == null || ['MALE', 'FEMALE', 'OTHER'].includes(body.gender), 'Invalid gender', 400, 'INVALID_REQUEST');
       const item = find('profiles', actor);
       for (const field of ['fullName', 'bio', 'dob', 'gender', 'location', 'workplace', 'readReceiptsEnabled']) if (body[field] != null) item[field] = body[field];
       item.updatedAt = stamp(); return item;
@@ -367,7 +372,14 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
     }
     if ((match = path.match(/^\/api\/posts\/([^/]+)(\/pin)?$/))) {
       const post = find('posts', match[1]);
-      if (method === 'GET' && !match[2]) return post.postType !== undefined ? postFullView(post) : withPostPermissions(post);
+      if (method === 'GET' && !match[2]) {
+        // Mirrors PlaceLinkedPostService.read: typed posts and blocked authors return 404 when unauthorized.
+        // Legacy non-typed PRIVATE posts keep their metadata bypass for test_connected_private_media.py.
+        if (post.postType !== undefined || isBlockedEitherWay(post.authorId, actor)) {
+          valid(canViewPost(post, actor), 'Post not found', 404, 'RESOURCE_NOT_FOUND');
+        }
+        return post.postType !== undefined ? postFullView(post) : withPostPermissions(post);
+      }
       valid(post.authorId === actor, 'Only author may change post', 403);
       if (match[2] && ['PUT', 'DELETE'].includes(method)) { post.pinned = method === 'PUT'; return post; }
       if (method === 'PUT') { for (const field of ['content', 'mediaUrls', 'privacy', 'customAudienceUserIds', 'taggedUserIds']) if (body[field] != null) post[field] = body[field]; post.updatedAt = stamp(); return post; }
@@ -739,6 +751,19 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
         entry.status = 200;
         reply(200, data);
         return;
+      }
+      if (method === 'GET' && !req.headers.authorization && /^\/api\/posts\/([^/]+)$/.test(path) && !['/api/posts/batch', '/api/posts/search'].includes(path)) {
+        const postId = path.slice('/api/posts/'.length);
+        const post = state.posts.find(item => item.id === postId);
+        if (post && post.postType !== undefined) {
+          entry.actor = null;
+          valid(post.privacy === 'PUBLIC', 'Post not found', 404, 'RESOURCE_NOT_FOUND');
+          const view = postFullView(post);
+          view.permissions = { canViewAuthor: true, canReact: false, canComment: false, canRate: false };
+          entry.status = 200;
+          reply(200, view);
+          return;
+        }
       }
       const token = /^Bearer (.+)$/.exec(req.headers.authorization || '')?.[1]; valid(accessTokens.includes(token), 'Missing or invalid access token', 401, path.startsWith('/api/place-proposals') ? 'UNAUTHENTICATED' : undefined);
       const actor = token.replace('access-', '');

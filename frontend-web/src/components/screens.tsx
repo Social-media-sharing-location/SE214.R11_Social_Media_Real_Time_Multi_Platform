@@ -7,6 +7,7 @@ import {
   useEffect,
   useRef,
   useState,
+  type ChangeEvent,
   type FormEvent,
   type ReactNode,
 } from "react";
@@ -26,6 +27,15 @@ import {
 } from "@/components/ui/dialog";
 import { RelationshipActions } from "@/components/relationship-actions";
 import { mapRelationshipError, type RelationshipActionContext } from "@/lib/social-relationship-contract";
+import {
+  PROFILE_GENDERS,
+  buildProfileUpdatePayload,
+  formatProfileDob,
+  genderLabel,
+  localTodayIso,
+  mapProfileError,
+  validateProfileImageFile,
+} from "@/lib/profile-contract";
 import { assetUrl } from "@/lib/adapters";
 import type { Person, Post } from "@/lib/types";
 
@@ -66,6 +76,30 @@ function Avatar({ person }: { person: Person }) {
       src={assetUrl(person.avatar)}
       alt={person.name}
     />
+  );
+}
+
+/**
+ * AC1: the public profile details as one scannable definition list. Empty fields are omitted
+ * rather than rendered as blank rows, and a profile with nothing to show renders no list at all.
+ */
+function ProfileMeta({ person }: { person: Person }) {
+  const entries = [
+    ["Nơi làm việc", person.workplace?.trim() || ""],
+    ["Vị trí", person.location.trim()],
+    ["Giới tính", genderLabel(person.gender)],
+    ["Ngày sinh", formatProfileDob(person.dob)],
+  ].filter(([, value]) => value !== "");
+  if (!entries.length) return null;
+  return (
+    <dl className="profile-meta-list">
+      {entries.map(([term, value]) => (
+        <div className="profile-meta-item" key={term}>
+          <dt>{term}</dt>
+          <dd>{value}</dd>
+        </div>
+      ))}
+    </dl>
   );
 }
 
@@ -807,42 +841,55 @@ export function ProfileScreen({ name = "" }: { name?: string }) {
                 )}
               </div>
             </div>
-            <p>{person.bio}</p>
-            <p className="muted">{person.location}</p>
-            {isBlocked && (
+            {/* AC2: a blocked profile keeps its identity but loses every restricted detail (FR-02, AT-08). */}
+            {isBlocked ? (
               <div className="relationship-notice" role="status">
                 <p>
                   <strong>Bạn đã chặn {person.name}.</strong> Lời mời kết bạn, theo dõi, bình luận cảm xúc và tin
                   nhắn mới đang bị dừng. Lịch sử trước đó vẫn được giữ lại.
                 </p>
               </div>
+            ) : (
+              <>
+                {person.bio.trim() && <p>{person.bio}</p>}
+                <ProfileMeta person={person} />
+                <div className="profile-stats">
+                  {isSelf ? (
+                    <>
+                      <Link className="text-link" href={path("friends", "all")}>
+                        {friends.length} {friends.length === 1 ? "friend" : "friends"}
+                      </Link>
+                      <Link
+                        className="text-link"
+                        href={path("friends", "following")}
+                      >
+                        {following.length} known following
+                      </Link>
+                    </>
+                  ) : (
+                    <>
+                      <span>
+                        {ownPosts.length} {ownPosts.length === 1 ? "post" : "posts"}
+                      </span>
+                      <span>
+                        {photos.length} {photos.length === 1 ? "photo" : "photos"}
+                      </span>
+                    </>
+                  )}
+                </div>
+              </>
             )}
-            <div className="profile-stats">
-              {isSelf ? (
-                <>
-                  <Link className="text-link" href={path("friends", "all")}>
-                    {friends.length} {friends.length === 1 ? "friend" : "friends"}
-                  </Link>
-                  <Link
-                    className="text-link"
-                    href={path("friends", "following")}
-                  >
-                    {following.length} known following
-                  </Link>
-                </>
-              ) : (
-                <>
-                  <span>
-                    {ownPosts.length} {ownPosts.length === 1 ? "post" : "posts"}
-                  </span>
-                  <span>
-                    {photos.length} {photos.length === 1 ? "photo" : "photos"}
-                  </span>
-                </>
-              )}
-            </div>
           </section>
-          <nav className="screen-tabs" aria-label="Profile sections">
+          <ActionFeedback {...action} />
+          {isBlocked ? (
+            <div id="profilePosts" className="profile-posts-locked">
+              <Empty title="Nội dung đang bị ẩn">
+                Bỏ chặn để xem lại bài viết của {person.name}.
+              </Empty>
+            </div>
+          ) : (
+            <>
+              <nav className="screen-tabs" aria-label="Profile sections">
             {[
               ["posts", "Posts"],
               ["photos", "Photos"],
@@ -862,7 +909,6 @@ export function ProfileScreen({ name = "" }: { name?: string }) {
               </Button>
             ))}
           </nav>
-          <ActionFeedback {...action} />
           <motion.div id="profilePosts" animate={contentMotion}>
             {!isSelf && action.pending === "profile" ? (
               <Empty title="Đang tải bài viết…">
@@ -910,6 +956,8 @@ export function ProfileScreen({ name = "" }: { name?: string }) {
               </Empty>
             )}
           </motion.div>
+            </>
+          )}
         </>
       ) : (
         <>
@@ -936,23 +984,63 @@ export function ProfileScreen({ name = "" }: { name?: string }) {
 
 export function SettingsScreen() {
   const {
-    self, updateProfile, preferences, setPreferences, theme, setTheme,
+    self, updateProfile, updateAvatar, updateCover, preferences, setPreferences, theme, setTheme,
     storageStatus, storageError,
   } = useSocial();
   const action = useAsyncAction();
   const { run } = action;
   const [status, setStatus] = useState("Profile is saved to your account; preferences stay on this browser.");
+  const [formError, setFormError] = useState("");
+  const [media, setMedia] = useState<{ tone: "status" | "alert"; text: string } | null>(null);
+  const [uploading, setUploading] = useState<"AVATAR" | "COVER" | "">("");
+
+  // Review Focus #2: validate here so a video or a >10 MB frame never reaches `/api/media/upload`.
+  async function upload(kind: "AVATAR" | "COVER", file: File | undefined, apply: (file: File) => Promise<void>) {
+    if (!file) return;
+    const rejection = validateProfileImageFile(file, kind);
+    if (rejection) { setMedia({ tone: "alert", text: rejection }); return; }
+    const label = kind === "AVATAR" ? "ảnh đại diện" : "ảnh bìa";
+    setUploading(kind);
+    setMedia({ tone: "status", text: `Đang tải ${label}…` });
+    try {
+      await apply(file);
+      setMedia({ tone: "status", text: `Đã cập nhật ${label}.` });
+    } catch (cause) {
+      setMedia({ tone: "alert", text: mapProfileError(cause, kind === "AVATAR" ? "avatar" : "cover") });
+    } finally { setUploading(""); }
+  }
+
+  function pick(kind: "AVATAR" | "COVER", event: ChangeEvent<HTMLInputElement>) {
+    event.stopPropagation?.();
+    const file = event.target.files?.[0];
+    // Clearing the value lets the same file be picked again after a rejected attempt.
+    event.target.value = "";
+    void upload(kind, file, kind === "AVATAR" ? updateAvatar : updateCover);
+  }
+
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
-    const name = String(data.get("name") || "").trim().slice(0, 60);
-    const bio = String(data.get("bio") || "").trim().slice(0, 240);
-    const location = String(data.get("location") || "").trim().slice(0, 80);
     const nextTheme = String(data.get("theme"));
     const audience = String(data.get("audience"));
-    if (!name || !["light", "dark"].includes(nextTheme) || !["Public", "Friends"].includes(audience)) return;
+    if (!["light", "dark"].includes(nextTheme) || !["Public", "Friends"].includes(audience)) return;
+    // Review Focus #1: a blank `dob` / `gender` is omitted, never sent as "" to Spring's
+    // `LocalDate` / `Gender` binding, which answers HTTP 400 for an empty string.
+    const built = buildProfileUpdatePayload({
+      name: String(data.get("name") || ""),
+      bio: String(data.get("bio") || ""),
+      location: String(data.get("location") || ""),
+      workplace: String(data.get("workplace") || ""),
+      dob: String(data.get("dob") || ""),
+      gender: String(data.get("gender") || ""),
+      readReceiptsEnabled: data.has("readReceiptsEnabled"),
+    });
+    if (!built.ok) { setFormError(built.error); return; }
+    setFormError("");
+    // Only the validated payload reaches the provider, so no blank `dob`/`gender` key exists at all.
+    const { fullName, ...profileFields } = built.payload;
     void run("save", async () => {
-      await updateProfile({ name, bio, location });
+      await updateProfile({ name: fullName, ...profileFields });
       setTheme(nextTheme);
       setPreferences({ audience, notifications: data.has("notifications") });
       setStatus("Changes saved.");
@@ -972,31 +1060,133 @@ export function SettingsScreen() {
         <section className="settings-section">
           <h2>Profile</h2>
           <p className="muted">The details people see on your profile.</p>
-          <label>
-            Display name
+          <div className="profile-media-editor">
+            <div className="profile-media-slot">
+              <span className="profile-media-frame" data-kind="avatar">
+                <img src={assetUrl(self.avatar)} alt={`Ảnh đại diện của ${self.name || "bạn"}`} />
+              </span>
+              <div className="profile-media-copy">
+                <p className="profile-media-title">Ảnh đại diện</p>
+                <p className="profile-media-hint">JPG, PNG, GIF hoặc WebP · Tối đa 10 MB</p>
+              </div>
+              <div className="profile-media-field">
+                <label className="profile-media-pick" htmlFor="profile-avatar-input" data-action="upload-avatar">
+                  {uploading === "AVATAR" ? "Đang tải…" : "Chọn ảnh"}
+                </label>
+                <input
+                  id="profile-avatar-input"
+                  className="profile-media-input"
+                  type="file"
+                  name="avatar"
+                  data-input="avatar"
+                  accept="image/jpeg,image/png,image/gif,image/webp"
+                  disabled={!!uploading}
+                  onChange={(event) => pick("AVATAR", event)}
+                />
+              </div>
+            </div>
+            <div className="profile-media-slot">
+              <span className="profile-media-frame" data-kind="cover">
+                <img src={assetUrl(self.cover || "/assets/post1_photo3.png")} alt={`Ảnh bìa của ${self.name || "bạn"}`} />
+              </span>
+              <div className="profile-media-copy">
+                <p className="profile-media-title">Ảnh bìa</p>
+                <p className="profile-media-hint">JPG, PNG, GIF hoặc WebP · Tối đa 10 MB</p>
+              </div>
+              <div className="profile-media-field">
+                <label className="profile-media-pick" htmlFor="profile-cover-input" data-action="upload-cover">
+                  {uploading === "COVER" ? "Đang tải…" : "Chọn ảnh"}
+                </label>
+                <input
+                  id="profile-cover-input"
+                  className="profile-media-input"
+                  type="file"
+                  name="cover"
+                  data-input="cover"
+                  accept="image/jpeg,image/png,image/gif,image/webp"
+                  disabled={!!uploading}
+                  onChange={(event) => pick("COVER", event)}
+                />
+              </div>
+            </div>
+          </div>
+          {media && (
+            <p className="profile-media-feedback" role={media.tone === "alert" ? "alert" : "status"}>
+              {media.text}
+            </p>
+          )}
+          <div className="settings-grid">
+            <label>
+              Display name
+              <Input
+                name="name"
+                disabled={!!action.pending}
+                defaultValue={self.name}
+                required
+                maxLength={60}
+                pattern=".*\S.*"
+                autoComplete="name"
+                onChange={(event) => event.target.setCustomValidity("")}
+              />
+            </label>
+            <label>
+              Nơi làm việc
+              <Input
+                name="workplace"
+                disabled={!!action.pending}
+                defaultValue={self.workplace || ""}
+                maxLength={120}
+                autoComplete="organization"
+                placeholder="Ví dụ: Đại học UIT"
+              />
+            </label>
+            <label className="settings-field-wide">
+              Bio
+              <Textarea disabled={!!action.pending} name="bio" defaultValue={self.bio} maxLength={240} />
+            </label>
+            <label>
+              Location
+              <Input
+                name="location"
+                disabled={!!action.pending}
+                defaultValue={self.location}
+                maxLength={80}
+                autoComplete="address-level2"
+              />
+            </label>
+            <label>
+              Ngày sinh
+              <Input
+                name="dob"
+                type="date"
+                disabled={!!action.pending}
+                defaultValue={self.dob || ""}
+                max={localTodayIso()}
+              />
+            </label>
+            <label>
+              Giới tính
+              <select name="gender" disabled={!!action.pending} defaultValue={self.gender || ""}>
+                <option value="">Chưa chọn</option>
+                {PROFILE_GENDERS.map((gender) => (
+                  <option key={gender} value={gender}>
+                    {genderLabel(gender)}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+          <label className="switch-row">
+            <span>
+              Biên nhận đã đọc
+              <span className="settings-switch-hint">Người trò chuyện thấy khi bạn đã xem tin nhắn.</span>
+            </span>
             <Input
-              name="name"
+              className="h-5 w-5 shadow-none"
+              type="checkbox"
+              name="readReceiptsEnabled"
               disabled={!!action.pending}
-              defaultValue={self.name}
-              required
-              maxLength={60}
-              pattern=".*\S.*"
-              autoComplete="name"
-              onChange={(event) => event.target.setCustomValidity("")}
-            />
-          </label>
-          <label>
-            Bio
-            <Textarea disabled={!!action.pending} name="bio" defaultValue={self.bio} maxLength={240} />
-          </label>
-          <label>
-            Location
-            <Input
-              name="location"
-              disabled={!!action.pending}
-              defaultValue={self.location}
-              maxLength={80}
-              autoComplete="address-level2"
+              defaultChecked={self.readReceiptsEnabled ?? true}
             />
           </label>
         </section>
@@ -1039,6 +1229,7 @@ export function SettingsScreen() {
             {status} · {storageStatus}
           </p>
           {storageError && <p role="alert">{storageError}</p>}
+          {formError && <p role="alert">{formError}</p>}
           <ActionFeedback {...action} />
           <Button type="submit" className="primary-btn h-auto" disabled={!!action.pending}>
             Save changes

@@ -1,5 +1,5 @@
 export type PageDto<T> = { content: T[]; page?: number; size?: number; totalElements?: number; totalPages?: number; last?: boolean };
-export type ProfileDto = { id: string; fullName?: string; avatarUrl?: string; coverUrl?: string; bio?: string; location?: string; readReceiptsEnabled?: boolean };
+export type ProfileDto = { id: string; fullName?: string; avatarUrl?: string; coverUrl?: string; bio?: string; location?: string; readReceiptsEnabled?: boolean; dob?: string | null; gender?: string | null; workplace?: string | null };
 export type PostPermissionsDto = { canViewAuthor: boolean; canReact: boolean; canComment: boolean; canRate: boolean };
 export type PostReviewDto = { authorScore: number; attributes?: { attributeId: string; score: number }[] };
 export type PostDto = {
