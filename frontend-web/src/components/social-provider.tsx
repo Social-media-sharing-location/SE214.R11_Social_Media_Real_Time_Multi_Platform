@@ -394,6 +394,11 @@ function useSocialState() {
   }), [perform, setRelation, purgeRelationship, refreshData]);
   const blockUser = useCallback((id: string) => perform(async () => {
     await api.request(`/api/users/${encodeURIComponent(id)}/block`, { method: "POST" });
+    try {
+      await api.request(`/api/users/${encodeURIComponent(id)}/follow`, { method: "DELETE" });
+    } catch (failure) {
+      if (failure instanceof SessionChangedError) throw failure;
+    }
     setBlocked(current => [...new Set([...current, id])]); setFriends(current => current.filter(user => user !== id));
     setRequests(current => current.filter(user => user !== id)); setFollowing(current => current.filter(user => user !== id));
     requestCache.current.delete(id); setRelation(id, NO_RELATION);

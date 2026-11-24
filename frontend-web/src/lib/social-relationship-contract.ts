@@ -144,6 +144,12 @@ const CONFLICT_COPY: Record<RelationshipActionContext, string> = {
   interact: "Bài viết vừa thay đổi. Hãy tải lại rồi thử lại.",
 };
 
+const BLOCK_ERROR_CODES = new Set(["USER_BLOCKED", "BLOCKED", "RELATIONSHIP_BLOCKED"]);
+const codeOf = (error: unknown): string => {
+  if (isRecord(error) && typeof error.code === "string") return error.code;
+  if (isRecord(error) && isRecord(error.cause) && typeof error.cause.code === "string") return error.cause.code;
+  return "";
+};
 const statusOf = (error: unknown): number => {
   if (isRecord(error) && typeof error.status === "number") return error.status;
   if (isRecord(error) && isRecord(error.cause) && typeof error.cause.status === "number") return error.cause.status;
@@ -161,9 +167,10 @@ const messageOf = (error: unknown): string => {
  * caller keeps existing comments, reactions and messages.
  */
 export function mapRelationshipError(error: unknown, context: RelationshipActionContext): string {
+  const code = codeOf(error).trim().toUpperCase();
   const message = messageOf(error).trim();
   const status = statusOf(error);
-  if (/block|blocked|chặn/i.test(message)) return BLOCKED_COPY[context];
+  if (BLOCK_ERROR_CODES.has(code) || /block|blocked|chặn/i.test(message)) return BLOCKED_COPY[context];
   if (status === 403) return FORBIDDEN_COPY[context];
   if (status === 409) return message || CONFLICT_COPY[context];
   return message || "Thao tác không thực hiện được. Hãy thử lại.";

@@ -35,7 +35,7 @@ import {
   createIdempotencyKey,
   mapTypedPostError,
 } from "@/lib/place-post-contract";
-import { mapRelationshipError } from "@/lib/social-relationship-contract";
+import { mapRelationshipError, type RelationshipActionContext } from "@/lib/social-relationship-contract";
 const reactions = [
   ["like", "👍", "Like"],
   ["love", "❤️", "Love"],
@@ -115,13 +115,26 @@ export function PostCard({
   const [pending, setPending] = useState("");
   const pendingRef = useRef(false);
   const [actionError, setActionError] = useState("");
-  async function runAction(key: string, action: () => Promise<unknown>): Promise<boolean> {
+  async function runAction(
+    key: string,
+    action: () => Promise<unknown>,
+    context?: RelationshipActionContext,
+  ): Promise<boolean> {
     if (pendingRef.current) return false;
     pendingRef.current = true; setPending(key); setActionError("");
     try { return (await action()) !== false; }
     // AT-37: a block rejection (403/409 from SE214-64) lands as copy that names the cause and
     // leaves existing comments/reactions untouched.
-    catch (cause) { const message = mapRelationshipError(cause, "interact"); setActionError(message); setToast(message, true); return false; }
+    catch (cause) {
+      const message = context
+        ? mapRelationshipError(cause, context)
+        : cause instanceof Error && cause.message.trim()
+          ? cause.message
+          : "Thao tác không thực hiện được. Vui lòng thử lại.";
+      setActionError(message);
+      setToast(message, true);
+      return false;
+    }
     finally { pendingRef.current = false; setPending(""); }
   }
   // One key per (post, version) so a failed retry replays the exact same PATCH.
@@ -195,7 +208,7 @@ export function PostCard({
   async function react(key: string) {
     // AC3: Backend denied the capability, so no entry point may reach it (hover, focus or touch).
     if (!canReact) return;
-    if (!await runAction("reaction", () => reactToPost(post.id, key))) return;
+    if (!await runAction("reaction", () => reactToPost(post.id, key), "interact")) return;
     setDismissed(true);
     setPicker(false);
     setFloatKey((n) => n + 1);
@@ -213,16 +226,17 @@ export function PostCard({
   }
   async function submitComment(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (!canComment) return;
     const text = comment.trim();
     if (!text || (replyTo && !replyTarget)) return;
     if (editingComment) {
-      if (!await runAction("comment", () => editComment(post.id, editingComment, text))) return;
+      if (!await runAction("comment", () => editComment(post.id, editingComment, text), "interact")) return;
       setEditingComment(null);
       setComment("");
       commentInputRef.current?.focus();
       return;
     }
-    if (!await runAction("comment", () => addComment(post.id, text, replyTarget?.id))) return;
+    if (!await runAction("comment", () => addComment(post.id, text, replyTarget?.id), "interact")) return;
     setComment("");
     setReplyTo(null);
     commentInputRef.current?.focus();
@@ -235,7 +249,7 @@ export function PostCard({
     const sent = await runAction("share", () => sharePost(post.id, shareRecipients, {
       x: rect.left + rect.width / 2,
       y: rect.top + rect.height / 2,
-    }));
+    }), "message");
     if (sent) {
       setShareRecipients([]);
       setShareOpen(false);
@@ -264,11 +278,13 @@ export function PostCard({
         <div className="comment-bubble">
           <strong className="comment-author">{item.author}</strong>
           <p className="comment-text" data-testid="comment-text">{item.text}</p>
-          <Button disabled={!!pending} type="button" variant="ghost" className="comment-reply-btn"
-            aria-label={`Reply to ${item.author}`}
-            onClick={() => { setEditingComment(null); setReplyTo(item.id); commentInputRef.current?.focus(); }}>
-            <MessageCircle aria-hidden="true" />Reply
-          </Button>
+          {canComment && (
+            <Button disabled={!!pending} type="button" variant="ghost" className="comment-reply-btn"
+              aria-label={`Reply to ${item.author}`}
+              onClick={() => { setEditingComment(null); setReplyTo(item.id); commentInputRef.current?.focus(); }}>
+              <MessageCircle aria-hidden="true" />Reply
+            </Button>
+          )}
           {item.authorId === self.id && <Button disabled={!!pending} type="button" variant="ghost" className="comment-reply-btn"
             data-action="edit-comment" aria-label={`Edit comment by ${item.author}`}
             onClick={() => { setReplyTo(null); setEditingComment(item.id); setComment(item.text); commentInputRef.current?.focus(); }}>Edit</Button>}
@@ -280,7 +296,7 @@ export function PostCard({
             <Button disabled={!!pending} type="button" variant="outline" data-testid="cancel-comment-delete"
               onClick={() => { setDeletingComment(null); commentDeleteTrigger.current?.focus(); }}>Cancel</Button>{" "}
             <Button disabled={!!pending} type="button" variant="destructive" data-testid="confirm-comment-delete" onClick={async () => {
-              if (!await runAction("delete-comment", () => deleteComment(post.id, item.id))) return;
+              if (!await runAction("delete-comment", () => deleteComment(post.id, item.id), "interact")) return;
               setDeletingComment(null);
               setEditingComment(null); setReplyTo(null); setComment(""); commentInputRef.current?.focus();
             }}>Delete</Button>
@@ -582,9 +598,8 @@ export function PostCard({
           data-testid="post-comment-trigger"
           aria-expanded={dialog === "comments"}
           aria-label="Comment"
-          disabled={!!pending || !canComment}
+          disabled={!!pending}
           onClick={() => {
-            if (!canComment) return;
             setDialog("comments");
             void runAction("load-comments", () => loadComments(post.id));
           }}
@@ -771,38 +786,46 @@ export function PostCard({
                 )}
                 {orderedComments.map(({ comment: item }) => renderComment(item))}
               </div>
-              {replyTarget && <div className="comment-reply-context" id={`reply-context-${post.id}`} aria-live="polite">
-                <span>Replying to <strong>{replyTarget.author}</strong></span>
-                <Button disabled={!!pending} type="button" variant="ghost" aria-label="Cancel reply"
-                  onClick={() => { setReplyTo(null); commentInputRef.current?.focus(); }}>Cancel</Button>
-              </div>}
-              {editingComment && <div className="comment-reply-context" aria-live="polite">
-                <span>Editing your comment</span>
-                <Button disabled={!!pending} type="button" variant="ghost" onClick={() => { setEditingComment(null); setComment(""); commentInputRef.current?.focus(); }}>Cancel edit</Button>
-              </div>}
-              <form
-                className="comment-input-wrap"
-                onSubmit={submitComment}
-              >
-                <Input
-                  ref={commentInputRef}
-                  className="comment-input"
-                  aria-label={editingComment ? "Edit comment" : replyTarget ? `Reply to ${replyTarget.author}` : "Write a comment"}
-                  aria-describedby={replyTarget ? `reply-context-${post.id}` : undefined}
-                  placeholder={replyTarget ? `Reply to ${replyTarget.author}...` : "Write a comment..."}
-                  maxLength={2000}
-                  value={comment}
-                  disabled={!!pending}
-                  onChange={(event) => setComment(event.target.value)}
-                />
-                <Button
-                  className="comment-send-btn"
-                  type="submit"
-                  disabled={!!pending || !comment.trim()}
-                >
-                  {editingComment ? "Save" : "Post"}
-                </Button>
-              </form>
+              {canComment ? (
+                <>
+                  {replyTarget && <div className="comment-reply-context" id={`reply-context-${post.id}`} aria-live="polite">
+                    <span>Replying to <strong>{replyTarget.author}</strong></span>
+                    <Button disabled={!!pending} type="button" variant="ghost" aria-label="Cancel reply"
+                      onClick={() => { setReplyTo(null); commentInputRef.current?.focus(); }}>Cancel</Button>
+                  </div>}
+                  {editingComment && <div className="comment-reply-context" aria-live="polite">
+                    <span>Editing your comment</span>
+                    <Button disabled={!!pending} type="button" variant="ghost" onClick={() => { setEditingComment(null); setComment(""); commentInputRef.current?.focus(); }}>Cancel edit</Button>
+                  </div>}
+                  <form
+                    className="comment-input-wrap"
+                    onSubmit={submitComment}
+                  >
+                    <Input
+                      ref={commentInputRef}
+                      className="comment-input"
+                      aria-label={editingComment ? "Edit comment" : replyTarget ? `Reply to ${replyTarget.author}` : "Write a comment"}
+                      aria-describedby={replyTarget ? `reply-context-${post.id}` : undefined}
+                      placeholder={replyTarget ? `Reply to ${replyTarget.author}...` : "Write a comment..."}
+                      maxLength={2000}
+                      value={comment}
+                      disabled={!!pending}
+                      onChange={(event) => setComment(event.target.value)}
+                    />
+                    <Button
+                      className="comment-send-btn"
+                      type="submit"
+                      disabled={!!pending || !comment.trim()}
+                    >
+                      {editingComment ? "Save" : "Post"}
+                    </Button>
+                  </form>
+                </>
+              ) : (
+                <div className="relationship-notice" role="status" style={{ marginBottom: 0 }}>
+                  <p>Không thể bình luận mới trên bài viết này. Bình luận trước đó vẫn được giữ lại để xem.</p>
+                </div>
+              )}
             </>
           ) : dialog === "edit" ? (
             canEdit ? (

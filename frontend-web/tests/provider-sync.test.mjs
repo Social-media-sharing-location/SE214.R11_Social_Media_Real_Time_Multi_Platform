@@ -457,3 +457,42 @@ test('AC3 / AT-37: refreshData keeps a blocked id out of following even when fol
   assert.equal(current.friendshipStatuses['user-2']?.status, 'NONE', 'a FRIENDS entry the Backend no longer lists never survives as FRIENDS');
   assert.deepEqual(Array.from(current.friends), []);
 });
+
+test('PR #64 review: blockUser best-effort unfollows so unblock does not snap back to following', async () => {
+  const h = harness();
+  let blocked = [], following = true, failUnfollow = false;
+  h.setRequest((path, options, previous) => {
+    if (path.startsWith('/api/users/me/blocked')) return authorPage(blocked.map(id => ({ id, fullName: 'Bạn Kiểm Thử' })));
+    if (path.startsWith('/api/users/me/friends')) return authorPage([]);
+    const stub = collectionStub(path); if (stub !== undefined) return stub;
+    if (path.startsWith('/api/feed/me')) return [];
+    if (path === '/api/users/user-2') return { id: 'user-2', fullName: 'Bạn Kiểm Thử' };
+    if (path === '/api/users/user-2/friendship-status') return { status: 'NONE', friendshipId: null };
+    if (path === '/api/users/user-2/follow-status') return { following, followerCount: following ? 1 : 0, followingCount: 0 };
+    if (path === '/api/users/user-2/follow' && options?.method === 'DELETE') {
+      if (failUnfollow) return Promise.reject(new ApiError('Transient error', 503));
+      following = false;
+      return null;
+    }
+    if (path === '/api/users/user-2/block' && options?.method === 'POST') { blocked = ['user-2']; return null; }
+    if (path === '/api/users/user-2/block' && options?.method === 'DELETE') { blocked = []; return null; }
+    return previous(path, options);
+  });
+
+  await h.render().blockUser('user-2'); await tick();
+  const blockIdx = h.calls.findIndex(([path, options]) => path === '/api/users/user-2/block' && options?.method === 'POST');
+  const unfollowIdx = h.calls.findIndex(([path, options]) => path === '/api/users/user-2/follow' && options?.method === 'DELETE');
+  assert.ok(blockIdx >= 0 && unfollowIdx > blockIdx, 'POST /block is followed by DELETE /follow');
+  assert.equal(following, false);
+
+  await h.render().unblockUser('user-2'); await tick();
+  await h.render().refreshData(); await tick();
+  assert.equal(h.render().following.includes('user-2'), false, 'unblocking does not snap back to following');
+
+  // Best-effort: transient DELETE /follow failure must not fail blockUser itself.
+  following = true;
+  failUnfollow = true;
+  await h.render().blockUser('user-2'); await tick();
+  assert.deepEqual(Array.from(h.render().blocked), ['user-2'], 'blockUser completes even when DELETE /follow fails transiently');
+  assert.equal(h.render().following.includes('user-2'), false);
+});

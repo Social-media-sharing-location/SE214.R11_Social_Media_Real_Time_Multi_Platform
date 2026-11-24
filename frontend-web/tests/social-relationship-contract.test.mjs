@@ -56,4 +56,9 @@ test('AC3 / AT-37: mapRelationshipError translates block rejections cleanly acro
   assert.match(mapRelationshipError(blockErr, 'friend'), /chặn/i);
   const chatBlocked = Object.assign(new Error('Blocked'), { status: 403 });
   assert.match(mapRelationshipError(chatBlocked, 'message'), /chặn|không thể gửi/i);
+
+  const codedBlock = Object.assign(new Error('Denied'), { status: 403, code: 'USER_BLOCKED' });
+  assert.match(mapRelationshipError(codedBlock, 'interact'), /đang có chặn giữa hai bên/i);
+  const nestedCodedBlock = Object.assign(new Error('Denied'), { status: 409, cause: { code: 'RELATIONSHIP_BLOCKED' } });
+  assert.match(mapRelationshipError(nestedCodedBlock, 'follow'), /đang có chặn giữa hai bên/i);
 });

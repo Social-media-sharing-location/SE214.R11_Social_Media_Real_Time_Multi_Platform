@@ -81,7 +81,11 @@ function load(component, social) {
   const file = `../src/components/${component}`;
   runInNewContext(ts.transpileModule(readFileSync(new URL(file, import.meta.url), 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX }, fileName: component,
-  }).outputText, { exports, require: makeRequire(hooks, social) });
+  }).outputText, {
+    exports,
+    FormData: class { constructor(entries) { this.entries = entries; } get(k) { return this.entries.get(k); } },
+    require: makeRequire(hooks, social),
+  });
   let tree = [];
   return {
     render(element) { reset(); tree = flatten(element(exports)); return tree; },
@@ -118,12 +122,14 @@ const blockedPost = permissions => ({
   audience: 'Public', permissions,
 });
 
-function postCard({ post, addComment, reactToPost }) {
+function postCard({ post, addComment, reactToPost, editPost, deletePost, reportPost }) {
   const social = {
     people: [person('user-1', 'Thiên Sơn'), person('user-2', 'Bạn Kiểm Thử')], self: person('user-1', 'Thiên Sơn'),
     saved: [], friends: ['user-2'], reactToPost, addComment, setPreview: () => {}, toggleSave: async () => {},
-    setToast: () => {}, deletePost: async () => {}, sharePost: async () => ({}), editPost: async () => {},
-    editComment: async () => {}, deleteComment: async () => {}, reportPost: async () => {},
+    setToast: () => {}, deletePost: deletePost || (async () => {}), sharePost: async () => ({}),
+    editPost: editPost || (async () => {}),
+    editComment: async () => {}, deleteComment: async () => {},
+    reportPost: reportPost || (async () => {}),
     loadComments: async () => {}, upgradePostVisibility: async () => {},
   };
   const view = load('post-card.tsx', social);
@@ -161,14 +167,63 @@ test('AC3 / AT-37: a remote-side block surfaces a clear message and never clears
   assert.match(screen.text(), /Tin nhắn từ backend/, 'existing messages survive the rejected send');
 });
 
-test('AC2: PostCard honours backend permissions for reactions and comments', () => {
+test('AC2: PostCard honours backend permissions for reactions and comments', async () => {
   const card = postCard({
     post: blockedPost({ canViewAuthor: true, canReact: false, canComment: false, canRate: false }),
     addComment: async () => {}, reactToPost: async () => {},
   });
   card.open();
   assert.equal(card.find(node => node.props?.['data-testid'] === 'post-react').props.disabled, true, 'reactions are disabled');
-  assert.equal(card.find(node => node.props?.['data-testid'] === 'post-comment-trigger').props.disabled, true, 'comments are disabled');
+  const commentTrigger = card.find(node => node.props?.['data-testid'] === 'post-comment-trigger');
+  assert.equal(Boolean(commentTrigger.props.disabled), false, 'comment trigger stays enabled so prior comments remain readable');
+
+  commentTrigger.props.onClick();
+  await tick();
+  card.open();
+  assert.match(card.text(), /Bình luận cũ/, 'prior comments remain visible when canComment is false');
+  const notice = card.find(node => node.props?.role === 'status' && String(node.props?.className).includes('relationship-notice'));
+  assert.ok(notice, 'read-only status banner is shown when canComment is false');
+  assert.match(textOf(notice), /Không thể bình luận mới/);
+  assert.equal(card.find(node => node.props?.className === 'comment-input-wrap'), undefined, 'comment form is not rendered when canComment is false');
+  assert.equal(card.list(node => node.props?.className === 'comment-reply-btn' && textOf(node).includes('Reply')).length, 0, 'Reply buttons are hidden when canComment is false');
+});
+
+test('PostCard scopes interact permission copy away from edit, delete, and report', async () => {
+  const ownPost = { ...blockedPost({ canViewAuthor: true, canReact: true, canComment: true, canRate: true }), authorId: 'user-1', author: 'Thiên Sơn', own: true };
+  const forbidden = () => Object.assign(new Error('Không có quyền thực hiện thao tác này'), { status: 403 });
+
+  const editCard = postCard({ post: ownPost, addComment: async () => {}, reactToPost: async () => {}, editPost: async () => { throw forbidden(); } });
+  editCard.open();
+  editCard.list(node => node.type === 'dropdown-item').find(node => textOf(node) === 'Edit Post').props.onSelect();
+  editCard.open();
+  editCard.list(node => node.type === 'form').at(-1).props.onSubmit({ preventDefault() {} });
+  await tick();
+  editCard.open();
+  assert.ok(editCard.alerts().length > 0);
+  assert.equal(editCard.alerts().some(text => /bình luận hoặc bày tỏ cảm xúc/i.test(text)), false, 'edit 403 must not emit interact copy');
+
+  const deleteCard = postCard({ post: ownPost, addComment: async () => {}, reactToPost: async () => {}, deletePost: async () => { throw forbidden(); } });
+  deleteCard.open();
+  deleteCard.list(node => node.type === 'dropdown-item').find(node => textOf(node) === 'Delete Post').props.onSelect();
+  deleteCard.open();
+  deleteCard.find(node => node.props?.['data-testid'] === 'delete-post-confirm').props.onClick();
+  await tick();
+  deleteCard.open();
+  assert.ok(deleteCard.alerts().length > 0);
+  assert.equal(deleteCard.alerts().some(text => /bình luận hoặc bày tỏ cảm xúc/i.test(text)), false, 'delete 403 must not emit interact copy');
+
+  const reportCard = postCard({ post: ownPost, addComment: async () => {}, reactToPost: async () => {}, reportPost: async () => { throw forbidden(); } });
+  reportCard.open();
+  reportCard.list(node => node.type === 'dropdown-item').find(node => textOf(node) === 'Report').props.onSelect();
+  reportCard.open();
+  reportCard.list(node => node.type === 'form').at(-1).props.onSubmit({
+    preventDefault() {},
+    currentTarget: new Map([['reason', 'SPAM'], ['details', '']]),
+  });
+  await tick();
+  reportCard.open();
+  assert.ok(reportCard.alerts().length > 0);
+  assert.equal(reportCard.alerts().some(text => /bình luận hoặc bày tỏ cảm xúc/i.test(text)), false, 'report 403 must not emit interact copy');
 });
 
 test('AC3 / AT-37: a blocked comment rejection is translated and keeps existing comments', async () => {
