@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import ts from 'typescript';
 import { ApiError, SessionChangedError } from '../src/lib/api-client.ts';
 import * as proposalContract from '../src/lib/proposal-contract.ts';
+import * as placePostContract from '../src/lib/place-post-contract.ts';
 
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=', 'base64');
 const A = { latitude: 10.75, longitude: 106.66 }, B = { latitude: 10.77, longitude: 106.69 };
@@ -69,6 +70,7 @@ function formHarness(
       : name === 'react/jsx-runtime' ? { jsx, jsxs: jsx }
       : name.includes('api-client') ? { api, ApiError, SessionChangedError }
       : name.includes('proposal-contract') ? proposalContract
+      : name.includes('place-post-contract') ? placePostContract
       : name.includes('ui/button') ? { Button: 'button' }
       : { ProposalLocationPicker: 'picker' },
   });

@@ -2,10 +2,26 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { MotionConfig } from "motion/react";
 import { api, ApiError, SessionChangedError } from "@/lib/api-client";
-import { privacyToApi, toComment, toMessage, toPerson, toPost } from "@/lib/adapters";
+import { normalizePostDto, privacyToApi, toComment, toMessage, toPerson, toPost } from "@/lib/adapters";
 import { StompConnection } from "@/lib/realtime";
+import { normalizeAudiencePreference, openComposerDraftForPlace, parseTypedPostCreated, type CreateTypedPostBody, type TypedPostDraft, type TypedPostCreatedResponse } from "@/lib/place-post-contract";
+import type { PlaceDetail } from "@/lib/place-contract";
 import type { CommentDto, ConversationDto, FriendshipDto, MessageDto, NotificationDto, PageDto, PostDto, ProfileDto } from "@/lib/backend";
 import type { Attachment, ComposerDraft, Conversation, Message, Person, Post, Preview } from "@/lib/types";
+
+/** Drafts persisted by older sessions may lack the typed fields; fill them before merging. */
+function typedDraftOf(draft: ComposerDraft): ComposerDraft & TypedPostDraft {
+  return {
+    ...draft,
+    postType: draft.postType === "REVIEW" ? "REVIEW" : "SHARE",
+    target: draft.target ?? null,
+    authorScore: draft.authorScore ?? null,
+    attributes: draft.attributes ?? [],
+    visibility: normalizeAudiencePreference(draft.audience) === "Friends" ? "FRIENDS" : "PUBLIC",
+    content: draft.text,
+    mediaIds: draft.attachments.map(attachment => attachment.mediaId).filter((id): id is string => !!id),
+  };
+}
 
 const emptySelf: Person = { id: "", name: "", avatar: "share_avatar_circle.png", bio: "", location: "" };
 const subscribeSession = (listener: () => void) => api.subscribe(listener);
@@ -36,7 +52,8 @@ function useSocialState() {
   const [saved, setSaved] = useState<string[]>([]);
   const [notifications, setNotifications] = useState<NotificationView[]>([]);
   const [preferences, setPreferences] = useState({ audience: "Public", notifications: true }), [theme, setTheme] = useState("light");
-  const [composerDraft, setComposerDraft] = useState<ComposerDraft>({ text: "", attachment: null, audience: null });
+  const [composerDraft, setComposerDraft] = useState<ComposerDraft>({ text: "", attachments: [], audience: null });
+  const [composerSignal, setComposerSignal] = useState(0);
   const [messageDrafts, setMessageDrafts] = useState<Record<string, string>>({}), [draftAccount, setDraftAccount] = useState("");
   const [storageError, setStorageError] = useState("");
   const [toast, writeToast] = useState("");
@@ -74,13 +91,16 @@ function useSocialState() {
     syncPeople(); return [...profileCache.current.values()];
   }, [syncPeople]);
   const hydratePosts = useCallback(async (data: PostDto[]) => {
-    const version = api.getVersion(), selfId = api.getSession()?.accountId || "", profiles = await ensureProfiles(data.map(post => post.authorId));
-    const mapped = await Promise.all(data.map(async dto => {
+    const incoming = data.map(normalizePostDto).filter((dto): dto is PostDto => dto !== null);
+    const version = api.getVersion(), selfId = api.getSession()?.accountId || "", profiles = await ensureProfiles(incoming.map(post => post.authorId));
+    const mapped = (await Promise.all(incoming.map(async dto => {
       const post = toPost(dto, profiles, selfId);
+      // ANONYMOUS_READ_ONLY belongs to /places/[id]; never hydrate it into Feed/Profile state (AT-06/07).
+      if (!post) return null;
       try { const reaction = await api.request<{ type: string } | undefined>(`/api/reactions/me?${query({ targetType: "POST", targetId: dto.id })}`); post.reaction = reaction?.type.toLowerCase(); }
       catch (failure) { if (failure instanceof SessionChangedError) throw failure; }
       return post;
-    }));
+    }))).filter((post): post is Post => post !== null);
     if (version !== api.getVersion()) throw new SessionChangedError();
     setPosts(current => { const next = new Map(current.map(post => [post.id, post])); for (const post of mapped) next.set(post.id, { ...post, comments: next.get(post.id)?.comments || [] }); return [...next.values()]; });
     return mapped;
@@ -157,7 +177,7 @@ function useSocialState() {
         [...friendProfiles, ...value(result[4], []).map(item => item.profile)].forEach(profile => profileCache.current.set(profile.id, toPerson(profile)));
         requestCache.current = new Map(incoming.map(item => [item.requesterId, item])); setFriends(friendProfiles.map(profile => profile.id)); setRequests(incoming.map(item => item.requesterId)); await ensureProfiles(incoming.map(item => item.requesterId));
         const savedItems = value(result[5], []).filter(item => item.targetType === "POST"); setSaved(savedItems.map(item => item.targetId));
-        const feed = value(result[1], []); await hydratePosts(feed); setFeedIds(feed.map(post => post.id)); feedPage.current = 0; setHasMoreFeed(feed.length === 20);
+        const feed = value(result[1], []); const hydrated = await hydratePosts(feed); setFeedIds(hydrated.map(post => post.id)); feedPage.current = 0; setHasMoreFeed(feed.length === 20);
         if (savedItems.length) await hydratePosts(await api.request<PostDto[]>(`/api/posts/batch?${query({ ids: savedItems.map(item => item.targetId).join(",") })}`));
         const extra = await Promise.allSettled([refreshNotifications(), loadConversations(),
           ...[...profileCache.current.keys()].filter(id => id !== self.id).map(async id => { const status = await api.request<{ following: boolean }>(`/api/users/${encodeURIComponent(id)}/follow-status`); setFollowing(current => status.following ? [...new Set([...current, id])] : current.filter(user => user !== id)); }),
@@ -173,7 +193,7 @@ function useSocialState() {
     feedPending.current = true;
     try {
       const next = feedPage.current + 1, data = await api.request<PostDto[]>(`/api/feed/me?page=${next}&size=20`);
-      await hydratePosts(data); setFeedIds(current => [...new Set([...current, ...data.map(post => post.id)])]); feedPage.current = next; setHasMoreFeed(data.length === 20);
+      const hydrated = await hydratePosts(data); setFeedIds(current => [...new Set([...current, ...hydrated.map(post => post.id)])]); feedPage.current = next; setHasMoreFeed(data.length === 20);
     } finally { feedPending.current = false; }
   }), [perform, hydratePosts]);
   const uploadMedia = useCallback((file: File, purpose: string) => perform(async (): Promise<Attachment> => {
@@ -184,7 +204,7 @@ function useSocialState() {
     if (purpose !== "CHAT" && !image && !video) throw new ApiError("Mục này chỉ nhận ảnh JPEG/PNG/GIF/WebP hoặc video MP4/WebM/MOV.", 0);
     const body = new FormData(); body.append("file", file); body.append("purpose", purpose);
     const uploaded = await api.request<{ id: string; url: string }>("/api/media/upload", { method: "POST", body });
-    const attachment: Attachment = { url: uploaded.url, name: file.name, type: image ? "image" : video ? "video" : "document" };
+    const attachment: Attachment = { url: uploaded.url, mediaId: uploaded.id, name: file.name, type: image ? "image" : video ? "video" : "document" };
     const cached = uploadedFiles.current.get(file) || new Map<string, Attachment>();
     cached.set(purpose, attachment); uploadedFiles.current.set(file, cached);
     return attachment;
@@ -195,6 +215,37 @@ function useSocialState() {
     const dto = await api.request<PostDto>("/api/posts", { method: "POST", body: { content: input.text.trim(), mediaUrls: attachment ? [attachment.url] : [], privacy: privacyToApi(input.audience) } });
     const [post] = await hydratePosts([dto]); setFeedIds(current => [post.id, ...current.filter(id => id !== post.id)]); return post;
   }), [perform, uploadMedia, hydratePosts]);
+  const createTypedPost = useCallback((body: CreateTypedPostBody, idempotencyKey: string) => perform(async (): Promise<TypedPostCreatedResponse> => {
+    const created = parseTypedPostCreated(await api.request<unknown>("/api/posts", {
+      method: "POST", headers: { "Idempotency-Key": idempotencyKey }, body,
+    }));
+    if (!created) throw new ApiError("Máy chủ trả kết quả tạo bài không hợp lệ.", 0);
+    // PENDING_PLACE stays out of the public Feed until the proposal is approved.
+    if (created.publishStatus === "PUBLISHED" && created.placeId) {
+      try {
+        const raw = await api.request<PostDto>(`/api/posts/${encodeURIComponent(created.postId)}`);
+        // The read-back PostFull carries the real version; fall back to the create response.
+        const [post] = await hydratePosts([{ ...raw, version: raw?.version ?? created.version }]);
+        if (post) setFeedIds(current => [post.id, ...current.filter(id => id !== post.id)]);
+      } catch (failure) {
+        if (failure instanceof SessionChangedError) throw failure;
+        // The post exists on the server; a failed read must not invite a duplicate create.
+        setToast("Đã tạo bài viết. Chưa tải lại được nội dung từ backend.");
+      }
+    }
+    return created;
+  }), [perform, hydratePosts, setToast]);
+  const upgradePostVisibility = useCallback((postId: string, expectedVersion: number, idempotencyKey: string) => perform(async () => {
+    const updated = await api.request<{ version?: number } | undefined>(`/api/posts/${encodeURIComponent(postId)}/visibility`, {
+      method: "PATCH", headers: { "Idempotency-Key": idempotencyKey }, body: { visibility: "PUBLIC", expectedVersion },
+    });
+    const version = typeof updated?.version === "number" ? updated.version : expectedVersion + 1;
+    setPosts(current => current.map(post => post.id === postId ? { ...post, audience: "Public", version } : post));
+  }), [perform]);
+  const openComposerForPlace = useCallback((place: PlaceDetail) => {
+    setComposerDraft(current => openComposerDraftForPlace(typedDraftOf(current), place));
+    setComposerSignal(value => value + 1);
+  }, []);
   const editPost = useCallback((id: string, text: string) => perform(async () => {
     const dto = await api.request<PostDto>(`/api/posts/${encodeURIComponent(id)}`, { method: "PUT", body: { content: text.trim() } }); await hydratePosts([dto]); return true;
   }), [perform, hydratePosts]);
@@ -306,12 +357,12 @@ function useSocialState() {
       setPeople([emptySelf]); setPosts([]); setFeedIds([]); setConversations({});
       setFriends([]); setRequests([]); setFollowing([]); setSaved([]); setNotifications([]); setError(""); setLoading(false);
       writePreview(null); setDraftAccount(""); setPreferences({ audience: "Public", notifications: true });
-      if (!session?.accountId) { setComposerDraft({ text: "", attachment: null, audience: null }); setMessageDrafts({}); return; }
+      if (!session?.accountId) { setComposerDraft({ text: "", attachments: [], audience: null }); setMessageDrafts({}); return; }
       try {
         const raw = localStorage.getItem(`vibesocial.drafts.${session.accountId}`), stored = raw ? JSON.parse(raw) : {};
-        setComposerDraft({ text: typeof stored.text === "string" ? stored.text : "", attachment: null, audience: ["Public", "Friends", "Only Me"].includes(stored.audience) ? stored.audience : null });
+        setComposerDraft({ text: typeof stored.text === "string" ? stored.text : "", attachments: [], audience: typeof stored.audience === "string" ? normalizeAudiencePreference(stored.audience) : null });
         setMessageDrafts(stored.messages && typeof stored.messages === "object" ? Object.fromEntries(Object.entries(stored.messages).filter((entry): entry is [string, string] => typeof entry[1] === "string")) : {});
-        if (stored.preferences && ["Public", "Friends", "Only Me"].includes(stored.preferences.audience)) setPreferences({ audience: stored.preferences.audience, notifications: stored.preferences.notifications !== false });
+        if (stored.preferences && typeof stored.preferences.audience === "string") setPreferences({ audience: normalizeAudiencePreference(stored.preferences.audience), notifications: stored.preferences.notifications !== false });
         setTheme(localStorage.getItem("vibesocial_theme") === "dark" ? "dark" : "light");
       } catch { setStorageError("Không đọc được tùy chọn trình duyệt. Dữ liệu server không bị ảnh hưởng."); }
       setDraftAccount(session.accountId);
@@ -379,7 +430,8 @@ function useSocialState() {
     preview, setPreview, previewFocus, composerDraft, setComposerDraft, messageDrafts, setMessageDrafts,
     storageStatus: "Bản nháp/tùy chọn lưu theo tài khoản trên trình duyệt; dữ liệu nghiệp vụ lưu ở backend.", storageError,
     toast, setToast, shareFlight, clearShareFlight, chatConnected,
-    createPost, editPost, deletePost, addComment, loadComments, editComment, deleteComment, reactToPost, toggleSave, reportPost,
+    createPost, createTypedPost, upgradePostVisibility, openComposerForPlace, composerSignal,
+    editPost, deletePost, addComment, loadComments, editComment, deleteComment, reactToPost, toggleSave, reportPost,
     loadPost, loadProfile, searchPeople, updateProfile, toggleFollow, acceptFriend, declineFriend, requestFriend, removeFriend,
     openConversation, sendMessage, sharePost, readNotifications,
     uploadMedia, trackObjectURL, releaseObjectURL,

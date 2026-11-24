@@ -159,7 +159,8 @@ export function AppShell({ children }: { children: ReactNode }) {
     section === "profile" &&
     (!pathname.split("/")[2] ||
       decodeRoute(pathname.split("/")[2]) === self.id);
-  const composerVisible = pathname === "/" || isSelf;
+  // /places/[id] also hosts the dock so the Place CTA can open it pre-bound.
+  const composerVisible = pathname === "/" || isSelf || isPublicPlacePath(pathname);
   const backHref = (() => {
     if (section === "post")
       return returnSource && !returnSource.startsWith("/post/")

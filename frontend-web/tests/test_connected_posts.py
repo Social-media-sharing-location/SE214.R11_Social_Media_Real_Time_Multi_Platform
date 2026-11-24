@@ -49,7 +49,19 @@ async def run(browser):
     assert await browser.evaluate("!document.querySelector('[data-comment-author=\"Bạn Kiểm Thử\"] [data-action=delete-comment]')"), "post owner cannot delete another author's comment"
     await escape(browser)
 
+    control("/__test/seed-place", {"place": {
+        "id": "place-1", "name": "Cà phê Góc Sân", "primaryCategoryId": "cafe", "secondaryCategoryIds": [],
+        "businessStatus": "ACTIVE", "recordStatus": "ACTIVE",
+        "location": {"address": "227 Nguyễn Văn Cừ", "latitude": 10.77, "longitude": 106.66},
+    }})
     await click(browser, "#composerToggle")
+    await poll(browser, "document.querySelector('#composerPanel')?.getClientRects().length > 0", "composer opens")
+    await click(browser, "#placeTargetBtn")
+    await poll(browser, "document.querySelector('#placeTargetSearch') !== null", "place picker opens")
+    await input_text(browser, "#placeTargetSearch", "Góc Sân")
+    await poll(browser, "document.querySelector('[data-place-id=\"place-1\"]') !== null", "seeded place is searchable", 15)
+    await click(browser, '[data-place-id="place-1"]')
+    await poll(browser, "document.querySelector('[aria-label^=\"Đổi địa điểm\"]') !== null", "composer binds the place", 15)
     await input_text(browser, "#shareTextInput", "Fixture post draft")
     fail("/api/posts")
     await click(browser, "#sendPostBtn")

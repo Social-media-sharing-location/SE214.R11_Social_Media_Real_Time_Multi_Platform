@@ -2,7 +2,7 @@
 import Link from "next/link";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { Heart, MessageCircle, MoreHorizontal, Send, Share2 } from "lucide-react";
+import { Heart, MapPin, MessageCircle, MoreHorizontal, Send, Share2, Star } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -26,8 +26,15 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { useSocial } from "./social-provider";
 import type { Post, PostComment, Attachment } from "@/lib/types";
+import type { ApiError } from "@/lib/api-client";
 import { assetUrl } from "@/lib/adapters";
 import { SecureImage, SecureVideo } from "./secure-media";
+import {
+  canLegacyEditPost,
+  canUpgradeVisibility,
+  createIdempotencyKey,
+  mapTypedPostError,
+} from "@/lib/place-post-contract";
 const reactions = [
   ["like", "👍", "Like"],
   ["love", "❤️", "Love"],
@@ -96,6 +103,7 @@ export function PostCard({
     reportPost,
     addComment,
     loadComments,
+    upgradePostVisibility,
   } = useSocial();
   const own = !!self.id && post.authorId === self.id;
   const person = own ? self : people.find((p) => p.id === post.authorId);
@@ -108,6 +116,32 @@ export function PostCard({
     try { return (await action()) !== false; }
     catch (cause) { const message = cause instanceof Error ? cause.message : "Request failed. Please retry."; setActionError(message); setToast(message, true); return false; }
     finally { pendingRef.current = false; setPending(""); }
+  }
+  // One key per (post, version) so a failed retry replays the exact same PATCH.
+  const upgradeKey = useRef<{ scope: string; key: string } | null>(null);
+  const canUpgrade = own && canUpgradeVisibility(post);
+  const canEdit = own && canLegacyEditPost(post);
+  // The upgrade lives outside the dialog actions: its failures must not leak into Edit/Delete/Report.
+  async function upgradeVisibility() {
+    if (pendingRef.current) return;
+    if (typeof post.version !== "number" || !Number.isSafeInteger(post.version) || post.version < 1) return;
+    const expectedVersion = post.version;
+    const scope = `${post.id}:${expectedVersion}`;
+    if (upgradeKey.current?.scope !== scope) upgradeKey.current = { scope, key: createIdempotencyKey() };
+    pendingRef.current = true;
+    setPending("visibility");
+    try {
+      await upgradePostVisibility(post.id, expectedVersion, upgradeKey.current.key);
+      upgradeKey.current = null;
+      setToast("Bài viết đã được chuyển sang Công khai.");
+    } catch (cause) {
+      // Replaying a key the server already bound to another payload would deadlock the retry.
+      if ((cause as ApiError).code === "IDEMPOTENCY_KEY_REUSED") upgradeKey.current = null;
+      setToast(mapTypedPostError(cause, "visibility"), true);
+    } finally {
+      pendingRef.current = false;
+      setPending("");
+    }
   }
   const moreRef = useRef<HTMLButtonElement>(null),
     commentTriggerRef = useRef<HTMLButtonElement>(null),
@@ -311,13 +345,47 @@ export function PostCard({
             </DropdownMenuItem>
             {own && (
               <>
-                <DropdownMenuItem onSelect={() => { setEditText(post.text); setDialog("edit"); }}>Edit Post</DropdownMenuItem>
+                {canUpgrade && (
+                  <DropdownMenuItem
+                    data-testid="post-upgrade-visibility"
+                    disabled={!!pending}
+                    onSelect={() => void upgradeVisibility()}
+                  >
+                    Chuyển sang Công khai
+                  </DropdownMenuItem>
+                )}
+                {canEdit && (
+                  <DropdownMenuItem onSelect={() => { setEditText(post.text); setDialog("edit"); }}>Edit Post</DropdownMenuItem>
+                )}
                 <DropdownMenuItem onSelect={() => setDialog("delete")}>Delete Post</DropdownMenuItem>
               </>
             )}
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
+      {(post.placeId || post.postType === "REVIEW") && (
+        <div className="flex flex-wrap items-center gap-2">
+          {post.placeId && (
+            <Link
+              className="inline-flex items-center gap-1 rounded-full bg-secondary px-2.5 py-0.5 text-xs font-medium"
+              data-testid="post-place-link"
+              href={`/places/${encodeURIComponent(post.placeId)}`}
+            >
+              <MapPin size={12} aria-hidden="true" />
+              Xem địa điểm
+            </Link>
+          )}
+          {post.postType === "REVIEW" && typeof post.authorScore === "number" && (
+            <span
+              className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2.5 py-0.5 text-xs font-semibold text-primary"
+              data-testid="post-review-score"
+            >
+              <Star size={12} aria-hidden="true" />
+              {post.authorScore}/5
+            </span>
+          )}
+        </div>
+      )}
       {post.text && (
         <div className="post-text-content">
           <p data-post-text>
@@ -711,17 +779,20 @@ export function PostCard({
               </form>
             </>
           ) : dialog === "edit" ? (
-            <form className="grid gap-4" onSubmit={async (event) => {
-              event.preventDefault();
-              if (await runAction("edit", () => editPost(post.id, editText))) { setDialog(null); setToast("Post updated"); }
-            }}>
-              <Textarea disabled={!!pending} aria-label="Edit post text" value={editText} maxLength={10000}
-                onChange={(event) => setEditText(event.target.value)} autoFocus />
-              <div className="flex justify-end gap-2">
-                <Button disabled={!!pending} type="button" variant="outline" onClick={() => setDialog(null)}>Cancel</Button>
-                <Button type="submit" data-testid="save-post-edit" disabled={!!pending || (!editText.trim() && !post.media?.length)}>Save changes</Button>
-              </div>
-            </form>
+            canEdit ? (
+              <form className="grid gap-4" onSubmit={async (event) => {
+                event.preventDefault();
+                if (!canEdit) return;
+                if (await runAction("edit", () => editPost(post.id, editText))) { setDialog(null); setToast("Post updated"); }
+              }}>
+                <Textarea disabled={!!pending} aria-label="Edit post text" value={editText} maxLength={10000}
+                  onChange={(event) => setEditText(event.target.value)} autoFocus />
+                <div className="flex justify-end gap-2">
+                  <Button disabled={!!pending} type="button" variant="outline" onClick={() => setDialog(null)}>Cancel</Button>
+                  <Button type="submit" data-testid="save-post-edit" disabled={!!pending || (!editText.trim() && !post.media?.length)}>Save changes</Button>
+                </div>
+              </form>
+            ) : null
           ) : dialog === "delete" ? (
             <div className="grid gap-4">
               <p>This post and its attached media will be removed.</p>
