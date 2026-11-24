@@ -49,7 +49,7 @@ async def seed_history():
         status, envelope = request("/api/posts", {"content": content, "privacy": "FRIENDS"}, token=token)
         assert status == 201, (status, envelope)
     status, envelope = request("/api/comments", {
-        "targetType": "POST", "targetId": "post-2", "targetOwnerId": "user-1", "content": PRIOR_COMMENT,
+        "targetType": "POST", "targetId": "post-2", "content": PRIOR_COMMENT,
     }, token="access-user-2")
     assert status == 201, (status, envelope)
     status, envelope = request("/api/reactions", {
@@ -173,15 +173,15 @@ async def run(browser):
     # replies are 403. The client copy must name the block in every case, never the raw English.
     follow_status, follow_body = request("/api/users/user-1/follow", method="POST", token="access-user-2")
     assert follow_status == 409 and "block exists" in follow_body["message"], (follow_status, follow_body)
-    assert request("/api/comments", {"targetType": "POST", "targetId": "post-2", "targetOwnerId": "user-1", "content": "Cố bình luận"}, token="access-user-2")[0] == 403, "a blocked comment is refused"
+    assert request("/api/comments", {"targetType": "POST", "targetId": "post-2", "content": "Cố bình luận"}, token="access-user-2")[0] == 403, "a blocked comment is refused"
     assert request("/api/users/user-1/friend-request", method="POST", token="access-user-2")[0] == 409, "a blocked friend request is refused"
     # A reply is refused for the *parent author's* block, even on a post owned by someone neutral.
     neutral_post = next(post["id"] for post in saved["posts"] if post["content"] == FRIENDS_POST_3)
     status, owner_comment = request("/api/comments", {"targetType": "POST", "targetId": neutral_post,
-                                                      "targetOwnerId": "user-3", "content": "Bình luận của chủ tài khoản"},
+                                                      "content": "Bình luận của chủ tài khoản"},
                                     token=TOKEN)
     assert status == 201, (status, owner_comment)
-    reply = request("/api/comments", {"targetType": "POST", "targetId": neutral_post, "targetOwnerId": "user-3",
+    reply = request("/api/comments", {"targetType": "POST", "targetId": neutral_post,
                                       "parentCommentId": owner_comment["data"]["id"],
                                       "content": "Cố trả lời"}, token="access-user-2")
     assert reply[0] == 403 and "block exists" in reply[1]["message"], reply
@@ -236,7 +236,7 @@ async def run(browser):
     old_place_comment = "Bình luận trước khi đóng cửa"
     status, _ = request(
         "/api/comments",
-        {"targetType": "POST", "targetId": closed_post_id, "targetOwnerId": "user-2", "content": old_place_comment},
+        {"targetType": "POST", "targetId": closed_post_id, "content": old_place_comment},
         token="access-user-1",
     )
     assert status == 201, status
@@ -247,7 +247,7 @@ async def run(browser):
     assert get_status == 200 and any(c["content"] == old_place_comment for c in get_comments_env["data"]["content"]), (get_status, get_comments_env)
     post_status, post_comment_env = request(
         "/api/comments",
-        {"targetType": "POST", "targetId": closed_post_id, "targetOwnerId": "user-2", "content": "Bình luận mới khi đã đóng"},
+        {"targetType": "POST", "targetId": closed_post_id, "content": "Bình luận mới khi đã đóng"},
         token="access-user-1",
     )
     assert post_status == 403, (post_status, post_comment_env)
