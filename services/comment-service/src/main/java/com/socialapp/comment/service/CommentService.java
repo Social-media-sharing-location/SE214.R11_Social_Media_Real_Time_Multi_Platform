@@ -99,16 +99,29 @@ public class CommentService {
                 parentCommentId, parent.getTargetType(), parent.getTargetId(), pageable);
     }
 
-    /** Internal viewer-aware lookup so reactions on comments inherit their parent content's privacy. */
+    /** Internal viewer-aware lookup so new reactions on comments inherit parent privacy, closure, and block rules. */
     public ContentAccessResponse reactionAccess(String commentId, String viewerId) {
         return commentRepository.findByIdAndDeletedFalse(commentId)
                 .map(comment -> {
                     ContentAccessResponse target = targetAccessService.check(
                             comment.getTargetType(), comment.getTargetId(), viewerId);
+                    if (!target.exists() || !target.accessible()) {
+                        return new ContentAccessResponse(target.exists(), false, comment.getAuthorId(), target.denialCode());
+                    }
                     // SE214-64: a block with the comment's author also refuses new reactions on it.
-                    boolean accessible = target.exists() && target.accessible()
-                            && !blockGuard.isBlocked(comment.getAuthorId(), viewerId);
-                    return new ContentAccessResponse(target.exists(), accessible, comment.getAuthorId());
+                    boolean accessible = !blockGuard.isBlocked(comment.getAuthorId(), viewerId);
+                    return new ContentAccessResponse(true, accessible, comment.getAuthorId());
+                })
+                .orElseGet(() -> new ContentAccessResponse(false, false, null));
+    }
+
+    /** Internal viewer-aware lookup for reading reaction history on a comment; closed Places stay readable. */
+    public ContentAccessResponse reactionReadAccess(String commentId, String viewerId) {
+        return commentRepository.findByIdAndDeletedFalse(commentId)
+                .map(comment -> {
+                    ContentAccessResponse target = targetAccessService.checkRead(
+                            comment.getTargetType(), comment.getTargetId(), viewerId);
+                    return new ContentAccessResponse(target.exists(), target.exists() && target.accessible(), null);
                 })
                 .orElseGet(() -> new ContentAccessResponse(false, false, null));
     }

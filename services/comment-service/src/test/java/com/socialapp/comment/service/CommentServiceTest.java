@@ -216,6 +216,67 @@ class CommentServiceTest {
     }
 
     @Test
+    void createComment_replyOnClosedPlacePost_rejectedWithPlaceClosedWithoutSaveOrEvent() {
+        CurrentUserContext.setForTests("viewer-1", List.of("USER"));
+        when(targetAccessService.requireInteractive(TargetType.POST, "closed-post-1", "viewer-1"))
+                .thenThrow(new com.socialapp.common.exception.ConflictException(
+                        ContentAccessResponse.DENIAL_PLACE_CLOSED, "Place closed"));
+
+        assertThatThrownBy(() -> commentService.createComment(
+                new CreateCommentRequest(TargetType.POST, "closed-post-1", "post-owner-1", "reply after close", "parent-1")))
+                .isInstanceOfSatisfying(com.socialapp.common.exception.ConflictException.class,
+                        ex -> assertThat(ex.getCode()).isEqualTo(ContentAccessResponse.DENIAL_PLACE_CLOSED));
+
+        verify(commentRepository, never()).save(any());
+        verify(kafkaTemplate, never()).send(any(), any(), any());
+    }
+
+    @Test
+    void updateComment_onClosedPlacePost_rejectedWithPlaceClosedWithoutSave() {
+        CurrentUserContext.setForTests("author-1", List.of("USER"));
+        Comment comment = existingComment("comment-1", "author-1", "closed-post-1");
+        when(commentRepository.findById("comment-1")).thenReturn(Optional.of(comment));
+        when(targetAccessService.requireInteractive(TargetType.POST, "closed-post-1", "author-1"))
+                .thenThrow(new com.socialapp.common.exception.ConflictException(
+                        ContentAccessResponse.DENIAL_PLACE_CLOSED, "Place closed"));
+
+        assertThatThrownBy(() -> commentService.updateComment("comment-1", new UpdateCommentRequest("edited after close")))
+                .isInstanceOfSatisfying(com.socialapp.common.exception.ConflictException.class,
+                        ex -> assertThat(ex.getCode()).isEqualTo(ContentAccessResponse.DENIAL_PLACE_CLOSED));
+
+        verify(commentRepository, never()).save(any());
+    }
+
+    @Test
+    void reactionAccess_onCommentAtClosedPlace_propagatesPlaceClosedDenialCode() {
+        Comment comment = existingComment("comment-1", "comment-author", "closed-post-1");
+        when(commentRepository.findByIdAndDeletedFalse("comment-1")).thenReturn(Optional.of(comment));
+        when(targetAccessService.check(TargetType.POST, "closed-post-1", "viewer-1"))
+                .thenReturn(new ContentAccessResponse(true, false, "post-owner-1", ContentAccessResponse.DENIAL_PLACE_CLOSED));
+
+        ContentAccessResponse access = commentService.reactionAccess("comment-1", "viewer-1");
+
+        assertThat(access.exists()).isTrue();
+        assertThat(access.accessible()).isFalse();
+        assertThat(access.ownerId()).isEqualTo("comment-author");
+        assertThat(access.denialCode()).isEqualTo(ContentAccessResponse.DENIAL_PLACE_CLOSED);
+    }
+
+    @Test
+    void reactionReadAccess_onCommentAtClosedPlace_keepsHistoryReadableWithoutOwnerId() {
+        Comment comment = existingComment("comment-1", "comment-author", "closed-post-1");
+        when(commentRepository.findByIdAndDeletedFalse("comment-1")).thenReturn(Optional.of(comment));
+        when(targetAccessService.checkRead(TargetType.POST, "closed-post-1", "viewer-1"))
+                .thenReturn(new ContentAccessResponse(true, true, null));
+
+        ContentAccessResponse access = commentService.reactionReadAccess("comment-1", "viewer-1");
+
+        assertThat(access.exists()).isTrue();
+        assertThat(access.accessible()).isTrue();
+        assertThat(access.ownerId()).isNull();
+    }
+
+    @Test
     void getTopLevelComments_readableClosedTarget_stillReturnsHistory() {
         CurrentUserContext.setForTests("friend-1", List.of("USER"));
         Pageable pageable = org.springframework.data.domain.PageRequest.of(0, 20);

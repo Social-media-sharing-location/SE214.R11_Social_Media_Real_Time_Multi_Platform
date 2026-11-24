@@ -814,6 +814,179 @@ class PlaceLinkedPostPostgresTest {
                 .andExpect(jsonPath("$.details.editCount").value(2));
     }
 
+    @Test
+    void temporarilyClosedPlaceAllowsShareKeepsExistingScoreAndRejectsReview() throws Exception {
+        String reviewId = service.create(body("REVIEW", false), "temp-seed-review").path("postId").asText();
+        jdbc.update("insert into community_ratings(review_post_id,rater_id,score) values (?,?,?)", reviewId, "rater-1", 4);
+        jdbc.update("insert into place_rating_summary(place_id,rating,review_count,summary_version) values ('place',4.5000,1,2)");
+
+        jdbc.update("update places set business_status='TEMPORARILY_CLOSED' where id='place'");
+        assertThat(jdbc.queryForObject("select record_status from places where id='place'", String.class)).isEqualTo("ACTIVE");
+
+        var shareResult = mvc.perform(post("/api/posts")
+                        .header("Idempotency-Key", "temp-share")
+                        .contentType("application/json")
+                        .content(body("SHARE", false).toString()))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.postType").value("SHARE"))
+                .andExpect(jsonPath("$.data.publishStatus").value("PUBLISHED"))
+                .andReturn();
+        String shareId = mapper.readTree(shareResult.getResponse().getContentAsString()).path("data").path("postId").asText();
+
+        // Existing score data and review remain untouched after creating SHARE on TEMPORARILY_CLOSED Place.
+        var summary = jdbc.queryForMap("select rating, review_count, summary_version from place_rating_summary where place_id='place'");
+        assertThat(((java.math.BigDecimal) summary.get("rating")).doubleValue()).isEqualTo(4.5);
+        assertThat(((Number) summary.get("review_count")).intValue()).isEqualTo(1);
+        assertThat(((Number) summary.get("summary_version")).longValue()).isEqualTo(2L);
+        assertThat(count("review_data")).isEqualTo(1);
+        assertThat(count("community_ratings")).isEqualTo(1);
+        assertThat(service.read(shareId, "actor").orElseThrow().path("permissions").path("canComment").asBoolean()).isTrue();
+        assertThat(service.read(shareId, "actor").orElseThrow().path("permissions").path("canReact").asBoolean()).isTrue();
+
+        // New REVIEW is rejected with 409 PLACE_CLOSED and writes no rows.
+        CurrentUserContext.setForTests("reviewer-2", List.of("USER"));
+        mvc.perform(post("/api/posts")
+                        .header("Idempotency-Key", "temp-review-blocked")
+                        .contentType("application/json")
+                        .content(body("REVIEW", false).toString()))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("PLACE_CLOSED"))
+                .andExpect(jsonPath("$.details.businessStatus").value("TEMPORARILY_CLOSED"));
+        assertThat(count("posts")).isEqualTo(2);
+        assertThat(count("review_data")).isEqualTo(1);
+        assertThat(count("review_creation_ledger")).isEqualTo(1);
+    }
+
+    @Test
+    void permanentlyClosedPlaceKeepsHistoryReadableUnderPrivacyAndBlocksWritesAndInteractions() throws Exception {
+        String friendsReviewId = service.create(body("REVIEW", false), "perm-seed-review").path("postId").asText();
+        var publicShareReq = mapper.readTree("{\"postType\":\"SHARE\",\"visibility\":\"PUBLIC\",\"placeId\":\"place\",\"content\":\"Public share\"}");
+        String publicShareId = service.create(publicShareReq, "perm-seed-share").path("postId").asText();
+
+        jdbc.update("update places set business_status='PERMANENTLY_CLOSED' where id='place'");
+        assertThat(jdbc.queryForObject("select record_status from places where id='place'", String.class)).isEqualTo("ACTIVE");
+        assertThat(count("posts")).isEqualTo(2);
+        assertThat(count("review_data")).isEqualTo(1);
+
+        // Historical FRIENDS review stays readable to author and friends with interactive permissions disabled.
+        JsonNode authorRead = service.read(friendsReviewId, "actor").orElseThrow();
+        assertThat(authorRead.path("content").asText()).isEqualTo("Nice cafe");
+        assertThat(authorRead.path("review").path("authorScore").asInt()).isEqualTo(5);
+        assertThat(authorRead.path("permissions").path("canComment").asBoolean()).isFalse();
+        assertThat(authorRead.path("permissions").path("canReact").asBoolean()).isFalse();
+        assertThat(authorRead.path("permissions").path("canRate").asBoolean()).isFalse();
+
+        when(relationships.get("actor", "friend")).thenReturn(new PostRelationshipClient.Relationship(false, true));
+        assertThat(service.read(friendsReviewId, "friend").orElseThrow().path("permissions").path("canComment").asBoolean()).isFalse();
+
+        // FRIENDS review must not leak to strangers, guests, or blocked viewers.
+        when(relationships.get("actor", "stranger")).thenReturn(new PostRelationshipClient.Relationship(false, false));
+        assertCode(() -> service.read(friendsReviewId, "stranger"), "RESOURCE_NOT_FOUND");
+        assertCode(() -> service.read(friendsReviewId, null), "RESOURCE_NOT_FOUND");
+        when(relationships.get("actor", "blocked")).thenReturn(new PostRelationshipClient.Relationship(true, true));
+        assertCode(() -> service.read(friendsReviewId, "blocked"), "RESOURCE_NOT_FOUND");
+        assertCode(() -> service.read(publicShareId, "blocked"), "RESOURCE_NOT_FOUND");
+
+        // PUBLIC share remains readable to guests and non-blocked viewers with interactive permissions disabled.
+        JsonNode guestPublicRead = service.read(publicShareId, null).orElseThrow();
+        assertThat(guestPublicRead.path("content").asText()).isEqualTo("Public share");
+        assertThat(guestPublicRead.path("permissions").path("canComment").asBoolean()).isFalse();
+        assertThat(guestPublicRead.path("permissions").path("canReact").asBoolean()).isFalse();
+
+        // Creating new SHARE/REVIEW and editing existing REVIEW/SHARE are rejected via HTTP without mutations.
+        mvc.perform(post("/api/posts").header("Idempotency-Key", "perm-new-share")
+                        .contentType("application/json").content(publicShareReq.toString()))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("PLACE_CLOSED"))
+                .andExpect(jsonPath("$.details.businessStatus").value("PERMANENTLY_CLOSED"));
+        mvc.perform(post("/api/posts").header("Idempotency-Key", "perm-new-review")
+                        .contentType("application/json").content(body("REVIEW", false).toString()))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("PLACE_CLOSED"))
+                .andExpect(jsonPath("$.details.businessStatus").value("PERMANENTLY_CLOSED"));
+        mvc.perform(patch("/api/reviews/" + friendsReviewId).header("Idempotency-Key", "perm-edit-review")
+                        .contentType("application/json").content("{\"expectedVersion\":1,\"content\":\"Edited after close\"}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("PLACE_CLOSED"))
+                .andExpect(jsonPath("$.details.businessStatus").value("PERMANENTLY_CLOSED"));
+        mvc.perform(put("/api/posts/" + publicShareId)
+                        .contentType("application/json").content("{\"content\":\"Edited share after close\"}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("USE_TYPED_PATCH"));
+        assertThat(count("posts")).isEqualTo(2);
+        assertThat(count("review_revision_history")).isZero();
+        assertThat(jdbc.queryForObject("select content from posts where id=?", String.class, friendsReviewId)).isEqualTo("Nice cafe");
+        assertThat(jdbc.queryForObject("select content from posts where id=?", String.class, publicShareId)).isEqualTo("Public share");
+
+        // Verify real SQL PostRepository.isInteractionClosed and PostService.commentAccess/commentReadAccess/sharePost.
+        try (var factory = new org.hibernate.cfg.Configuration()
+                .addAnnotatedClass(com.socialapp.post.entity.Post.class)
+                .setPhysicalNamingStrategy(new org.hibernate.boot.model.naming.CamelCaseToUnderscoresNamingStrategy())
+                .setProperty("hibernate.connection.url", System.getenv("POST_TEST_POSTGRES_URL"))
+                .setProperty("hibernate.connection.username", System.getenv().getOrDefault("POST_TEST_POSTGRES_USER", "postgres"))
+                .setProperty("hibernate.connection.password", System.getenv().getOrDefault("POST_TEST_POSTGRES_PASSWORD", ""))
+                .setProperty("hibernate.default_schema", schema)
+                .setProperty("hibernate.hbm2ddl.auto", "validate")
+                .buildSessionFactory(); var session = factory.openSession()) {
+            var repository = new org.springframework.data.jpa.repository.support.JpaRepositoryFactory(session)
+                    .getRepository(com.socialapp.post.repository.PostRepository.class);
+            var legacy = new PostService(repository, null, null, null);
+            org.springframework.test.util.ReflectionTestUtils.setField(legacy, "typedRelationships", relationships);
+
+            assertThat(repository.isInteractionClosed(friendsReviewId)).isTrue();
+            var authorReadAccess = legacy.commentReadAccess(friendsReviewId, "actor");
+            assertThat(authorReadAccess.exists()).isTrue();
+            assertThat(authorReadAccess.accessible()).isTrue();
+            assertThat(authorReadAccess.ownerId()).isNull();
+
+            var authorAccess = legacy.commentAccess(friendsReviewId, "actor");
+            assertThat(authorAccess.exists()).isTrue();
+            assertThat(authorAccess.accessible()).isFalse();
+            assertThat(authorAccess.denialCode()).isEqualTo(com.socialapp.common.dto.ContentAccessResponse.DENIAL_PLACE_CLOSED);
+            assertCode(() -> legacy.sharePost(publicShareId, new com.socialapp.post.dto.ShareRequest("repost", com.socialapp.common.enums.Privacy.PUBLIC)), "PLACE_CLOSED");
+
+            // Reposting or commenting on an intermediate share whose shared_post_id points to the closed Place post is also blocked.
+            jdbc.update("insert into posts(id,author_id,content,privacy,shared_post_id,created_at,updated_at) "
+                    + "values ('intermediate-repost','sharer-1','Repost before close','PUBLIC',?,current_timestamp,current_timestamp)", publicShareId);
+            CurrentUserContext.setForTests("sharer-2", List.of("USER"));
+            when(relationships.get("sharer-1", "sharer-2")).thenReturn(new PostRelationshipClient.Relationship(false, false));
+            assertThat(legacy.commentAccess("intermediate-repost", "sharer-2").denialCode())
+                    .isEqualTo(com.socialapp.common.dto.ContentAccessResponse.DENIAL_PLACE_CLOSED);
+            assertCode(() -> legacy.sharePost("intermediate-repost",
+                    new com.socialapp.post.dto.ShareRequest("repost of repost", com.socialapp.common.enums.Privacy.PUBLIC)), "PLACE_CLOSED");
+            CurrentUserContext.setForTests("actor", List.of("USER"));
+
+            jdbc.update("update places set business_status='RELOCATED' where id='place'");
+            assertThat(repository.isInteractionClosed(friendsReviewId)).isTrue();
+            jdbc.update("update places set business_status='TEMPORARILY_CLOSED' where id='place'");
+            assertThat(repository.isInteractionClosed(friendsReviewId)).isFalse();
+            jdbc.update("update places set business_status='ACTIVE', record_status='MERGED' where id='place'");
+            assertThat(repository.isInteractionClosed(friendsReviewId)).isTrue();
+            jdbc.update("update places set record_status='ARCHIVED' where id='place'");
+            assertThat(repository.isInteractionClosed(friendsReviewId)).isTrue();
+            jdbc.update("update places set record_status='ACTIVE' where id='place'");
+            assertThat(repository.isInteractionClosed(friendsReviewId)).isFalse();
+        }
+    }
+
+    @Test
+    void reviewUpdatePreservesTemporarilyClosedRelocatedAndMergedBehavior() throws Exception {
+        String id = service.create(body("REVIEW", false), "create-status-edit").path("postId").asText();
+        var patch = mapper.readTree("{\"expectedVersion\":1,\"content\":\"Should be rejected\"}");
+
+        jdbc.update("update places set business_status='TEMPORARILY_CLOSED' where id='place'");
+        assertCode(() -> service.updateReview(id, patch, "edit-temp"), "PLACE_CLOSED");
+
+        jdbc.update("update places set business_status='RELOCATED' where id='place'");
+        assertCode(() -> service.updateReview(id, patch, "edit-relocated"), "PLACE_CLOSED");
+
+        jdbc.update("update places set business_status='ACTIVE', record_status='MERGED' where id='place'");
+        assertCode(() -> service.updateReview(id, patch, "edit-merged"), "PLACE_NOT_FOUND");
+
+        assertThat(count("review_revision_history")).isZero();
+        assertThat(jdbc.queryForObject("select edit_count from review_data where post_id=?", Integer.class, id)).isZero();
+    }
+
     private long count(String table) { return jdbc.queryForObject("select count(*) from " + table, Long.class); }
 
     private void assertCode(org.assertj.core.api.ThrowableAssert.ThrowingCallable action, String code) {

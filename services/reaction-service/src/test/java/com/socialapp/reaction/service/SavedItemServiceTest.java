@@ -56,6 +56,8 @@ class SavedItemServiceTest {
     void setUp() {
         savedItemService = new SavedItemService(savedItemRepository, targetAccessService);
         lenient().when(targetAccessService.requireReadable(any(), anyString(), any()))
+                .thenReturn(new ContentAccessResponse(true, true, null));
+        lenient().when(targetAccessService.requireInteractive(any(), anyString(), any()))
                 .thenReturn(new ContentAccessResponse(true, true, "post-owner-1"));
     }
 

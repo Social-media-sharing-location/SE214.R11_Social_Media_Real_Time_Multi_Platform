@@ -36,7 +36,7 @@ public class ReactionService {
         String userId = CurrentUserContext.getUserId();
         requireAuthenticated(userId);
         String targetOwnerId = targetAccessService
-                .requireReadable(request.targetType(), request.targetId(), userId)
+                .requireInteractive(request.targetType(), request.targetId(), userId)
                 .ownerId();
         if (targetOwnerId == null || targetOwnerId.isBlank()) {
             throw new IllegalStateException("Readable reaction target did not provide its owner");

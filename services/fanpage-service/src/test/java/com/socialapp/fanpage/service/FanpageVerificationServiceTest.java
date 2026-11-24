@@ -209,8 +209,10 @@ class FanpageVerificationServiceTest {
                 "page-1", "closed-place", "General", List.of("media-1"), null, null, null, null);
 
         assertThatThrownBy(() -> verificationService.submitVerification(request))
-                .isInstanceOf(ConflictException.class)
-                .hasMessageContaining("Cannot verify permanently closed place");
+                .isInstanceOfSatisfying(ConflictException.class, ex -> {
+                    assertThat(ex.getMessage()).contains("Cannot verify permanently closed place");
+                    assertThat(ex.getCode()).isEqualTo("PLACE_CLOSED");
+                });
     }
 
     @Test

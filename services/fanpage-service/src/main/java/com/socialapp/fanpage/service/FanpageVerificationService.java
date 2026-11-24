@@ -68,8 +68,9 @@ public class FanpageVerificationService {
                 throw new ResourceNotFoundException("Place not found: " + request.placeId());
             }
             place = placeResp.data();
-            if ("PERMANENTLY_CLOSED".equalsIgnoreCase(place.businessStatus())) {
-                throw new ConflictException("Cannot verify permanently closed place");
+            if ("PERMANENTLY_CLOSED".equalsIgnoreCase(place.businessStatus())
+                    || "RELOCATED".equalsIgnoreCase(place.businessStatus())) {
+                throw new ConflictException("PLACE_CLOSED", "Cannot verify permanently closed place");
             }
         } catch (FeignException.NotFound ex) {
             throw new ResourceNotFoundException("Place not found: " + request.placeId());

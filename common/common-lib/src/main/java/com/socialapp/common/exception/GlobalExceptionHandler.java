@@ -14,7 +14,15 @@ import java.util.stream.Collectors;
 public class GlobalExceptionHandler {
 
     @ExceptionHandler(ApiException.class)
-    public ResponseEntity<ApiResponse<Void>> handleApiException(ApiException ex) {
+    public ResponseEntity<?> handleApiException(ApiException ex) {
+        if (ex.getCode() != null && !ex.getCode().isBlank()) {
+            var body = new java.util.LinkedHashMap<String, Object>();
+            body.put("success", false);
+            body.put("message", ex.getMessage());
+            body.put("code", ex.getCode());
+            body.put("timestamp", java.time.Instant.now());
+            return ResponseEntity.status(ex.getStatus()).body(body);
+        }
         return ResponseEntity.status(ex.getStatus()).body(ApiResponse.error(ex.getMessage()));
     }
 

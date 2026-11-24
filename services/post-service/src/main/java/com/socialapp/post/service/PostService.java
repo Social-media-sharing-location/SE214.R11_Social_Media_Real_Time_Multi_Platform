@@ -139,9 +139,16 @@ public class PostService {
     public ContentAccessResponse commentAccess(String id, String viewerId) {
         String viewer = blankToNull(viewerId);
         return postRepository.findById(id)
-                .map(post -> new ContentAccessResponse(true, canView(post, viewer)
-                        && !postRepository.isInteractionClosed(id)
-                        && !blockedWithAuthor(post, viewer), post.getAuthorId()))
+                .map(post -> {
+                    if (!canView(post, viewer) || blockedWithAuthor(post, viewer)) {
+                        return new ContentAccessResponse(true, false, post.getAuthorId());
+                    }
+                    if (isInteractionClosedOrSharedFromClosedPlace(post)) {
+                        return new ContentAccessResponse(true, false, post.getAuthorId(),
+                                ContentAccessResponse.DENIAL_PLACE_CLOSED);
+                    }
+                    return new ContentAccessResponse(true, true, post.getAuthorId());
+                })
                 .orElseGet(() -> new ContentAccessResponse(false, false, null));
     }
 
@@ -295,6 +302,11 @@ public class PostService {
         if (blockedWithAuthor(original, currentUserId)) {
             throw new ForbiddenException("You cannot share this post because a block exists with its author");
         }
+        // SE214-60: a permanently closed, relocated, or non-active Place rejects new interactions,
+        // including reposting an intermediate share whose ancestor is linked to that Place.
+        if (isInteractionClosedOrSharedFromClosedPlace(original)) {
+            throw new PostPayloadFailure(409, "PLACE_CLOSED", "Place no longer accepts interactions");
+        }
         if (request.content() != null) {
             rejectIfProfane(request.content());
         }
@@ -321,6 +333,22 @@ public class PostService {
         kafkaTemplate.send(KafkaTopics.POST_CREATED, saved.getId(), event);
 
         return saved;
+    }
+
+    private boolean isInteractionClosedOrSharedFromClosedPlace(Post original) {
+        Set<String> visited = new HashSet<>();
+        Post current = original;
+        while (current != null && current.getId() != null && visited.add(current.getId())) {
+            if (postRepository.isInteractionClosed(current.getId())) {
+                return true;
+            }
+            String parentId = current.getSharedPostId();
+            if (parentId == null || parentId.isBlank()) {
+                return false;
+            }
+            current = postRepository.findById(parentId).orElse(null);
+        }
+        return false;
     }
 
     public void incrementCommentCount(String postId) {

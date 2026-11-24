@@ -3,6 +3,7 @@ package com.socialapp.comment.service;
 import com.socialapp.comment.client.PostAccessClient;
 import com.socialapp.common.dto.ContentAccessResponse;
 import com.socialapp.common.enums.TargetType;
+import com.socialapp.common.exception.ConflictException;
 import com.socialapp.common.exception.ForbiddenException;
 import com.socialapp.common.exception.ResourceNotFoundException;
 import org.junit.jupiter.api.BeforeEach;
@@ -74,6 +75,19 @@ class CommentTargetAccessServiceTest {
         assertThatCode(() -> service.requireReadable(TargetType.POST, "closed", "friend")).doesNotThrowAnyException();
         assertThatThrownBy(() -> service.requireInteractive(TargetType.POST, "closed", "friend"))
                 .isInstanceOf(ForbiddenException.class);
+    }
+
+    @Test
+    void readableButPermanentlyClosedPlaceTarget_throwsPlaceClosedConflictForNewComments() {
+        when(posts.checkRead("closed-place-post", "friend")).thenReturn(READABLE);
+        when(posts.check("closed-place-post", "friend")).thenReturn(
+                new ContentAccessResponse(true, false, "owner", ContentAccessResponse.DENIAL_PLACE_CLOSED));
+
+        assertThatCode(() -> service.requireReadable(TargetType.POST, "closed-place-post", "friend"))
+                .doesNotThrowAnyException();
+        assertThatThrownBy(() -> service.requireInteractive(TargetType.POST, "closed-place-post", "friend"))
+                .isInstanceOfSatisfying(ConflictException.class,
+                        ex -> assertThat(ex.getCode()).isEqualTo(ContentAccessResponse.DENIAL_PLACE_CLOSED));
     }
 
     @Test
