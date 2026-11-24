@@ -21,7 +21,7 @@ public class ShareController {
     @PatchMapping("/{id}")
     public ResponseEntity<?> patchShare(
             @PathVariable String id,
-            @RequestBody JsonNode body,
+            @RequestBody(required = false) JsonNode body,
             @RequestHeader(name = "Idempotency-Key", required = false) String key) {
         // Authentication, Idempotency-Key and payload rules live in PlaceLinkedPostService.updateShare.
         return ResponseEntity.ok(ApiResponse.success(placeLinkedPosts.updateShare(id, body, key)));

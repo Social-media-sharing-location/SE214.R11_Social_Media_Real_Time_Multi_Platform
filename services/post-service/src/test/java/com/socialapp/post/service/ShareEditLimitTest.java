@@ -42,8 +42,10 @@ class ShareEditLimitTest {
     private final PostMediaClient media = mock(PostMediaClient.class);
     private final PostAccountClient accounts = mock(PostAccountClient.class);
     private final Instant now = Instant.parse("2026-11-23T00:00:00Z");
+    private final PostRelationshipClient relationships = mock(PostRelationshipClient.class);
     private final PlaceLinkedPostService service = new PlaceLinkedPostService(posts, media, accounts,
-            mock(PostRelationshipClient.class), mapper, Clock.fixed(now, ZoneOffset.UTC));
+            relationships, mapper, Clock.fixed(now, ZoneOffset.UTC));
+    private String privacy = "FRIENDS";
 
     @BeforeEach
     void setup() {
@@ -64,8 +66,10 @@ class ShareEditLimitTest {
     }
 
     private void place(String recordStatus, String businessStatus) {
-        when(posts.place("place")).thenReturn(Optional.of(Map.of("id", "place", "record_status", recordStatus,
-                "business_status", businessStatus, "primary_category_id", "cafe")));
+        var row = Optional.of(Map.<String, Object>of("id", "place", "record_status", recordStatus,
+                "business_status", businessStatus, "primary_category_id", "cafe"));
+        when(posts.place("place")).thenReturn(row);
+        when(posts.placeSnapshot("place")).thenReturn(row);
     }
 
     private void share(int editCount, long version, String status) {
@@ -80,7 +84,7 @@ class ShareEditLimitTest {
         row.put("publish_status", status);
         row.put("place_id", "place");
         row.put("place_proposal_id", null);
-        row.put("privacy", "FRIENDS");
+        row.put("privacy", privacy);
         row.put("content", "Nice cafe");
         row.put("edit_count", "SHARE".equals(type) ? editCount : null);
         row.put("version", version);
@@ -267,6 +271,7 @@ class ShareEditLimitTest {
         place("MERGED", "ACTIVE");
         assertCode(() -> service.updateShare("share", patch, "merged"), 404, "PLACE_NOT_FOUND");
         when(posts.place("place")).thenReturn(Optional.empty());
+        when(posts.placeSnapshot("place")).thenReturn(Optional.empty());
         assertCode(() -> service.updateShare("share", patch, "missing-place"), 404, "PLACE_NOT_FOUND");
         verify(posts, times(1)).updateShare(any(), any(), anyLong(), any());
     }
@@ -280,8 +285,21 @@ class ShareEditLimitTest {
     @Test
     void ownershipTypeAndStateAreEnforced() throws Exception {
         var patch = json("{\"expectedVersion\":1,\"content\":\"Better\"}");
+        // Someone who may read the SHARE learns it exists (403); anyone else gets the same 404 as a read.
+        privacy = "PUBLIC";
         share("SHARE", "someone-else", 0, 1, "PUBLISHED");
+        when(relationships.get("someone-else", "actor")).thenReturn(new PostRelationshipClient.Relationship(false, false));
         assertCode(() -> service.updateShare("share", patch, "a"), 403, "PERMISSION_DENIED");
+        privacy = "FRIENDS";
+        share("SHARE", "someone-else", 0, 1, "PUBLISHED");
+        assertCode(() -> service.updateShare("share", patch, "a-friends"), 404, "RESOURCE_NOT_FOUND");
+        when(relationships.get("someone-else", "actor")).thenReturn(new PostRelationshipClient.Relationship(false, true));
+        assertCode(() -> service.updateShare("share", patch, "a-friend"), 403, "PERMISSION_DENIED");
+        when(relationships.get("someone-else", "actor")).thenReturn(new PostRelationshipClient.Relationship(true, false));
+        assertCode(() -> service.updateShare("share", patch, "a-blocked"), 404, "RESOURCE_NOT_FOUND");
+        // An unpublished SHARE of someone else is not revealed either.
+        share("SHARE", "someone-else", 0, 1, "PENDING_PLACE");
+        assertCode(() -> service.updateShare("share", patch, "a-pending"), 404, "RESOURCE_NOT_FOUND");
 
         share("REVIEW", "actor", 0, 1, "PUBLISHED");
         assertCode(() -> service.updateShare("share", patch, "b"), 404, "RESOURCE_NOT_FOUND");
@@ -329,5 +347,31 @@ class ShareEditLimitTest {
     void genericTypedUpdateDispatchesShares() throws Exception {
         when(posts.postType("share")).thenReturn(Optional.of("SHARE"));
         assertThat(service.update("share", json("{\"expectedVersion\":1,\"content\":\"Better\"}"), "dispatch").path("editCount").asInt()).isEqualTo(1);
+    }
+
+    @Test
+    void reorderingTheSameMediaIsNotAChangeAndConsumesNoEdit() throws Exception {
+        when(posts.mediaUrls("share")).thenReturn(List.of("https://media/new", "https://media/old"));
+        var result = service.updateShare("share", json("{\"expectedVersion\":1,\"mediaIds\":[\"old\",\"new\"]}"), "reorder");
+        assertThat(result.path("editCount").asInt()).isZero();
+        verify(posts, never()).updateShare(any(), any(), anyLong(), any());
+    }
+
+    @Test
+    void placeRowIsNotLockedWhileMediaIsResolvedAndIsLockedBeforeTheWrite() throws Exception {
+        var inOrder = org.mockito.Mockito.inOrder(posts, media);
+        service.updateShare("share", json("{\"expectedVersion\":1,\"mediaIds\":[\"new\"]}"), "lock-order");
+        inOrder.verify(posts).placeSnapshot("place");
+        inOrder.verify(media).get("new");
+        inOrder.verify(posts).place("place");
+        inOrder.verify(posts).updateShare(eq("share"), any(), anyLong(), any());
+    }
+
+    @Test
+    void invalidMediaNeverTakesTheExclusivePlaceLock() throws Exception {
+        when(media.get("gone")).thenReturn(ApiResponse.success(null));
+        assertCode(() -> service.updateShare("share", json("{\"expectedVersion\":1,\"mediaIds\":[\"gone\"]}"), "bad-media"),
+                422, "INVALID_POST_PAYLOAD");
+        verify(posts, never()).place(anyString());
     }
 }

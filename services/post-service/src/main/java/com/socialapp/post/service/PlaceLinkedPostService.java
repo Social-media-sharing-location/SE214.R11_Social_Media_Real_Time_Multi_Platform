@@ -108,28 +108,7 @@ public class PlaceLinkedPostService {
         }
         String content = body.path("content").asText(null);
         if (ProfanityFilter.containsProfanity(content)) fail(422, "INVALID_POST_PAYLOAD", "Content violates community guidelines");
-        List<String> urls = new ArrayList<>();
-        for (JsonNode id : body.path("mediaIds")) {
-            com.socialapp.common.dto.ApiResponse<PostMediaClient.Media> response;
-            try {
-                response = media.get(id.textValue());
-            } catch (RuntimeException failure) {
-                for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
-                    if (cause instanceof feign.FeignException feign && feign.status() == 404) {
-                        throw new PostPayloadFailure(422, "INVALID_POST_PAYLOAD", "Media not found");
-                    }
-                }
-                throw failure;
-            }
-            if (response == null || !response.success() || response.data() == null) fail(422, "INVALID_POST_PAYLOAD", "Media not found");
-            var file = response.data();
-            if (!actor.equals(file.ownerId())) fail(403, "PERMISSION_DENIED", "Media belongs to another user");
-            if (!id.textValue().equals(file.id()) || file.url() == null || file.url().isBlank()
-                    || file.contentType() == null || !(file.contentType().startsWith("image/") || file.contentType().startsWith("video/"))) {
-                fail(422, "INVALID_POST_PAYLOAD", "Invalid Post media");
-            }
-            urls.add(file.url());
-        }
+        List<String> urls = mediaUrls(actor, body.path("mediaIds"));
         String id = UUID.randomUUID().toString();
         Instant now = clock.instant();
         posts.insert(id, actor, body, urls, now);
@@ -395,11 +374,14 @@ public class PlaceLinkedPostService {
                 .orElseThrow(() -> new PostPayloadFailure(404, "RESOURCE_NOT_FOUND", "Share not found"));
         if (!"SHARE".equals(row.get("post_type"))) fail(404, "RESOURCE_NOT_FOUND", "Share not found");
         String status = (String) row.get("publish_status");
-        if ("DELETED".equals(status)) fail(404, "RESOURCE_NOT_FOUND", "Share not found");
-        if (!actor.equals(row.get("author_id"))) fail(403, "PERMISSION_DENIED", "You cannot edit another user's share");
         // PB-02: only a PUBLISHED SHARE is editable and its error enum has no state code, so an unpublished
-        // (pending/discarded) SHARE is reported as "no editable SHARE with this id".
+        // (pending/discarded/deleted) SHARE is reported as "no editable SHARE with this id" to everyone.
         if (!"PUBLISHED".equals(status)) fail(404, "RESOURCE_NOT_FOUND", "Published share not found");
+        if (!actor.equals(row.get("author_id"))) {
+            // Only someone who may read the SHARE learns it exists; anyone else gets the same 404 as GET /api/posts/{id}.
+            if (mayRead(row, actor)) fail(403, "PERMISSION_DENIED", "You cannot edit another user's share");
+            fail(404, "RESOURCE_NOT_FOUND", "Share not found");
+        }
 
         int currentEditCount = ((Number) row.get("edit_count")).intValue();
         long currentVersion = ((Number) row.get("version")).longValue();
@@ -408,15 +390,11 @@ public class PlaceLinkedPostService {
                     Map.of("currentVersion", currentVersion, "editCount", currentEditCount));
         }
 
-        // PB-02: check the Place before writing. TEMPORARILY_CLOSED still accepts SHARE (as on create);
-        // PERMANENTLY_CLOSED/RELOCATED block edits, and a non-ACTIVE record hides the Place.
-        var target = posts.place((String) row.get("place_id"))
-                .orElseThrow(() -> new PostPayloadFailure(404, "PLACE_NOT_FOUND", "Place not found"));
-        if (!"ACTIVE".equals(target.get("record_status"))) fail(404, "PLACE_NOT_FOUND", "Place not found");
-        String businessStatus = (String) target.get("business_status");
-        if (!"ACTIVE".equals(businessStatus) && !"TEMPORARILY_CLOSED".equals(businessStatus)) {
-            throw new PostPayloadFailure(409, "PLACE_CLOSED", "Place does not allow share updates", Map.of("businessStatus", businessStatus));
-        }
+        // PB-02: check the Place before writing. Read it without a lock here: the media-service calls below can be
+        // slow and must not hold the Place row against create()/updateReview(). It is re-read under lock just
+        // before the write.
+        String placeId = (String) row.get("place_id");
+        requireSharePlace(posts.placeSnapshot(placeId));
 
         String currentContent = (String) row.get("content");
         String newContent = body.has("content") ? body.get("content").textValue() : currentContent;
@@ -427,7 +405,8 @@ public class PlaceLinkedPostService {
 
         List<String> currentMedia = posts.mediaUrls(id);
         List<String> newMedia = body.has("mediaIds") ? mediaUrls(actor, body.get("mediaIds")) : currentMedia;
-        boolean mediaChanged = !currentMedia.equals(newMedia);
+        // post_media_urls stores no position, so only the set of media counts as a change, never a reordering.
+        boolean mediaChanged = !java.util.Set.copyOf(currentMedia).equals(java.util.Set.copyOf(newMedia));
 
         if ((newContent == null || newContent.isBlank()) && newMedia.isEmpty()) {
             fail(422, "INVALID_POST_PAYLOAD", "Post must have content or media");
@@ -441,6 +420,7 @@ public class PlaceLinkedPostService {
 
         if (currentEditCount >= SHARE_EDIT_LIMIT) throw shareLimitReached(currentEditCount, currentVersion);
 
+        requireSharePlace(posts.place(placeId)); // short exclusive lock, only for the write itself
         int updated = posts.updateShare(id, newContent, currentVersion, clock.instant());
         if (updated == 0) {
             var latest = posts.shareEditState(id)
@@ -469,6 +449,23 @@ public class PlaceLinkedPostService {
         result.put("mediaUrls", mediaUrls);
         // Round-trip through JSON so the first response is node-for-node equal to an idempotent replay.
         return parse(serialize(result));
+    }
+
+    /** Same rule as read(): a signed-in non-owner reads a PUBLIC post, or a FRIENDS post only as a friend, and never when blocked. */
+    private boolean mayRead(Map<String, Object> row, String viewer) {
+        var relationship = relationships.get((String) row.get("author_id"), viewer);
+        if (relationship == null || relationship.blocked()) return false;
+        return "PUBLIC".equals(row.get("privacy")) || relationship.friends();
+    }
+
+    /** TEMPORARILY_CLOSED still accepts SHARE edits (as on create); PERMANENTLY_CLOSED/RELOCATED block them. */
+    private void requireSharePlace(Optional<Map<String, Object>> place) {
+        var target = place.orElseThrow(() -> new PostPayloadFailure(404, "PLACE_NOT_FOUND", "Place not found"));
+        if (!"ACTIVE".equals(target.get("record_status"))) fail(404, "PLACE_NOT_FOUND", "Place not found");
+        String businessStatus = (String) target.get("business_status");
+        if (!"ACTIVE".equals(businessStatus) && !"TEMPORARILY_CLOSED".equals(businessStatus)) {
+            throw new PostPayloadFailure(409, "PLACE_CLOSED", "Place does not allow share updates", Map.of("businessStatus", businessStatus));
+        }
     }
 
     private static PostPayloadFailure shareLimitReached(int editCount, long version) {
