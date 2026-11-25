@@ -355,11 +355,7 @@ export function FanpageVerificationPanel({
               {t("fanpage.verifyOwnerOnly")}
             </div>
           ) : (
-            <form
-              data-form="fanpage-verification"
-              onSubmit={handleSubmit}
-              className="flex flex-col gap-4"
-            >
+            <>
               {error && (
                 <div role="alert" className="fanpage-alert fanpage-wrap">
                   {error}
@@ -385,6 +381,12 @@ export function FanpageVerificationPanel({
                     id="fanpage-verify-place-search"
                     value={placeQuery}
                     onChange={(event) => setPlaceQuery(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") {
+                        event.preventDefault();
+                        void handleSearchPlaces();
+                      }
+                    }}
                     placeholder={t("fanpage.verifyPlaceSearchPlaceholder")}
                     className="fanpage-input flex-1"
                   />
@@ -453,7 +455,13 @@ export function FanpageVerificationPanel({
                     })}
                   </div>
                 )}
+              </div>
 
+              <form
+                data-form="fanpage-verification"
+                onSubmit={handleSubmit}
+                className="flex flex-col gap-4"
+              >
                 {selectedPlace && (
                   <div
                     className="rounded-2xl border p-3 text-xs flex flex-wrap items-center justify-between gap-2"
@@ -480,7 +488,6 @@ export function FanpageVerificationPanel({
                     {t("fanpage.verifyClosedWarning")}
                   </div>
                 )}
-              </div>
 
               {/* Business Category Override */}
               <div className="flex flex-col gap-1.5">
@@ -720,6 +727,7 @@ export function FanpageVerificationPanel({
                 </Button>
               </div>
             </form>
+            </>
           )}
         </section>
       </div>

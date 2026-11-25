@@ -269,3 +269,93 @@ test('BR-15 & Review Focus #1/#5: FanpageVerificationPanel enforces OWNER guard,
   assert.ok(String(fashionState.harness.states[12]).length > 0);
   assert.equal(uploadCalls, 0, 'invalid files never call uploadFanpageMedia');
 });
+
+test('Finding #2: pressing Enter in #fanpage-verify-place-search triggers searchPlaces and never submits verification form', async () => {
+  const searchQueries = [];
+  let submitCalls = 0;
+
+  const harness = makeStateHarness([
+    [], // 0: history
+    [samplePlace], // 1: places
+    'Roastery', // 2: placeQuery
+    samplePlace, // 3: selectedPlace
+    '', // 4: businessCategory
+    'SPACE', // 5: evidenceType
+    [
+      { localId: 'e1', type: 'SPACE', file: null, previewUrl: 'blob:1', mediaId: 'm1' },
+      { localId: 'e2', type: 'MENU', file: null, previewUrl: 'blob:2', mediaId: 'm2' },
+    ], // 6: evidenceItems
+    '', // 7: businessRegistration
+    '', // 8: contactPhone
+    '', // 9: contactEmail
+    '', // 10: note
+    false, // 11: submitting
+    '', // 12: error
+    '', // 13: notice
+  ]);
+
+  const mod = loadTsx('../src/components/fanpage-verification-panel.tsx', {
+    react: harness.react,
+    'lucide-react': new Proxy({}, { get: (_, k) => String(k) }),
+    './social-provider': { useSocial: () => ({ locale: 'en', setLocale() {} }) },
+    '@/lib/i18n': i18n,
+    '@/lib/fanpage-contract': contract,
+    '@/lib/place-contract': placeContract,
+    '@/lib/fanpage-api': {
+      searchPlaces: async query => {
+        searchQueries.push(query);
+        return { content: [samplePlace], page: 0, size: 20, totalElements: 1, totalPages: 1, last: true };
+      },
+      listMyVerifications: async () => ({ content: [], page: 0, size: 20, totalElements: 0, totalPages: 0, last: true }),
+      uploadFanpageMedia: async () => ({ id: 'm-1', url: '/api/media/m-1/content/a.png' }),
+      submitPageVerification: async () => {
+        submitCalls++;
+        return { id: 'v-1' };
+      },
+    },
+    '@/components/ui/button': { Button: 'button' },
+    '@/components/ui/input': { Input: 'input' },
+    '@/components/ui/textarea': { Textarea: 'textarea' },
+  });
+
+  harness.reset();
+  const tree = mod.FanpageVerificationPanel({ page: samplePage, isOwner: true });
+  const allNodes = flatten(tree);
+  const searchInput = allNodes.find(n => n.props?.id === 'fanpage-verify-place-search');
+  assert.ok(searchInput, '#fanpage-verify-place-search input exists');
+
+  // Must not be nested inside <form data-form="fanpage-verification">
+  const verificationForm = allNodes.find(n => n.props?.['data-form'] === 'fanpage-verification');
+  assert.ok(verificationForm, 'verification form exists');
+  const formNodes = flatten(verificationForm);
+  assert.equal(
+    formNodes.some(n => n.props?.id === 'fanpage-verify-place-search'),
+    false,
+    'place search input must live outside the verification submit form',
+  );
+
+  // Must define onKeyDown that intercepts Enter, calls searchPlaces, and never submits
+  assert.equal(typeof searchInput.props.onKeyDown, 'function', 'place search input handles onKeyDown');
+  let enterPrevented = false;
+  searchInput.props.onKeyDown({
+    key: 'Enter',
+    preventDefault() {
+      enterPrevented = true;
+    },
+  });
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(enterPrevented, true, 'Enter must call preventDefault()');
+  assert.deepEqual(searchQueries, ['Roastery'], 'Enter must invoke searchPlaces with current query');
+  assert.equal(submitCalls, 0, 'Enter in place search must never invoke submitPageVerification');
+
+  // Non-Enter key should not trigger preventDefault or extra search
+  let otherPrevented = false;
+  searchInput.props.onKeyDown({
+    key: 'a',
+    preventDefault() {
+      otherPrevented = true;
+    },
+  });
+  assert.equal(otherPrevented, false);
+  assert.equal(searchQueries.length, 1);
+});
