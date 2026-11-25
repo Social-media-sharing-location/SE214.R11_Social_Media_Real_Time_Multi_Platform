@@ -264,11 +264,21 @@ test('AC1 / Review Focus #3: a failed save shows role="alert" and leaves the dra
   assert.equal(h.self.name, 'Thiên Sơn', 'nothing was persisted optimistically');
 });
 
-test('SettingsScreen exposes language selector (vi/en) and updates locale on submit', async () => {
+test('SettingsScreen exposes language selector (vi/en) and updates locale without leaking stale Vietnamese status', async () => {
   const h = settingsHarness({ locale: 'vi' });
   const select = h.byName('locale');
   assert.ok(select, 'SettingsScreen renders a locale select');
   assert.equal(select.props.defaultValue, 'vi');
-  await h.submit({ locale: 'en' });
-  assert.ok(h.localeCalls.includes('en'), 'submitting settings updates locale');
+
+  let stopped = 0;
+  select.props.onChange({ target: { value: 'en' }, stopPropagation() { stopped += 1; } });
+  h.render();
+  assert.equal(stopped, 1, 'locale switch stops bubbling so form does not stamp stale-language dirty copy');
+  assert.ok(h.localeCalls.includes('en'), 'locale switch applies immediately');
+  assert.ok(!h.statuses().some(text => text.includes('Có thay đổi chưa lưu')), 'no stale Vietnamese dirty string leaks into English view');
+
+  // Dirty status re-renders dynamically in English when form changes
+  h.byData('data-form', 'settings').props.onChange();
+  h.render();
+  assert.ok(h.statuses().some(text => text.includes('Unsaved changes.')), 'dirty status uses active English locale');
 });
