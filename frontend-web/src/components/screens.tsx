@@ -471,8 +471,8 @@ export function MessagesScreen({ name = "" }: { name?: string }) {
             )}
           </section>
         </div>
+        <ActionFeedback {...action} />
       </div>
-      <ActionFeedback {...action} />
       <Dialog open={pickerOpen} onOpenChange={setPickerOpen}>
         <DialogContent
           className="platform-dialog !m-0 overflow-y-auto"

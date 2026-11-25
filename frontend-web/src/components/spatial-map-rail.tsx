@@ -258,7 +258,11 @@ export function SpatialMapRail({
   const clampZoom = (next: number) => Math.min(1.6, Math.max(1, Math.round(next * 10) / 10));
 
   return (
-    <aside className="flex flex-col gap-4 min-w-0 lg:sticky lg:top-[84px]" aria-label={t("map.ariaLabel")}>
+    <aside
+      data-testid="spatial-map-rail"
+      className="flex flex-col gap-4 min-w-0 lg:sticky lg:top-[84px]"
+      aria-label={t("map.ariaLabel")}
+    >
       <div className="bento-shell">
         <div
           className="bento-core relative overflow-hidden flex flex-col justify-between min-h-[420px] sm:min-h-[480px] lg:h-[calc(100dvh-250px)] lg:max-h-[680px]"

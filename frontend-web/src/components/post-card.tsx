@@ -711,7 +711,7 @@ export function PostCard({
         {/* Edge-to-Edge Object-Cover Bento Photo Gallery */}
         {imageMedia.length > 0 && (
           <div
-            className="bento-media-grid relative"
+            className="post-photo-row bento-media-grid relative"
             data-count={Math.min(3, imageMedia.length)}
             role="group"
             aria-label="Post photos"
@@ -719,7 +719,7 @@ export function PostCard({
             {imageMedia.map((media, i) => (
               <motion.button
                 layoutId={`post-${post.id}-${i}`}
-                className="post-media bento-media-item"
+                className="post-media post-photo-thumbnail bento-media-item"
                 key={media.url}
                 aria-label={`Open ${media.name}`}
                 onClick={() => setPreview(withPostSource(media, `post-${post.id}-${i}`))}

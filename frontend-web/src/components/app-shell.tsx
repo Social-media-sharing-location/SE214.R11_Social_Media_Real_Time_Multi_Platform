@@ -631,7 +631,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             </nav>
 
             {/* Right Controls */}
-            <div className="flex items-center gap-1 sm:gap-1.5 shrink-0 order-2 lg:order-3">
+            <div className="quick-nav flex items-center gap-1 sm:gap-1.5 shrink-0 order-2 lg:order-3">
               {isFeedRoute && (
                 <button
                   type="button"
@@ -694,7 +694,8 @@ export function AppShell({ children }: { children: ReactNode }) {
 
               <Button
                 variant="ghost"
-                className="sign-in-link w-8 h-8 rounded-full p-0 shrink-0"
+                className="sign-in-link !w-8 !h-8 rounded-full p-0 shrink-0"
+                data-action="sign-out"
                 aria-label={t("shell.signOut")}
                 title={t("shell.signOut")}
                 disabled={!!pending}
