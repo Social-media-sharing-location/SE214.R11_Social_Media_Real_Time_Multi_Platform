@@ -5,6 +5,7 @@ import { Compass, ExternalLink, MapPin, PenSquare, RotateCcw, Star } from "lucid
 import { Button } from "./ui/button";
 import { useSocial } from "./social-provider";
 import { assetUrl } from "@/lib/adapters";
+import { monogramAvatarDataUrl, resolveAvatarSrc } from "@/lib/avatar";
 import { DEFAULT_LOCALE, resolveLocaleTools, translate, type CopyKey, type Locale } from "@/lib/i18n";
 import {
   buildGoogleMapsDirectionsUrl,
@@ -109,7 +110,47 @@ function safeLocale(social: unknown): {
   };
 }
 
-export function deriveSpatialSpots(posts: readonly Post[], locale: Locale): SpatialSpot[] {
+function safeAvatarSrc(avatar?: string, name?: string): string {
+  if (typeof resolveAvatarSrc === "function") return resolveAvatarSrc(avatar, name);
+  return typeof assetUrl === "function" ? assetUrl(avatar) : avatar || "";
+}
+
+function safeMonogramFallback(name?: string): string {
+  if (typeof monogramAvatarDataUrl === "function") return monogramAvatarDataUrl(name);
+  const label = (name || "VS").trim().slice(0, 2).toUpperCase() || "VS";
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><rect width="64" height="64" rx="32" fill="#0d9488"/><text x="50%" y="52%" dominant-baseline="central" text-anchor="middle" fill="#ffffff" font-family="system-ui,sans-serif" font-size="24" font-weight="700">${label}</text></svg>`;
+  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+}
+
+export type PlaceMetadataRecord = {
+  id?: string;
+  name?: string;
+  primaryCategoryId?: string;
+  address?: string;
+  latitude?: number | null;
+  longitude?: number | null;
+  location?: {
+    address?: string;
+    latitude?: number | null;
+    longitude?: number | null;
+  };
+  rating?: number | null;
+  reviewCount?: number;
+};
+
+function formatSpotDisplayName(spot: SpatialSpot, locale: Locale): string {
+  const trimmed = spot.name.trim();
+  if (!trimmed || (trimmed === spot.id && /^place[-_]/i.test(trimmed))) {
+    return locale === "en" ? "Pinned place" : "Địa điểm đã gắn";
+  }
+  return trimmed;
+}
+
+export function deriveSpatialSpots(
+  posts: readonly Post[],
+  locale: Locale,
+  placesById?: Record<string, PlaceMetadataRecord>,
+): SpatialSpot[] {
   const safeLoc: Locale = locale === "en" ? "en" : "vi";
   const openLabel = typeof translate === "function"
     ? translate(safeLoc, "map.openNow")
@@ -153,18 +194,39 @@ export function deriveSpatialSpots(posts: readonly Post[], locale: Locale): Spat
   }
 
   const derived: SpatialSpot[] = [...bucket.values()].map(entry => {
+    const resolved = placesById?.[entry.id];
+    const resolvedName = resolved?.name?.trim();
+    const resolvedAddress = resolved?.location?.address?.trim() || resolved?.address?.trim();
+    const resolvedCategory = resolved?.primaryCategoryId?.trim();
+    const rawLat = resolved?.location ? resolved.location.latitude : resolved?.latitude;
+    const rawLng = resolved?.location ? resolved.location.longitude : resolved?.longitude;
+    const hasCoords =
+      typeof rawLat === "number" &&
+      Number.isFinite(rawLat) &&
+      typeof rawLng === "number" &&
+      Number.isFinite(rawLng);
+
     const avg = entry.scores.length
       ? Math.round((entry.scores.reduce((sum, s) => sum + s, 0) / entry.scores.length) * 10) / 10
       : null;
+    const fallbackScore =
+      typeof resolved?.rating === "number" && Number.isFinite(resolved.rating)
+        ? Math.round(resolved.rating * 10) / 10
+        : null;
+    const fallbackReviews =
+      typeof resolved?.reviewCount === "number" && Number.isFinite(resolved.reviewCount)
+        ? Math.max(0, Math.trunc(resolved.reviewCount))
+        : 0;
+
     return {
       id: entry.id,
-      name: entry.name,
-      categoryId: "cafe",
-      address: entry.address,
-      latitude: null,
-      longitude: null,
-      score: avg,
-      reviewCount: entry.count,
+      name: resolvedName || entry.name,
+      categoryId: resolvedCategory || "cafe",
+      address: resolvedAddress || entry.address,
+      latitude: hasCoords ? rawLat : null,
+      longitude: hasCoords ? rawLng : null,
+      score: avg ?? fallbackScore,
+      reviewCount: Math.max(entry.count, fallbackReviews),
       statusLabel: openLabel,
       isLandmark: false,
     };
@@ -192,10 +254,10 @@ export function deriveSpatialSpots(posts: readonly Post[], locale: Locale): Spat
   return derived.slice(0, 6);
 }
 
-function toPlaceDetail(spot: SpatialSpot): PlaceDetail {
+function toPlaceDetail(spot: SpatialSpot, locale: Locale): PlaceDetail {
   return {
     id: spot.id,
-    name: spot.name,
+    name: formatSpotDisplayName(spot, locale),
     primaryCategoryId: spot.categoryId || "cafe",
     secondaryCategoryIds: [],
     businessStatus: "ACTIVE",
@@ -220,6 +282,7 @@ export function SpatialMapRail({
   const {
     self,
     feedPosts = [],
+    placesById = {},
     people = [],
     following = [],
     blocked = [],
@@ -232,7 +295,7 @@ export function SpatialMapRail({
   const [pendingUser, setPendingUser] = useState("");
   const pendingRef = useRef(false);
 
-  const spots = deriveSpatialSpots(feedPosts, locale);
+  const spots = deriveSpatialSpots(feedPosts, locale, placesById);
   const activeSpot = spots.find(spot => spot.id === activePlaceId) ?? spots[0] ?? null;
 
   const suggestions = people
@@ -434,6 +497,7 @@ export function SpatialMapRail({
               {spots.map((spot, idx) => {
                 const pos = PIN_POSITIONS[idx % PIN_POSITIONS.length];
                 const isActive = activeSpot?.id === spot.id;
+                const displayName = formatSpotDisplayName(spot, locale);
                 return (
                   <button
                     key={spot.id}
@@ -465,7 +529,7 @@ export function SpatialMapRail({
                         />
                       )}
                       <MapPin size={11} aria-hidden="true" />
-                      <span className="max-w-[110px] truncate">{spot.name}</span>
+                      <span className="max-w-[110px] truncate">{displayName}</span>
                       {spot.score !== null && (
                         <span className="tabular-nums opacity-90">{spot.score.toFixed(1)}</span>
                       )}
@@ -501,7 +565,7 @@ export function SpatialMapRail({
                       className="mt-1 text-sm font-bold leading-snug break-words"
                       style={{ color: "var(--text-main)" }}
                     >
-                      {activeSpot.name}
+                      {formatSpotDisplayName(activeSpot, locale)}
                     </h3>
                     <p
                       className="text-xs leading-snug break-words"
@@ -560,7 +624,7 @@ export function SpatialMapRail({
                     data-testid="spatial-write-review-btn"
                     onClick={() => {
                       if (!activeSpot.isLandmark) {
-                        openComposerForPlace(toPlaceDetail(activeSpot));
+                        openComposerForPlace(toPlaceDetail(activeSpot, locale));
                       } else if (typeof document !== "undefined") {
                         const toggle = document.getElementById("composerToggle");
                         const panel = document.getElementById("composerPanel");
@@ -616,8 +680,12 @@ export function SpatialMapRail({
                       <img
                         className="w-9 h-9 rounded-full object-cover block border"
                         style={{ borderColor: "var(--border-subtle)" }}
-                        src={assetUrl(person.avatar)}
+                        src={safeAvatarSrc(person.avatar, person.name)}
                         alt={person.name}
+                        onError={e => {
+                          e.currentTarget.onerror = null;
+                          e.currentTarget.src = safeMonogramFallback(person.name);
+                        }}
                       />
                     </Link>
                     <Link
