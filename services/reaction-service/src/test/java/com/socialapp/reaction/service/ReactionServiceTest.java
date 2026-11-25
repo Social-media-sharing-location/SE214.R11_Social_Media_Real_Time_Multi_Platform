@@ -6,6 +6,8 @@ import com.socialapp.common.dto.ContentAccessResponse;
 import com.socialapp.common.event.KafkaTopics;
 import com.socialapp.common.event.ReactionEvent;
 import com.socialapp.common.exception.BadRequestException;
+import com.socialapp.common.exception.ConflictException;
+import com.socialapp.common.exception.ResourceNotFoundException;
 import com.socialapp.common.security.CurrentUserContext;
 import com.socialapp.reaction.dto.ReactionSummaryResponse;
 import com.socialapp.reaction.dto.UpsertReactionRequest;
@@ -55,6 +57,8 @@ class ReactionServiceTest {
         kafkaTemplate = mock(KafkaTemplate.class);
         reactionService = new ReactionService(reactionRepository, kafkaTemplate, targetAccessService);
         lenient().when(targetAccessService.requireReadable(any(), anyString(), any()))
+                .thenReturn(new ContentAccessResponse(true, true, null));
+        lenient().when(targetAccessService.requireInteractive(any(), anyString(), any()))
                 .thenReturn(new ContentAccessResponse(true, true, "post-owner-1"));
     }
 
@@ -298,6 +302,76 @@ class ReactionServiceTest {
 
         assertThat(summary.total()).isZero();
         assertThat(summary.counts()).isEmpty();
+    }
+
+    @Test
+    void upsert_onPostAtClosedPlace_rejectedWithPlaceClosedWithoutSaveOrEvent() {
+        CurrentUserContext.setForTests("user-1", List.of("USER"));
+        when(targetAccessService.requireInteractive(TargetType.POST, "closed-post-1", "user-1"))
+                .thenThrow(new ConflictException(ContentAccessResponse.DENIAL_PLACE_CLOSED, "Place closed"));
+
+        assertThatThrownBy(() -> reactionService.upsert(
+                new UpsertReactionRequest(TargetType.POST, "closed-post-1", "post-owner-1", ReactionType.LIKE)))
+                .isInstanceOfSatisfying(ConflictException.class,
+                        ex -> assertThat(ex.getCode()).isEqualTo(ContentAccessResponse.DENIAL_PLACE_CLOSED));
+
+        verify(reactionRepository, never()).save(any());
+        verify(reactionRepository, never()).saveAndFlush(any());
+        verify(kafkaTemplate, never()).send(any(String.class), any(), any());
+    }
+
+    @Test
+    void upsert_onCommentAtClosedPlace_rejectedWithPlaceClosedWithoutSaveOrEvent() {
+        CurrentUserContext.setForTests("user-1", List.of("USER"));
+        when(targetAccessService.requireInteractive(TargetType.COMMENT, "closed-comment-1", "user-1"))
+                .thenThrow(new ConflictException(ContentAccessResponse.DENIAL_PLACE_CLOSED, "Place closed"));
+
+        assertThatThrownBy(() -> reactionService.upsert(
+                new UpsertReactionRequest(TargetType.COMMENT, "closed-comment-1", "comment-owner-1", ReactionType.LOVE)))
+                .isInstanceOfSatisfying(ConflictException.class,
+                        ex -> assertThat(ex.getCode()).isEqualTo(ContentAccessResponse.DENIAL_PLACE_CLOSED));
+
+        verify(reactionRepository, never()).save(any());
+        verify(reactionRepository, never()).saveAndFlush(any());
+        verify(kafkaTemplate, never()).send(any(String.class), any(), any());
+    }
+
+    @Test
+    void getSummaryAndMyReaction_onClosedPlace_readHistoryWithoutInteractiveCheck() {
+        CurrentUserContext.setForTests("user-1", List.of("USER"));
+        Reaction existing = existingReaction("reaction-1", "user-1", ReactionType.LIKE);
+        when(reactionRepository.countByTarget(TargetType.POST, "closed-post-1"))
+                .thenReturn(List.of(typeCount(ReactionType.LIKE, 3L)));
+        when(reactionRepository.findByTargetTypeAndTargetIdAndUserId(TargetType.POST, "closed-post-1", "user-1"))
+                .thenReturn(Optional.of(existing));
+
+        assertThat(reactionService.getSummary(TargetType.POST, "closed-post-1").total()).isEqualTo(3L);
+        assertThat(reactionService.getMyReaction(TargetType.POST, "closed-post-1")).contains(existing);
+        verify(targetAccessService, never()).requireInteractive(any(), anyString(), any());
+    }
+
+    @Test
+    void getSummary_unauthorizedViewer_rejectedBeforeQueryingRepository() {
+        CurrentUserContext.clearForTests();
+        when(targetAccessService.requireReadable(TargetType.POST, "friends-post", null))
+                .thenThrow(new ResourceNotFoundException("Reaction target not found"));
+
+        assertThatThrownBy(() -> reactionService.getSummary(TargetType.POST, "friends-post"))
+                .isInstanceOf(ResourceNotFoundException.class);
+
+        verify(reactionRepository, never()).countByTarget(any(), anyString());
+    }
+
+    @Test
+    void getMyReaction_blockedOrUnauthorizedViewer_rejectedBeforeQueryingRepository() {
+        CurrentUserContext.setForTests("blocked-user", List.of("USER"));
+        when(targetAccessService.requireReadable(TargetType.POST, "post-1", "blocked-user"))
+                .thenThrow(new ResourceNotFoundException("Reaction target not found"));
+
+        assertThatThrownBy(() -> reactionService.getMyReaction(TargetType.POST, "post-1"))
+                .isInstanceOf(ResourceNotFoundException.class);
+
+        verify(reactionRepository, never()).findByTargetTypeAndTargetIdAndUserId(any(), anyString(), anyString());
     }
 
     private ReactionRepository.TypeCount typeCount(ReactionType type, long count) {

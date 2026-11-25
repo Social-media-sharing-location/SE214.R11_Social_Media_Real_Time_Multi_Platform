@@ -55,32 +55,61 @@ export function parseFollowStatus(value: unknown): FollowSummary | null {
  * AC1 / AT-08: a Follow must never read as a Friend. Blocking outranks every
  * other state, because a block removes the relationship row server-side.
  */
-export function relationshipBadgeText(summary: RelationshipSummary): RelationshipBadge {
+export function relationshipBadgeText(summary: RelationshipSummary, locale: "vi" | "en" = "vi"): RelationshipBadge {
+  const isEn = locale === "en";
   if (summary.blockedBySelf) {
     return {
-      label: "Đã chặn",
-      detail: "Không thể kết bạn, theo dõi, bình luận hay nhắn tin mới. Lịch sử trước đó vẫn được giữ lại.",
+      label: isEn ? "Blocked" : "Đã chặn",
+      detail: isEn
+        ? "New friend requests, follows, comments, and messages are blocked. Earlier history is preserved."
+        : "Không thể kết bạn, theo dõi, bình luận hay nhắn tin mới. Lịch sử trước đó vẫn được giữ lại.",
       tone: "blocked",
     };
   }
   const { status } = summary.friendship;
   if (status === "FRIENDS") {
-    return { label: "Bạn bè", detail: "Bài viết ở chế độ Bạn bè được hiển thị đầy đủ.", tone: "friend" };
+    return {
+      label: isEn ? "Friends" : "Bạn bè",
+      detail: isEn
+        ? "Friends-only posts are fully visible."
+        : "Bài viết ở chế độ Bạn bè được hiển thị đầy đủ.",
+      tone: "friend",
+    };
   }
   if (status === "PENDING_SENT") {
-    return { label: "Đã gửi lời mời", detail: "Đang chờ người này chấp nhận lời mời kết bạn.", tone: "pending" };
+    return {
+      label: isEn ? "Request sent" : "Đã gửi lời mời",
+      detail: isEn
+        ? "Waiting for this person to accept your friend request."
+        : "Đang chờ người này chấp nhận lời mời kết bạn.",
+      tone: "pending",
+    };
   }
   if (status === "PENDING_RECEIVED") {
-    return { label: "Đang chờ xác nhận", detail: "Người này đã gửi lời mời kết bạn cho bạn.", tone: "pending" };
+    return {
+      label: isEn ? "Pending response" : "Đang chờ xác nhận",
+      detail: isEn
+        ? "This person sent you a friend request."
+        : "Người này đã gửi lời mời kết bạn cho bạn.",
+      tone: "pending",
+    };
   }
   if (summary.following) {
     return {
-      label: "Đang theo dõi",
-      detail: "Đang theo dõi · Chỉ xem bài Công khai. Theo dõi không mở khoá bài Bạn bè.",
+      label: isEn ? "Following" : "Đang theo dõi",
+      detail: isEn
+        ? "Following · Public posts only. Following does not unlock Friends-only posts."
+        : "Đang theo dõi · Chỉ xem bài Công khai. Theo dõi không mở khoá bài Bạn bè.",
       tone: "follow",
     };
   }
-  return { label: "Chưa kết nối", detail: "Bạn chỉ xem được bài viết ở chế độ Công khai.", tone: "stranger" };
+  return {
+    label: isEn ? "Not connected" : "Chưa kết nối",
+    detail: isEn
+      ? "You can only see public posts."
+      : "Bạn chỉ xem được bài viết ở chế độ Công khai.",
+    tone: "stranger",
+  };
 }
 
 export type RelationshipPostCache = {

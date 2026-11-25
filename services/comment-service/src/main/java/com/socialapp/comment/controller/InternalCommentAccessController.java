@@ -21,4 +21,9 @@ public class InternalCommentAccessController {
     public ContentAccessResponse reactionAccess(@PathVariable String id, @RequestParam String viewerId) {
         return commentService.reactionAccess(id, viewerId);
     }
+
+    @GetMapping("/{id}/reaction-read-access")
+    public ContentAccessResponse reactionReadAccess(@PathVariable String id, @RequestParam String viewerId) {
+        return commentService.reactionReadAccess(id, viewerId);
+    }
 }

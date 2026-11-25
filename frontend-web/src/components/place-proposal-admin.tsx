@@ -13,19 +13,77 @@ import {
   type ProposalView,
 } from "@/lib/proposal-contract";
 import { useProposalAdminAccess } from "./proposal-admin-access";
+import { useSocial } from "./social-provider";
+import { DEFAULT_LOCALE, resolveLocaleTools, translate, type CopyKey, type Locale } from "@/lib/i18n";
 
 const pathFor = (id: string) => `/api/place-proposals/${encodeURIComponent(id)}`;
 const coordinatePattern = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
 
+function safeLocale(social: unknown): {
+  locale: Locale;
+  t: (key: CopyKey, params?: Record<string, string | number>) => string;
+} {
+  if (typeof resolveLocaleTools === "function") {
+    const tools = resolveLocaleTools(social as { locale?: unknown; setLocale?: (next: Locale) => void });
+    return { locale: tools.locale, t: tools.t };
+  }
+  return {
+    locale: DEFAULT_LOCALE,
+    t: (key, params) => (typeof translate === "function" ? translate(DEFAULT_LOCALE, key, params) : String(key)),
+  };
+}
+
 export function PlaceProposalAdmin() {
   const access = useProposalAdminAccess();
-  if (access.loading) return <p role="status">Checking authenticated system roles…</p>;
-  if (access.error) return <div><p role="alert">{access.error}</p><Button onClick={access.retry}>Retry role check</Button></div>;
-  if (!access.authorized) return <p role="alert">System ADMIN permission is required to review proposals.</p>;
+  const social = useSocial();
+  const { locale } = safeLocale(social);
+  const isEn = locale === "en";
+  if (access.loading) {
+    return (
+      <div className="bento-shell mx-auto w-full max-w-5xl">
+        <div className="bento-core p-6">
+          <p role="status" className="text-sm text-muted-foreground">
+            {isEn ? "Checking authenticated system roles…" : "Đang kiểm tra quyền quản trị hệ thống…"}
+          </p>
+        </div>
+      </div>
+    );
+  }
+  if (access.error) {
+    return (
+      <div className="bento-shell mx-auto w-full max-w-5xl">
+        <div className="bento-core flex flex-col items-start gap-3 p-6">
+          <p role="alert" className="text-sm text-destructive">{access.error}</p>
+          <Button
+            type="button"
+            className="rounded-full px-5 disabled:opacity-50"
+            style={{ backgroundColor: "var(--accent)", color: "var(--accent-fg)" }}
+            onClick={access.retry}
+          >
+            {isEn ? "Retry role check" : "Thử kiểm tra lại"}
+          </Button>
+        </div>
+      </div>
+    );
+  }
+  if (!access.authorized) {
+    return (
+      <div className="bento-shell mx-auto w-full max-w-5xl">
+        <div className="bento-core p-6">
+          <p role="alert" className="text-sm text-destructive">
+            {isEn ? "System ADMIN permission is required to review proposals." : "Cần quyền System ADMIN để duyệt đề xuất địa điểm."}
+          </p>
+        </div>
+      </div>
+    );
+  }
   return <AdminProposalReview key={access.version} version={access.version} />;
 }
 
 export function AdminProposalReview({ version }: { version: number }) {
+  const social = useSocial();
+  const { locale, t } = safeLocale(social);
+  const isEn = locale === "en";
   const [items, setItems] = useState<ProposalView[]>([]);
   const [proposalId, setProposalId] = useState("");
   const [proposal, setProposal] = useState<ProposalView | null>(null);
@@ -232,58 +290,178 @@ export function AdminProposalReview({ version }: { version: number }) {
     setLocation(latestLocation.current);
   }
 
-  return <section className="mx-auto w-full max-w-3xl space-y-5 p-4" aria-labelledby="admin-proposal-heading">
-    <h2 id="admin-proposal-heading" className="sr-only">Review place proposals</h2>
-    <p className="text-sm text-muted-foreground">Pending queue and detail use the SE214-22 API; approval follows the OpenAPI PB-02 contract (backend decision endpoint tracked in SE214-25).</p>
-    {busy && <p role="status">Loading proposal data…</p>}
-    <h3 className="text-lg font-semibold">Pending proposals</h3>
-    <ul className="space-y-1.5">{items.map(item => <li key={item.id} className="min-w-0"><Button type="button" variant={proposal?.id === item.id ? "secondary" : "ghost"} aria-current={proposal?.id === item.id ? "true" : undefined} className="h-auto w-full min-w-0 max-w-full shrink justify-start whitespace-normal [overflow-wrap:anywhere] py-2 text-left" data-proposal={item.id} disabled={busy || unresolved} onClick={() => void open(item.id)}>{item.name} · {item.id}</Button></li>)}</ul>
-    {!busy && !items.length && <p>No pending proposals loaded. Open a proposal by ID to read its current state.</p>}
-    <form data-form="proposal-lookup" className="space-y-2" onSubmit={event => { event.preventDefault(); return open(proposalId); }}>
-      <div className="flex flex-col gap-1.5">
-        <label htmlFor="admin-proposal-id" className="!my-0 !block !font-medium">Proposal ID</label>
-        <input id="admin-proposal-id" name="proposalId" value={proposalId} onChange={event => setProposalId(event.target.value)} disabled={busy || unresolved} className="w-full rounded-md border bg-background px-3 py-2" />
-      </div>
-      <Button type="submit" disabled={busy || unresolved || !proposalId.trim()}>Open proposal by ID</Button>
-    </form>
-    {proposal && <article data-proposal-id={proposal.id} className="space-y-4 rounded-lg border border-border p-4">
-      <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2">{Object.entries({
-        id: proposal.id,
-        name: proposal.name,
-        primaryCategoryId: proposal.primaryCategoryId,
-        address: proposal.address ?? "None",
-        latitude: proposal.latitude !== undefined ? String(proposal.latitude) : "Not provided",
-        longitude: proposal.longitude !== undefined ? String(proposal.longitude) : "Not provided",
-        status: proposal.status,
-        placeId: proposal.placeId ?? "None",
-      }).map(([field, value]) => <div key={field} className="min-w-0 space-y-0.5 rounded-md bg-secondary/40 px-3 py-2"><dt className="text-xs font-semibold text-muted-foreground">{field}</dt><dd data-field={field} className={value === "None" || value === "Not provided" ? "[overflow-wrap:anywhere] text-sm text-muted-foreground" : "[overflow-wrap:anywhere] text-sm font-medium"}>{value}</dd></div>)}</dl>
-      {mediaItems.map(item => (
-        <div key={item.id} data-media-id={item.id}>
-          <SecureImage
-            src={item.url}
-            alt={`Proposal: ${proposal.name}`}
-            className="max-h-64 max-w-full rounded-md object-cover"
-          />
+  return <section className="bento-shell mx-auto w-full max-w-5xl" aria-labelledby="admin-proposal-heading">
+    <div className="bento-core flex flex-col gap-6 p-5 sm:p-6">
+      <header className="flex flex-col gap-2.5 border-b border-border pb-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 id="admin-proposal-heading" className="sr-only">
+            {isEn ? "Review place proposals" : t("proposals.adminTitle")}
+          </h2>
+          <span
+            className="rounded-full px-3 py-1 text-xs font-semibold"
+            style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent-ink)" }}
+          >
+            {t("proposals.adminBadge")}
+          </span>
         </div>
-      ))}
-      {mediaError && <p role="status" className="text-sm text-muted-foreground">{mediaError}</p>}
-      <form data-form="proposal-decision" onSubmit={approve} className="space-y-3">
-        {proposal.status === "PENDING" && <>
-          <p>Verify the street address and coordinates. Approval explicitly confirms this location; Maps is not required.</p>
-          <div className="flex flex-col gap-1.5">
-            <label htmlFor="admin-address" className="!my-0 !block !font-medium">Address</label>
-            <input id="admin-address" name="address" type="text" value={location.address} onChange={event => edit("address", event.target.value)} disabled={busy || unresolved} aria-invalid={error ? true : undefined} aria-describedby={error ? "admin-proposal-error" : undefined} className="w-full rounded-md border bg-background px-3 py-2" />
-          </div>
-          {(["latitude", "longitude"] as const).map(axis => <div key={axis} className="flex flex-col gap-1.5">
-            <label htmlFor={`admin-${axis}`} className="!my-0 !block !font-medium">{axis === "latitude" ? "Latitude" : "Longitude"}</label>
-            <input id={`admin-${axis}`} name={axis} type="text" inputMode="decimal" value={location[axis]} onChange={event => edit(axis, event.target.value)} disabled={busy || unresolved} aria-invalid={error ? true : undefined} aria-describedby={error ? "admin-proposal-error" : undefined} className="w-full rounded-md border bg-background px-3 py-2" />
-          </div>)}
-        </>}
-        <Button type="submit" data-action="approve-proposal" disabled={busy || proposal.status !== "PENDING"}>{busy ? "Checking…" : unresolved ? "Read decision result" : "Approve verified location"}</Button>
-      </form>
-    </article>}
-    {error && <p id="admin-proposal-error" role="alert" className="text-sm text-destructive">{error}</p>}
-    {unresolved && <p role="status" className="text-sm text-muted-foreground">Decision unresolved. Location fields are locked until this proposal ID is read successfully.</p>}
-    {notice && <p role="status" className="text-sm font-medium">{notice}</p>}
+        <p className="text-xs leading-relaxed text-muted-foreground">
+          {isEn
+            ? "Pending queue and detail use the SE214-22 API; approval follows the OpenAPI PB-02 contract (backend decision endpoint tracked in SE214-25)."
+            : "Hàng chờ và chi tiết sử dụng API SE214-22; phê duyệt tuân thủ hợp đồng OpenAPI PB-02."}
+        </p>
+      </header>
+      {busy && (
+        <p role="status" className="text-xs font-medium text-muted-foreground">
+          {isEn ? "Loading proposal data…" : "Đang tải dữ liệu đề xuất…"}
+        </p>
+      )}
+
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        <div className="lg:col-span-5 flex flex-col gap-4 min-w-0">
+          <h3 className="text-base font-bold tracking-tight text-foreground">
+            {isEn ? "Pending proposals" : "Đề xuất chờ duyệt"}
+          </h3>
+          <ul className="space-y-1.5 list-none p-0 m-0">
+            {items.map(item => (
+              <li key={item.id} className="min-w-0">
+                <Button
+                  type="button"
+                  variant={proposal?.id === item.id ? "secondary" : "ghost"}
+                  aria-current={proposal?.id === item.id ? "true" : undefined}
+                  className="h-auto w-full min-w-0 max-w-full shrink justify-start whitespace-normal [overflow-wrap:anywhere] rounded-xl py-2.5 px-3 text-left"
+                  data-proposal={item.id}
+                  disabled={busy || unresolved}
+                  onClick={() => void open(item.id)}
+                >
+                  {item.name} · {item.id}
+                </Button>
+              </li>
+            ))}
+          </ul>
+          {!busy && !items.length && (
+            <div className="rounded-2xl border border-dashed border-border bg-secondary/35 p-4">
+              <p className="text-sm leading-relaxed text-muted-foreground">
+                {isEn
+                  ? "No pending proposals loaded. Open a proposal by ID to read its current state."
+                  : "Chưa có đề xuất chờ duyệt nào. Nhập mã đề xuất để xem trạng thái hiện tại."}
+              </p>
+            </div>
+          )}
+          <form data-form="proposal-lookup" className="flex flex-col gap-3 pt-4 border-t border-border" onSubmit={event => { event.preventDefault(); return open(proposalId); }}>
+            <div className="flex flex-col gap-1.5">
+              <label htmlFor="admin-proposal-id" className="!my-0 !block !font-medium">
+                {isEn ? "Proposal ID" : "Mã đề xuất"}
+              </label>
+              <input
+                id="admin-proposal-id"
+                name="proposalId"
+                value={proposalId}
+                onChange={event => setProposalId(event.target.value)}
+                disabled={busy || unresolved}
+                className="w-full rounded-xl border border-border bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/30"
+              />
+            </div>
+            <Button
+              type="submit"
+              className="self-start rounded-full px-5 font-semibold disabled:opacity-50"
+              style={{ backgroundColor: "var(--accent)", color: "var(--accent-fg)" }}
+              disabled={busy || unresolved || !proposalId.trim()}
+            >
+              {isEn ? "Open proposal by ID" : "Mở đề xuất theo mã"}
+            </Button>
+          </form>
+        </div>
+
+        <div className="lg:col-span-7 min-w-0 flex flex-col gap-4">
+          {proposal && (
+            <article data-proposal-id={proposal.id} className="space-y-4 rounded-lg border border-border p-4 bg-background/50">
+              <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2 m-0">
+                {Object.entries({
+                  id: proposal.id,
+                  name: proposal.name,
+                  primaryCategoryId: proposal.primaryCategoryId,
+                  address: proposal.address ?? "None",
+                  latitude: proposal.latitude !== undefined ? String(proposal.latitude) : "Not provided",
+                  longitude: proposal.longitude !== undefined ? String(proposal.longitude) : "Not provided",
+                  status: proposal.status,
+                  placeId: proposal.placeId ?? "None",
+                }).map(([field, value]) => (
+                  <div key={field} className="min-w-0 space-y-0.5 rounded-xl bg-secondary/40 px-3 py-2">
+                    <dt className="text-xs font-semibold text-muted-foreground">{field}</dt>
+                    <dd
+                      data-field={field}
+                      className={
+                        value === "None" || value === "Not provided"
+                          ? "m-0 [overflow-wrap:anywhere] text-sm text-muted-foreground"
+                          : "m-0 [overflow-wrap:anywhere] text-sm font-medium tabular-nums"
+                      }
+                    >
+                      {value}
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+              {mediaItems.map(item => (
+                <div key={item.id} data-media-id={item.id}>
+                  <SecureImage
+                    src={item.url}
+                    alt={`Proposal: ${proposal.name}`}
+                    className="max-h-64 max-w-full rounded-2xl object-cover"
+                  />
+                </div>
+              ))}
+              {mediaError && <p role="status" className="text-sm text-muted-foreground">{mediaError}</p>}
+              <form data-form="proposal-decision" onSubmit={approve} className="space-y-4 pt-2 border-t border-border">
+                {proposal.status === "PENDING" && (
+                  <>
+                    <p className="text-sm leading-relaxed text-muted-foreground">
+                      {isEn
+                        ? "Verify the street address and coordinates. Approval explicitly confirms this location; Maps is not required."
+                        : "Xác minh địa chỉ và tọa độ. Phê duyệt sẽ xác nhận trực tiếp vị trí này."}
+                    </p>
+                    <div className="flex flex-col gap-1.5">
+                      <label htmlFor="admin-address" className="!my-0 !block !font-medium">
+                        {isEn ? "Address" : t("proposals.addressLabel")}
+                      </label>
+                      <input id="admin-address" name="address" type="text" value={location.address} onChange={event => edit("address", event.target.value)} disabled={busy || unresolved} aria-invalid={error ? true : undefined} aria-describedby={error ? "admin-proposal-error" : undefined} className="w-full rounded-xl border border-border bg-background px-3 py-2 text-sm" />
+                    </div>
+                    {(["latitude", "longitude"] as const).map(axis => (
+                      <div key={axis} className="flex flex-col gap-1.5">
+                        <label htmlFor={`admin-${axis}`} className="!my-0 !block !font-medium">
+                          {axis === "latitude" ? (isEn ? "Latitude" : "Vĩ độ") : (isEn ? "Longitude" : "Kinh độ")}
+                        </label>
+                        <input id={`admin-${axis}`} name={axis} type="text" inputMode="decimal" value={location[axis]} onChange={event => edit(axis, event.target.value)} disabled={busy || unresolved} aria-invalid={error ? true : undefined} aria-describedby={error ? "admin-proposal-error" : undefined} className="w-full rounded-xl border border-border bg-background px-3 py-2 text-sm tabular-nums" />
+                      </div>
+                    ))}
+                  </>
+                )}
+                <Button
+                  type="submit"
+                  className="rounded-full px-5 font-semibold disabled:opacity-50"
+                  style={{ backgroundColor: "var(--accent)", color: "var(--accent-fg)" }}
+                  data-action="approve-proposal"
+                  disabled={busy || proposal.status !== "PENDING"}
+                >
+                  {busy
+                    ? (isEn ? "Checking…" : "Đang kiểm tra…")
+                    : unresolved
+                      ? (isEn ? "Read decision result" : "Đọc kết quả duyệt")
+                      : (isEn ? "Approve verified location" : "Phê duyệt vị trí đã xác minh")}
+                </Button>
+              </form>
+            </article>
+          )}
+          {error && <p id="admin-proposal-error" role="alert" className="rounded-xl border border-destructive/25 bg-destructive/10 px-3.5 py-2.5 text-sm text-destructive">{error}</p>}
+          {unresolved && (
+            <p role="status" className="rounded-xl border border-border bg-secondary/50 px-3.5 py-2.5 text-sm text-muted-foreground">
+              {isEn
+                ? "Decision unresolved. Location fields are locked until this proposal ID is read successfully."
+                : "Kết quả duyệt chưa xác định. Trường vị trí tạm khóa cho đến khi đọc lại thành công."}
+            </p>
+          )}
+          {notice && <p role="status" className="rounded-xl border border-border bg-secondary/50 px-3.5 py-2.5 text-sm font-medium">{notice}</p>}
+        </div>
+      </div>
+    </div>
   </section>;
 }

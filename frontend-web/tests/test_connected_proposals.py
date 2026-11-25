@@ -51,6 +51,8 @@ async def login(browser, email):
     await input_text(browser, "#login-password", "Passw0rd!test")
     await submit(browser, ".login-form")
     await poll(browser, "location.pathname === '/' && document.querySelector('.nav-item')", "account login", timeout=30)
+    await click(browser, '[data-testid="locale-en"]')
+    await poll(browser, 'document.documentElement.lang === "en"', "switch locale to English for proposal suite", timeout=15)
 
 
 async def set_image(browser, image, *, valid=True):

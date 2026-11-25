@@ -391,7 +391,7 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
     if (path === '/api/comments' && method === 'POST') {
       valid(body.content?.trim(), 'content must not be blank'); valid(body.targetType !== 'COMMENT', 'Comments cannot be content targets');
       const parent = target(body.targetType, body.targetId);
-      valid(!(body.targetType === 'POST' && isPlaceInteractionLocked(parent.placeId)), 'Không thể bình luận: địa điểm đã đóng cửa', 403, 'PLACE_CLOSED');
+      valid(!(body.targetType === 'POST' && isPlaceInteractionLocked(parent.placeId)), 'Không thể bình luận: địa điểm đã đóng cửa', 409, 'PLACE_CLOSED');
       valid(!isBlockedEitherWay(actor, parent.authorId), 'Không thể bình luận: đang có chặn giữa hai bên', 403);
       if (body.parentCommentId) {
         const c = find('comments', body.parentCommentId); valid(!c.deleted, 'Comment not found', 404); valid(c.targetId === body.targetId && c.targetType === body.targetType, 'Reply parent mismatch');
@@ -416,7 +416,7 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
       if (method === 'DELETE') { state[collection] = state[collection].filter(r => !pair(r)); if (collection === 'reactions') counts(query.get('targetType'), query.get('targetId')); return null; }
       if (method === 'PUT') {
         const content = target(body.targetType, body.targetId); if (collection === 'reactions') valid(['LIKE', 'LOVE', 'HAHA', 'WOW', 'SAD', 'ANGRY'].includes(body.type), 'Invalid reaction');
-        if (collection === 'reactions') valid(!(body.targetType === 'POST' && isPlaceInteractionLocked(content.placeId)), 'Không thể bày tỏ cảm xúc: địa điểm đã đóng cửa', 403, 'PLACE_CLOSED');
+        if (collection === 'reactions') valid(!(body.targetType === 'POST' && isPlaceInteractionLocked(content.placeId)), 'Không thể bày tỏ cảm xúc: địa điểm đã đóng cửa', 409, 'PLACE_CLOSED');
         if (collection === 'reactions') valid(!isBlockedEitherWay(actor, content.authorId), 'Không thể bày tỏ cảm xúc: đang có chặn giữa hai bên', 403);
         if (existing) { if (collection === 'reactions') existing.type = body.type; return existing; }
         const row = { id: id(collection === 'saved' ? 'saved' : 'reaction'), ...body, targetOwnerId: content.authorId, userId: actor, createdAt: stamp() };

@@ -6,8 +6,10 @@ import { ExternalLink, MapPin, Star } from "lucide-react";
 import { api, ApiError, SessionChangedError } from "@/lib/api-client";
 import { useSocial } from "@/components/social-provider";
 import { PlaceMap } from "@/components/place-map";
+import type { MapStatus } from "@/lib/place-map";
 import { SecureImage } from "@/components/secure-media";
 import { Button } from "@/components/ui/button";
+import { DEFAULT_LOCALE, resolveLocaleTools, translate, type CopyKey, type Locale } from "@/lib/i18n";
 import {
   buildGoogleMapsDirectionsUrl,
   businessStatusLabel,
@@ -35,28 +37,74 @@ type SubSectionState<T> =
   | { key: string; status: "error"; message: string }
   | { key: string; status: "ready"; data: T };
 
-function formatPublishedAt(value?: string): string | null {
+function formatPublishedAt(value?: string, locale: Locale = "vi"): string | null {
   if (!value) return null;
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
-  return date.toLocaleString("vi-VN");
+  return date.toLocaleString(locale === "en" ? "en-US" : "vi-VN");
 }
 
 function isAbortError(error: unknown): boolean {
   return error instanceof Error && error.name === "AbortError";
 }
 
-function renderPlacePostCard(post: PlacePostRead, authenticated: boolean) {
+function safeLocale(social: unknown): {
+  locale: Locale;
+  t: (key: CopyKey, params?: Record<string, string | number>) => string;
+} {
+  if (typeof resolveLocaleTools === "function") {
+    const tools = resolveLocaleTools(social as { locale?: unknown; setLocale?: (next: Locale) => void });
+    return { locale: tools.locale, t: tools.t };
+  }
+  return {
+    locale: DEFAULT_LOCALE,
+    t: (key, params) => (typeof translate === "function" ? translate(DEFAULT_LOCALE, key, params) : String(key)),
+  };
+}
+
+function authorMonogram(label: string, anonymous: boolean): string {
+  if (anonymous) return "?";
+  const parts = label.trim().split(/\s+/).filter(Boolean);
+  if (!parts.length) return "?";
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+}
+
+function ReviewAuthorAvatar({ label, anonymous }: { label: string; anonymous: boolean }) {
+  const initials = authorMonogram(label, anonymous);
+  return (
+    <span
+      aria-hidden="true"
+      className="inline-flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden rounded-full border border-border text-[11px] font-bold text-white select-none"
+      style={{
+        background: anonymous
+          ? "linear-gradient(135deg, #334155 0%, #475569 100%)"
+          : "linear-gradient(135deg, #0f2930 0%, #0d9488 100%)",
+      }}
+    >
+      {initials}
+    </span>
+  );
+}
+
+function renderPlacePostCard(post: PlacePostRead, authenticated: boolean, locale: Locale) {
+  const isEn = locale === "en";
   if (post.accessMode === "ANONYMOUS_READ_ONLY") {
+    const anonLabel = isEn ? "Anonymous user" : post.authorDisplay;
     return (
-      <article key={post.postId} className="space-y-2 rounded-lg border border-border bg-card p-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="font-medium text-foreground">{post.authorDisplay}</span>
-          <span className="rounded-full bg-secondary px-2.5 py-0.5 text-xs text-muted-foreground">
-            Chỉ đọc · Bạn bè
-          </span>
+      <article key={post.postId} className="bento-shell">
+        <div className="bento-core space-y-2 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <ReviewAuthorAvatar label={anonLabel} anonymous />
+              <span className="font-semibold text-foreground">{anonLabel}</span>
+            </div>
+            <span className="rounded-full bg-secondary px-2.5 py-0.5 text-xs text-muted-foreground">
+              {isEn ? "Read-only · Friends" : "Chỉ đọc · Bạn bè"}
+            </span>
+          </div>
+          {post.content && <p className="whitespace-pre-wrap text-sm text-foreground break-words">{post.content}</p>}
         </div>
-        {post.content && <p className="whitespace-pre-wrap text-sm text-foreground">{post.content}</p>}
       </article>
     );
   }
@@ -64,80 +112,87 @@ function renderPlacePostCard(post: PlacePostRead, authenticated: boolean) {
   const canViewAuthor = post.permissions.canViewAuthor;
   const authorLabel = canViewAuthor
     ? post.author.displayName || post.author.id
-    : "Người dùng ẩn danh";
-  const publishedLabel = formatPublishedAt(post.publishedAt);
+    : isEn ? "Anonymous user" : "Người dùng ẩn danh";
+  const publishedLabel = formatPublishedAt(post.publishedAt, locale);
   const visibleMedia = (post.mediaUrls ?? []).filter(url =>
     url.startsWith("/api/media/") ? authenticated : /^https?:\/\//.test(url),
   );
 
   return (
-    <article key={post.postId} className="space-y-3 rounded-lg border border-border bg-card p-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2">
-          {authenticated && canViewAuthor ? (
-            <Link
-              href={`/profile/${encodeURIComponent(post.author.id)}`}
-              className="font-medium text-foreground hover:underline"
-            >
-              {authorLabel}
-            </Link>
-          ) : (
-            <span className="font-medium text-foreground">{authorLabel}</span>
-          )}
-          <span className="rounded-full bg-secondary px-2.5 py-0.5 text-xs font-medium text-foreground">
-            {post.postType === "REVIEW" ? "Đánh giá" : "Chia sẻ"}
-          </span>
-          {post.postType === "REVIEW" && post.review && (
-            <span className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2.5 py-0.5 text-xs font-semibold text-primary">
-              <Star size={12} aria-hidden="true" />
-              {post.review.authorScore}/5
+    <article key={post.postId} className="bento-shell">
+      <div className="bento-core space-y-3 p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <ReviewAuthorAvatar label={authorLabel} anonymous={!canViewAuthor} />
+            {authenticated && canViewAuthor ? (
+              <Link
+                href={`/profile/${encodeURIComponent(post.author.id)}`}
+                className="font-semibold text-foreground hover:underline"
+              >
+                {authorLabel}
+              </Link>
+            ) : (
+              <span className="font-semibold text-foreground">{authorLabel}</span>
+            )}
+            <span className="rounded-full bg-secondary px-2.5 py-0.5 text-xs font-semibold text-foreground">
+              {post.postType === "REVIEW" ? (isEn ? "Review" : "Đánh giá") : (isEn ? "Share" : "Chia sẻ")}
             </span>
+            {post.postType === "REVIEW" && post.review && (
+              <span
+                className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-bold tabular-nums"
+                style={{ backgroundColor: "var(--score-amber-soft)", color: "var(--score-amber)" }}
+              >
+                <Star size={12} fill="currentColor" aria-hidden="true" />
+                {post.review.authorScore}/5
+              </span>
+            )}
+            <span className="rounded-full border border-border px-2 py-0.5 text-xs text-muted-foreground">
+              {post.visibility === "PUBLIC" ? (isEn ? "Public" : "Công khai") : (isEn ? "Friends" : "Bạn bè")}
+            </span>
+          </div>
+          {publishedLabel && (
+            <time dateTime={post.publishedAt} className="text-xs text-muted-foreground tabular-nums">
+              {publishedLabel}
+            </time>
           )}
-          <span className="rounded-full border border-border px-2 py-0.5 text-xs text-muted-foreground">
-            {post.visibility === "PUBLIC" ? "Công khai" : "Bạn bè"}
-          </span>
         </div>
-        {publishedLabel && (
-          <time dateTime={post.publishedAt} className="text-xs text-muted-foreground">
-            {publishedLabel}
-          </time>
+
+        {post.content && <p className="whitespace-pre-wrap text-sm text-foreground break-words">{post.content}</p>}
+
+        {visibleMedia.length > 0 && (
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+            {visibleMedia.map((url, index) =>
+              url.startsWith("/api/media/") ? (
+                <SecureImage
+                  key={`${post.postId}-media-${index}`}
+                  src={url}
+                  alt={`Ảnh bài viết của ${authorLabel}`}
+                  className="h-36 w-full rounded-xl border border-border object-cover"
+                />
+              ) : (
+                <img
+                  key={`${post.postId}-media-${index}`}
+                  src={url}
+                  alt={`Ảnh bài viết của ${authorLabel}`}
+                  className="h-36 w-full rounded-xl border border-border object-cover"
+                />
+              ),
+            )}
+          </div>
+        )}
+
+        {authenticated && (
+          <div>
+            <Link
+              href={`/post/${encodeURIComponent(post.postId)}`}
+              className="text-xs font-semibold hover:underline"
+              style={{ color: "var(--accent-ink)" }}
+            >
+              {isEn ? "View details" : "Xem chi tiết"}
+            </Link>
+          </div>
         )}
       </div>
-
-      {post.content && <p className="whitespace-pre-wrap text-sm text-foreground">{post.content}</p>}
-
-      {visibleMedia.length > 0 && (
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-          {visibleMedia.map((url, index) =>
-            url.startsWith("/api/media/") ? (
-              <SecureImage
-                key={`${post.postId}-media-${index}`}
-                src={url}
-                alt={`Ảnh bài viết của ${authorLabel}`}
-                className="h-36 w-full rounded-md border border-border object-cover"
-              />
-            ) : (
-              <img
-                key={`${post.postId}-media-${index}`}
-                src={url}
-                alt={`Ảnh bài viết của ${authorLabel}`}
-                className="h-36 w-full rounded-md border border-border object-cover"
-              />
-            ),
-          )}
-        </div>
-      )}
-
-      {authenticated && (
-        <div>
-          <Link
-            href={`/post/${encodeURIComponent(post.postId)}`}
-            className="text-sm font-medium text-primary hover:underline"
-          >
-            Xem chi tiết
-          </Link>
-        </div>
-      )}
     </article>
   );
 }
@@ -147,7 +202,10 @@ const getVersionSnapshot = () => api.getVersion();
 const getServerVersionSnapshot = () => -1;
 
 export function PlaceDetail({ id }: { id: string }) {
-  const { session, openComposerForPlace } = useSocial();
+  const social = useSocial();
+  const { locale, t } = safeLocale(social);
+  const isEn = locale === "en";
+  const { session, openComposerForPlace } = social;
   const authenticated = Boolean(session);
   const version = useSyncExternalStore(
     subscribeVersion,
@@ -162,6 +220,11 @@ export function PlaceDetail({ id }: { id: string }) {
   const [primaryReload, setPrimaryReload] = useState(0);
   const [ratingReload, setRatingReload] = useState(0);
   const [postsReload, setPostsReload] = useState(0);
+  const [rawMapPhase, setRawMapPhase] = useState<{ id: string; phase: "loading" | "ready" | "unconfigured" | "error" }>({
+    id,
+    phase: "loading",
+  });
+  const mapPhase = rawMapPhase.id === id ? rawMapPhase.phase : "loading";
 
   const primaryKey = `${id}:${sessionKey}:${primaryReload}`;
   const ratingKey = `${id}:${sessionKey}:${ratingReload}`;
@@ -319,43 +382,64 @@ export function PlaceDetail({ id }: { id: string }) {
     };
   }, [id, postsKey, authenticated]);
 
+  const mapPlace = placeState.status === "ready" ? placeState.data : null;
+  const hasCoords = Boolean(
+    mapPlace && mapPlace.location.latitude !== null && mapPlace.location.longitude !== null,
+  );
+
+  function handleMapStatusChange(status: MapStatus) {
+    const nextPhase: "loading" | "ready" | "unconfigured" | "error" =
+      status.phase === "ready"
+        ? "ready"
+        : status.phase === "error"
+          ? status.message.includes("chưa được cấu hình") || status.message.includes("not configured")
+            ? "unconfigured"
+            : "error"
+          : "loading";
+    setRawMapPhase(prev => (prev.id === id && prev.phase === nextPhase ? prev : { id, phase: nextPhase }));
+  }
+
   if (placeState.status === "loading") {
     return (
-      <section className="empty-state" role="status">
-        Đang tải thông tin địa điểm…
+      <section className="bento-shell" role="status">
+        <div className="bento-core empty-state p-6">{t("places.loading")}</div>
       </section>
     );
   }
 
   if (placeState.status === "not_found") {
     return (
-      <section className="empty-state" role="status">
-        <p>Không tìm thấy địa điểm.</p>
+      <section className="bento-shell" role="status">
+        <div className="bento-core empty-state p-6">
+          <p>{isEn ? "Place not found." : "Không tìm thấy địa điểm."}</p>
+        </div>
       </section>
     );
   }
 
   if (placeState.status === "error") {
     return (
-      <section className="empty-state space-y-3" role="alert">
-        <p>{placeState.message}</p>
-        <Button
-          type="button"
-          variant="outline"
-          onClick={() => {
-            setPrimaryReload(c => c + 1);
-            if (ratingState.status === "error") setRatingReload(c => c + 1);
-            if (postsState.status === "error") setPostsReload(c => c + 1);
-          }}
-        >
-          Thử tải lại
-        </Button>
+      <section className="bento-shell" role="alert">
+        <div className="bento-core empty-state space-y-3 p-6">
+          <p>{placeState.message}</p>
+          <Button
+            type="button"
+            variant="outline"
+            className="rounded-full"
+            onClick={() => {
+              setPrimaryReload(c => c + 1);
+              if (ratingState.status === "error") setRatingReload(c => c + 1);
+              if (postsState.status === "error") setPostsReload(c => c + 1);
+            }}
+          >
+            {isEn ? "Retry" : "Thử tải lại"}
+          </Button>
+        </div>
       </section>
     );
   }
 
   const place = placeState.data;
-  const hasCoords = place.location.latitude !== null && place.location.longitude !== null;
   const mapPoint = hasCoords
     ? { latitude: place.location.latitude as number, longitude: place.location.longitude as number }
     : null;
@@ -363,134 +447,235 @@ export function PlaceDetail({ id }: { id: string }) {
   const canWriteHere = canPostToTarget({ kind: "place", place }, "SHARE").allowed;
 
   return (
-    <div className="space-y-6 pb-8">
-      <section className="space-y-3 rounded-xl border border-border bg-card p-5" aria-label="Thông tin địa điểm">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="space-y-2">
-            <h2 className="text-2xl font-bold tracking-tight text-foreground">{place.name}</h2>
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="rounded-full bg-primary/10 px-3 py-0.5 text-xs font-medium text-primary">
-                {categoryLabel(place.primaryCategoryId)}
-              </span>
-              {place.secondaryCategoryIds.map(categoryId => (
+    <div className="space-y-5 pb-8 min-w-0">
+      <section className="bento-shell" aria-label={isEn ? "Place overview" : "Thông tin địa điểm"}>
+        <div className="bento-core space-y-3 p-5">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="space-y-2 min-w-0 flex-1">
+              <h2 className="text-2xl font-bold tracking-tight text-foreground break-words">{place.name}</h2>
+              <div className="flex flex-wrap items-center gap-2">
                 <span
-                  key={categoryId}
-                  className="rounded-full bg-secondary px-3 py-0.5 text-xs text-muted-foreground"
+                  className="rounded-full px-3 py-0.5 text-xs font-semibold"
+                  style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent-ink)" }}
                 >
-                  {categoryLabel(categoryId)}
+                  {categoryLabel(place.primaryCategoryId)}
                 </span>
-              ))}
-              <span className="rounded-full border border-border px-3 py-0.5 text-xs font-medium text-foreground">
-                {businessStatusLabel(place.businessStatus)}
-              </span>
+                {place.secondaryCategoryIds.map(categoryId => (
+                  <span
+                    key={categoryId}
+                    className="rounded-full bg-secondary px-3 py-0.5 text-xs text-muted-foreground"
+                  >
+                    {categoryLabel(categoryId)}
+                  </span>
+                ))}
+                <span className="rounded-full border border-border px-3 py-0.5 text-xs font-semibold text-foreground">
+                  {businessStatusLabel(place.businessStatus)}
+                </span>
+              </div>
+            </div>
+
+            <div
+              className="rounded-2xl border px-3.5 py-2.5 text-sm shrink-0"
+              style={{ backgroundColor: "var(--surface-subtle)", borderColor: "var(--border-subtle)" }}
+            >
+              {ratingState.status === "ready" && (
+                <p className="inline-flex items-center gap-1.5 font-bold tabular-nums m-0" style={{ color: "var(--score-amber)" }}>
+                  <Star size={16} fill="currentColor" aria-hidden="true" />
+                  <span>
+                    {ratingState.data.rating !== null
+                      ? `${ratingState.data.rating.toFixed(1)} / 5 (${t("places.reviewsCount", { count: ratingState.data.nReview })})`
+                      : t("places.noReviews")}
+                  </span>
+                </p>
+              )}
+              {ratingState.status === "loading" && (
+                <p role="status" className="text-muted-foreground m-0">{isEn ? "Loading rating…" : "Đang tải điểm đánh giá…"}</p>
+              )}
+              {ratingState.status === "unavailable" && (
+                <p className="text-muted-foreground m-0">{isEn ? "No rating data yet" : "Chưa có dữ liệu điểm đánh giá"}</p>
+              )}
+              {ratingState.status === "error" && (
+                <div role="alert" className="space-y-1.5">
+                  <p className="text-destructive m-0">{ratingState.message}</p>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setRatingReload(c => c + 1)}
+                  >
+                    {isEn ? "Retry" : "Thử tải lại"}
+                  </Button>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section className="bento-shell" aria-label={isEn ? "Location and directions" : "Vị trí và chỉ đường"}>
+        <div className="bento-core space-y-4 p-5">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="space-y-1 min-w-0 flex-1">
+              <h3 className="text-base font-bold text-foreground m-0">{isEn ? "Location" : "Vị trí"}</h3>
+              <p className="flex items-start gap-2 text-sm text-foreground break-words m-0">
+                <MapPin size={16} className="mt-0.5 shrink-0" style={{ color: "var(--accent)" }} aria-hidden="true" />
+                <span>{place.location.address}</span>
+              </p>
+              {hasCoords && (
+                <p className="text-xs text-muted-foreground tabular-nums m-0">
+                  {t("places.coordinatesLabel")}: {formatCoordinate(place.location.latitude as number)},{" "}
+                  {formatCoordinate(place.location.longitude as number)}
+                </p>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {authenticated && canWriteHere && (
+                <Button
+                  type="button"
+                  id="placeWritePostBtn"
+                  className="h-auto rounded-full px-4 py-2 text-xs font-semibold disabled:opacity-50"
+                  style={{ backgroundColor: "var(--accent)", color: "var(--accent-fg)" }}
+                  onClick={() => openComposerForPlace(place)}
+                >
+                  {isEn ? "Write a post here" : "Viết bài tại địa điểm này"}
+                </Button>
+              )}
+              {directionsUrl && (
+                <a
+                  href={directionsUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  data-testid="place-directions-link"
+                  className="inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold no-underline hover:opacity-90"
+                  style={{ backgroundColor: "var(--accent)", color: "var(--accent-fg)" }}
+                >
+                  <span>{t("places.directions")}</span>
+                  <ExternalLink size={13} aria-hidden="true" />
+                </a>
+              )}
             </div>
           </div>
 
-          <div className="rounded-lg border border-border bg-secondary/20 px-3 py-2 text-sm">
-            {ratingState.status === "ready" && (
-              <p className="inline-flex items-center gap-1.5 font-medium text-foreground">
-                <Star size={15} aria-hidden="true" />
-                <span>
-                  {ratingState.data.rating !== null
-                    ? `${ratingState.data.rating.toFixed(1)} / 5 (${ratingState.data.nReview} đánh giá)`
-                    : "Chưa có đánh giá"}
-                </span>
-              </p>
-            )}
-            {ratingState.status === "loading" && (
-              <p role="status" className="text-muted-foreground">Đang tải điểm đánh giá…</p>
-            )}
-            {ratingState.status === "unavailable" && (
-              <p className="text-muted-foreground">Chưa có dữ liệu điểm đánh giá</p>
-            )}
-            {ratingState.status === "error" && (
-              <div role="alert" className="space-y-1.5">
-                <p className="text-destructive">{ratingState.message}</p>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setRatingReload(c => c + 1)}
+          <div
+            data-map-status={hasCoords ? mapPhase : "no-coordinates"}
+            className={
+              hasCoords && mapPhase !== "ready"
+                ? [
+                    "space-y-3 rounded-2xl border p-4",
+                    "[&_section]:!border-0 [&_section]:!bg-transparent [&_section]:!p-0",
+                    mapPhase === "error"
+                      ? "[&_[role='alert']]:!text-[var(--danger)] [&_[role='alert']]:!m-0 [&_[role='alert']]:!text-xs"
+                      : "[&_[role='alert']]:!text-[var(--text-sub)] [&_[role='alert']]:!m-0 [&_[role='alert']]:!text-xs",
+                  ].join(" ")
+                : "space-y-3"
+            }
+            style={
+              hasCoords && mapPhase !== "ready"
+                ? {
+                    background:
+                      "radial-gradient(circle at 82% 24%, rgba(13, 148, 136, 0.14), transparent 56%), var(--surface-subtle)",
+                    borderColor: "var(--border-subtle)",
+                  }
+                : undefined
+            }
+          >
+            {hasCoords && mapPhase !== "ready" && (
+              <div
+                className="relative overflow-hidden rounded-xl border p-4"
+                style={{
+                  backgroundColor: "var(--surface-card)",
+                  borderColor: "var(--border-subtle)",
+                }}
+              >
+                <svg
+                  aria-hidden="true"
+                  viewBox="0 0 560 150"
+                  className="pointer-events-none absolute inset-0 h-full w-full opacity-45"
                 >
-                  Thử tải lại
-                </Button>
+                  <path
+                    d="M0 36 H560 M0 78 H560 M0 118 H560 M84 0 V150 M210 0 V150 M350 0 V150 M472 0 V150"
+                    stroke="var(--map-grid)"
+                    strokeWidth="1"
+                  />
+                  <path
+                    d="M-20 110 C 110 88, 220 132, 340 82 S 470 46, 580 70"
+                    fill="none"
+                    stroke="var(--map-water-deep)"
+                    strokeWidth="10"
+                    strokeLinecap="round"
+                    opacity="0.5"
+                  />
+                  <circle cx="332" cy="84" r="7" fill="var(--accent)" />
+                  <circle cx="332" cy="84" r="18" fill="var(--accent)" opacity="0.2" />
+                </svg>
+                <div className="relative flex flex-wrap items-center justify-between gap-3">
+                  <div className="space-y-1 min-w-0">
+                    <span
+                      className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold"
+                      style={{
+                        backgroundColor: "var(--surface-subtle)",
+                        borderColor: "var(--border-subtle)",
+                        color: "var(--text-sub)",
+                      }}
+                    >
+                      <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: "var(--accent)" }} />
+                      {isEn ? "Saigon Coordinate Preview" : "Xem trước tọa độ Sài Gòn"}
+                    </span>
+                    <p className="text-sm font-semibold text-foreground break-words m-0">{place.name}</p>
+                    <p className="text-xs break-words m-0" style={{ color: "var(--text-sub)" }}>
+                      {place.location.address}
+                    </p>
+                  </div>
+                  <div
+                    className="rounded-xl border px-3 py-2 text-xs font-semibold tabular-nums shrink-0"
+                    style={{
+                      backgroundColor: "var(--surface-subtle)",
+                      borderColor: "var(--border-subtle)",
+                      color: "var(--text-main)",
+                    }}
+                  >
+                    {formatCoordinate(place.location.latitude as number)},{" "}
+                    {formatCoordinate(place.location.longitude as number)}
+                  </div>
+                </div>
               </div>
             )}
+            <PlaceMap key={place.id} point={mapPoint} placeName={place.name} locale={locale} onStatusChange={handleMapStatusChange} />
           </div>
         </div>
       </section>
 
-      <section className="space-y-4 rounded-xl border border-border bg-card p-5" aria-label="Vị trí và chỉ đường">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="space-y-1">
-            <h3 className="text-base font-semibold text-foreground">Vị trí</h3>
-            <p className="flex items-start gap-2 text-sm text-foreground">
-              <MapPin size={16} className="mt-0.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-              <span>{place.location.address}</span>
-            </p>
-            {hasCoords && (
-              <p className="text-xs text-muted-foreground">
-                Tọa độ: {formatCoordinate(place.location.latitude as number)},{" "}
-                {formatCoordinate(place.location.longitude as number)}
-              </p>
-            )}
-          </div>
-
-          {authenticated && canWriteHere && (
-            <Button
-              type="button"
-              id="placeWritePostBtn"
-              className="h-auto"
-              onClick={() => openComposerForPlace(place)}
-            >
-              Viết bài tại địa điểm này
-            </Button>
-          )}
-          {directionsUrl && (
-            <a
-              href={directionsUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              data-testid="place-directions-link"
-              className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3.5 py-2 text-sm font-medium text-primary-foreground hover:opacity-90"
-            >
-              <span>Chỉ đường</span>
-              <ExternalLink size={14} aria-hidden="true" />
-            </a>
-          )}
-        </div>
-
-        <PlaceMap key={place.id} point={mapPoint} placeName={place.name} />
-      </section>
-
-      <section className="space-y-3" aria-label="Bài viết và đánh giá">
-        <h3 className="text-base font-semibold text-foreground">Bài viết &amp; Đánh giá</h3>
+      <section className="space-y-3" aria-label={t("places.reviewsHeading")}>
+        <h3 className="text-base font-bold text-foreground">{t("places.reviewsHeading")}</h3>
         {postsState.status === "loading" && (
           <p role="status" className="text-sm text-muted-foreground">
-            Đang tải bài viết…
+            {isEn ? "Loading posts…" : "Đang tải bài viết…"}
           </p>
         )}
         {postsState.status === "unavailable" && (
           <p className="text-sm text-muted-foreground">
-            Chưa có bài viết nào tại địa điểm này.
+            {isEn ? "No posts at this place yet." : "Chưa có bài viết nào tại địa điểm này."}
           </p>
         )}
         {postsState.status === "error" && (
-          <div role="alert" className="space-y-2 rounded-lg border border-border bg-card p-4">
-            <p className="text-sm text-destructive">{postsState.message}</p>
-            <Button type="button" variant="outline" size="sm" onClick={() => setPostsReload(c => c + 1)}>
-              Thử tải lại
-            </Button>
+          <div role="alert" className="bento-shell">
+            <div className="bento-core space-y-2 p-4">
+              <p className="text-sm text-destructive m-0">{postsState.message}</p>
+              <Button type="button" variant="outline" size="sm" onClick={() => setPostsReload(c => c + 1)}>
+                {isEn ? "Retry" : "Thử tải lại"}
+              </Button>
+            </div>
           </div>
         )}
         {postsState.status === "ready" && postsState.data.content.length === 0 && (
           <p className="text-sm text-muted-foreground">
-            Chưa có bài viết nào tại địa điểm này.
+            {isEn ? "No posts at this place yet." : "Chưa có bài viết nào tại địa điểm này."}
           </p>
         )}
         {postsState.status === "ready" && postsState.data.content.length > 0 && (
           <div className="space-y-3">
-            {postsState.data.content.map(post => renderPlacePostCard(post, authenticated))}
+            {postsState.data.content.map(post => renderPlacePostCard(post, authenticated, locale))}
           </div>
         )}
       </section>

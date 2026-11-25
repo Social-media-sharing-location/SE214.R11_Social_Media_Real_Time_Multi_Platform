@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import ts from 'typescript';
 import * as postContract from '../src/lib/place-post-contract.ts';
 import * as adapters from '../src/lib/adapters.ts';
+import * as i18n from '../src/lib/i18n.ts';
 import * as socialContract from '../src/lib/social-relationship-contract.ts';
 
 /**
@@ -67,7 +68,8 @@ function makeRequire(hooks, social) {
                   : name.includes('relationship-actions') ? { RelationshipActions: 'relationship-actions' }
                     : name.includes('secure-media') ? { SecureImage: 'secure-image', SecureVideo: 'secure-video' }
                       : name.includes('lib/adapters') ? adapters
-                        : name.includes('place-post-contract') ? postContract
+                        : name.includes('lib/i18n') ? i18n
+                          : name.includes('place-post-contract') ? postContract
                           : name.includes('social-relationship-contract') ? socialContract
                             : name.includes('lucide-react') ? iconsStub
                               : {});
@@ -234,7 +236,7 @@ test('PostCard scopes interact permission copy away from edit, delete, and repor
 
   const editCard = postCard({ post: ownPost, addComment: async () => {}, reactToPost: async () => {}, editPost: async () => { throw forbidden(); } });
   editCard.open();
-  editCard.list(node => node.type === 'dropdown-item').find(node => textOf(node) === 'Edit Post').props.onSelect();
+  editCard.list(node => node.type === 'dropdown-item').find(node => node.props?.['data-menu-action'] === 'edit').props.onSelect();
   editCard.open();
   editCard.list(node => node.type === 'form').at(-1).props.onSubmit({ preventDefault() {} });
   await tick();
@@ -244,7 +246,7 @@ test('PostCard scopes interact permission copy away from edit, delete, and repor
 
   const deleteCard = postCard({ post: ownPost, addComment: async () => {}, reactToPost: async () => {}, deletePost: async () => { throw forbidden(); } });
   deleteCard.open();
-  deleteCard.list(node => node.type === 'dropdown-item').find(node => textOf(node) === 'Delete Post').props.onSelect();
+  deleteCard.list(node => node.type === 'dropdown-item').find(node => node.props?.['data-menu-action'] === 'delete').props.onSelect();
   deleteCard.open();
   deleteCard.find(node => node.props?.['data-testid'] === 'delete-post-confirm').props.onClick();
   await tick();
@@ -254,7 +256,7 @@ test('PostCard scopes interact permission copy away from edit, delete, and repor
 
   const reportCard = postCard({ post: ownPost, addComment: async () => {}, reactToPost: async () => {}, reportPost: async () => { throw forbidden(); } });
   reportCard.open();
-  reportCard.list(node => node.type === 'dropdown-item').find(node => textOf(node) === 'Report').props.onSelect();
+  reportCard.list(node => node.type === 'dropdown-item').find(node => node.props?.['data-menu-action'] === 'report').props.onSelect();
   reportCard.open();
   reportCard.list(node => node.type === 'form').at(-1).props.onSubmit({
     preventDefault() {},

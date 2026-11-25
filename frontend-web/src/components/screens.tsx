@@ -37,7 +37,23 @@ import {
   validateProfileImageFile,
 } from "@/lib/profile-contract";
 import { assetUrl } from "@/lib/adapters";
+import { DEFAULT_LOCALE, normalizeLocale, resolveLocaleTools, translate, type CopyKey, type Locale } from "@/lib/i18n";
 import type { Person, Post } from "@/lib/types";
+
+function safeLocale(social: unknown): {
+  locale: Locale;
+  setLocale: (next: Locale) => void;
+  t: (key: CopyKey, params?: Record<string, string | number>) => string;
+} {
+  if (typeof resolveLocaleTools === "function") {
+    return resolveLocaleTools(social as { locale?: unknown; setLocale?: (next: Locale) => void });
+  }
+  return {
+    locale: DEFAULT_LOCALE,
+    setLocale: () => {},
+    t: (key, params) => (typeof translate === "function" ? translate(DEFAULT_LOCALE, key, params) : String(key)),
+  };
+}
 
 const path = (page: string, value = "") =>
   `${page === "feed" ? "" : `/${page}`}${value ? `/${encodeURIComponent(value)}` : ""}` ||
@@ -61,20 +77,84 @@ function useAsyncAction(context?: RelationshipActionContext) {
   return { pending, error, run };
 }
 
-function ActionFeedback({ pending, error }: { pending: string; error: string }) {
-  return error ? <p role="alert">{error}</p> : pending ? <p role="status">Working…</p> : null;
+function ActionFeedback({ pending, error, isEn = false }: { pending: string; error: string; isEn?: boolean }) {
+  if (error) {
+    return (
+      <p
+        role="alert"
+        className="mt-2 rounded-xl border border-destructive/25 bg-destructive/10 px-3 py-1.5 text-xs font-medium text-destructive"
+      >
+        {error}
+      </p>
+    );
+  }
+  if (pending) {
+    return (
+      <p
+        role="status"
+        className="mt-2 inline-flex items-center gap-2 rounded-full border border-border bg-secondary/70 px-3 py-1.5 text-xs font-medium text-muted-foreground"
+      >
+        <span
+          aria-hidden="true"
+          className="h-1.5 w-1.5 rounded-full bg-[var(--accent)] animate-pulse"
+        />
+        {isEn ? "Syncing…" : "Đang đồng bộ…"}
+      </p>
+    );
+  }
+  return null;
 }
 
 function Screen({ children }: { children: ReactNode }) {
   return <div className="screen-content min-w-0">{children}</div>;
 }
 
+function monogramInitials(name?: string): string {
+  const parts = (name || "").trim().split(/\s+/).filter(Boolean);
+  if (!parts.length) return "VS";
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+}
+
+function monogramDataUrl(name?: string): string {
+  const initials = monogramInitials(name).replace(/[<>&"']/g, "");
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#0f2930"/><stop offset="55%" stop-color="#0d9488"/><stop offset="100%" stop-color="#19242f"/></linearGradient></defs><rect width="96" height="96" rx="48" fill="url(#g)"/><text x="50%" y="53%" dominant-baseline="middle" text-anchor="middle" fill="#ffffff" font-family="system-ui,-apple-system,sans-serif" font-size="34" font-weight="700" letter-spacing="1">${initials}</text></svg>`;
+  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+}
+
+function isPlaceholderMedia(url?: string): boolean {
+  const value = url?.trim();
+  return (
+    !value ||
+    value.includes("share_avatar_circle.png") ||
+    value.startsWith("http://fixture/") ||
+    /\/media\/(?:avatar|cover)\.png(?:$|[?#])/i.test(value)
+  );
+}
+
+function isFallbackAvatarUrl(url?: string): boolean {
+  const value = url?.trim();
+  return (
+    !value ||
+    value.includes("share_avatar_circle.png") ||
+    value.startsWith("http://fixture/") ||
+    /\/media\/avatar\.png(?:$|[?#])/i.test(value)
+  );
+}
+
 function Avatar({ person }: { person: Person }) {
+  const fallback = monogramDataUrl(person.name);
+  const src = isFallbackAvatarUrl(person.avatar) ? fallback : assetUrl(person.avatar);
   return (
     <img
       className="person-avatar"
-      src={assetUrl(person.avatar)}
+      src={src}
       alt={person.name}
+      onError={(event) => {
+        if (event.currentTarget.src !== fallback) {
+          event.currentTarget.src = fallback;
+        }
+      }}
     />
   );
 }
@@ -83,12 +163,12 @@ function Avatar({ person }: { person: Person }) {
  * AC1: the public profile details as one scannable definition list. Empty fields are omitted
  * rather than rendered as blank rows, and a profile with nothing to show renders no list at all.
  */
-function ProfileMeta({ person }: { person: Person }) {
+function ProfileMeta({ person, isEn = false }: { person: Person; isEn?: boolean }) {
   const entries = [
-    ["Nơi làm việc", person.workplace?.trim() || ""],
-    ["Vị trí", person.location.trim()],
-    ["Giới tính", genderLabel(person.gender)],
-    ["Ngày sinh", formatProfileDob(person.dob)],
+    [isEn ? "Workplace" : "Nơi làm việc", person.workplace?.trim() || ""],
+    [isEn ? "Location" : "Vị trí", person.location.trim()],
+    [isEn ? "Gender" : "Giới tính", genderLabel(person.gender)],
+    [isEn ? "Birthday" : "Ngày sinh", formatProfileDob(person.dob)],
   ].filter(([, value]) => value !== "");
   if (!entries.length) return null;
   return (
@@ -115,10 +195,12 @@ function Empty({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
-function NoMatches() {
+function NoMatches({ isEn = false }: { isEn?: boolean }) {
   return (
     <div data-no-results role="status">
-      <Empty title="No matches found">Try another name or keyword.</Empty>
+      <Empty title={isEn ? "No matches found" : "Không tìm thấy kết quả"}>
+        {isEn ? "Try another name or keyword." : "Hãy thử tên hoặc từ khóa khác."}
+      </Empty>
     </div>
   );
 }
@@ -190,6 +272,9 @@ function Tabs({
 
 export function MessagesScreen({ name = "" }: { name?: string }) {
   const router = useRouter();
+  const social = useSocial();
+  const { locale, t } = safeLocale(social);
+  const isEn = locale === "en";
   const {
     people,
     self,
@@ -202,7 +287,7 @@ export function MessagesScreen({ name = "" }: { name?: string }) {
     searchPeople,
     blocked,
     unblockUser,
-  } = useSocial();
+  } = social;
   const action = useAsyncAction("message");
   const { run } = action;
   const [query, setQuery] = useState("");
@@ -258,200 +343,213 @@ export function MessagesScreen({ name = "" }: { name?: string }) {
 
   return (
     <Screen>
-      <p className="page-intro">A little closer, wherever you are.</p>
-      <div className={`messenger${person ? " chat-open" : ""}`}>
-        <section className="conversation-list" aria-label="Conversations">
-          <Search
-            label="Search conversations"
-            value={query}
-            onChange={setQuery}
-          />
-          {visible.map(([name, conversation]) => {
-            const contact = people.find((person) => person.id === name);
-            return (
-              <Link
-                key={name}
-                data-search-item
-                className={`conversation${name === person?.id ? " selected" : ""}`}
-                aria-current={name === person?.id ? "page" : undefined}
-                href={path("messages", name)}
-              >
-                {contact && <Avatar person={contact} />}
-                <div className="row-copy">
-                  <strong>{contact?.name || "Conversation"}</strong>
-                  <p>
-                    {conversation.messages.at(-1)?.text ||
-                      "Start a conversation"}
-                  </p>
-                </div>
-                {conversation.unread > 0 ? (
-                  <span
-                    className="count-badge"
-                    aria-label={`${conversation.unread} unread messages`}
-                  >
-                    {conversation.unread}
-                  </span>
-                ) : (
-                  <span className="muted" aria-hidden="true">
-                    ↗
-                  </span>
-                )}
-              </Link>
-            );
-          })}
-          {!visible.length && <NoMatches />}
-          <Button
-            type="button"
-            data-action="new-chat"
-            className="primary-btn full-width h-auto"
-            onClick={(event) => {
-              pickerTrigger.current = event.currentTarget;
-              setPickerQuery("");
-              setPickerOpen(true);
-            }}
-          >
-            + New message
-          </Button>
-        </section>
-        <section
-          className="chat-panel"
-          aria-label={
-            person ? `Conversation with ${person.name}` : "Conversation"
-          }
-        >
-          {person ? (
-            <>
-              <header className="chat-header">
+      <p className="page-intro">
+        {isEn ? "A little closer, wherever you are." : "Trò chuyện thời gian thực cùng bạn bè."}
+      </p>
+      <div className="bento-shell">
+        <div className={`bento-core overflow-hidden !border-0 messenger${person ? " chat-open" : ""}`}>
+          <section className="conversation-list" aria-label={t("messages.conversations")}>
+            <Search
+              label={isEn ? "Search conversations" : "Tìm cuộc trò chuyện"}
+              value={query}
+              onChange={setQuery}
+            />
+            {visible.map(([id, conversation]) => {
+              const contact = people.find((item) => item.id === id);
+              const isSelected = id === person?.id;
+              return (
                 <Link
-                  href="/messages"
-                  className="icon-btn chat-back"
-                  aria-label="Back to conversations"
+                  key={id}
+                  data-search-item
+                  className={`conversation rounded-2xl border border-transparent transition-colors hover:bg-[var(--surface-subtle)]${isSelected ? " selected" : ""}`}
+                  style={isSelected ? { backgroundColor: "var(--accent-soft)", borderColor: "var(--border-accent)" } : undefined}
+                  aria-current={isSelected ? "page" : undefined}
+                  href={path("messages", id)}
                 >
-                  ←
-                </Link>
-                <Avatar person={person} />
-                <div>
-                  <Link
-                    className="text-link"
-                    href={path("profile", person.id)}
-                  >
-                    {person.name}
-                  </Link>
-                  <p className="muted">Personal conversation</p>
-                </div>
-              </header>
-              <div
-                ref={history}
-                className="chat-history"
-                role="log"
-                aria-label="Message history"
-                aria-live="polite"
-                aria-relevant="additions text"
-              >
-                {chat?.messages.length ? (
-                  chat.messages.map((message, index) => (
-                    <div
-                      key={message.id || index}
-                      className={`message-bubble${message.own ? " outgoing" : ""}${message.sharedPost ? " shared-post-message" : ""}`}
-                      data-testid={message.sharedPost ? "shared-post-message" : undefined}
+                  {contact && <Avatar person={contact} />}
+                  <div className="row-copy">
+                    <strong>{contact?.name || (isEn ? "Conversation" : "Cuộc trò chuyện")}</strong>
+                    <p>
+                      {conversation.messages.at(-1)?.text ||
+                        (isEn ? "Start a conversation" : "Bắt đầu cuộc trò chuyện")}
+                    </p>
+                  </div>
+                  {conversation.unread > 0 ? (
+                    <span
+                      className="count-badge tabular-nums"
+                      aria-label={`${conversation.unread} unread messages`}
                     >
-                      <MessageText text={message.text} />
-                      {message.sharedPost && (
-                        <Link
-                          className="shared-post-link"
-                          data-testid="shared-post-link"
-                          href={`/post/${encodeURIComponent(message.sharedPost.id)}`}
-                        >
-                          <strong>Post by {message.sharedPost.author}</strong>
-                          <span>
-                            {message.sharedPost.text || "Open the shared post"}
-                          </span>
-                        </Link>
-                      )}
-                      <span>
-                        {message.own
-                          ? "You · sent"
-                          : person.name}
-                      </span>
-                    </div>
-                  ))
-                ) : (
-                  <Empty title="Say hello">
-                    Your first message starts here.
-                  </Empty>
-                )}
-              </div>
-              {isBlocked && (
-                <div className="chat-blocked" role="status">
-                  <p>
-                    <strong>Bạn đã chặn {person.name}.</strong> Tin nhắn cũ vẫn được giữ lại và vẫn đọc được;
-                    hãy bỏ chặn để nhắn tiếp.
-                  </p>
-                  <Button
-                    type="button"
-                    data-action="unblock"
-                    data-value={person.id}
-                    className="secondary-btn h-auto"
-                    disabled={!!action.pending}
-                    onClick={() => void run("unblock", () => unblockUser(person.id), "block")}
+                      {conversation.unread}
+                    </span>
+                  ) : (
+                    <span className="muted" aria-hidden="true">
+                      ↗
+                    </span>
+                  )}
+                </Link>
+              );
+            })}
+            {!visible.length && <NoMatches isEn={isEn} />}
+            <Button
+              type="button"
+              data-action="new-chat"
+              className="primary-btn full-width h-auto rounded-full"
+              onClick={(event) => {
+                pickerTrigger.current = event.currentTarget;
+                setPickerQuery("");
+                setPickerOpen(true);
+              }}
+            >
+              {isEn ? "+ New message" : "+ Tin nhắn mới"}
+            </Button>
+          </section>
+          <section
+            className="chat-panel"
+            aria-label={
+              person ? `Conversation with ${person.name}` : t("messages.conversations")
+            }
+          >
+            {person ? (
+              <>
+                <header className="chat-header">
+                  <Link
+                    href="/messages"
+                    className="icon-btn chat-back"
+                    aria-label={isEn ? "Back to conversations" : "Quay lại danh sách"}
                   >
-                    Bỏ chặn
-                  </Button>
-                </div>
-              )}
-              <form
-                data-form="message"
-                className="message-form"
-                onSubmit={submit}
-              >
-                <Input
-                  ref={input}
-                  className="h-auto"
-                  name="message"
-                  disabled={!!action.pending || isBlocked}
-                  aria-label="Message"
-                  placeholder={isBlocked ? "Đang chặn người dùng này" : "Write a message…"}
-                  required
-                  maxLength={2000}
-                  autoComplete="off"
-                  value={message}
-                  onChange={(event) => setMessage(event.target.value)}
-                />
-                <Button
-                  type="submit"
-                  className="primary-btn h-auto"
-                  disabled={!message.trim() || !!action.pending || isBlocked}
+                    ←
+                  </Link>
+                  <Avatar person={person} />
+                  <div>
+                    <Link
+                      className="text-link"
+                      href={path("profile", person.id)}
+                    >
+                      {person.name}
+                    </Link>
+                    <p className="muted">{isEn ? "Personal conversation" : "Cuộc trò chuyện riêng"}</p>
+                  </div>
+                </header>
+                <div
+                  ref={history}
+                  className="chat-history"
+                  role="log"
+                  aria-label="Message history"
+                  aria-live="polite"
+                  aria-relevant="additions text"
                 >
-                  Send
+                  {chat?.messages.length ? (
+                    chat.messages.map((messageItem, index) => (
+                      <div
+                        key={messageItem.id || index}
+                        className={`message-bubble border border-[var(--border-subtle)]${messageItem.own ? " outgoing border-transparent" : ""}${messageItem.sharedPost ? " shared-post-message" : ""}`}
+                        data-testid={messageItem.sharedPost ? "shared-post-message" : undefined}
+                      >
+                        <MessageText text={messageItem.text} />
+                        {messageItem.sharedPost && (
+                          <Link
+                            className="shared-post-link"
+                            data-testid="shared-post-link"
+                            href={`/post/${encodeURIComponent(messageItem.sharedPost.id)}`}
+                          >
+                            <strong>{isEn ? `Post by ${messageItem.sharedPost.author}` : `Bài viết của ${messageItem.sharedPost.author}`}</strong>
+                            <span>
+                              {messageItem.sharedPost.text || (isEn ? "Open the shared post" : "Mở bài viết được chia sẻ")}
+                            </span>
+                          </Link>
+                        )}
+                        <span>
+                          {messageItem.own
+                            ? (isEn ? "You · sent" : "Bạn · đã gửi")
+                            : person.name}
+                        </span>
+                      </div>
+                    ))
+                  ) : (
+                    <Empty title={isEn ? "Say hello" : "Gửi lời chào"}>
+                      {isEn ? "Your first message starts here." : "Tin nhắn đầu tiên bắt đầu tại đây."}
+                    </Empty>
+                  )}
+                </div>
+                {isBlocked && (
+                  <div className="chat-blocked" role="status">
+                    <p>
+                      {isEn ? (
+                        <>
+                          <strong>You blocked {person.name}.</strong> Previous messages remain preserved and readable;
+                          unblock to resume messaging.
+                        </>
+                      ) : (
+                        <>
+                          <strong>Bạn đã chặn {person.name}.</strong> Tin nhắn cũ vẫn được giữ lại và vẫn đọc được;
+                          hãy bỏ chặn để nhắn tiếp.
+                        </>
+                      )}
+                    </p>
+                    <Button
+                      type="button"
+                      data-action="unblock"
+                      data-value={person.id}
+                      className="secondary-btn h-auto rounded-full"
+                      disabled={!!action.pending}
+                      onClick={() => void run("unblock", () => unblockUser(person.id), "block")}
+                    >
+                      {t("friends.unblock")}
+                    </Button>
+                  </div>
+                )}
+                <form
+                  data-form="message"
+                  className="message-form"
+                  onSubmit={submit}
+                >
+                  <Input
+                    ref={input}
+                    className="h-auto"
+                    name="message"
+                    disabled={!!action.pending || isBlocked}
+                    aria-label={t("messages.title")}
+                    placeholder={isBlocked ? (isEn ? "This user is blocked" : "Đang chặn người dùng này") : t("messages.placeholder")}
+                    required
+                    maxLength={2000}
+                    autoComplete="off"
+                    value={message}
+                    onChange={(event) => setMessage(event.target.value)}
+                  />
+                  <Button
+                    type="submit"
+                    className="primary-btn h-auto rounded-full"
+                    disabled={!message.trim() || !!action.pending || isBlocked}
+                  >
+                    {t("messages.send")}
+                  </Button>
+                </form>
+              </>
+            ) : (
+              <div className="chat-placeholder">
+                <Empty
+                  title={name ? (isEn ? "Conversation not found" : "Không tìm thấy cuộc trò chuyện") : t("messages.conversations")}
+                >
+                  {t("messages.selectPrompt")}
+                </Empty>
+                <Button
+                  type="button"
+                  data-action="new-chat"
+                  className="primary-btn h-auto rounded-full"
+                  onClick={(event) => {
+                    pickerTrigger.current = event.currentTarget;
+                    setPickerQuery("");
+                    setPickerOpen(true);
+                  }}
+                >
+                  {isEn ? "Start a conversation" : "Bắt đầu cuộc trò chuyện"}
                 </Button>
-              </form>
-            </>
-          ) : (
-            <div className="chat-placeholder">
-              <Empty
-                title={name ? "Conversation not found" : "Your conversations"}
-              >
-                {name
-                  ? "Choose someone from your conversations or start a new message."
-                  : "Choose a conversation or start a new message."}
-              </Empty>
-              <Button
-                type="button"
-                data-action="new-chat"
-                className="primary-btn h-auto"
-                onClick={(event) => {
-                  pickerTrigger.current = event.currentTarget;
-                  setPickerQuery("");
-                  setPickerOpen(true);
-                }}
-              >
-                Start a conversation
-              </Button>
-            </div>
-          )}
-        </section>
+              </div>
+            )}
+          </section>
+        </div>
+        <ActionFeedback {...action} isEn={isEn} />
       </div>
-      <ActionFeedback {...action} />
       <Dialog open={pickerOpen} onOpenChange={setPickerOpen}>
         <DialogContent
           className="platform-dialog !m-0 overflow-y-auto"
@@ -463,13 +561,13 @@ export function MessagesScreen({ name = "" }: { name?: string }) {
           }}
         >
           <DialogHeader className="dialog-heading">
-            <DialogTitle>New message</DialogTitle>
+            <DialogTitle>{isEn ? "New message" : "Tin nhắn mới"}</DialogTitle>
           </DialogHeader>
           <DialogDescription>
-            Choose someone to start a conversation.
+            {isEn ? "Choose someone to start a conversation." : "Chọn người bạn muốn bắt đầu trò chuyện."}
           </DialogDescription>
           <Search
-            label="Search people"
+            label={isEn ? "Search people" : "Tìm người dùng"}
             value={pickerQuery}
             onChange={setPickerQuery}
           />
@@ -488,10 +586,11 @@ export function MessagesScreen({ name = "" }: { name?: string }) {
                   });
                 }}
               >
-                {person.name}
+                <Avatar person={person} />
+                <span className="min-w-0 truncate font-medium">{person.name}</span>
               </Link>
             ))}
-            {!choices.length && <NoMatches />}
+            {!choices.length && <NoMatches isEn={isEn} />}
           </div>
         </DialogContent>
       </Dialog>
@@ -500,6 +599,9 @@ export function MessagesScreen({ name = "" }: { name?: string }) {
 }
 
 export function FriendsScreen({ filter = "all" }: { filter?: string }) {
+  const social = useSocial();
+  const { locale, t } = safeLocale(social);
+  const isEn = locale === "en";
   const {
     people,
     friends,
@@ -516,7 +618,7 @@ export function FriendsScreen({ filter = "all" }: { filter?: string }) {
     unblockUser,
     searchPeople,
     toggleFollow,
-  } = useSocial();
+  } = social;
   const action = useAsyncAction("friend");
   const { run } = action;
   const [query, setQuery] = useState("");
@@ -551,134 +653,155 @@ export function FriendsScreen({ filter = "all" }: { filter?: string }) {
 
   return (
     <Screen>
-      <p className="page-intro">Familiar faces. New connections.</p>
-      <Tabs
-        page="friends"
-        selected={selected}
-        items={[
-          ["all", "Your friends"],
-          ["requests", `Requests (${requests.length})`],
-          ["suggestions", "Suggestions"],
-          ["following", "Following"],
-          ["blocked", `Blocked (${blocked.length})`],
-        ]}
-      />
-      <Search label="Search people" value={query} onChange={setQuery} />
-      <ActionFeedback {...action} />
-      {selected === "following" && <p className="muted">Following among loaded profiles.</p>}
-      <div className="person-list">
-        {visible.map((person) => (
-          <div key={person.id} data-search-item>
-            <article className="person-row">
-              <Link
-                href={path("profile", person.id)}
-                aria-label={`View ${person.name} profile`}
-              >
-                <Avatar person={person} />
-              </Link>
-              <div className="row-copy">
-                <Link className="text-link" href={path("profile", person.id)}>
-                  {person.name}
-                </Link>
-                <p>{person.location}</p>
-              </div>
-              <div className="row-actions">
-                {selected === "blocked" ? (
-                  <Button
-                    type="button"
-                    data-action="unblock"
-                    data-value={person.id}
-                    className="secondary-btn h-auto"
-                    disabled={!!action.pending}
-                    onClick={() => void run("unblock", () => unblockUser(person.id), "block")}
+      <p className="page-intro">
+        {isEn ? "Familiar faces. New connections." : "Quản lý bạn bè, lời mời kết nối và danh sách theo dõi."}
+      </p>
+      <div className="bento-shell">
+        <div className="bento-core p-4 sm:p-5 space-y-4">
+          <Tabs
+            page="friends"
+            selected={selected}
+            items={[
+              ["all", t("friends.tabAll")],
+              ["requests", `${t("friends.tabRequests")} (${requests.length})`],
+              ["suggestions", isEn ? "Suggestions" : "Gợi ý"],
+              ["following", t("friends.tabFollowing")],
+              ["blocked", `${t("friends.tabBlocked")} (${blocked.length})`],
+            ]}
+          />
+          <Search label={t("friends.searchPlaceholder")} value={query} onChange={setQuery} />
+          <ActionFeedback {...action} isEn={isEn} />
+          {selected === "following" && (
+            <p className="muted">
+              {isEn ? "Following among loaded profiles." : "Đang theo dõi trong danh sách đã tải."}
+            </p>
+          )}
+          <div className="person-list">
+            {visible.map((person) => (
+              <div key={person.id} data-search-item>
+                <article className="person-row">
+                  <Link
+                    href={path("profile", person.id)}
+                    aria-label={`View ${person.name} profile`}
                   >
-                    Bỏ chặn
-                  </Button>
-                ) : selected === "requests" ? (
-                  <>
-                    <Button
-                      type="button"
-                      data-action="accept"
-                      data-value={person.id}
-                      className="primary-btn h-auto"
-                      disabled={!!action.pending}
-                      onClick={() => void run("accept", () => acceptFriend(person.id))}
-                    >
-                      Accept
-                    </Button>
-                    <Button
-                      type="button"
-                      data-action="decline"
-                      data-value={person.id}
-                      className="secondary-btn h-auto"
-                      disabled={!!action.pending}
-                      onClick={() => void run("decline", () => declineFriend(person.id))}
-                    >
-                      Decline
-                    </Button>
-                  </>
-                ) : selected === "all" ? (
-                  <>
-                    <Button asChild className="secondary-btn h-auto">
-                      <Link href={path("messages", person.id)}>Message</Link>
-                    </Button>
-                    <Button className="secondary-btn h-auto" disabled={!!action.pending}
-                      onClick={() => void run("remove", () => removeFriend(person.id))}>Unfriend</Button>
-                  </>
-                ) : (
-                  <>
-                  {selected === "suggestions" && (friendshipStatuses[person.id]?.status === "PENDING_SENT" ? (
-                    <Button type="button" data-action="cancel-request" data-value={person.id} className="secondary-btn h-auto"
-                      disabled={!!action.pending} onClick={() => void run("cancel", () => cancelFriendRequest(person.id))}>Hủy lời mời</Button>
-                  ) : (
-                    <Button type="button" data-action="friend-request" data-value={person.id} className="secondary-btn h-auto"
-                      disabled={!!action.pending} onClick={() => void run("request", () => requestFriend(person.id))}>Add friend</Button>
-                  ))}
-                  <Button
-                    type="button"
-                    data-action="follow"
-                    data-value={person.id}
-                    className={`${following.includes(person.id) ? "secondary-btn" : "primary-btn"} h-auto`}
-                    aria-pressed={following.includes(person.id)}
-                    disabled={!!action.pending}
-                    onClick={() => void run("follow", () => toggleFollow(person.id), "follow")}
-                  >
-                    {following.includes(person.id) ? "Following" : "Follow"}
-                  </Button>
-                  </>
-                )}
+                    <Avatar person={person} />
+                  </Link>
+                  <div className="row-copy">
+                    <Link className="text-link" href={path("profile", person.id)}>
+                      {person.name}
+                    </Link>
+                    <p>{person.location}</p>
+                  </div>
+                  <div className="row-actions">
+                    {selected === "blocked" ? (
+                      <Button
+                        type="button"
+                        data-action="unblock"
+                        data-value={person.id}
+                        className="secondary-btn h-auto rounded-full"
+                        disabled={!!action.pending}
+                        onClick={() => void run("unblock", () => unblockUser(person.id), "block")}
+                      >
+                        {t("friends.unblock")}
+                      </Button>
+                    ) : selected === "requests" ? (
+                      <>
+                        <Button
+                          type="button"
+                          data-action="accept"
+                          data-value={person.id}
+                          className="primary-btn h-auto rounded-full"
+                          disabled={!!action.pending}
+                          onClick={() => void run("accept", () => acceptFriend(person.id))}
+                        >
+                          {t("friends.accept")}
+                        </Button>
+                        <Button
+                          type="button"
+                          data-action="decline"
+                          data-value={person.id}
+                          className="secondary-btn h-auto rounded-full"
+                          disabled={!!action.pending}
+                          onClick={() => void run("decline", () => declineFriend(person.id))}
+                        >
+                          {t("friends.decline")}
+                        </Button>
+                      </>
+                    ) : selected === "all" ? (
+                      <>
+                        <Button asChild className="secondary-btn h-auto rounded-full">
+                          <Link href={path("messages", person.id)}>{t("friends.message")}</Link>
+                        </Button>
+                        <Button className="secondary-btn h-auto rounded-full" disabled={!!action.pending}
+                          onClick={() => void run("remove", () => removeFriend(person.id))}>
+                          {isEn ? "Unfriend" : "Hủy kết bạn"}
+                        </Button>
+                      </>
+                    ) : (
+                      <>
+                        {selected === "suggestions" && (friendshipStatuses[person.id]?.status === "PENDING_SENT" ? (
+                          <Button type="button" data-action="cancel-request" data-value={person.id} className="secondary-btn h-auto rounded-full"
+                            disabled={!!action.pending} onClick={() => void run("cancel", () => cancelFriendRequest(person.id))}>
+                            {isEn ? "Cancel request" : "Hủy lời mời"}
+                          </Button>
+                        ) : (
+                          <Button type="button" data-action="friend-request" data-value={person.id} className="secondary-btn h-auto rounded-full"
+                            disabled={!!action.pending} onClick={() => void run("request", () => requestFriend(person.id))}>
+                            {isEn ? "Add friend" : "Kết bạn"}
+                          </Button>
+                        ))}
+                        <Button
+                          type="button"
+                          data-action="follow"
+                          data-value={person.id}
+                          className={`${following.includes(person.id) ? "secondary-btn" : "primary-btn"} h-auto rounded-full`}
+                          aria-pressed={following.includes(person.id)}
+                          disabled={!!action.pending}
+                          onClick={() => void run("follow", () => toggleFollow(person.id), "follow")}
+                        >
+                          {following.includes(person.id) ? t("shell.following") : t("shell.follow")}
+                        </Button>
+                      </>
+                    )}
+                  </div>
+                </article>
               </div>
-            </article>
+            ))}
+            {!visible.length &&
+              (list.length || query.trim() ? (
+                <NoMatches isEn={isEn} />
+              ) : (
+                <Empty
+                  title={
+                    selected === "requests"
+                      ? (isEn ? "All caught up" : "Không có lời mời mới")
+                      : selected === "blocked"
+                        ? (isEn ? "No blocked accounts" : "Không có ai bị chặn")
+                        : t("friends.empty")
+                  }
+                >
+                  {selected === "blocked"
+                    ? (isEn
+                      ? "Blocked users appear here so you can unblock them. Prior chat history is preserved."
+                      : "Người bạn chặn sẽ xuất hiện ở đây để bỏ chặn. Lịch sử trò chuyện trước đó vẫn được giữ lại.")
+                    : (isEn ? "Explore suggestions to find someone new." : "Khám phá gợi ý để kết nối thêm bạn mới.")}
+                </Empty>
+              ))}
           </div>
-        ))}
-        {!visible.length &&
-          (list.length || query.trim() ? (
-            <NoMatches />
-          ) : (
-            <Empty
-              title={
-                selected === "requests"
-                  ? "All caught up"
-                  : selected === "blocked"
-                    ? "Không có ai bị chặn"
-                    : "No connections here yet"
-              }
-            >
-              {selected === "blocked"
-                ? "Người bạn chặn sẽ xuất hiện ở đây để bỏ chặn. Lịch sử trò chuyện trước đó vẫn được giữ lại."
-                : "Explore suggestions to find someone new."}
-            </Empty>
-          ))}
+          <Link className="text-link inline-block pt-2" href={path("friends", "suggestions")}>
+            {isEn ? "Discover people →" : "Khám phá thêm mọi người →"}
+          </Link>
+        </div>
       </div>
-      <Link className="text-link" href={path("friends", "suggestions")}>
-        Discover people →
-      </Link>
     </Screen>
   );
 }
 
 export function NotificationsScreen() {
-  const { notifications, readNotifications, people } = useSocial();
+  const social = useSocial();
+  const { locale, t } = safeLocale(social);
+  const isEn = locale === "en";
+  const { notifications, readNotifications, people } = social;
   const action = useAsyncAction();
   const { run } = action;
   const [unreadOnly, setUnreadOnly] = useState(false);
@@ -686,68 +809,81 @@ export function NotificationsScreen() {
   const visible = unreadOnly ? unread : notifications;
   return (
     <Screen>
-      <div className="notification-toolbar">
-        <p className="page-intro" role="status">
-          {unread.length ? `${unread.length} unread notifications` : "You're all caught up."}
-        </p>
-        <Button
-          type="button"
-          className="secondary-btn h-auto"
-          data-notifications-read-all
-          disabled={!unread.length || !!action.pending}
-          onClick={() => void run("read", () => readNotifications(unread.map((item) => item.id)))}
-        >
-          Mark all as read
-        </Button>
-      </div>
-      <ActionFeedback {...action} />
-      <nav className="screen-tabs" aria-label="Notification filters">
-        {([false, true] as const).map((value) => (
-          <Button
-            key={String(value)}
-            type="button"
-            variant="ghost"
-            className={`tab-link h-auto rounded-none${unreadOnly === value ? " active" : ""}`}
-            data-notification-filter={value ? "unread" : "all"}
-            aria-pressed={unreadOnly === value}
-            onClick={() => setUnreadOnly(value)}
-          >
-            {value ? `Unread (${unread.length})` : "All"}
-          </Button>
-        ))}
-      </nav>
-      <div className="person-list">
-        {visible.map((item) => {
-          const person = people.find((person) => person.id === item.actorId);
-          return (
-            <Link
-              key={item.id}
-              href={item.href}
-              className="person-row notification-row"
-              data-notification={item.id}
-              data-unread={item.unread}
-              onNavigate={() => { void run("read", () => readNotifications([item.id])); }}
+      <div className="bento-shell">
+        <div className="bento-core p-4 sm:p-5 space-y-4">
+          <div className="notification-toolbar">
+            <p className="page-intro" role="status">
+              {unread.length
+                ? (isEn ? `${unread.length} unread notifications` : `${unread.length} thông báo chưa đọc`)
+                : (isEn ? "You're all caught up." : "Bạn đã xem hết thông báo.")}
+            </p>
+            <Button
+              type="button"
+              className="secondary-btn h-auto rounded-full"
+              data-notifications-read-all
+              disabled={!unread.length || !!action.pending}
+              onClick={() => void run("read", () => readNotifications(unread.map((item) => item.id)))}
             >
-              {person && <Avatar person={person} />}
-              <div className="row-copy">
-                <span><strong>{item.name}</strong> {item.text}</span>
-                <p className="line-clamp-2">{item.detail}</p>
-              </div>
-              {item.unread && <span className="notification-dot"><span className="sr-only">Unread</span></span>}
-            </Link>
-          );
-        })}
-        {!visible.length && (
-          <Empty title={unreadOnly ? "All caught up" : "No notifications yet"}>
-            {unreadOnly ? "You've read all your notifications." : "Incoming messages and friend requests will appear here."}
-          </Empty>
-        )}
+              {t("notifications.markAllRead")}
+            </Button>
+          </div>
+          <ActionFeedback {...action} isEn={isEn} />
+          <nav className="screen-tabs" aria-label="Notification filters">
+            {([false, true] as const).map((value) => (
+              <Button
+                key={String(value)}
+                type="button"
+                variant="ghost"
+                className={`tab-link h-auto rounded-none${unreadOnly === value ? " active" : ""}`}
+                data-notification-filter={value ? "unread" : "all"}
+                aria-pressed={unreadOnly === value}
+                onClick={() => setUnreadOnly(value)}
+              >
+                {value
+                  ? `${isEn ? "Unread" : "Chưa đọc"} (${unread.length})`
+                  : (isEn ? "All" : "Tất cả")}
+              </Button>
+            ))}
+          </nav>
+          <div className="person-list">
+            {visible.map((item) => {
+              const person = people.find((itemPerson) => itemPerson.id === item.actorId);
+              return (
+                <Link
+                  key={item.id}
+                  href={item.href}
+                  className="person-row notification-row"
+                  data-notification={item.id}
+                  data-unread={item.unread}
+                  onNavigate={() => { void run("read", () => readNotifications([item.id])); }}
+                >
+                  {person && <Avatar person={person} />}
+                  <div className="row-copy">
+                    <span><strong>{item.name}</strong> {item.text}</span>
+                    <p className="line-clamp-2">{item.detail}</p>
+                  </div>
+                  {item.unread && <span className="notification-dot"><span className="sr-only">Unread</span></span>}
+                </Link>
+              );
+            })}
+            {!visible.length && (
+              <Empty title={unreadOnly ? (isEn ? "All caught up" : "Đã đọc hết") : t("notifications.empty")}>
+                {unreadOnly
+                  ? (isEn ? "You've read all your notifications." : "Bạn đã đọc toàn bộ thông báo.")
+                  : (isEn ? "Incoming messages and friend requests will appear here." : "Tin nhắn mới và lời mời kết bạn sẽ hiển thị tại đây.")}
+              </Empty>
+            )}
+          </div>
+        </div>
       </div>
     </Screen>
   );
 }
 
 export function ProfileScreen({ name = "" }: { name?: string }) {
+  const social = useSocial();
+  const { locale, t } = safeLocale(social);
+  const isEn = locale === "en";
   const {
     people,
     self,
@@ -759,7 +895,7 @@ export function ProfileScreen({ name = "" }: { name?: string }) {
     profilePostIds,
     loadProfile,
     clearProfilePosts,
-  } = useSocial();
+  } = social;
   const action = useAsyncAction();
   const { run } = action;
   const profileId = name || self.id;
@@ -814,155 +950,221 @@ export function ProfileScreen({ name = "" }: { name?: string }) {
   return (
     <Screen>
       {person ? (
-        <>
-          <section className="profile-cover">
-            <img
-              src={assetUrl(person.cover || "/assets/post1_photo3.png")}
-              alt="Profile cover"
-            />
-          </section>
-          <section className="profile-summary">
-            <Avatar person={person} />
-            <div className="profile-heading">
-              <div className="min-w-0">
-                <h2>{person.name}</h2>
-                <span className="muted">
-                  @
-                  {person.name.toLowerCase().replaceAll(" ", "")}
-                </span>
-              </div>
-              <div className="row-actions">
-                {isSelf ? (
-                  <Button asChild className="secondary-btn h-auto">
-                    <Link href="/settings">Edit profile</Link>
-                  </Button>
-                ) : (
-                  <RelationshipActions person={person} />
-                )}
-              </div>
-            </div>
-            {/* AC2: a blocked profile keeps its identity but loses every restricted detail (FR-02, AT-08). */}
-            {isBlocked ? (
-              <div className="relationship-notice" role="status">
-                <p>
-                  <strong>Bạn đã chặn {person.name}.</strong> Lời mời kết bạn, theo dõi, bình luận cảm xúc và tin
-                  nhắn mới đang bị dừng. Lịch sử trước đó vẫn được giữ lại.
-                </p>
-              </div>
-            ) : (
-              <>
-                {person.bio.trim() && <p>{person.bio}</p>}
-                <ProfileMeta person={person} />
-                <div className="profile-stats">
-                  {isSelf ? (
-                    <>
-                      <Link className="text-link" href={path("friends", "all")}>
-                        {friends.length} {friends.length === 1 ? "friend" : "friends"}
-                      </Link>
-                      <Link
-                        className="text-link"
-                        href={path("friends", "following")}
-                      >
-                        {following.length} known following
-                      </Link>
-                    </>
-                  ) : (
-                    <>
-                      <span>
-                        {ownPosts.length} {ownPosts.length === 1 ? "post" : "posts"}
-                      </span>
-                      <span>
-                        {photos.length} {photos.length === 1 ? "photo" : "photos"}
-                      </span>
-                    </>
-                  )}
+        <div className="space-y-4">
+          <div className="bento-shell">
+            <div className="bento-core overflow-hidden">
+              <section
+                className="profile-cover"
+                style={{
+                  position: "relative",
+                  background: "linear-gradient(135deg, #0f2930 0%, #0d9488 55%, #19242f 100%)",
+                }}
+              >
+                <svg
+                  aria-hidden="true"
+                  viewBox="0 0 800 180"
+                  preserveAspectRatio="none"
+                  style={{
+                    position: "absolute",
+                    inset: 0,
+                    width: "100%",
+                    height: "100%",
+                    opacity: 0.28,
+                    pointerEvents: "none",
+                  }}
+                >
+                  <path
+                    d="M0 132 C 160 90, 320 156, 480 108 S 680 68, 800 96"
+                    fill="none"
+                    stroke="#5eead4"
+                    strokeWidth="2.5"
+                  />
+                  <path
+                    d="M0 60 H800 M0 120 H800 M160 0 V180 M360 0 V180 M580 0 V180"
+                    stroke="rgba(255,255,255,0.18)"
+                    strokeWidth="1"
+                  />
+                  <circle cx="580" cy="88" r="7" fill="#5eead4" />
+                  <circle cx="580" cy="88" r="18" fill="#5eead4" opacity="0.22" />
+                </svg>
+                <img
+                  key={person.cover || "default"}
+                  src={assetUrl(person.cover || "/assets/post1_photo3.png")}
+                  alt="Profile cover"
+                  style={{
+                    position: "relative",
+                    zIndex: 1,
+                    width: "100%",
+                    height: "100%",
+                    objectFit: "cover",
+                    opacity: !person.cover || isPlaceholderMedia(person.cover) ? 0 : 1,
+                    transition: "opacity 0.25s ease",
+                  }}
+                  onError={(event) => {
+                    event.currentTarget.style.opacity = "0";
+                  }}
+                  onLoad={(event) => {
+                    if (!person.cover || isPlaceholderMedia(person.cover)) return;
+                    event.currentTarget.style.opacity = "1";
+                  }}
+                />
+              </section>
+              <section className="profile-summary px-4 sm:px-6 pb-5">
+                <Avatar person={person} />
+                <div className="profile-heading">
+                  <div className="min-w-0">
+                    <h2 className="break-words">{person.name}</h2>
+                    <span className="muted">
+                      @
+                      {person.name.toLowerCase().replaceAll(" ", "")}
+                    </span>
+                  </div>
+                  <div className="row-actions">
+                    {isSelf ? (
+                      <Button asChild className="secondary-btn h-auto rounded-full">
+                        <Link href="/settings">{t("profile.editProfile")}</Link>
+                      </Button>
+                    ) : (
+                      <RelationshipActions person={person} />
+                    )}
+                  </div>
                 </div>
-              </>
-            )}
-          </section>
-          <ActionFeedback {...action} />
+                {isBlocked ? (
+                  <div className="relationship-notice" role="status">
+                    <p>
+                      <strong>Bạn đã chặn {person.name}.</strong> Lời mời kết bạn, theo dõi, bình luận cảm xúc và tin
+                      nhắn mới đang bị dừng. Lịch sử trước đó vẫn được giữ lại.
+                    </p>
+                  </div>
+                ) : (
+                  <>
+                    {person.bio.trim() && <p className="break-words">{person.bio}</p>}
+                    <ProfileMeta person={person} isEn={isEn} />
+                    <div className="profile-stats tabular-nums">
+                      {isSelf ? (
+                        <>
+                          <Link className="text-link" href={path("friends", "all")}>
+                            {friends.length} {isEn ? (friends.length === 1 ? "friend" : "friends") : "bạn bè"}
+                          </Link>
+                          <Link
+                            className="text-link"
+                            href={path("friends", "following")}
+                          >
+                            {following.length} {isEn ? "known following" : "đang theo dõi"}
+                          </Link>
+                        </>
+                      ) : (
+                        <>
+                          <span>
+                            {ownPosts.length} {isEn ? (ownPosts.length === 1 ? "post" : "posts") : "bài viết"}
+                          </span>
+                          <span>
+                            {photos.length} {isEn ? (photos.length === 1 ? "photo" : "photos") : "ảnh"}
+                          </span>
+                        </>
+                      )}
+                    </div>
+                  </>
+                )}
+              </section>
+            </div>
+          </div>
+          <ActionFeedback {...action} isEn={isEn} />
           {isBlocked ? (
-            <div id="profilePosts" className="profile-posts-locked">
-              <Empty title="Nội dung đang bị ẩn">
-                Bỏ chặn để xem lại bài viết của {person.name}.
-              </Empty>
+            <div id="profilePosts" className="profile-posts-locked bento-shell">
+              <div className="bento-core p-6">
+                <Empty title={isEn ? "Content hidden" : "Nội dung đang bị ẩn"}>
+                  {isEn ? `Unblock to view ${person.name}'s posts.` : `Bỏ chặn để xem lại bài viết của ${person.name}.`}
+                </Empty>
+              </div>
             </div>
           ) : (
             <>
               <nav className="screen-tabs" aria-label="Profile sections">
-            {[
-              ["posts", "Posts"],
-              ["photos", "Photos"],
-              ...(isSelf ? [["saved", "Saved posts"]] : []),
-            ].map(([value, label]) => (
-              <Button
-                key={value}
-                type="button"
-                variant="ghost"
-                data-action="profile-tab"
-                data-value={value}
-                className={`tab-link h-auto rounded-none px-0${tab === value ? " active" : ""}`}
-                aria-pressed={tab === value}
-                onClick={() => setTab(value)}
-              >
-                {label}
-              </Button>
-            ))}
-          </nav>
-          <motion.div id="profilePosts" animate={contentMotion}>
-            {!isSelf && action.pending === "profile" ? (
-              <Empty title="Đang tải bài viết…">
-                Đang xác minh quyền xem từ máy chủ…
-              </Empty>
-            ) : !isSelf && action.error ? (
-              <div className="empty-state">
-                <span className="empty-symbol" aria-hidden="true">
-                  ✳
-                </span>
-                <h2>Không tải được bài viết</h2>
-                <p>Không thể xác minh quyền xem từ máy chủ lúc này.</p>
-                <Button
-                  type="button"
-                  variant="outline"
-                  data-action="retry-profile"
-                  onClick={() => {
-                    if (profileId) void run("profile", () => loadProfile(profileId));
-                  }}
-                >
-                  Thử tải lại
-                </Button>
-              </div>
-            ) : tab === "photos" ? (
-              photos.length ? (
-                <MediaGrid items={photos} />
-              ) : (
-                <Empty title="No photos yet">
-                  Shared photos will appear here.
-                </Empty>
-              )
-            ) : list.length ? (
-              list.map((post) => <PostCard key={post.id} post={post} />)
-            ) : tab === "saved" ? (
-              <Empty title="Keep something for later">
-                Choose Save Post from a post’s menu to find it here.
-              </Empty>
-            ) : isSelf ? (
-              <Empty title="A fresh page">
-                Share your first thought using the New Post box below.
-              </Empty>
-            ) : (
-              <Empty title="No posts yet">
-                Check back for their next update.
-              </Empty>
-            )}
-          </motion.div>
+                {[
+                  ["posts", t("profile.postsTitle")],
+                  ["photos", isEn ? "Photos" : "Ảnh"],
+                  ...(isSelf ? [["saved", t("profile.savedTitle")]] : []),
+                ].map(([value, label]) => (
+                  <Button
+                    key={value}
+                    type="button"
+                    variant="ghost"
+                    data-action="profile-tab"
+                    data-value={value}
+                    className={`tab-link h-auto rounded-none px-0${tab === value ? " active" : ""}`}
+                    aria-pressed={tab === value}
+                    onClick={() => setTab(value)}
+                  >
+                    {label}
+                  </Button>
+                ))}
+              </nav>
+              <motion.div id="profilePosts" className="space-y-4" animate={contentMotion}>
+                {!isSelf && action.pending === "profile" ? (
+                  <Empty title={isEn ? "Loading posts…" : "Đang tải bài viết…"}>
+                    {isEn ? "Verifying view permissions from server…" : "Đang xác minh quyền xem từ máy chủ…"}
+                  </Empty>
+                ) : !isSelf && action.error ? (
+                  <div className="bento-shell">
+                    <div className="bento-core empty-state p-6">
+                      <span className="empty-symbol" aria-hidden="true">
+                        ✳
+                      </span>
+                      <h2>{isEn ? "Could not load posts" : "Không tải được bài viết"}</h2>
+                      <p>{isEn ? "Unable to verify view permissions right now." : "Không thể xác minh quyền xem từ máy chủ lúc này."}</p>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        className="rounded-full"
+                        data-action="retry-profile"
+                        onClick={() => {
+                          if (profileId) void run("profile", () => loadProfile(profileId));
+                        }}
+                      >
+                        {t("shell.retry")}
+                      </Button>
+                    </div>
+                  </div>
+                ) : tab === "photos" ? (
+                  photos.length ? (
+                    <MediaGrid items={photos} />
+                  ) : (
+                    <Empty title={isEn ? "No photos yet" : "Chưa có ảnh nào"}>
+                      {isEn ? "Shared photos will appear here." : "Ảnh đã chia sẻ sẽ xuất hiện tại đây."}
+                    </Empty>
+                  )
+                ) : list.length ? (
+                  list.map((post) => <PostCard key={post.id} post={post} />)
+                ) : tab === "saved" ? (
+                  <Empty title={isEn ? "Keep something for later" : "Chưa có bài viết đã lưu"}>
+                    {isEn ? "Choose Save Post from a post’s menu to find it here." : "Chọn Lưu bài viết từ menu bài đăng để xem lại tại đây."}
+                  </Empty>
+                ) : isSelf ? (
+                  <Empty title={isEn ? "A fresh page" : "Trang cá nhân mới"}>
+                    {t("profile.emptyPosts")}
+                  </Empty>
+                ) : (
+                  <Empty title={isEn ? "No posts yet" : "Chưa có bài viết nào"}>
+                    {t("profile.lockedPosts")}
+                  </Empty>
+                )}
+              </motion.div>
             </>
           )}
-        </>
+        </div>
       ) : (
         <>
-          <ActionFeedback {...action} />
-          <Empty title={action.pending ? "Loading profile…" : "Profile not found"}>Find more people in Friends.</Empty>
+          <ActionFeedback {...action} isEn={isEn} />
+          <Empty
+            title={
+              action.pending
+                ? (isEn ? "Loading profile…" : "Đang tải hồ sơ…")
+                : (isEn ? "Profile not found" : "Không tìm thấy hồ sơ")
+            }
+          >
+            {isEn ? "Find more people in Friends." : "Khám phá thêm mọi người trong mục Bạn bè."}
+          </Empty>
           {action.error && profileId && (
             <Button
               type="button"
@@ -970,11 +1172,11 @@ export function ProfileScreen({ name = "" }: { name?: string }) {
               data-action="retry-profile"
               onClick={() => void run("profile", () => loadProfile(profileId))}
             >
-              Thử tải lại
+              {t("shell.retry")}
             </Button>
           )}
           <Link className="text-link" href="/friends">
-            Discover people →
+            {isEn ? "Discover people →" : "Khám phá thêm mọi người →"}
           </Link>
         </>
       )}
@@ -983,13 +1185,24 @@ export function ProfileScreen({ name = "" }: { name?: string }) {
 }
 
 export function SettingsScreen() {
+  const social = useSocial();
+  const { locale, setLocale, t } = safeLocale(social);
+  const isEn = locale === "en";
   const {
     self, updateProfile, updateAvatar, updateCover, preferences, setPreferences, theme, setTheme,
     storageStatus, storageError,
-  } = useSocial();
+  } = social;
   const action = useAsyncAction();
   const { run } = action;
-  const [status, setStatus] = useState("Profile is saved to your account; preferences stay on this browser.");
+  const [status, setStatus] = useState<"idle" | "dirty" | "saved">("idle");
+  const displayStatus =
+    status === "saved"
+      ? t("settings.saved")
+      : status === "dirty"
+        ? (isEn ? "Unsaved changes." : "Có thay đổi chưa lưu.")
+        : (isEn
+            ? "Profile is saved to your account; preferences stay on this browser."
+            : "Hồ sơ lưu trên tài khoản; tùy chọn giao diện lưu trên trình duyệt này.");
   const [formError, setFormError] = useState("");
   const [media, setMedia] = useState<{ tone: "status" | "alert"; text: string } | null>(null);
   const [uploading, setUploading] = useState<"AVATAR" | "COVER" | "">("");
@@ -999,12 +1212,14 @@ export function SettingsScreen() {
     if (!file) return;
     const rejection = validateProfileImageFile(file, kind);
     if (rejection) { setMedia({ tone: "alert", text: rejection }); return; }
-    const label = kind === "AVATAR" ? "ảnh đại diện" : "ảnh bìa";
+    const label = kind === "AVATAR"
+      ? (isEn ? "avatar" : "ảnh đại diện")
+      : (isEn ? "cover photo" : "ảnh bìa");
     setUploading(kind);
-    setMedia({ tone: "status", text: `Đang tải ${label}…` });
+    setMedia({ tone: "status", text: isEn ? `Uploading ${label}…` : `Đang tải ${label}…` });
     try {
       await apply(file);
-      setMedia({ tone: "status", text: `Đã cập nhật ${label}.` });
+      setMedia({ tone: "status", text: isEn ? `Updated ${label}.` : `Đã cập nhật ${label}.` });
     } catch (cause) {
       setMedia({ tone: "alert", text: mapProfileError(cause, kind === "AVATAR" ? "avatar" : "cover") });
     } finally { setUploading(""); }
@@ -1023,6 +1238,7 @@ export function SettingsScreen() {
     const data = new FormData(event.currentTarget);
     const nextTheme = String(data.get("theme"));
     const audience = String(data.get("audience"));
+    const nextLocaleRaw = data.get("locale");
     if (!["light", "dark"].includes(nextTheme) || !["Public", "Friends"].includes(audience)) return;
     // Review Focus #1: a blank `dob` / `gender` is omitted, never sent as "" to Spring's
     // `LocalDate` / `Gender` binding, which answers HTTP 400 for an empty string.
@@ -1042,36 +1258,84 @@ export function SettingsScreen() {
     void run("save", async () => {
       await updateProfile({ name: fullName, ...profileFields });
       setTheme(nextTheme);
+      if (typeof nextLocaleRaw === "string" && (nextLocaleRaw === "vi" || nextLocaleRaw === "en")) {
+        const normalized = typeof normalizeLocale === "function" ? normalizeLocale(nextLocaleRaw) : nextLocaleRaw;
+        if (normalized !== locale) setLocale(normalized);
+      }
       setPreferences({ audience, notifications: data.has("notifications") });
-      setStatus("Changes saved.");
+      setStatus("saved");
     });
   }
 
   return (
     <Screen>
-      <p className="page-intro">Make this space your own.</p>
-      <form
-        key={self.id}
-        data-form="settings"
-        className="settings-form"
-        onSubmit={submit}
-        onChange={() => setStatus("Unsaved changes.")}
-      >
-        <section className="settings-section">
-          <h2>Profile</h2>
-          <p className="muted">The details people see on your profile.</p>
+      <p className="page-intro">{t("settings.subtitle")}</p>
+      <div className="bento-shell">
+        <div className="bento-core p-4 sm:p-6">
+          <form
+            key={self.id}
+            data-form="settings"
+            className="settings-form"
+            onSubmit={submit}
+            onChange={() => setStatus("dirty")}
+          >
+            <section className="settings-section">
+              <h2>{t("settings.profileSection")}</h2>
+              <p className="muted">
+                {isEn ? "The details people see on your profile." : "Thông tin hiển thị công khai trên trang cá nhân."}
+              </p>
           <div className="profile-media-editor">
             <div className="profile-media-slot">
-              <span className="profile-media-frame" data-kind="avatar">
-                <img src={assetUrl(self.avatar)} alt={`Ảnh đại diện của ${self.name || "bạn"}`} />
+              <span
+                className="profile-media-frame"
+                data-kind="avatar"
+                style={{
+                  position: "relative",
+                  background: "linear-gradient(135deg, #0f2930 0%, #0d9488 55%, #19242f 100%)",
+                }}
+              >
+                <span
+                  aria-hidden="true"
+                  style={{
+                    position: "absolute",
+                    inset: 0,
+                    display: "grid",
+                    placeItems: "center",
+                    color: "#ffffff",
+                    fontSize: "15px",
+                    fontWeight: 700,
+                    letterSpacing: "0.04em",
+                    pointerEvents: "none",
+                  }}
+                >
+                  {monogramInitials(self.name)}
+                </span>
+                <img
+                  key={self.avatar || "default"}
+                  src={assetUrl(self.avatar)}
+                  alt={isEn ? `${self.name || "Your"}'s avatar` : `Ảnh đại diện của ${self.name || "bạn"}`}
+                  style={{
+                    position: "relative",
+                    zIndex: 1,
+                    opacity: isPlaceholderMedia(self.avatar) ? 0 : 1,
+                    transition: "opacity 0.25s ease",
+                  }}
+                  onError={(event) => {
+                    event.currentTarget.style.opacity = "0";
+                  }}
+                  onLoad={(event) => {
+                    if (isPlaceholderMedia(self.avatar)) return;
+                    event.currentTarget.style.opacity = "1";
+                  }}
+                />
               </span>
               <div className="profile-media-copy">
-                <p className="profile-media-title">Ảnh đại diện</p>
-                <p className="profile-media-hint">JPG, PNG, GIF hoặc WebP · Tối đa 10 MB</p>
+                <p className="profile-media-title">{isEn ? "Avatar" : "Ảnh đại diện"}</p>
+                <p className="profile-media-hint">{isEn ? "JPG, PNG, GIF or WebP · Max 10 MB" : "JPG, PNG, GIF hoặc WebP · Tối đa 10 MB"}</p>
               </div>
               <div className="profile-media-field">
                 <label className="profile-media-pick" htmlFor="profile-avatar-input" data-action="upload-avatar">
-                  {uploading === "AVATAR" ? "Đang tải…" : "Chọn ảnh"}
+                  {uploading === "AVATAR" ? (isEn ? "Uploading…" : "Đang tải…") : (isEn ? "Choose image" : "Chọn ảnh")}
                 </label>
                 <input
                   id="profile-avatar-input"
@@ -1086,16 +1350,55 @@ export function SettingsScreen() {
               </div>
             </div>
             <div className="profile-media-slot">
-              <span className="profile-media-frame" data-kind="cover">
-                <img src={assetUrl(self.cover || "/assets/post1_photo3.png")} alt={`Ảnh bìa của ${self.name || "bạn"}`} />
+              <span
+                className="profile-media-frame"
+                data-kind="cover"
+                style={{
+                  position: "relative",
+                  background: "linear-gradient(135deg, #0f2930 0%, #0d9488 55%, #19242f 100%)",
+                }}
+              >
+                <svg
+                  aria-hidden="true"
+                  viewBox="0 0 88 56"
+                  style={{
+                    position: "absolute",
+                    inset: 0,
+                    width: "100%",
+                    height: "100%",
+                    opacity: 0.35,
+                    pointerEvents: "none",
+                  }}
+                >
+                  <path d="M0 44 Q 24 28, 46 38 T 88 24" fill="none" stroke="#5eead4" strokeWidth="1.5" />
+                  <circle cx="64" cy="20" r="4" fill="#5eead4" />
+                </svg>
+                <img
+                  key={self.cover || "default"}
+                  src={assetUrl(self.cover || "/assets/post1_photo3.png")}
+                  alt={isEn ? `${self.name || "Your"}'s cover photo` : `Ảnh bìa của ${self.name || "bạn"}`}
+                  style={{
+                    position: "relative",
+                    zIndex: 1,
+                    opacity: !self.cover || isPlaceholderMedia(self.cover) ? 0 : 1,
+                    transition: "opacity 0.25s ease",
+                  }}
+                  onError={(event) => {
+                    event.currentTarget.style.opacity = "0";
+                  }}
+                  onLoad={(event) => {
+                    if (!self.cover || isPlaceholderMedia(self.cover)) return;
+                    event.currentTarget.style.opacity = "1";
+                  }}
+                />
               </span>
               <div className="profile-media-copy">
-                <p className="profile-media-title">Ảnh bìa</p>
-                <p className="profile-media-hint">JPG, PNG, GIF hoặc WebP · Tối đa 10 MB</p>
+                <p className="profile-media-title">{isEn ? "Cover photo" : "Ảnh bìa"}</p>
+                <p className="profile-media-hint">{isEn ? "JPG, PNG, GIF or WebP · Max 10 MB" : "JPG, PNG, GIF hoặc WebP · Tối đa 10 MB"}</p>
               </div>
               <div className="profile-media-field">
                 <label className="profile-media-pick" htmlFor="profile-cover-input" data-action="upload-cover">
-                  {uploading === "COVER" ? "Đang tải…" : "Chọn ảnh"}
+                  {uploading === "COVER" ? (isEn ? "Uploading…" : "Đang tải…") : (isEn ? "Choose image" : "Chọn ảnh")}
                 </label>
                 <input
                   id="profile-cover-input"
@@ -1117,7 +1420,7 @@ export function SettingsScreen() {
           )}
           <div className="settings-grid">
             <label>
-              Display name
+              {isEn ? "Display name" : "Tên hiển thị"}
               <Input
                 name="name"
                 disabled={!!action.pending}
@@ -1130,22 +1433,22 @@ export function SettingsScreen() {
               />
             </label>
             <label>
-              Nơi làm việc
+              {isEn ? "Workplace" : "Nơi làm việc"}
               <Input
                 name="workplace"
                 disabled={!!action.pending}
                 defaultValue={self.workplace || ""}
                 maxLength={120}
                 autoComplete="organization"
-                placeholder="Ví dụ: Đại học UIT"
+                placeholder={isEn ? "e.g. UIT University" : "Ví dụ: Đại học UIT"}
               />
             </label>
             <label className="settings-field-wide">
-              Bio
+              {isEn ? "Bio" : "Tiểu sử"}
               <Textarea disabled={!!action.pending} name="bio" defaultValue={self.bio} maxLength={240} />
             </label>
             <label>
-              Location
+              {isEn ? "Location" : "Địa chỉ"}
               <Input
                 name="location"
                 disabled={!!action.pending}
@@ -1155,7 +1458,7 @@ export function SettingsScreen() {
               />
             </label>
             <label>
-              Ngày sinh
+              {isEn ? "Birthday" : "Ngày sinh"}
               <Input
                 name="dob"
                 type="date"
@@ -1165,9 +1468,9 @@ export function SettingsScreen() {
               />
             </label>
             <label>
-              Giới tính
+              {isEn ? "Gender" : "Giới tính"}
               <select name="gender" disabled={!!action.pending} defaultValue={self.gender || ""}>
-                <option value="">Chưa chọn</option>
+                <option value="">{isEn ? "Not specified" : "Chưa chọn"}</option>
                 {PROFILE_GENDERS.map((gender) => (
                   <option key={gender} value={gender}>
                     {genderLabel(gender)}
@@ -1178,8 +1481,10 @@ export function SettingsScreen() {
           </div>
           <label className="switch-row">
             <span>
-              Biên nhận đã đọc
-              <span className="settings-switch-hint">Người trò chuyện thấy khi bạn đã xem tin nhắn.</span>
+              {isEn ? "Read receipts" : "Biên nhận đã đọc"}
+              <span className="settings-switch-hint">
+                {isEn ? "Let conversation partners know when you have seen messages." : "Người trò chuyện thấy khi bạn đã xem tin nhắn."}
+              </span>
             </span>
             <Input
               className="h-5 w-5 shadow-none"
@@ -1191,27 +1496,48 @@ export function SettingsScreen() {
           </label>
         </section>
         <section className="settings-section">
-          <h2>Appearance</h2>
-          <label>
-            Theme
-            <select disabled={!!action.pending} key={theme} name="theme" defaultValue={theme}>
-              <option value="light">Light</option>
-              <option value="dark">Dark</option>
-            </select>
-          </label>
+          <h2>{t("settings.appearanceSection")}</h2>
+          <div className="settings-grid">
+            <label>
+              {t("settings.themeLabel")}
+              <select disabled={!!action.pending} key={theme} name="theme" defaultValue={theme}>
+                <option value="light">{t("settings.themeLight")}</option>
+                <option value="dark">{t("settings.themeDark")}</option>
+              </select>
+            </label>
+            <label>
+              {t("settings.languageLabel")}
+              <select
+                disabled={!!action.pending}
+                key={locale}
+                name="locale"
+                defaultValue={locale}
+                onChange={(event) => {
+                  event.stopPropagation?.();
+                  const next = event.target.value;
+                  if (next === "vi" || next === "en") setLocale(next);
+                }}
+              >
+                <option value="vi">{t("settings.languageVi")}</option>
+                <option value="en">{t("settings.languageEn")}</option>
+              </select>
+            </label>
+          </div>
         </section>
         <section className="settings-section">
-          <h2>Preferences</h2>
+          <h2>{isEn ? "Preferences" : "Tùy chọn"}</h2>
           <label>
-            Default post audience
+            {t("settings.audienceLabel")}
             <select key={preferences.audience} disabled={!!action.pending} name="audience" defaultValue={preferences.audience}>
               {["Public", "Friends"].map((audience) => (
-                <option key={audience}>{audience}</option>
+                <option key={audience} value={audience}>
+                  {audience === "Friends" ? t("composer.privacyFriends") : t("composer.privacyPublic")}
+                </option>
               ))}
             </select>
           </label>
           <label className="switch-row">
-            <span>Show pop-up alerts</span>
+            <span>{t("settings.notificationsLabel")}</span>
             <Input
               className="h-5 w-5 shadow-none"
               type="checkbox"
@@ -1221,21 +1547,25 @@ export function SettingsScreen() {
             />
           </label>
           <p className="muted">
-            Preferences are saved on this browser. Default audience applies to new posts.
+            {isEn
+              ? "Preferences are saved on this browser. Default audience applies to new posts."
+              : "Tùy chọn lưu trên trình duyệt này. Quyền riêng tư mặc định áp dụng cho bài viết mới."}
           </p>
         </section>
         <div className="settings-footer">
           <p data-settings-status role="status">
-            {status} · {storageStatus}
+            {displayStatus} · {storageStatus}
           </p>
           {storageError && <p role="alert">{storageError}</p>}
           {formError && <p role="alert">{formError}</p>}
-          <ActionFeedback {...action} />
-          <Button type="submit" className="primary-btn h-auto" disabled={!!action.pending}>
-            Save changes
+          <ActionFeedback {...action} isEn={isEn} />
+          <Button type="submit" className="primary-btn h-auto rounded-full" disabled={!!action.pending}>
+            {t("settings.save")}
           </Button>
         </div>
       </form>
+        </div>
+      </div>
     </Screen>
   );
 }

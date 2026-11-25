@@ -215,8 +215,33 @@ class FanpageVerificationServiceTest {
                 "page-1", "closed-place", "General", List.of("media-1"), null, null, null, null);
 
         assertThatThrownBy(() -> verificationService.submitVerification(request))
-                .isInstanceOf(ConflictException.class)
-                .hasMessageContaining("Cannot verify permanently closed place");
+                .isInstanceOfSatisfying(ConflictException.class, ex -> {
+                    assertThat(ex.getMessage()).contains("Cannot verify a closed or relocated place");
+                    assertThat(ex.getCode()).isEqualTo("PLACE_CLOSED");
+                });
+    }
+
+    @Test
+    void submitVerification_relocatedPlace_throwsPlaceClosedConflict() {
+        CurrentUserContext.setForTests("user-owner", List.of("USER"));
+        Fanpage page = createPage("page-1", "user-owner");
+
+        when(fanpageRepository.findById("page-1")).thenReturn(Optional.of(page));
+        when(pageAdminRepository.findByPageIdAndUserId("page-1", "user-owner"))
+                .thenReturn(Optional.of(createAdmin("page-1", "user-owner", AdminRole.OWNER)));
+        when(placeClient.getPlace("relocated-place")).thenReturn(
+                ApiResponse.success(new PlaceClient.PlaceDto("relocated-place", "Relocated Place", "cat-1", "RELOCATED")));
+
+        SubmitVerificationRequest request = new SubmitVerificationRequest(
+                "page-1", "relocated-place", "General", List.of("media-1"), null, null, null, null);
+
+        assertThatThrownBy(() -> verificationService.submitVerification(request))
+                .isInstanceOfSatisfying(ConflictException.class, ex -> {
+                    assertThat(ex.getMessage()).contains("Cannot verify a closed or relocated place");
+                    assertThat(ex.getCode()).isEqualTo("PLACE_CLOSED");
+                });
+
+        verify(verificationRepository, never()).save(any());
     }
 
     @Test
@@ -459,6 +484,8 @@ class FanpageVerificationServiceTest {
 
         when(verificationRepository.findById("verif-1")).thenReturn(Optional.of(verification));
         when(verificationRepository.findStatusById("verif-1")).thenReturn(Optional.of(VerificationStatus.PENDING));
+        when(placeClient.getPlace("place-1")).thenReturn(
+                ApiResponse.success(new PlaceClient.PlaceDto("place-1", "Highland Coffee", "cafe-cat", "ACTIVE")));
         when(verificationRepository.existsByPlaceIdAndStatusAndIdNot("place-1", VerificationStatus.APPROVED, "verif-1")).thenReturn(false);
         when(fanpageRepository.findById("page-1")).thenReturn(Optional.of(page));
         when(verificationRepository.save(any(FanpagePlaceVerification.class))).thenAnswer(inv -> inv.getArgument(0));
@@ -492,6 +519,8 @@ class FanpageVerificationServiceTest {
 
         when(verificationRepository.findById("verif-2")).thenReturn(Optional.of(secondVerification));
         when(verificationRepository.findStatusById("verif-2")).thenReturn(Optional.of(VerificationStatus.PENDING));
+        when(placeClient.getPlace("place-1")).thenReturn(
+                ApiResponse.success(new PlaceClient.PlaceDto("place-1", "Highland Coffee", "cafe-cat", "ACTIVE")));
         // Place already has an approved official fanpage from another verification!
         when(verificationRepository.existsByPlaceIdAndStatusAndIdNot("place-1", VerificationStatus.APPROVED, "verif-2")).thenReturn(true);
         when(verificationRepository.save(any(FanpagePlaceVerification.class))).thenAnswer(inv -> inv.getArgument(0));
@@ -509,6 +538,80 @@ class FanpageVerificationServiceTest {
 
         verify(verificationRepository).save(secondVerification);
         // Fanpage is NOT updated to verified
+        verify(fanpageRepository, never()).save(any());
+    }
+
+    @Test
+    void reviewDecision_approve_permanentlyClosedPlace_throwsPlaceClosedWithoutGrantingOfficial() {
+        CurrentUserContext.setForTests("admin-user", List.of("ADMIN"));
+        FanpagePlaceVerification verification = FanpagePlaceVerification.builder()
+                .id("verif-closed")
+                .fanpageId("page-1")
+                .placeId("closed-place")
+                .applicantId("owner-1")
+                .status(VerificationStatus.PENDING)
+                .build();
+
+        when(verificationRepository.findById("verif-closed")).thenReturn(Optional.of(verification));
+        when(verificationRepository.findStatusById("verif-closed")).thenReturn(Optional.of(VerificationStatus.PENDING));
+        when(placeClient.getPlace("closed-place")).thenReturn(
+                ApiResponse.success(new PlaceClient.PlaceDto("closed-place", "Closed Place", "cat-1", "PERMANENTLY_CLOSED")));
+
+        assertThatThrownBy(() -> verificationService.reviewDecision("verif-closed", new VerificationDecisionRequest("APPROVE", null)))
+                .isInstanceOfSatisfying(ConflictException.class, ex -> {
+                    assertThat(ex.getCode()).isEqualTo("PLACE_CLOSED");
+                    assertThat(ex.getMessage()).contains("Cannot verify a closed or relocated place");
+                });
+
+        assertThat(verification.getStatus()).isEqualTo(VerificationStatus.PENDING);
+        verify(verificationRepository, never()).save(any());
+        verify(fanpageRepository, never()).save(any());
+    }
+
+    @Test
+    void reviewDecision_approve_relocatedPlace_throwsPlaceClosedWithoutGrantingOfficial() {
+        CurrentUserContext.setForTests("admin-user", List.of("ADMIN"));
+        FanpagePlaceVerification verification = FanpagePlaceVerification.builder()
+                .id("verif-relocated")
+                .fanpageId("page-1")
+                .placeId("relocated-place")
+                .applicantId("owner-1")
+                .status(VerificationStatus.PENDING)
+                .build();
+
+        when(verificationRepository.findById("verif-relocated")).thenReturn(Optional.of(verification));
+        when(verificationRepository.findStatusById("verif-relocated")).thenReturn(Optional.of(VerificationStatus.PENDING));
+        when(placeClient.getPlace("relocated-place")).thenReturn(
+                ApiResponse.success(new PlaceClient.PlaceDto("relocated-place", "Relocated Place", "cat-1", "RELOCATED")));
+
+        assertThatThrownBy(() -> verificationService.reviewDecision("verif-relocated", new VerificationDecisionRequest("APPROVE", null)))
+                .isInstanceOfSatisfying(ConflictException.class, ex -> assertThat(ex.getCode()).isEqualTo("PLACE_CLOSED"));
+
+        verify(verificationRepository, never()).save(any());
+        verify(fanpageRepository, never()).save(any());
+    }
+
+    @Test
+    void reviewDecision_approve_archivedOrMissingPlace_throwsNotFoundWithoutGrantingOfficial() {
+        CurrentUserContext.setForTests("admin-user", List.of("ADMIN"));
+        FanpagePlaceVerification verification = FanpagePlaceVerification.builder()
+                .id("verif-archived")
+                .fanpageId("page-1")
+                .placeId("archived-place")
+                .applicantId("owner-1")
+                .status(VerificationStatus.PENDING)
+                .build();
+
+        when(verificationRepository.findById("verif-archived")).thenReturn(Optional.of(verification));
+        when(verificationRepository.findStatusById("verif-archived")).thenReturn(Optional.of(VerificationStatus.PENDING));
+        Request feignReq = Request.create(Request.HttpMethod.GET, "/api/places/archived-place", Collections.emptyMap(), null, null, null);
+        when(placeClient.getPlace("archived-place")).thenThrow(new FeignException.NotFound("404", feignReq, null, null));
+
+        assertThatThrownBy(() -> verificationService.reviewDecision("verif-archived", new VerificationDecisionRequest("APPROVE", null)))
+                .isInstanceOf(ResourceNotFoundException.class)
+                .hasMessageContaining("Place not found");
+
+        verify(verificationRepository, never()).save(any());
         verify(fanpageRepository, never()).save(any());
     }
 

@@ -156,7 +156,7 @@ async def run(browser):
     await server_check(lambda state: any(r["path"] == "/api/users/user-2/block" and r["method"] == "POST" and 200 <= r["status"] < 300 for r in state["requests"]), "block reaches the Backend")
 
     await navigate(browser, "/friends/blocked", '[data-action="unblock"]')
-    await check(browser, "document.querySelector('a.tab-link[href=\"/friends/blocked\"]')?.textContent === 'Blocked (1)'", "the blocked tab counts the blocked user")
+    await check(browser, "/^(?:Đã chặn|Blocked) \\(1\\)$/.test(document.querySelector('a.tab-link[href=\"/friends/blocked\"]')?.textContent?.trim() || '')", "the blocked tab counts the blocked user")
     await check(browser, "document.querySelector('[data-action=\"unblock\"][data-value=\"user-2\"]') !== null", "the blocked user is listed with an unblock action")
     await check(browser, '''!document.querySelector('[data-action="follow"]')''', "the blocked list offers no follow control")
 
@@ -250,7 +250,7 @@ async def run(browser):
         {"targetType": "POST", "targetId": closed_post_id, "content": "Bình luận mới khi đã đóng"},
         token="access-user-1",
     )
-    assert post_status == 403, (post_status, post_comment_env)
+    assert post_status == 409 and post_comment_env.get("code") == "PLACE_CLOSED", (post_status, post_comment_env)
 
     await navigate(browser, f"/post/{closed_post_id}", f"#post{closed_post_id}")
     await hit(browser, f'#post{closed_post_id} [data-testid="post-comment-trigger"]')

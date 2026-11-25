@@ -7,6 +7,7 @@ import {
   type PickerStatus,
   type ProposalPoint,
 } from "@/lib/proposal-location-picker";
+import type { Locale } from "@/lib/i18n";
 
 export type { ProposalPoint } from "@/lib/proposal-location-picker";
 
@@ -14,23 +15,28 @@ export function ProposalLocationPicker({
   value,
   onChange,
   disabled = false,
+  locale = "en",
+  onStatusChange,
 }: {
   value: ProposalPoint | null;
   onChange: (point: ProposalPoint) => void;
   disabled?: boolean;
+  locale?: Locale;
+  onStatusChange?: (status: PickerStatus) => void;
 }) {
+  const isVi = locale === "vi";
   const mapElement = useRef<HTMLDivElement>(null);
   const statusElement = useRef<HTMLParagraphElement>(null);
   const picker = useRef<ReturnType<typeof createProposalLocationPicker> | null>(null);
-  const latest = useRef({ value, onChange, disabled });
+  const latest = useRef({ value, onChange, disabled, onStatusChange });
   const [attempt, setAttempt] = useState(0);
   const [status, setStatus] = useState<PickerStatus>({ phase: "loading", message: "Loading map…" });
   const descriptionId = useId();
 
   useLayoutEffect(() => {
-    latest.current = { value, onChange, disabled };
+    latest.current = { value, onChange, disabled, onStatusChange };
     picker.current?.setValue(value);
-  }, [value, onChange, disabled]);
+  }, [value, onChange, disabled, onStatusChange]);
 
   useEffect(() => {
     if (!mapElement.current) return;
@@ -40,7 +46,10 @@ export function ProposalLocationPicker({
       onChange: point => {
         if (!latest.current.disabled) latest.current.onChange(point);
       },
-      onStatus: setStatus,
+      onStatus: next => {
+        setStatus(next);
+        latest.current.onStatusChange?.(next);
+      },
       apiKey: process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY ?? "",
       mapId: process.env.NEXT_PUBLIC_GOOGLE_MAPS_MAP_ID || "DEMO_MAP_ID",
     });
@@ -52,7 +61,7 @@ export function ProposalLocationPicker({
   }, [attempt]);
 
   return (
-    <section className="space-y-3 rounded-lg border border-border bg-secondary/20 p-3" aria-label="Proposal location picker">
+    <section className="space-y-3 rounded-2xl border border-border bg-secondary/20 p-3.5" aria-label={isVi ? "Chọn vị trí đề xuất" : "Proposal location picker"}>
       <p
         ref={statusElement}
         id={descriptionId}
@@ -64,9 +73,9 @@ export function ProposalLocationPicker({
       </p>
       <div
         ref={mapElement}
-        className={disabled ? "h-80 w-full rounded-md border pointer-events-none opacity-60" : "h-80 w-full rounded-md border"}
+        className={disabled ? "h-80 w-full rounded-xl border pointer-events-none opacity-60" : "h-80 w-full rounded-xl border"}
         role="region"
-        aria-label="Proposal location map"
+        aria-label={isVi ? "Bản đồ chọn vị trí đề xuất" : "Proposal location map"}
         aria-describedby={descriptionId}
         aria-busy={status.phase === "loading"}
         inert={disabled || undefined}
@@ -76,17 +85,19 @@ export function ProposalLocationPicker({
         <Button
           type="button"
           variant="outline"
+          className="rounded-full"
           disabled={disabled || status.phase !== "ready"}
           onClick={() => {
             if (!disabled) picker.current?.placeAtCenter();
           }}
         >
-          Place pin at map center
+          {isVi ? "Đặt ghim ở tâm bản đồ" : "Place pin at map center"}
         </Button>
         {status.phase === "error" && status.retryable && (
           <Button
             type="button"
             variant="outline"
+            className="rounded-full"
             disabled={disabled}
             onClick={() => {
               if (disabled) return;
@@ -94,17 +105,19 @@ export function ProposalLocationPicker({
               setAttempt(current => current + 1);
             }}
           >
-            Retry map
+            {isVi ? "Thử tải lại bản đồ" : "Retry map"}
           </Button>
         )}
       </div>
       <p
         role="status"
-        className={value ? "rounded-md border border-border bg-background px-3 py-2 text-sm font-medium" : "text-sm text-muted-foreground"}
+        className={value ? "rounded-xl border border-border bg-background px-3 py-2 text-sm font-medium tabular-nums" : "text-sm text-muted-foreground"}
       >
         {value
-          ? "Selected pin: " + value.latitude + ", " + value.longitude
-          : "No pin selected yet. You can still use a street address."}
+          ? `${isVi ? "Ghim đã chọn: " : "Selected pin: "}${value.latitude}, ${value.longitude}`
+          : isVi
+            ? "Chưa chọn ghim. Bạn vẫn có thể nhập địa chỉ đường."
+            : "No pin selected yet. You can still use a street address."}
       </p>
     </section>
   );

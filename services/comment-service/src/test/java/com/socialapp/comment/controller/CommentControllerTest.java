@@ -2,7 +2,10 @@ package com.socialapp.comment.controller;
 
 import com.socialapp.comment.entity.Comment;
 import com.socialapp.comment.service.CommentService;
+import com.socialapp.common.dto.ContentAccessResponse;
 import com.socialapp.common.enums.TargetType;
+import com.socialapp.common.exception.ConflictException;
+import com.socialapp.common.exception.GlobalExceptionHandler;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.data.domain.PageImpl;
@@ -18,6 +21,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -30,7 +34,9 @@ class CommentControllerTest {
     @BeforeEach
     void setUp() {
         service = mock(CommentService.class);
-        mvc = MockMvcBuilders.standaloneSetup(new CommentController(service)).build();
+        mvc = MockMvcBuilders.standaloneSetup(new CommentController(service))
+                .setControllerAdvice(new GlobalExceptionHandler())
+                .build();
     }
 
     private Comment comment() {
@@ -69,5 +75,23 @@ class CommentControllerTest {
         mvc.perform(get("/api/comments/parent/replies"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.content[0].targetOwnerId").doesNotExist());
+    }
+
+    @Test
+    void createAndUpdateOnClosedPlace_return409PlaceClosed() throws Exception {
+        when(service.createComment(any())).thenThrow(
+                new ConflictException(ContentAccessResponse.DENIAL_PLACE_CLOSED, "Place closed"));
+        when(service.updateComment(eq("c-1"), any())).thenThrow(
+                new ConflictException(ContentAccessResponse.DENIAL_PLACE_CLOSED, "Place closed"));
+
+        mvc.perform(post("/api/comments").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"targetType\":\"POST\",\"targetId\":\"closed-post\",\"content\":\"Reply\",\"parentCommentId\":\"c-1\"}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("PLACE_CLOSED"));
+
+        mvc.perform(put("/api/comments/c-1").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"content\":\"Edited\"}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("PLACE_CLOSED"));
     }
 }
