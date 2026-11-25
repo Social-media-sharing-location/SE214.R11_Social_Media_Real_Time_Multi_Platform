@@ -411,6 +411,24 @@ const VI_DICTIONARY = {
   "composer.closureTempNotice": "Địa điểm đang tạm đóng cửa — chỉ cho phép đăng Chia sẻ (SHARE); Đánh giá (REVIEW) tạm khóa.",
   "composer.closurePermNotice": "Địa điểm đã đóng cửa vĩnh viễn — không thể đăng bài viết mới.",
   "composer.closureRelocatedNotice": "Địa điểm đã chuyển đi — không thể đăng bài viết mới.",
+
+  // SE214-76 Saved UI
+  "saved.buttonSave": "Lưu",
+  "saved.buttonSaved": "Đã lưu",
+  "saved.toastAdded": "Đã lưu bài viết.",
+  "saved.toastRemoved": "Đã bỏ lưu bài viết.",
+  "saved.closedPlaceDisabled": "Địa điểm đã đóng cửa — không thể lưu mới bài viết này.",
+  "saved.loading": "Đang đồng bộ bài viết đã lưu…",
+  "saved.loadError": "Không tải được danh sách bài viết đã lưu.",
+  "saved.retry": "Thử lại",
+  "saved.emptyTitle": "Chưa có bài viết đã lưu",
+  "saved.emptyBody": "Nhấn biểu tượng dấu trang trên bài viết hoặc trang địa điểm để lưu lại xem sau.",
+  "saved.statLabel": "Đã lưu",
+  "saved.errorUnauthorized": "Vui lòng đăng nhập để lưu bài viết.",
+  "saved.errorForbidden": "Bạn không có quyền lưu hoặc xem bài viết này.",
+  "saved.errorNotFound": "Không tìm thấy bài viết hoặc bạn không còn quyền truy cập.",
+  "saved.errorPlaceClosed": "Địa điểm đã đóng cửa hoặc chuyển đi — không thể lưu mới bài viết này.",
+  "saved.errorGeneric": "Không thể cập nhật trạng thái lưu bài viết. Vui lòng thử lại.",
 } as const;
 
 export type CopyKey = keyof typeof VI_DICTIONARY;
@@ -823,6 +841,24 @@ const EN_DICTIONARY: Record<CopyKey, string> = {
   "composer.closureTempNotice": "This place is temporarily closed — only SHARE posts are allowed; REVIEW is locked.",
   "composer.closurePermNotice": "This place is permanently closed — new posts are disabled.",
   "composer.closureRelocatedNotice": "This place has relocated — new posts are disabled.",
+
+  // SE214-76 Saved UI
+  "saved.buttonSave": "Save",
+  "saved.buttonSaved": "Saved",
+  "saved.toastAdded": "Post saved.",
+  "saved.toastRemoved": "Post unsaved.",
+  "saved.closedPlaceDisabled": "This place is closed — new saves are disabled.",
+  "saved.loading": "Syncing saved posts…",
+  "saved.loadError": "Could not load saved posts.",
+  "saved.retry": "Retry",
+  "saved.emptyTitle": "No saved posts yet",
+  "saved.emptyBody": "Tap the bookmark icon on any post or place page to save it for later.",
+  "saved.statLabel": "Saved",
+  "saved.errorUnauthorized": "Please sign in to save posts.",
+  "saved.errorForbidden": "You do not have permission to save or view this post.",
+  "saved.errorNotFound": "Post not found or you no longer have access.",
+  "saved.errorPlaceClosed": "This place is closed or relocated — new saves are disabled.",
+  "saved.errorGeneric": "Could not update saved state. Please try again.",
 };
 
 export const DICTIONARY: Record<Locale, Record<CopyKey, string>> = {
