@@ -71,7 +71,7 @@ class FriendsReviewAnonymityTest {
         service = new PlaceLinkedPostService(posts, mock(PostMediaClient.class), accounts, relationships, mapper, clock);
         service.setAccess(access);
         ratings = new ReviewRatingService(posts, ratingRows, mock(PlaceScoreRepository.class), idempotency, accounts,
-                access, fanpages, mapper, clock);
+                access, mapper, clock);
         audienceService = new PostAudienceService(audience, idempotency, service, access, accounts, mapper, clock);
 
         relate("friend", false, true);
@@ -209,6 +209,37 @@ class FriendsReviewAnonymityTest {
         when(audience.published("place")).thenReturn(List.of(share));
         assertThat(list("page-admin", "page")).isEmpty();
         assertCode(() -> service.read("review", "page-admin", "page"), 404, "RESOURCE_NOT_FOUND");
+    }
+
+    @Test
+    void fanpageContextNeverAnswers403ForAPostTheViewerMayNotSee() {
+        // A non-manager sees "not found", exactly as for an id that does not exist, so 403 cannot confirm the post.
+        var share = PlaceLinkedPostReadTest.row("FRIENDS");
+        share.put("post_type", "SHARE");
+        when(posts.find("review")).thenReturn(Optional.of(share));
+        assertCode(() -> service.read("review", "stranger", "page"), 404, "RESOURCE_NOT_FOUND");
+
+        var review = PlaceLinkedPostReadTest.row("FRIENDS");
+        when(posts.find("review")).thenReturn(Optional.of(review));
+        assertCode(() -> service.read("review", "blocked", "page"), 404, "RESOURCE_NOT_FOUND");
+        assertCode(() -> ratings.reviewRating("review", "blocked", "page"), 404, "RESOURCE_NOT_FOUND");
+
+        when(posts.find("missing")).thenReturn(Optional.empty());
+        assertThat(service.read("missing", "stranger", "page")).isEmpty();
+        // A visible post still asks fanpage-service and refuses a non-manager.
+        assertCode(() -> service.read("review", "stranger", "page"), 403, "PERMISSION_DENIED");
+    }
+
+    @Test
+    void guestWithFanpageContextGets401WhateverThePostIs() {
+        var pending = PlaceLinkedPostReadTest.row("FRIENDS");
+        pending.put("publish_status", "PENDING_PLACE");
+        when(posts.find("pending")).thenReturn(Optional.of(pending));
+        assertCode(() -> service.read("pending", null, "page"), 401, "UNAUTHENTICATED");
+        assertCode(() -> service.read("review", null, "page"), 401, "UNAUTHENTICATED");
+        assertCode(() -> service.read("missing", "", "page"), 401, "UNAUTHENTICATED");
+        assertCode(() -> service.read("review", "stranger", " "), 403, "PERMISSION_DENIED");
+        verify(posts, never()).find(anyString());
     }
 
     @Test

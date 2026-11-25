@@ -46,7 +46,7 @@ class ReviewRatingServiceTest {
     private final PlaceFanpageVerifier fanpages = mock(PlaceFanpageVerifier.class);
     private final Instant now = Instant.parse("2026-11-21T00:00:00Z");
     private final ReviewRatingService service = new ReviewRatingService(posts, ratings, scores, idempotency, accounts,
-            new PlaceLinkedPostAccess(relationships), fanpages, new com.fasterxml.jackson.databind.ObjectMapper(), Clock.fixed(now, ZoneOffset.UTC));
+            new PlaceLinkedPostAccess(relationships, fanpages), new com.fasterxml.jackson.databind.ObjectMapper(), Clock.fixed(now, ZoneOffset.UTC));
 
     @BeforeEach
     void setup() {

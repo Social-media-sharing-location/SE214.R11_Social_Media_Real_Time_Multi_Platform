@@ -180,7 +180,9 @@ public class PostAudienceService {
                 throw new PostPayloadFailure(409, "PLACE_CLOSED", "Place does not allow this change",
                         businessStatus == null ? Map.of() : Map.of("businessStatus", businessStatus));
             }
-            // No outbox event: PB-02 defines none for visibility, and feeds re-check visibility on read.
+            // No outbox event: PB-02 defines none for visibility. A FRIENDS post was fanned out only to friends' feeds
+            // (FeedFanoutService.fanoutPersonal), so after FRIENDS -> PUBLIC the post is readable at the Place page,
+            // on the author's profile and by direct link, but it is not added to the feeds of existing followers.
             audience.upgradeVisibility(id, target, clock.instant());
         }
         JsonNode result = posts.read(id, actor).orElseThrow(PlaceLinkedPostAccess::notFound);

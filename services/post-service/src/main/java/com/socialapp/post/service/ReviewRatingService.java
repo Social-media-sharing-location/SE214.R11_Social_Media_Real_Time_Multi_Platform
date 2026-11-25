@@ -35,27 +35,25 @@ public class ReviewRatingService {
     private final PostIdempotencyRepository idempotency;
     private final PostAccountClient accounts;
     private final PlaceLinkedPostAccess access;
-    private final PlaceFanpageVerifier fanpages;
     private final ObjectMapper mapper;
     private final Clock clock;
 
     @org.springframework.beans.factory.annotation.Autowired
     public ReviewRatingService(PlaceLinkedPostRepository posts, ReviewRatingRepository ratings, PlaceScoreRepository scores,
                                PostIdempotencyRepository idempotency, PostAccountClient accounts,
-                               PlaceLinkedPostAccess access, PlaceFanpageVerifier fanpages, ObjectMapper mapper) {
-        this(posts, ratings, scores, idempotency, accounts, access, fanpages, mapper, Clock.systemUTC());
+                               PlaceLinkedPostAccess access, ObjectMapper mapper) {
+        this(posts, ratings, scores, idempotency, accounts, access, mapper, Clock.systemUTC());
     }
 
     ReviewRatingService(PlaceLinkedPostRepository posts, ReviewRatingRepository ratings, PlaceScoreRepository scores,
                         PostIdempotencyRepository idempotency, PostAccountClient accounts,
-                        PlaceLinkedPostAccess access, PlaceFanpageVerifier fanpages, ObjectMapper mapper, Clock clock) {
+                        PlaceLinkedPostAccess access, ObjectMapper mapper, Clock clock) {
         this.posts = posts;
         this.ratings = ratings;
         this.scores = scores;
         this.idempotency = idempotency;
         this.accounts = accounts;
         this.access = access;
-        this.fanpages = fanpages;
         this.mapper = mapper;
         this.clock = clock;
     }
@@ -110,13 +108,16 @@ public class ReviewRatingService {
     public ObjectNode reviewRating(String reviewId, String viewer, String actingFanpageId) {
         boolean personal = actingFanpageId == null;
         // Refuse a guest before any lookup, so the answer never tells apart a real REVIEW id from an unknown one.
-        if (!personal) requireFanpageCaller(actingFanpageId, viewer);
+        if (!personal) access.requireFanpageCaller(actingFanpageId, viewer);
         var row = publishedReview(reviewId);
         if (personal) {
             access.resolve(row, viewer);
         } else {
-            requireFanpageContext(actingFanpageId, (String) row.get("place_id"), viewer);
-            if (access.classify(row, viewer) == PlaceLinkedPostAccess.Mode.BLOCKED) throw PlaceLinkedPostAccess.notFound();
+            // classify() answers 404 for a blocked viewer before fanpage-service is asked, so a 403 never confirms the REVIEW.
+            var mode = access.classify(row, viewer, actingFanpageId);
+            if (mode == PlaceLinkedPostAccess.Mode.BLOCKED || mode == PlaceLinkedPostAccess.Mode.HIDDEN) {
+                throw PlaceLinkedPostAccess.notFound();
+            }
         }
         return describe(reviewId, viewer, personal && viewer != null && !viewer.isBlank());
     }
@@ -131,20 +132,6 @@ public class ReviewRatingService {
         if (score.rating() == null) result.putNull("rating");
         else result.put("rating", score.rating());
         return result.put("nReview", score.reviewCount()).put("summaryVersion", scores.summaryVersion(placeId));
-    }
-
-    /** Verifies an actingFanpageId read context (checked against fanpage-service by {@link PlaceFanpageVerifier}). */
-    void requireFanpageContext(String fanpageId, String placeId, String viewer) {
-        requireFanpageCaller(fanpageId, viewer);
-        if (!fanpages.isOfficialFanpageManager(fanpageId, placeId, viewer)) {
-            throw new PostPayloadFailure(403, "PERMISSION_DENIED", "Not a manager of this Place's Official Fanpage");
-        }
-    }
-
-    /** The checks that need no data: a signed-in caller and a non-blank Fanpage id. */
-    private void requireFanpageCaller(String fanpageId, String viewer) {
-        if (viewer == null || viewer.isBlank()) throw new PostPayloadFailure(401, "UNAUTHENTICATED", "Authentication required");
-        if (fanpageId.isBlank()) throw new PostPayloadFailure(403, "PERMISSION_DENIED", "Not a manager of this Place's Official Fanpage");
     }
 
     private ObjectNode describe(String reviewId, String viewer, boolean withMyScore) {

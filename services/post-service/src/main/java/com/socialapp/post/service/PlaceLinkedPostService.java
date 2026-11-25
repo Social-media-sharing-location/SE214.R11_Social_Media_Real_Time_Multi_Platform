@@ -139,6 +139,8 @@ public class PlaceLinkedPostService {
 
     /** Direct read; {@code actingFanpageId} selects the verified Official Fanpage read context (no interactions). */
     public Optional<JsonNode> read(String id, String viewer, String actingFanpageId) {
+        // A guest or an empty Fanpage id is refused before the lookup, so the status never depends on the post.
+        if (actingFanpageId != null) access.requireFanpageCaller(actingFanpageId, viewer);
         return posts.find(id).map(row -> {
             boolean owner = row.get("author_id").equals(viewer);
             String status = (String) row.get("publish_status");

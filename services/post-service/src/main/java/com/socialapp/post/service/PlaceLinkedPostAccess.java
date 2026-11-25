@@ -79,8 +79,12 @@ public class PlaceLinkedPostAccess {
      */
     public Mode classify(Map<String, Object> row, String viewer, String actingFanpageId) {
         if (actingFanpageId == null) return classify(row, viewer);
-        requireFanpageContext(actingFanpageId, (String) row.get("place_id"), viewer);
+        requireFanpageCaller(actingFanpageId, viewer); // needs no data, so it cannot reveal anything about the post
         Mode personal = classify(row, viewer);
+        // A post the viewer may not see, or whose author blocked them, is "not found" in every context. Asking
+        // fanpage-service first would answer 403 and thereby confirm that the post exists.
+        if (personal == Mode.BLOCKED || personal == Mode.HIDDEN) return personal;
+        requireFanpageContext(actingFanpageId, (String) row.get("place_id"), viewer);
         return inFanpageContext(personal);
     }
 
@@ -96,10 +100,16 @@ public class PlaceLinkedPostAccess {
     }
 
     public void requireFanpageContext(String fanpageId, String placeId, String viewer) {
-        if (viewer == null || viewer.isBlank()) throw new PostPayloadFailure(401, "UNAUTHENTICATED", "Authentication required");
-        if (fanpageId.isBlank() || !fanpages.isOfficialFanpageManager(fanpageId, placeId, viewer)) {
+        requireFanpageCaller(fanpageId, viewer);
+        if (!fanpages.isOfficialFanpageManager(fanpageId, placeId, viewer)) {
             throw new PostPayloadFailure(403, "PERMISSION_DENIED", "Not a manager of this Place's Official Fanpage");
         }
+    }
+
+    /** The checks that need no data: a signed-in caller (401) and a non-blank Fanpage id (403). */
+    public void requireFanpageCaller(String fanpageId, String viewer) {
+        if (viewer == null || viewer.isBlank()) throw new PostPayloadFailure(401, "UNAUTHENTICATED", "Authentication required");
+        if (fanpageId.isBlank()) throw new PostPayloadFailure(403, "PERMISSION_DENIED", "Not a manager of this Place's Official Fanpage");
     }
 
     /** Direct read (GET /api/posts/{id}): only OWNER, FULL and FANPAGE; everything else is reported as not found. */
