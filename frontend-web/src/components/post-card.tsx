@@ -148,7 +148,9 @@ function PostVideo({
   media: Attachment;
   layoutId: string;
 }) {
-  const { setPreview } = useSocial();
+  const social = useSocial();
+  const { locale } = safeLocale(social);
+  const { setPreview } = social;
   const videoRef = useRef<HTMLVideoElement>(null),
     [failed, setFailed] = useState(false);
   useEffect(() => {
@@ -169,13 +171,15 @@ function PostVideo({
       <Button
         variant="ghost"
         onClick={() => setPreview({ ...media, layoutId })}
-        aria-label={`Open ${media.name}`}
+        aria-label={locale === "en" ? `Open ${media.name}` : `Mở ${media.name}`}
       >
-        Open video preview
+        {locale === "en" ? "Open video preview" : "Mở xem trước video"}
       </Button>
       {failed && (
         <p className="media-error">
-          This video format cannot be played in this browser. Try MP4 or WebM.
+          {locale === "en"
+            ? "This video format cannot be played in this browser. Try MP4 or WebM."
+            : "Trình duyệt không phát được định dạng video này. Hãy thử MP4 hoặc WebM."}
         </p>
       )}
     </motion.div>
@@ -536,7 +540,9 @@ export function PostCard({
     );
   }
 
-  const imageMedia = post.media?.filter((m) => m.type === "image") ?? [];
+  const imageMedia = (post.media ?? [])
+    .map((media, index) => ({ media, index }))
+    .filter(({ media }) => media.type === "image");
   const audienceLabel =
     post.audience === "Friends"
       ? t("post.visibilityFriends")
@@ -745,13 +751,13 @@ export function PostCard({
             role="group"
             aria-label="Post photos"
           >
-            {imageMedia.map((media, i) => (
+            {imageMedia.map(({ media, index }) => (
               <motion.button
-                layoutId={`post-${post.id}-${i}`}
+                layoutId={`post-${post.id}-${index}`}
                 className="post-media post-photo-thumbnail bento-media-item"
                 key={media.url}
                 aria-label={`Open ${media.name}`}
-                onClick={() => setPreview(withPostSource(media, `post-${post.id}-${i}`))}
+                onClick={() => setPreview(withPostSource(media, `post-${post.id}-${index}`))}
               >
                 <SecureImage src={media.url} alt={media.name} />
               </motion.button>
@@ -1193,7 +1199,11 @@ export function PostCard({
                 </>
               ) : (
                 <div className="relationship-notice" role="status" style={{ marginBottom: 0 }}>
-                  <p>Không thể bình luận mới trên bài viết này. Bình luận trước đó vẫn được giữ lại để xem.</p>
+                  <p>
+                    {locale === "en"
+                      ? "New comments are disabled on this post. Earlier comments remain visible."
+                      : "Không thể bình luận mới trên bài viết này. Bình luận trước đó vẫn được giữ lại để xem."}
+                  </p>
                 </div>
               )}
             </>
