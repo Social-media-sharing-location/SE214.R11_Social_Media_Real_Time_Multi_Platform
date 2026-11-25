@@ -6,6 +6,7 @@ import ts from 'typescript';
 import * as i18n from '../src/lib/i18n.ts';
 import * as placeContract from '../src/lib/place-contract.ts';
 import * as placePostContract from '../src/lib/place-post-contract.ts';
+import * as savedContract from '../src/lib/saved-contract.ts';
 
 const test = (name, run) => nodeTest(name, { timeout: 1500 }, run);
 const jsx = (type, props) => ({ type, props });
@@ -70,6 +71,7 @@ function mountPlaceDetail({ responder, session = null, locale = 'vi' }) {
         if (name === '@/components/ui/button' || name === './ui/button') return { Button: 'button' };
         if (name === '@/lib/place-contract') return placeContract;
         if (name === '@/lib/place-post-contract') return placePostContract;
+        if (name === '@/lib/saved-contract' || name.includes('saved-contract')) return savedContract;
         return new Proxy({}, { get: (_, k) => k });
       },
     },
