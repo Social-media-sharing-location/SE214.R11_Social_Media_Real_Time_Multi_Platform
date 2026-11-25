@@ -47,7 +47,7 @@ class PostMigrationPostgresTest {
     void cleanDatabaseRunsBothMigrationsAndEnforcesConstraints() throws Exception {
         inSchema(schema -> {
             var flyway = flyway(schema, false);
-            assertThat(flyway.migrate().migrationsExecuted).isEqualTo(5);
+            assertThat(flyway.migrate().migrationsExecuted).isEqualTo(migrationCount());
             assertThat(flyway.migrate().migrationsExecuted).isZero();
             var seedJdbc = new JdbcTemplate(new DriverManagerDataSource(url, user, password));
             assertThat(seedJdbc.queryForList("select id from " + schema + ".categories order by id", String.class))
@@ -138,7 +138,7 @@ class PostMigrationPostgresTest {
                 tx.commit();
             }
             assertThatThrownBy(() -> flyway(schema, false).migrate()).isInstanceOf(FlywayException.class);
-            assertThat(flyway(schema, true).migrate().migrationsExecuted).isEqualTo(4);
+            assertThat(flyway(schema, true).migrate().migrationsExecuted).isEqualTo(migrationCount() - 1);
             assertThat(flyway(schema, false).migrate().migrationsExecuted).isZero();
 
             try (var factory = hibernate(schema, "validate"); var session = factory.openSession()) {
@@ -304,6 +304,12 @@ class PostMigrationPostgresTest {
         });
     }
 
+    /** Counts versioned migrations so adding V5, V6, ... does not break these assertions. */
+    private static int migrationCount() throws java.io.IOException {
+        return new org.springframework.core.io.support.PathMatchingResourcePatternResolver()
+                .getResources("classpath:db/migration/V*__*.sql").length;
+    }
+
     private Flyway flyway(String schema, boolean baseline) {
         return Flyway.configure().dataSource(url, user, password).defaultSchema(schema)
                 .baselineVersion("1").baselineOnMigrate(baseline).load();
@@ -315,7 +321,7 @@ class PostMigrationPostgresTest {
             Flyway.configure().dataSource(url, user, password).defaultSchema(schema).target("4").load().migrate();
             execute(schema, "insert into place_proposals(id,proposer_id,name,primary_category_id) values ('p','author','Cafe','cafe')");
             execute(schema, "insert into posts(id,author_id,privacy,post_type,place_proposal_id,publish_status,edit_count,version) values ('pending','author','FRIENDS','SHARE','p','PENDING_PLACE',0,1)");
-            assertThat(flyway(schema, false).migrate().migrationsExecuted).isEqualTo(1);
+            assertThat(flyway(schema, false).migrate().migrationsExecuted).isEqualTo(migrationCount() - 4);
             var jdbc = new JdbcTemplate(new DriverManagerDataSource(url, user, password));
             assertThat(jdbc.queryForObject("select publish_status from " + schema + ".posts where id='pending'", String.class)).isEqualTo("PENDING_PLACE");
             assertThat(jdbc.queryForObject("select privacy from " + schema + ".posts where id='pending'", String.class)).isEqualTo("FRIENDS");
