@@ -33,32 +33,49 @@ function matchesCategory(post: Post, category: CategoryFilter): boolean {
   return true;
 }
 
+function hasVisualMedia(post: Post): boolean {
+  return Boolean(post.media?.some((m) => m.type === "image" || m.type === "video"));
+}
+
+function isFeaturedPost(post: Post, index: number): boolean {
+  const media = hasVisualMedia(post);
+  const longReview = post.postType === "REVIEW" && (post.text?.trim().length ?? 0) >= 90;
+  const leadHighlight = index === 0 && (post.postType === "REVIEW" || media);
+  return media || longReview || leadHighlight;
+}
+
 function computeBentoSpans(posts: readonly Post[]): string[] {
   const spans: string[] = [];
   let i = 0;
+  let pairIndex = 0;
   while (i < posts.length) {
     const cur = posts[i];
-    const next = posts[i + 1];
-    const curWide = cur.postType === "REVIEW" || (cur.media?.length ?? 0) >= 2;
-    if (!next) {
+    if (isFeaturedPost(cur, i)) {
       spans.push("xl:col-span-12");
       i += 1;
       continue;
     }
-    const nextWide = next.postType === "REVIEW" || (next.media?.length ?? 0) >= 2;
-    if (curWide && !nextWide) {
-      spans.push("xl:col-span-7", "xl:col-span-5");
-      i += 2;
-    } else if (!curWide && nextWide) {
-      spans.push("xl:col-span-5", "xl:col-span-7");
-      i += 2;
-    } else if (!curWide && !nextWide) {
-      spans.push("xl:col-span-6", "xl:col-span-6");
-      i += 2;
-    } else {
+    const next = posts[i + 1];
+    if (!next || isFeaturedPost(next, i + 1)) {
       spans.push("xl:col-span-12");
       i += 1;
+      continue;
     }
+    const curHeavier =
+      cur.postType === "REVIEW" && next.postType !== "REVIEW"
+        ? true
+        : next.postType === "REVIEW" && cur.postType !== "REVIEW"
+          ? false
+          : (cur.text?.length ?? 0) !== (next.text?.length ?? 0)
+            ? (cur.text?.length ?? 0) > (next.text?.length ?? 0)
+            : pairIndex % 2 === 0;
+    if (curHeavier) {
+      spans.push("xl:col-span-6 2xl:col-span-7", "xl:col-span-6 2xl:col-span-5");
+    } else {
+      spans.push("xl:col-span-6 2xl:col-span-5", "xl:col-span-6 2xl:col-span-7");
+    }
+    pairIndex += 1;
+    i += 2;
   }
   return spans;
 }
