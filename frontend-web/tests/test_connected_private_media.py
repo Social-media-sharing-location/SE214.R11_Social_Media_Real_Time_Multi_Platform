@@ -55,7 +55,7 @@ async def run(browser):
     assert not await browser.evaluate(f'window.mediaObjects.revoked.includes({json.dumps(owner_url)})'), 'mounted card must retain its own live URL'
     print('PASS protected card and preview image, Bearer header, no URL secrets, preview cleanup', flush=True)
 
-    await click(browser, '[aria-label="Sign out"]')
+    await click(browser, '[data-action="sign-out"], [aria-label="Đăng xuất"], [aria-label="Sign out"]')
     await poll(browser, "document.querySelector('#login-email')", 'logout returns to login')
     await poll(browser, f'window.mediaObjects.revoked.includes({json.dumps(owner_url)})', 'logout revokes the old account Blob URL')
     await login(browser, 'friend@example.test')

@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { test as nodeTest } from 'node:test';
 import ts from 'typescript';
+import * as i18n from '../src/lib/i18n.ts';
 import * as placeContract from '../src/lib/place-contract.ts';
 import * as placePostContract from '../src/lib/place-post-contract.ts';
 
@@ -11,7 +12,7 @@ const jsx = (type, props) => ({ type, props });
 const flatten = tree => Array.isArray(tree) ? tree.flatMap(flatten) : tree && typeof tree === 'object' ? [tree, ...flatten(tree.props?.children)] : [];
 const tick = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
 
-function mountPlaceDetail({ responder, session = null }) {
+function mountPlaceDetail({ responder, session = null, locale = 'vi' }) {
   const slots = [], pendingEffects = [], calls = [], requests = [], listeners = new Set(), opened = [];
   let cursor = 0, version = 1;
   const hooks = {
@@ -61,7 +62,8 @@ function mountPlaceDetail({ responder, session = null }) {
         if (name === 'react/jsx-runtime') return { jsx, jsxs: jsx, Fragment: 'fragment' };
         if (name === 'next/link') return { default: 'a' };
         if (name === '@/lib/api-client') return { api, ApiError, SessionChangedError };
-        if (name === './social-provider' || name === '@/components/social-provider') return { useSocial: () => ({ session, openComposerForPlace: place => opened.push(place) }) };
+        if (name === './social-provider' || name === '@/components/social-provider') return { useSocial: () => ({ session, locale, setLocale() {}, openComposerForPlace: place => opened.push(place) }) };
+        if (name === '@/lib/i18n') return i18n;
         if (name === './place-map' || name === '@/components/place-map') return { PlaceMap: 'PlaceMap' };
         if (name === './secure-media' || name === '@/components/secure-media') return { SecureImage: 'SecureImage' };
         if (name === '@/components/ui/button' || name === './ui/button') return { Button: 'button' };
@@ -439,4 +441,24 @@ test('FULL post with canViewAuthor: false renders Người dùng ẩn danh witho
   assert.equal(text.includes('Tên Bị Ẩn'), false);
   assert.equal(text.includes('secret-user'), false);
   assert.equal(nodes.some(n => n.props?.href?.startsWith('/profile/')), false);
+});
+
+test('PlaceDetail switches UI labels to English when locale is en', async () => {
+  const m = mountPlaceDetail({
+    locale: 'en',
+    responder: async path => {
+      if (path === '/api/places/place%2Fa%20b') return PLACE_A;
+      if (path === '/api/places/place%2Fa%20b/rating') return { placeId: PLACE_A.id, rating: 4.5, nReview: 2, summaryVersion: 1 };
+      if (path.startsWith('/api/places/place%2Fa%20b/posts')) {
+        return { content: [], page: 0, size: 20, totalElements: 0, totalPages: 0, last: true };
+      }
+      throw new m.ApiError('Not found', 404);
+    },
+  });
+  m.render(PLACE_A.id);
+  await tick();
+  const nodes = m.render(PLACE_A.id);
+  const text = JSON.stringify(nodes);
+  assert.ok(text.includes('Google Maps directions') || text.includes('Directions'), 'en directions copy');
+  assert.ok(text.includes('Community reviews'), 'en reviews heading');
 });

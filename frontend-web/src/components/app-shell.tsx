@@ -1,7 +1,7 @@
 "use client";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useRef, useState, type Context, type ReactNode } from "react";
 import { motion, useAnimationControls } from "motion/react";
 import {
   Compass,
@@ -15,20 +15,71 @@ import {
   Send,
   LogOut,
   MapPin,
+  Plus,
 } from "lucide-react";
 import { Button } from "./ui/button";
 import { useSocial } from "./social-provider";
-import { mapRelationshipError } from "@/lib/social-relationship-contract";
 import { Composer } from "./composer";
 import { Viewers } from "./viewers";
+import { SpatialMapRail } from "./spatial-map-rail";
 import { decodeRoute } from "@/lib/route";
 import { assetUrl } from "@/lib/adapters";
+import { monogramAvatarDataUrl, resolveAvatarSrc } from "@/lib/avatar";
+import { DEFAULT_LOCALE, resolveLocaleTools, translate, type CopyKey, type Locale } from "@/lib/i18n";
 import { useProposalAdminAccess } from "./proposal-admin-access";
+
+export type SpatialFocusValue = {
+  activePlaceId: string | null;
+  setActivePlaceId: (id: string | null) => void;
+};
+
+export const SpatialFocusContext: Context<SpatialFocusValue> =
+  typeof createContext === "function"
+    ? createContext<SpatialFocusValue>({
+        activePlaceId: null,
+        setActivePlaceId: () => {},
+      })
+    : ({
+        Provider: ({ children }: { children?: ReactNode }) => children,
+      } as unknown as Context<SpatialFocusValue>);
+
+export function useSpatialFocus(): SpatialFocusValue {
+  return useContext(SpatialFocusContext);
+}
+
+function safeLocale(social: unknown): {
+  locale: Locale;
+  setLocale: (next: Locale) => void;
+  t: (key: CopyKey, params?: Record<string, string | number>) => string;
+} {
+  if (typeof resolveLocaleTools === "function") {
+    return resolveLocaleTools(social as { locale?: unknown; setLocale?: (next: Locale) => void });
+  }
+  return {
+    locale: DEFAULT_LOCALE,
+    setLocale: () => {},
+    t: (key, params) => (typeof translate === "function" ? translate(DEFAULT_LOCALE, key, params) : String(key)),
+  };
+}
+
+function safeAvatarSrc(avatar?: string, name?: string): string {
+  if (typeof resolveAvatarSrc === "function") return resolveAvatarSrc(avatar, name);
+  return typeof assetUrl === "function" ? assetUrl(avatar) : avatar || "";
+}
+
+function safeMonogramFallback(name?: string): string {
+  if (typeof monogramAvatarDataUrl === "function") return monogramAvatarDataUrl(name);
+  const label = (name || "VS").trim().slice(0, 2).toUpperCase() || "VS";
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><rect width="64" height="64" rx="32" fill="#0d9488"/><text x="50%" y="52%" dominant-baseline="central" text-anchor="middle" fill="#ffffff" font-family="system-ui,sans-serif" font-size="24" font-weight="700">${label}</text></svg>`;
+  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+}
+
 function internalPath(path: string | null | undefined) {
   return path?.startsWith("/") && !path.startsWith("//") && !path.includes("\\")
     ? path
     : null;
 }
+
 export function isPublicPlacePath(pathname: string): boolean {
   const segments = pathname.split("/").filter(Boolean);
   return (
@@ -37,6 +88,7 @@ export function isPublicPlacePath(pathname: string): boolean {
     decodeRoute(segments[1]).trim().length > 0
   );
 }
+
 function detailRoute(path: string) {
   const [, section, segment] = path.split("/");
   return (
@@ -46,14 +98,70 @@ function detailRoute(path: string) {
     (section === "messages" && !!segment)
   );
 }
-const destinations = [
-  ["", "News Feed", Compass],
-  ["messages", "Messages", Mail],
-  ["friends", "Friends", Users],
-  ["notifications", "Notifications", Bell],
-  ...(process.env.NEXT_PUBLIC_PROPOSALS_FIXTURE_PREVIEW === "1" ? [["proposals", "Suggest a place", MapPin] as const] : []),
-  ["settings", "Settings", Settings],
-] as const;
+
+const destinations: readonly (readonly [string, CopyKey, typeof Compass])[] = [
+  ["", "nav.feed", Compass],
+  ["messages", "nav.messages", Mail],
+  ["friends", "nav.friends", Users],
+  ["notifications", "nav.notifications", Bell],
+  ...(process.env.NEXT_PUBLIC_PROPOSALS_FIXTURE_PREVIEW === "1"
+    ? ([["proposals", "nav.proposals", MapPin]] as const)
+    : []),
+  ["settings", "nav.settings", Settings],
+];
+
+function renderLocaleSwitch({
+  locale,
+  setLocale,
+  ariaLabel,
+}: {
+  locale: Locale;
+  setLocale: (next: Locale) => void;
+  ariaLabel: string;
+}) {
+  return (
+    <div
+      data-testid="locale-toggle"
+      role="group"
+      aria-label={ariaLabel}
+      className="inline-flex items-center rounded-full p-0.5 border shrink-0"
+      style={{
+        backgroundColor: "var(--surface-subtle)",
+        borderColor: "var(--border-subtle)",
+      }}
+    >
+      <button
+        type="button"
+        data-testid="locale-vi"
+        aria-pressed={locale === "vi"}
+        onClick={() => setLocale("vi")}
+        className="px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-full text-[10.5px] sm:text-[11px] font-bold tabular-nums border-0 cursor-pointer"
+        style={{
+          backgroundColor: locale === "vi" ? "var(--accent)" : "transparent",
+          color: locale === "vi" ? "var(--accent-fg)" : "var(--text-sub)",
+          transition: "background-color 0.2s var(--ease-spring), color 0.2s var(--ease-spring)",
+        }}
+      >
+        VI
+      </button>
+      <button
+        type="button"
+        data-testid="locale-en"
+        aria-pressed={locale === "en"}
+        onClick={() => setLocale("en")}
+        className="px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-full text-[10.5px] sm:text-[11px] font-bold tabular-nums border-0 cursor-pointer"
+        style={{
+          backgroundColor: locale === "en" ? "var(--accent)" : "transparent",
+          color: locale === "en" ? "var(--accent-fg)" : "var(--text-sub)",
+          transition: "background-color 0.2s var(--ease-spring), color 0.2s var(--ease-spring)",
+        }}
+      >
+        EN
+      </button>
+    </div>
+  );
+}
+
 function ShareFlightOverlay({
   flight,
   onComplete,
@@ -96,7 +204,7 @@ function ShareFlightOverlay({
       rotate: [-18, 10, 0],
       transition: {
         duration: 0.72,
-        ease: [0.22, 0.61, 0.36, 1],
+        ease: [0.32, 0.72, 0, 1],
       },
     });
     return () => controls.stop();
@@ -118,14 +226,13 @@ function ShareFlightOverlay({
     </motion.div>
   );
 }
+
 export function AppShell({ children }: { children: ReactNode }) {
   const proposalAdmin = useProposalAdminAccess();
+  const social = useSocial();
+  const { locale, setLocale, t } = safeLocale(social);
   const {
     self,
-    people,
-    following,
-    blocked,
-    toggleFollow,
     requests,
     conversations,
     notifications,
@@ -135,80 +242,105 @@ export function AppShell({ children }: { children: ReactNode }) {
     shareFlight,
     clearShareFlight,
     storageError,
-    session, ready, loading, error, logout, refreshData, setToast,
-  } = useSocial();
+    session,
+    ready,
+    loading,
+    error,
+    logout,
+    refreshData,
+    openComposer,
+  } = social;
+
   const pathname = usePathname(),
     router = useRouter(),
     mainRef = useRef<HTMLElement>(null),
     currentPath = useRef(pathname),
     returning = useRef(false),
     screenMotion = useAnimationControls();
+
   const [returnPaths, setReturnPaths] = useState<Record<string, string>>({});
   const [pending, setPending] = useState("");
+  const [activePlaceId, setActivePlaceId] = useState<string | null>(null);
+  const [mobileShowMap, setMobileShowMap] = useState(false);
   const pendingRef = useRef(false);
+
+  const spatialFocus: SpatialFocusValue = { activePlaceId, setActivePlaceId };
+
   async function runAction(key: string, action: () => Promise<void>) {
     if (pendingRef.current) return;
-    pendingRef.current = true; setPending(key);
-    // AT-37: a block rejection from a follow/toggle must land as copy that names the cause.
-    try { await action(); } catch (cause) { setToast(mapRelationshipError(cause, "follow"), true); }
-    finally { pendingRef.current = false; setPending(""); }
+    pendingRef.current = true;
+    setPending(key);
+    try {
+      await action();
+    } catch {
+      // Provider perform() already surfaces actionable error toast.
+    } finally {
+      pendingRef.current = false;
+      setPending("");
+    }
   }
+
   useEffect(() => {
-    if (ready && !session && pathname !== "/login" && !isPublicPlacePath(pathname)) router.replace("/login");
+    if (ready && !session && pathname !== "/login" && !isPublicPlacePath(pathname)) {
+      router.replace("/login");
+    }
   }, [ready, session, pathname, router]);
+
   const returnSource = internalPath(returnPaths[pathname]);
   const section = pathname.split("/")[1];
   const isSelf =
     section === "profile" &&
     (!pathname.split("/")[2] ||
       decodeRoute(pathname.split("/")[2]) === self.id);
-  // /places/[id] also hosts the dock so the Place CTA can open it pre-bound.
   const composerVisible = pathname === "/" || isSelf || isPublicPlacePath(pathname);
+
   const backHref = (() => {
     if (section === "post")
-      return returnSource && !returnSource.startsWith("/post/")
-        ? returnSource
-        : "/";
+      return returnSource && !returnSource.startsWith("/post/") ? returnSource : "/";
     if (section === "places")
-      return returnSource && !returnSource.startsWith("/places")
-        ? returnSource
-        : "/";
+      return returnSource && !returnSource.startsWith("/places") ? returnSource : "/";
     if (section === "profile")
       return isSelf
-        ? "/"
+        ? null
         : returnSource && !returnSource.startsWith("/profile")
           ? returnSource
           : "/friends";
     if (section === "messages" && pathname !== "/messages") return "/messages";
     return null;
   })();
+
   const active = isSelf
     ? null
     : section === "post"
       ? ""
       : section === "profile"
         ? "friends"
-        : pathname === "/proposals/admin" ? "proposals/admin" : section;
+        : pathname === "/proposals/admin"
+          ? "proposals/admin"
+          : section;
+
   const title =
     (
       {
-        messages: "Messages",
-        friends: "Friends",
-        notifications: "Notifications",
-        settings: "Settings",
-        profile: "Profile",
-        post: "Post",
-        places: "Địa điểm",
-        proposals: pathname === "/proposals/admin" ? "Review place proposals" : "Suggest a place",
+        messages: t("messages.title"),
+        friends: t("friends.title"),
+        notifications: t("notifications.title"),
+        settings: t("settings.title"),
+        profile: isSelf ? (locale === "en" ? "My profile" : "Trang cá nhân") : (locale === "en" ? "Profile" : "Hồ sơ"),
+        post: t("nav.feed"),
+        places: t("shell.guestPlaceHeading"),
+        proposals: pathname === "/proposals/admin" ? t("proposals.adminTitle") : t("proposals.pageTitle"),
       } as Record<string, string>
-    )[section] || "Page not found";
+    )[section] || t("post.notFound");
+
   useEffect(() => {
     mainRef.current?.focus({ preventScroll: true });
   }, [pathname]);
+
   useEffect(() => {
     if (currentPath.current !== pathname) {
       const source = currentPath.current;
-      if (!returning.current)
+      if (!returning.current) {
         setReturnPaths((current) => {
           if (detailRoute(source) && detailRoute(pathname)) {
             let parent: string | null = source;
@@ -221,16 +353,19 @@ export function AppShell({ children }: { children: ReactNode }) {
           }
           return { ...current, [pathname]: source };
         });
+      }
       currentPath.current = pathname;
       returning.current = false;
+      if (pathname !== "/") setMobileShowMap(false);
     }
     screenMotion.set({ opacity: 0, y: 8 });
     void screenMotion.start({
       opacity: 1,
       y: 0,
-      transition: { duration: 0.24, ease: [0.2, 0.8, 0.2, 1] },
+      transition: { duration: 0.24, ease: [0.32, 0.72, 0, 1] },
     });
   }, [pathname, screenMotion]);
+
   useEffect(() => {
     const markReturn = () => {
       returning.current = true;
@@ -238,6 +373,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     window.addEventListener("popstate", markReturn);
     return () => window.removeEventListener("popstate", markReturn);
   }, []);
+
   useEffect(() => {
     if (pathname === "/login") return;
     function legacy() {
@@ -245,7 +381,9 @@ export function AppShell({ children }: { children: ReactNode }) {
       if (!hash || hash === "mainContent") return;
       const [page, ...parts] = hash.split("/");
       router.replace(
-        page === "forums" ? "/" : `/${page === "feed" ? "" : page}${parts.length ? "/" + parts.join("/") : ""}`,
+        page === "forums"
+          ? "/"
+          : `/${page === "feed" ? "" : page}${parts.length ? "/" + parts.join("/") : ""}`,
       );
     }
     function keyboard(event: KeyboardEvent) {
@@ -256,9 +394,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         !event.altKey &&
         !(
           event.target instanceof HTMLElement &&
-          event.target.closest(
-            "input,textarea,select,[contenteditable=true],[role=dialog]",
-          )
+          event.target.closest("input,textarea,select,[contenteditable=true],[role=dialog]")
         )
       ) {
         setTheme((current) => (current === "dark" ? "light" : "dark"));
@@ -272,18 +408,39 @@ export function AppShell({ children }: { children: ReactNode }) {
       window.removeEventListener("keydown", keyboard);
     };
   }, [pathname, router, setTheme]);
-  const unread = Object.values(conversations).reduce(
-    (total, c) => total + c.unread,
-    0,
-  );
+
+  const unread = Object.values(conversations).reduce((total, c) => total + c.unread, 0);
   const unreadNotifications = notifications.filter((item) => item.unread).length;
-  if (pathname === "/login")
+
+  function triggerNewExperience() {
+    if (!composerVisible) {
+      openComposer?.();
+      router.push("/");
+      return;
+    }
+    const toggle = document.getElementById("composerToggle");
+    const panel = document.getElementById("composerPanel");
+    if (toggle && (!panel || panel.hidden)) {
+      toggle.click();
+    }
+    const dock = document.getElementById("shareDock");
+    dock?.scrollIntoView({ behavior: "smooth", block: "center" });
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(() => document.getElementById("shareTextInput")?.focus());
+    } else {
+      document.getElementById("shareTextInput")?.focus();
+    }
+  }
+
+  if (pathname === "/login") {
     return (
       <main ref={mainRef} id="mainContent" tabIndex={-1} className="login-page">
         {children}
       </main>
     );
-  if (ready && !session && isPublicPlacePath(pathname))
+  }
+
+  if (ready && !session && isPublicPlacePath(pathname)) {
     return (
       <>
         {storageError && <p role="alert" className="storage-warning">{storageError}</p>}
@@ -295,33 +452,47 @@ export function AppShell({ children }: { children: ReactNode }) {
             mainRef.current?.focus();
           }}
         >
-          Skip to content
+          {locale === "en" ? "Skip to content" : "Chuyển đến nội dung chính"}
         </a>
-        <div className="mx-auto flex min-h-screen w-full max-w-4xl flex-col px-4 py-4">
-          <header className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-border pb-3">
-            <Link href="/login" className="flex items-center gap-2 font-semibold text-foreground">
-              <img
-                className="h-7 w-7 rounded-full"
-                src="/assets/splash_logo.png"
-                alt="VibeSocial"
-              />
-              <span>VibeSocial</span>
+        <div className="mx-auto flex min-h-screen w-full max-w-5xl flex-col px-3 sm:px-5 py-3">
+          <header className="pill-dock sticky top-3 z-40 mb-5 flex flex-wrap items-center justify-between gap-2 rounded-full px-3 sm:px-4 py-2">
+            <Link
+              href="/login"
+              className="flex items-center gap-2 font-semibold no-underline shrink-0"
+              style={{ color: "var(--text-main)" }}
+            >
+              <span
+                className="w-8 h-8 rounded-full flex items-center justify-center shrink-0"
+                style={{ backgroundColor: "var(--accent)", color: "var(--accent-fg)" }}
+              >
+                <MapPin size={16} aria-hidden="true" />
+              </span>
+              <span className="leading-tight">
+                <span className="block text-sm font-bold">{t("brand.name")}</span>
+                <span className="block text-[10px] uppercase tracking-wider" style={{ color: "var(--text-sub)" }}>
+                  {t("brand.tagline")}
+                </span>
+              </span>
             </Link>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {renderLocaleSwitch({ locale, setLocale, ariaLabel: t("shell.languageSwitch") })}
               <Button
                 variant="ghost"
-                className="theme-toggle"
-                aria-label={`Switch to ${theme === "light" ? "dark" : "light"} theme`}
+                className="theme-toggle rounded-full h-8 px-2.5 text-xs"
+                aria-label={t("shell.toggleTheme")}
                 onClick={() => setTheme(theme === "light" ? "dark" : "light")}
               >
-                {theme === "light" ? <Moon size={16} /> : <Sun size={16} />}
-                <span>{theme === "light" ? "Dark" : "Light"} mode</span>
+                {theme === "light" ? <Moon size={15} /> : <Sun size={15} />}
+                <span className="hidden sm:inline">
+                  {theme === "light" ? t("shell.themeDark") : t("shell.themeLight")}
+                </span>
               </Button>
               <Link
                 href="/login"
-                className="inline-flex items-center rounded-md border border-border bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground"
+                className="inline-flex items-center rounded-full px-3.5 py-1.5 text-xs font-semibold no-underline"
+                style={{ backgroundColor: "var(--accent)", color: "var(--accent-fg)" }}
               >
-                Đăng nhập
+                {t("shell.signIn")}
               </Link>
             </div>
           </header>
@@ -329,21 +500,48 @@ export function AppShell({ children }: { children: ReactNode }) {
             ref={mainRef}
             id="mainContent"
             tabIndex={-1}
-            className="feed-column without-composer break-words [overflow-wrap:anywhere]"
+            className="w-full min-w-0 break-words [overflow-wrap:anywhere]"
           >
-            <h1 className="sr-only">Địa điểm</h1>
+            <h1 className="sr-only">{t("shell.guestPlaceHeading")}</h1>
             {children}
           </main>
         </div>
       </>
     );
-  if (!ready || !session) return <main id="mainContent" className="empty-state" role="status">{ready ? "Opening sign in…" : "Restoring session…"}</main>;
-  if (!self.id) return <main id="mainContent" className="empty-state" role="status">
-    {error ? <><p role="alert">{error}</p><Button onClick={() => void runAction("retry", refreshData)} disabled={!!pending}>Thử tải lại</Button></> : <p>Đang tải hồ sơ từ backend…</p>}
-    <Button variant="ghost" onClick={() => void runAction("logout", logout)} disabled={!!pending}>Đăng xuất</Button>
-  </main>;
+  }
+
+  if (!ready || !session) {
+    return (
+      <main id="mainContent" className="empty-state" role="status">
+        {t("shell.sessionLoading")}
+      </main>
+    );
+  }
+
+  if (!self.id) {
+    return (
+      <main id="mainContent" className="empty-state" role="status">
+        {error ? (
+          <>
+            <p role="alert">{error}</p>
+            <Button onClick={() => void runAction("retry", refreshData)} disabled={!!pending}>
+              {t("shell.retry")}
+            </Button>
+          </>
+        ) : (
+          <p>{t("shell.sessionLoading")}</p>
+        )}
+        <Button variant="ghost" onClick={() => void runAction("logout", logout)} disabled={!!pending}>
+          {t("shell.signOut")}
+        </Button>
+      </main>
+    );
+  }
+
+  const isFeedRoute = pathname === "/";
+
   return (
-    <>
+    <SpatialFocusContext.Provider value={spatialFocus}>
       {storageError && <p role="alert" className="storage-warning">{storageError}</p>}
       <a
         className="skip-link"
@@ -353,180 +551,273 @@ export function AppShell({ children }: { children: ReactNode }) {
           mainRef.current?.focus();
         }}
       >
-        Skip to content
+        {locale === "en" ? "Skip to content" : "Chuyển đến nội dung chính"}
       </a>
-      <div className="canvas-wrapper">
-        <div className="canvas">
-          <div className="main-window">
-            <aside className="sidebar-left">
-              <Link
-                className="profile-header"
-                href="/profile"
-                aria-label="My profile"
+
+      {/* Floating Dynamic Pill Dock */}
+      <header className="sticky top-0 z-40 px-2 sm:px-4 pt-2 sm:pt-2.5 pb-1">
+        <div className="mx-auto max-w-[1520px]">
+          <div className="pill-dock rounded-[22px] lg:rounded-full px-2 sm:px-3.5 py-1.5 flex flex-wrap lg:flex-nowrap items-center justify-between gap-1.5 sm:gap-2 min-w-0">
+            {/* Brand Mark */}
+            <Link
+              href="/"
+              className="flex items-center gap-2 pl-0.5 pr-1 py-0.5 rounded-full no-underline shrink-0 order-1"
+              style={{ color: "var(--text-main)" }}
+            >
+              <span
+                className="w-7 h-7 sm:w-8 sm:h-8 rounded-full flex items-center justify-center shrink-0"
+                style={{ backgroundColor: "var(--accent)", color: "var(--accent-fg)" }}
               >
-                <div className="avatar-cluster">
-                  <div className="splash-badge-wrap">
-                    <img
-                      className="splash-badge"
-                      src="/assets/splash_logo.png"
-                      alt="VibeSocial"
-                    />
-                  </div>
-                  <div className="profile-photo-wrap">
-                    <img
-                      className="profile-photo"
-                      src={assetUrl(self.avatar)}
-                      alt={self.name}
-                    />
-                  </div>
-                </div>
-                <h2 className="profile-name">{self.name}</h2>
-                <span className="profile-handle">@{self.name.replace(/\s+/g, "").toLowerCase()}</span>
-              </Link>
-              <nav
-                className="nav-menu"
-                aria-label="Main navigation"
-                id="navMenu"
-              >
-                {destinations.map(([path, label, Icon]) => (
+                <MapPin size={15} aria-hidden="true" />
+              </span>
+              <span className="leading-tight hidden sm:block">
+                <span className="block text-[13.5px] font-bold tracking-tight">{t("brand.name")}</span>
+                <span
+                  className="block text-[10px] font-semibold uppercase tracking-wider"
+                  style={{ color: "var(--text-sub)" }}
+                >
+                  {t("brand.tagline")}
+                </span>
+              </span>
+            </Link>
+
+            {/* Single Responsive Primary Navigation Pills (#navMenu) */}
+            <nav
+              id="navMenu"
+              aria-label={t("nav.primaryLabel")}
+              className="flex flex-nowrap items-center gap-1 overflow-x-auto no-scrollbar px-0.5 min-w-0 basis-full lg:basis-auto w-full lg:w-auto order-3 lg:order-2"
+            >
+              {destinations.map(([path, labelKey, Icon]) => {
+                const isActive = active === path;
+                return (
                   <Link
                     key={path}
-                    className={`nav-item ${active === path ? "active" : ""}`}
+                    className={`nav-item inline-flex items-center gap-1.5 rounded-full px-2.5 sm:px-3 h-8 lg:h-9 text-xs lg:text-[12.5px] font-semibold shrink-0 no-underline ${isActive ? "active" : ""}`}
                     href={`/${path}`}
-                    aria-current={active === path ? "page" : undefined}
+                    aria-current={isActive ? "page" : undefined}
                     data-tab={path || "feed"}
                     data-share-target={path === "messages" ? "messages" : undefined}
+                    style={{
+                      backgroundColor: isActive ? "var(--accent-soft)" : "transparent",
+                      color: isActive ? "var(--accent-ink)" : "var(--text-main)",
+                    }}
                   >
-                    <Icon className="nav-icon" />
-                    <span className="nav-label">{label}</span>
+                    <Icon size={14} className="shrink-0" aria-hidden="true" />
+                    <span className="nav-label whitespace-nowrap">{t(labelKey)}</span>
                     {path === "messages" && unread > 0 && (
-                      <span className="badge" id="messagesBadge">
+                      <span
+                        className="badge tabular-nums rounded-full px-1.5 text-[10.5px] font-bold"
+                        id="messagesBadge"
+                        style={{ backgroundColor: "var(--accent)", color: "var(--accent-fg)" }}
+                      >
                         {unread}
                       </span>
                     )}
                     {path === "friends" && requests.length > 0 && (
-                      <span className="badge" id="friendsBadge">
+                      <span
+                        className="badge tabular-nums rounded-full px-1.5 text-[10.5px] font-bold"
+                        id="friendsBadge"
+                        style={{ backgroundColor: "var(--status-open)", color: "var(--accent-fg)" }}
+                      >
                         {requests.length}
                       </span>
                     )}
                     {path === "notifications" && unreadNotifications > 0 && (
-                      <span className="badge" id="notificationsBadge">
+                      <span
+                        className="badge tabular-nums rounded-full px-1.5 text-[10.5px] font-bold"
+                        id="notificationsBadge"
+                        style={{ backgroundColor: "var(--score-amber)", color: "var(--accent-fg)" }}
+                      >
                         {unreadNotifications}
                       </span>
                     )}
                   </Link>
-                ))}
-                {process.env.NEXT_PUBLIC_PROPOSALS_FIXTURE_PREVIEW === "1" && proposalAdmin.authorized && <Link className={`nav-item ${pathname === "/proposals/admin" ? "active" : ""}`} href="/proposals/admin" aria-current={pathname === "/proposals/admin" ? "page" : undefined}><MapPin className="nav-icon" /><span className="nav-label">Review place proposals</span></Link>}
-              </nav>
-              <nav className="quick-nav" aria-label="Quick links">
-                <Button variant="ghost" className="sign-in-link" aria-label="Sign out" disabled={!!pending} onClick={() => void runAction("logout", logout)}><LogOut size={16} aria-hidden="true" /><span>{pending === "logout" ? "Signing out…" : "Sign out"}</span></Button>
-                <Link href="/profile">My profile</Link>
-                <Button
-                  variant="ghost"
-                  className="theme-toggle"
-                  aria-label={`Switch to ${theme === "light" ? "dark" : "light"} theme`}
-                  onClick={() => setTheme(theme === "light" ? "dark" : "light")}
+                );
+              })}
+              {process.env.NEXT_PUBLIC_PROPOSALS_FIXTURE_PREVIEW === "1" && proposalAdmin.authorized && (
+                <Link
+                  className={`nav-item inline-flex items-center gap-1.5 rounded-full px-2.5 sm:px-3 h-8 lg:h-9 text-xs lg:text-[12.5px] font-semibold shrink-0 no-underline ${pathname === "/proposals/admin" ? "active" : ""}`}
+                  href="/proposals/admin"
+                  aria-current={pathname === "/proposals/admin" ? "page" : undefined}
+                  style={{
+                    backgroundColor: pathname === "/proposals/admin" ? "var(--accent-soft)" : "transparent",
+                    color: pathname === "/proposals/admin" ? "var(--accent-ink)" : "var(--text-main)",
+                  }}
                 >
-                  {theme === "light" ? <Moon size={16} /> : <Sun size={16} />}
-                  <span>{theme === "light" ? "Dark" : "Light"} mode</span>
-                </Button>
-              </nav>
-            </aside>
-            <main
-              ref={mainRef}
-              id="mainContent"
-              tabIndex={-1}
-              className={`feed-column ${composerVisible ? "" : "without-composer"}`}
-            >
-              {loading && <p role="status">Loading your data…</p>}
-              {error && <div role="alert"><p>{error}</p><Button disabled={loading || !!pending} onClick={() => void runAction("refresh", refreshData)}>Retry loading</Button></div>}
-              {pathname !== "/" && (
-                <>
-                  <header className="feed-header">
-                    <h1 className="feed-title">{title}</h1>
-                  </header>
-                  {backHref && (
-                    <Link
-                      className="back-link"
-                    href={backHref}
-                      data-testid="detail-back-link"
-                      onNavigate={() => {
-                        returning.current = true;
-                      }}
-                    >
-                      <ArrowLeft size={14} /> Back
-                    </Link>
-                  )}
-                </>
-              )}
-              <motion.div
-                className={pathname === "/" ? "" : "screen-content"}
-                id={pathname === "/" ? undefined : "screenContent"}
-                data-testid="screen-content"
-                animate={screenMotion}
-              >
-                {children}
-              </motion.div>
-              <Composer visible={composerVisible} />
-            </main>
-            <aside className="sidebar-right">
-              <section className="sidebar-section suggestions-section">
-                <h3 className="sidebar-section-title">Suggestions</h3>
-                <div className="suggestions-list">
-                  {people.filter((person) => person.id && person.id !== self.id && !blocked.includes(person.id!)).slice(0, 3).map((person) => (
-                    <div key={person.id} className="suggestion-row">
-                      <Link
-                        href={`/profile/${encodeURIComponent(person.id!)}`}
-                      >
-                        <img
-                          className="suggest-avatar"
-                          src={assetUrl(person.avatar)}
-                          alt={person.name}
-                        />
-                      </Link>
-                      <Link
-                        href={`/profile/${encodeURIComponent(person.id!)}`}
-                        className="suggest-details"
-                      >
-                        {person.name.split(" ").map((name, i) => (
-                          <span key={i} className={`name-line${i + 1}`}>
-                            {name}
-                          </span>
-                        ))}
-                      </Link>
-                      <Button
-                        variant="ghost"
-                        className="follow-action-btn"
-                        data-user={person.id}
-                        aria-pressed={following.includes(person.id!)}
-                        disabled={!!pending}
-                        onClick={() => void runAction(person.id!, () => toggleFollow(person.id!))}
-                      >
-                        {following.includes(person.id!)
-                          ? "Following"
-                          : "Follow"}
-                      </Button>
-                    </div>
-                  ))}
-                </div>
-                <Link className="see-all-link" href="/friends/suggestions">
-                  See all
+                  <MapPin size={14} className="shrink-0" aria-hidden="true" />
+                  <span className="nav-label whitespace-nowrap">{t("nav.proposalsAdmin")}</span>
                 </Link>
-              </section>
-            </aside>
+              )}
+            </nav>
+
+            {/* Right Controls */}
+            <div className="quick-nav flex flex-nowrap items-center gap-1 sm:gap-1.5 shrink-0 order-2 lg:order-3">
+              {isFeedRoute && (
+                <button
+                  type="button"
+                  onClick={() => setMobileShowMap(v => !v)}
+                  aria-label={mobileShowMap ? t("shell.showFeed") : t("shell.showMap")}
+                  aria-pressed={mobileShowMap}
+                  className="lg:hidden inline-flex items-center justify-center gap-1 rounded-full w-8 h-8 p-0 sm:w-auto sm:px-2.5 text-xs font-semibold border cursor-pointer shrink-0"
+                  style={{
+                    backgroundColor: "var(--surface-subtle)",
+                    borderColor: "var(--border-subtle)",
+                    color: "var(--text-main)",
+                  }}
+                >
+                  <MapPin size={13} aria-hidden="true" />
+                  <span className="hidden sm:inline">{mobileShowMap ? t("shell.showFeed") : t("shell.showMap")}</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                data-testid="dock-new-experience"
+                aria-label={t("shell.newExperience")}
+                title={t("shell.newExperience")}
+                onClick={triggerNewExperience}
+                className="inline-flex items-center justify-center gap-1 rounded-full w-8 h-8 p-0 sm:w-auto sm:px-3.5 text-xs font-semibold border-0 cursor-pointer shrink-0"
+                style={{ backgroundColor: "var(--accent)", color: "var(--accent-fg)" }}
+              >
+                <Plus size={14} aria-hidden="true" />
+                <span className="hidden sm:inline">{t("shell.newExperience")}</span>
+              </button>
+
+              {renderLocaleSwitch({ locale, setLocale, ariaLabel: t("shell.languageSwitch") })}
+
+              <Button
+                variant="ghost"
+                className="theme-toggle w-8 h-8 rounded-full p-0 shrink-0"
+                aria-label={t("shell.toggleTheme")}
+                onClick={() => setTheme(theme === "light" ? "dark" : "light")}
+              >
+                {theme === "light" ? <Moon size={15} /> : <Sun size={15} />}
+              </Button>
+
+              <Link
+                href="/profile"
+                aria-label={self.name || t("shell.viewProfile")}
+                title={self.name}
+                className="inline-flex items-center gap-1.5 rounded-full p-0.5 pr-0 xl:pr-2 border no-underline shrink-0"
+                style={{
+                  backgroundColor: "var(--surface-subtle)",
+                  borderColor: "var(--border-subtle)",
+                  color: "var(--text-main)",
+                }}
+              >
+                <img
+                  className="w-7 h-7 rounded-full object-cover block shrink-0"
+                  src={safeAvatarSrc(self.avatar, self.name)}
+                  alt={self.name}
+                  onError={e => {
+                    e.currentTarget.onerror = null;
+                    e.currentTarget.src = safeMonogramFallback(self.name);
+                  }}
+                />
+                <span className="hidden xl:inline text-xs font-semibold max-w-[110px] truncate">
+                  {self.name}
+                </span>
+              </Link>
+
+              <Button
+                variant="ghost"
+                className="sign-in-link !w-8 !h-8 rounded-full p-0 shrink-0"
+                data-action="sign-out"
+                aria-label={t("shell.signOut")}
+                title={t("shell.signOut")}
+                disabled={!!pending}
+                onClick={() => void runAction("logout", logout)}
+              >
+                <LogOut size={15} aria-hidden="true" />
+              </Button>
+            </div>
           </div>
         </div>
+      </header>
+
+      {/* Spatial Workbench */}
+      <div className="spatial-workbench" data-split={isFeedRoute ? "true" : "false"}>
+        <main
+          ref={mainRef}
+          id="mainContent"
+          tabIndex={-1}
+          className={`min-w-0 w-full flex flex-col gap-4 ${
+            isFeedRoute && mobileShowMap ? "hidden lg:flex" : "flex"
+          } ${!isFeedRoute ? "max-w-5xl mx-auto" : ""}`}
+        >
+          {loading && (
+            <p role="status" className="text-xs px-3 py-2 rounded-full inline-flex self-start" style={{ backgroundColor: "var(--surface-subtle)", color: "var(--text-sub)" }}>
+              {t("feed.loading")}
+            </p>
+          )}
+          {error && (
+            <div
+              role="alert"
+              className="bento-core p-4 flex flex-wrap items-center justify-between gap-3"
+            >
+              <p className="m-0 text-sm">{error}</p>
+              <Button disabled={loading || !!pending} onClick={() => void runAction("refresh", refreshData)}>
+                {t("shell.retry")}
+              </Button>
+            </div>
+          )}
+
+          {!isFeedRoute && (
+            <div className="flex items-center justify-between gap-3 flex-wrap">
+              <div className="flex items-center gap-2.5 min-w-0">
+                {backHref && (
+                  <Link
+                    className="back-link inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold border no-underline shrink-0"
+                    style={{
+                      backgroundColor: "var(--surface-card)",
+                      borderColor: "var(--border-subtle)",
+                      color: "var(--text-main)",
+                    }}
+                    href={backHref}
+                    data-testid="detail-back-link"
+                    onNavigate={() => {
+                      returning.current = true;
+                    }}
+                  >
+                    <ArrowLeft size={14} /> {backHref === "/" ? t("post.backToFeed") : locale === "en" ? "Back" : "Quay lại"}
+                  </Link>
+                )}
+                <h1 className="text-xl sm:text-2xl font-bold tracking-tight m-0 break-words" style={{ color: "var(--text-main)" }}>
+                  {title}
+                </h1>
+              </div>
+            </div>
+          )}
+
+          {composerVisible && <Composer visible={composerVisible} />}
+
+          <motion.div
+            className={isFeedRoute ? "min-w-0" : "screen-content min-w-0"}
+            id={isFeedRoute ? undefined : "screenContent"}
+            data-testid="screen-content"
+            animate={screenMotion}
+          >
+            {children}
+          </motion.div>
+        </main>
+
+        {isFeedRoute && (
+          <div className={mobileShowMap ? "block min-w-0" : "hidden lg:block min-w-0"}>
+            <SpatialMapRail
+              activePlaceId={activePlaceId}
+              onSelectPlace={placeId => setActivePlaceId(placeId)}
+            />
+          </div>
+        )}
       </div>
+
       <Viewers />
-      <ShareFlightOverlay
-        flight={shareFlight}
-        onComplete={clearShareFlight}
-      />
+      <ShareFlightOverlay flight={shareFlight} onComplete={clearShareFlight} />
       {toast && (
         <div className="toast-container" role="status">
           <div className="toast">{toast}</div>
         </div>
       )}
-    </>
+    </SpatialFocusContext.Provider>
   );
 }

@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ChevronDown, Plus, Star, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { DEFAULT_LOCALE, normalizeLocale, type Locale } from "@/lib/i18n";
 import { attributesForCategory, type DeepReviewDraftRow } from "@/lib/place-post-contract";
 
 function firstUnselected(categoryId: string | null, rows: readonly DeepReviewDraftRow[]): string | null {
@@ -20,12 +21,16 @@ export function DeepReviewSection({
   rows,
   onChange,
   disabled,
+  locale,
 }: {
   categoryId: string | null;
   rows: readonly DeepReviewDraftRow[];
   onChange: (next: DeepReviewDraftRow[]) => void;
   disabled?: boolean;
+  locale?: Locale;
 }) {
+  const safeLoc: Locale = typeof normalizeLocale === "function" ? normalizeLocale(locale) : DEFAULT_LOCALE;
+  const isEn = safeLoc === "en";
   const [expanded, setExpanded] = useState(false);
   const previousCategory = useRef(categoryId);
 
@@ -64,45 +69,52 @@ export function DeepReviewSection({
   }
 
   return (
-    <section className="deep-review-section space-y-2 rounded-lg border border-border p-3" aria-label="Đánh giá chuyên sâu">
+    <section
+      className="deep-review-section space-y-2 rounded-2xl border p-3"
+      style={{ backgroundColor: "var(--surface-subtle)", borderColor: "var(--border-subtle)" }}
+      aria-label={isEn ? "Detailed review" : "Đánh giá chuyên sâu"}
+    >
       <Button
         type="button"
         id="deepReviewToggle"
         variant="ghost"
-        className="h-auto w-full justify-between p-0"
+        className="h-auto w-full justify-between p-0 text-xs font-semibold"
         aria-expanded={expanded}
         aria-controls="deepReviewPanel"
         disabled={disabled}
         onClick={toggle}
       >
-        <span>Đánh giá chuyên sâu (tùy chọn)</span>
+        <span>{isEn ? "Detailed review (optional)" : "Đánh giá chuyên sâu (tùy chọn)"}</span>
         <ChevronDown size={16} aria-hidden="true" />
       </Button>
 
       {expanded && (
         <div id="deepReviewPanel" className="flex flex-col gap-2">
           {rows.length === 0 && (
-            <p className="text-sm text-muted-foreground">
-              Chưa chọn thuộc tính nào. Bài đánh giá chỉ gửi điểm sao tổng.
+            <p className="text-xs text-muted-foreground m-0">
+              {isEn
+                ? "No attributes selected. Only the overall star score will be submitted."
+                : "Chưa chọn thuộc tính nào. Bài đánh giá chỉ gửi điểm sao tổng."}
             </p>
           )}
           {rows.map(row => {
             const label = labels.get(row.attributeId) ?? row.attributeId;
             return (
               <div key={row.attributeId} className="flex flex-wrap items-center gap-2" data-attribute-id={row.attributeId}>
-                <span className="text-sm font-medium">{label}</span>
-                <div role="group" aria-label={`Điểm cho ${label}`} className="flex items-center gap-0.5">
+                <span className="text-xs font-semibold">{label}</span>
+                <div role="group" aria-label={isEn ? `Score for ${label}` : `Điểm cho ${label}`} className="flex items-center gap-0.5">
                   {[1, 2, 3, 4, 5].map(score => (
                     <Button
                       key={score}
                       type="button"
                       variant="ghost"
                       size="icon"
-                      className="h-7 w-7"
+                      className="h-7 w-7 rounded-full"
                       data-score={score}
-                      aria-label={`${label} ${score} sao`}
+                      aria-label={isEn ? `${label} ${score} stars` : `${label} ${score} sao`}
                       aria-pressed={row.score === score}
                       disabled={disabled}
+                      style={{ color: row.score !== null && score <= row.score ? "var(--score-amber)" : "var(--text-sub)" }}
                       onClick={() => update(rows.map(item => (item.attributeId === row.attributeId ? { ...item, score } : item)))}
                     >
                       <Star size={14} aria-hidden="true" fill={row.score !== null && score <= row.score ? "currentColor" : "none"} />
@@ -111,27 +123,29 @@ export function DeepReviewSection({
                 </div>
                 {row.score === null && (
                   <span data-attribute-unrated="true" className="text-xs text-muted-foreground">
-                    Chưa chọn sao — sẽ không gửi kèm
+                    {isEn ? "Unrated — will be skipped" : "Chưa chọn sao — sẽ không gửi kèm"}
                   </span>
                 )}
                 <Button
                   type="button"
                   variant="ghost"
                   size="sm"
-                  className="h-auto p-0"
-                  aria-label={`Bỏ ${label}`}
+                  className="h-auto p-0 text-xs"
+                  aria-label={isEn ? `Remove ${label}` : `Bỏ ${label}`}
                   disabled={disabled}
                   onClick={() => update(rows.filter(item => item.attributeId !== row.attributeId))}
                 >
                   <X size={14} aria-hidden="true" />
-                  <span>Bỏ</span>
+                  <span>{isEn ? "Remove" : "Bỏ"}</span>
                 </Button>
               </div>
             );
           })}
           {unratedCount > 0 && (
-            <p role="status" data-testid="deep-review-unrated-summary" className="text-xs text-muted-foreground">
-              {`Có ${unratedCount} thuộc tính chưa chọn sao — các mục này sẽ bị bỏ qua khi đăng.`}
+            <p role="status" data-testid="deep-review-unrated-summary" className="text-xs text-muted-foreground m-0">
+              {isEn
+                ? `${unratedCount} unrated attribute(s) — skipped on publish.`
+                : `Có ${unratedCount} thuộc tính chưa chọn sao — các mục này sẽ bị bỏ qua khi đăng.`}
             </p>
           )}
           <Button
@@ -139,12 +153,12 @@ export function DeepReviewSection({
             id="deepReviewAdd"
             variant="outline"
             size="sm"
-            className="h-auto self-start"
+            className="h-auto self-start rounded-full text-xs"
             disabled={disabled || available.length === 0}
             onClick={addAttribute}
           >
             <Plus size={14} aria-hidden="true" />
-            <span>Thêm thuộc tính</span>
+            <span>{isEn ? "Add attribute" : "Thêm thuộc tính"}</span>
           </Button>
         </div>
       )}

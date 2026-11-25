@@ -6,6 +6,7 @@ import ts from 'typescript';
 import { ApiError, SessionChangedError } from '../src/lib/api-client.ts';
 import * as adapters from '../src/lib/adapters.ts';
 import * as data from '../src/lib/data.ts';
+import * as i18n from '../src/lib/i18n.ts';
 import * as postContract from '../src/lib/place-post-contract.ts';
 
 const copy = value => JSON.parse(JSON.stringify(value));
@@ -17,7 +18,7 @@ const ACTIVE_PLACE = {
 
 async function settle() { for (let i = 0; i < 30; i++) await Promise.resolve(); }
 
-function composerHarness({ responses = [], draft = {} } = {}) {
+function composerHarness({ responses = [], draft = {}, locale = 'vi' } = {}) {
   const slots = [], effects = [], calls = [], toasts = [];
   let cursor = 0, nodes = [];
   const queue = [...responses];
@@ -46,6 +47,7 @@ function composerHarness({ responses = [], draft = {} } = {}) {
     self: { id: 'user-1', name: 'Thiên Sơn', avatar: 'share_avatar_circle.png', bio: '', location: '' },
     session: { accountId: 'user-1', email: 'son@example.test', accessToken: 'access-user-1', refreshToken: 'refresh-user-1' },
     preferences: { audience: 'Public', notifications: true },
+    locale, setLocale() {},
     preview: null, setPreview() {},
     trackObjectURL() {}, releaseObjectURL() {},
     setToast: message => toasts.push(message),
@@ -86,6 +88,7 @@ function composerHarness({ responses = [], draft = {} } = {}) {
       : name.includes('place-target-picker') ? { PlaceTargetPicker: 'place-target-picker' }
       : name.includes('deep-review-section') ? { DeepReviewSection: 'deep-review' }
       : name.includes('lib/data') ? data
+      : name.includes('lib/i18n') ? i18n
       : name.includes('lib/adapters') ? adapters
       : name.includes('place-post-contract') ? postContract
       : fallback,
@@ -431,4 +434,62 @@ test('composerSignal expands the dock once per signal and does not re-expand on 
   await flushTimer();
   h.render(true);
   assert.equal(h.byId('composerToggle').props['aria-expanded'], true, 'incremented signal expands the dock again');
+});
+
+test('Review Focus #3: plain Enter and IME Ctrl+Enter never submit; Ctrl+Enter / Cmd+Enter submits valid draft', async () => {
+  const h = composerHarness();
+  h.click('composerToggle');
+  h.type('Dòng đầu tiên của đánh giá');
+  h.selectTarget({ kind: 'place', place: ACTIVE_PLACE });
+
+  let prevented = false;
+  h.byId('shareTextInput').props.onKeyDown({
+    key: 'Enter',
+    ctrlKey: false,
+    metaKey: false,
+    shiftKey: false,
+    nativeEvent: { isComposing: false, keyCode: 13 },
+    preventDefault() { prevented = true; },
+  });
+  await settle();
+  h.render();
+  assert.equal(prevented, false, 'plain Enter must not preventDefault');
+  assert.equal(h.calls.length, 0, 'plain Enter must never auto-submit');
+
+  h.byId('shareTextInput').props.onKeyDown({
+    key: 'Enter',
+    ctrlKey: true,
+    metaKey: false,
+    shiftKey: false,
+    nativeEvent: { isComposing: true, keyCode: 229 },
+    preventDefault() { prevented = true; },
+  });
+  await settle();
+  h.render();
+  assert.equal(h.calls.length, 0, 'IME composition Ctrl+Enter must never submit');
+
+  h.byId('shareTextInput').props.onKeyDown({
+    key: 'Enter',
+    ctrlKey: true,
+    metaKey: false,
+    shiftKey: false,
+    nativeEvent: { isComposing: false, keyCode: 13 },
+    preventDefault() { prevented = true; },
+  });
+  await settle();
+  h.render();
+  assert.equal(prevented, true, 'Ctrl+Enter prevents default newline and submits');
+  assert.equal(h.calls.length, 1, 'Ctrl+Enter submits valid draft');
+});
+
+test('Composer localizes button, hint, and change-place aria-label in VI and EN', () => {
+  const vi = composerHarness({ locale: 'vi' });
+  vi.click('composerToggle');
+  vi.selectTarget({ kind: 'place', place: ACTIVE_PLACE });
+  assert.ok(vi.node(n => String(n.props?.['aria-label'] ?? '').startsWith('Đổi địa điểm:')));
+
+  const en = composerHarness({ locale: 'en' });
+  en.click('composerToggle');
+  en.selectTarget({ kind: 'place', place: ACTIVE_PLACE });
+  assert.ok(en.node(n => String(n.props?.['aria-label'] ?? '').startsWith('Change place:')));
 });

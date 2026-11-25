@@ -1,0 +1,193 @@
+/* VibeSocial Spatial Bento 3-Layer Token System (Mineral Mist / Deep Sonar) */
+:root,
+[data-theme="light"] {
+  --font-bento-sans: "Be Vietnam Pro", "Plus Jakarta Sans", "Segoe UI Variable Display", system-ui, -apple-system, sans-serif;
+  --font-bento-mono: "JetBrains Mono", "Cascadia Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+
+  --surface-canvas: #edf2f1;
+  --surface-card: #ffffff;
+  --surface-subtle: #e1eae8;
+  --surface-tray: rgba(15, 23, 42, 0.045);
+  --surface-bezel: rgba(255, 255, 255, 0.62);
+  --surface-glass: rgba(255, 255, 255, 0.82);
+  --surface-glass-strong: rgba(255, 255, 255, 0.92);
+
+  --text-main: #0f172a;
+  --text-sub: #52656e;
+  --border-subtle: rgba(15, 23, 42, 0.09);
+  --border-strong: rgba(15, 23, 42, 0.16);
+  --border-accent: rgba(13, 148, 136, 0.36);
+
+  --accent: #0d9488;
+  --accent-soft: rgba(13, 148, 136, 0.12);
+  --accent-fg: #ffffff;
+  --accent-ink: #0f766e;
+
+  --status-open: #059669;
+  --status-open-soft: rgba(5, 150, 105, 0.12);
+  --score-amber: #d97706;
+  --score-amber-soft: rgba(217, 119, 6, 0.13);
+
+  --danger: #cc3d53;
+  --danger-hover-bg: #cc3d53;
+  --danger-hover-text: #ffffff;
+
+  --shadow-dock: 0 12px 36px -12px rgba(15, 23, 42, 0.14), 0 1px 2px rgba(15, 23, 42, 0.05);
+  --shadow-bento: 0 10px 30px -14px rgba(15, 23, 42, 0.1), 0 1px 3px rgba(15, 23, 42, 0.04);
+  --shadow-bento-hover: 0 22px 44px -18px rgba(13, 148, 136, 0.22), 0 2px 6px rgba(15, 23, 42, 0.06);
+
+  --radius-bento-outer: 28px;
+  --radius-bento-inner: 22px;
+  --ease-spring: cubic-bezier(0.32, 0.72, 0, 1);
+
+  --map-land: #e3ecea;
+  --map-block: #d6e3e0;
+  --map-park: #c7e3d8;
+  --map-water: #b8dce3;
+  --map-water-deep: #a2cfd9;
+  --map-road-major: #ffffff;
+  --map-road-minor: rgba(255, 255, 255, 0.68);
+  --map-label: #466068;
+  --map-grid: rgba(15, 23, 42, 0.045);
+}
+
+[data-theme="dark"] {
+  --surface-canvas: #090e12;
+  --surface-card: #111921;
+  --surface-subtle: #19242f;
+  --surface-tray: rgba(255, 255, 255, 0.05);
+  --surface-bezel: rgba(25, 36, 47, 0.56);
+  --surface-glass: rgba(17, 25, 33, 0.82);
+  --surface-glass-strong: rgba(17, 25, 33, 0.94);
+
+  --text-main: #ecf4f6;
+  --text-sub: #8fa3b3;
+  --border-subtle: rgba(236, 244, 246, 0.09);
+  --border-strong: rgba(236, 244, 246, 0.17);
+  --border-accent: rgba(45, 212, 191, 0.42);
+
+  --accent: #2dd4bf;
+  --accent-soft: rgba(45, 212, 191, 0.14);
+  --accent-fg: #042f2e;
+  --accent-ink: #5eead4;
+
+  --status-open: #34d399;
+  --status-open-soft: rgba(52, 211, 153, 0.14);
+  --score-amber: #fbbf24;
+  --score-amber-soft: rgba(251, 191, 36, 0.15);
+
+  --danger: #ff758f;
+  --danger-hover-bg: #ff758f;
+  --danger-hover-text: #090e12;
+
+  --shadow-dock: 0 18px 44px -14px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(236, 244, 246, 0.06);
+  --shadow-bento: 0 14px 36px -18px rgba(0, 0, 0, 0.62), 0 1px 0 rgba(255, 255, 255, 0.03) inset;
+  --shadow-bento-hover: 0 24px 48px -18px rgba(45, 212, 191, 0.18), 0 0 0 1px rgba(45, 212, 191, 0.25);
+
+  --map-land: #0d141b;
+  --map-block: #131e28;
+  --map-park: #102624;
+  --map-water: #0a2530;
+  --map-water-deep: #081e28;
+  --map-road-major: #1e2f3d;
+  --map-road-minor: rgba(45, 72, 92, 0.5);
+  --map-label: #7a98a8;
+  --map-grid: rgba(45, 212, 191, 0.045);
+}
+
+html,
+body {
+  overflow-x: clip;
+  font-family: var(--font-bento-sans);
+  background-color: var(--surface-canvas);
+  color: var(--text-main);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* Spatial Bento structural primitives */
+.bento-shell {
+  background: var(--surface-bezel);
+  border: 1px solid var(--border-subtle);
+  padding: 5px;
+  border-radius: var(--radius-bento-outer);
+  box-shadow: var(--shadow-bento);
+  transition: transform 0.32s var(--ease-spring), opacity 0.24s var(--ease-spring);
+  min-width: 0;
+}
+
+.bento-shell.is-active,
+.bento-shell:hover {
+  border-color: var(--border-accent);
+  box-shadow: var(--shadow-bento-hover);
+}
+
+.bento-core {
+  background: var(--surface-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-bento-inner);
+  min-width: 0;
+}
+
+/* Backdrop blur strictly restricted to sticky/fixed dock & floating map inspector overlays */
+.pill-dock {
+  background: var(--surface-glass);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-dock);
+}
+
+.inspector-glass {
+  background: var(--surface-glass-strong);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-dock);
+}
+
+.tabular-nums {
+  font-family: var(--font-bento-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.spatial-workbench {
+  width: 100%;
+  max-width: 1520px;
+  margin: 0 auto;
+  padding: 12px 16px 48px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+
+@media (min-width: 1024px) {
+  .spatial-workbench[data-split="true"] {
+    grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+  }
+}
+
+@keyframes sonarPulse {
+  0% {
+    transform: scale(0.88);
+    opacity: 0.78;
+  }
+  100% {
+    transform: scale(1.48);
+    opacity: 0;
+  }
+}
+
+.pin-sonar-ring {
+  animation: sonarPulse 2.2s var(--ease-spring) infinite;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}

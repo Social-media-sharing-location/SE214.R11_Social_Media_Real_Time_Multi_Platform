@@ -10,6 +10,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { useSocial } from "@/components/social-provider";
+import { DEFAULT_LOCALE, resolveLocaleTools, type Locale } from "@/lib/i18n";
 import {
   mapRelationshipError,
   relationshipBadgeText,
@@ -20,14 +21,17 @@ import type { Person } from "@/lib/types";
 
 type Confirmation = "block" | "unfriend";
 
-/**
- * The whole two-way friend / one-way follow / block surface for one other user.
- * `Follow` (`data-action="follow"`) is deliberately separate from Friendship:
- * following never promotes the badge to "Bạn bè" and never unlocks FRIENDS posts (AT-08).
- * Destructive actions (block, unfriend) run through an explicit confirmation dialog
- * that states what is lost — and, for a block, what is deliberately kept (AT-37).
- */
+function safeLocaleOf(social: unknown): Locale {
+  if (typeof resolveLocaleTools === "function") {
+    return resolveLocaleTools(social as { locale?: unknown; setLocale?: (next: Locale) => void }).locale;
+  }
+  return DEFAULT_LOCALE;
+}
+
 export function RelationshipActions({ person }: { person: Person }) {
+  const social = useSocial();
+  const locale = safeLocaleOf(social);
+  const isEn = locale === "en";
   const {
     friendshipStatuses,
     friends,
@@ -42,7 +46,7 @@ export function RelationshipActions({ person }: { person: Person }) {
     blockUser,
     unblockUser,
     loadProfile,
-  } = useSocial();
+  } = social;
   const [pending, setPending] = useState("");
   const [error, setError] = useState("");
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
@@ -56,7 +60,7 @@ export function RelationshipActions({ person }: { person: Person }) {
     friendship: { status, friendshipId: relation?.friendshipId ?? null },
     following: isFollowing,
     blockedBySelf: isBlocked,
-  });
+  }, locale);
 
   async function run(key: string, context: RelationshipActionContext, action: () => Promise<unknown>) {
     if (pending) return;
@@ -95,7 +99,7 @@ export function RelationshipActions({ person }: { person: Person }) {
             disabled={!!pending}
             onClick={() => void run("unblock", "block", () => unblockUser(person.id))}
           >
-            Bỏ chặn
+            {isEn ? "Unblock" : "Bỏ chặn"}
           </Button>
         ) : (
           <>
@@ -104,11 +108,11 @@ export function RelationshipActions({ person }: { person: Person }) {
                 type="button"
                 data-action="friend-request"
                 data-value={person.id}
-                className="primary-btn h-auto"
+                className="primary-btn h-auto rounded-full"
                 disabled={!!pending}
                 onClick={() => void run("friend", "friend", () => requestFriend(person.id))}
               >
-                Kết bạn
+                {isEn ? "Add friend" : "Kết bạn"}
               </Button>
             )}
             {status === "PENDING_SENT" && (
@@ -116,11 +120,11 @@ export function RelationshipActions({ person }: { person: Person }) {
                 type="button"
                 data-action="cancel-request"
                 data-value={person.id}
-                className="secondary-btn h-auto"
+                className="secondary-btn h-auto rounded-full"
                 disabled={!!pending}
                 onClick={() => void run("cancel", "friend", () => cancelFriendRequest(person.id))}
               >
-                Hủy lời mời
+                {isEn ? "Cancel request" : "Hủy lời mời"}
               </Button>
             )}
             {status === "PENDING_RECEIVED" && (
@@ -129,21 +133,21 @@ export function RelationshipActions({ person }: { person: Person }) {
                   type="button"
                   data-action="accept"
                   data-value={person.id}
-                  className="primary-btn h-auto"
+                  className="primary-btn h-auto rounded-full"
                   disabled={!!pending}
                   onClick={() => void run("accept", "friend", () => acceptFriend(person.id))}
                 >
-                  Chấp nhận
+                  {isEn ? "Accept" : "Chấp nhận"}
                 </Button>
                 <Button
                   type="button"
                   data-action="decline"
                   data-value={person.id}
-                  className="secondary-btn h-auto"
+                  className="secondary-btn h-auto rounded-full"
                   disabled={!!pending}
                   onClick={() => void run("decline", "friend", () => declineFriend(person.id))}
                 >
-                  Từ chối
+                  {isEn ? "Decline" : "Từ chối"}
                 </Button>
               </>
             )}
@@ -152,36 +156,36 @@ export function RelationshipActions({ person }: { person: Person }) {
                 type="button"
                 data-action="unfriend"
                 data-value={person.id}
-                className="secondary-btn h-auto"
+                className="secondary-btn h-auto rounded-full"
                 disabled={!!pending}
                 onClick={(event) => ask("unfriend", event)}
               >
-                Hủy kết bạn
+                {isEn ? "Unfriend" : "Hủy kết bạn"}
               </Button>
             )}
             <Button
               type="button"
               data-action="follow"
               data-value={person.id}
-              className="secondary-btn h-auto"
+              className="secondary-btn h-auto rounded-full"
               aria-pressed={isFollowing}
               disabled={!!pending}
               onClick={() => void run("follow", "follow", () => toggleFollow(person.id))}
             >
-              {isFollowing ? "Đang theo dõi" : "Theo dõi"}
+              {isFollowing ? (isEn ? "Following" : "Đang theo dõi") : (isEn ? "Follow" : "Theo dõi")}
             </Button>
-            <Button asChild className="secondary-btn h-auto">
-              <Link href={`/messages/${encodeURIComponent(person.id)}`}>Nhắn tin</Link>
+            <Button asChild className="secondary-btn h-auto rounded-full">
+              <Link href={`/messages/${encodeURIComponent(person.id)}`}>{isEn ? "Message" : "Nhắn tin"}</Link>
             </Button>
             <Button
               type="button"
               data-action="block"
               data-value={person.id}
-              className="danger-btn h-auto"
+              className="danger-btn h-auto rounded-full"
               disabled={!!pending}
               onClick={(event) => ask("block", event)}
             >
-              Chặn
+              {isEn ? "Block" : "Chặn"}
             </Button>
           </>
         )}
@@ -201,13 +205,19 @@ export function RelationshipActions({ person }: { person: Person }) {
           >
             <DialogHeader className="dialog-heading">
               <DialogTitle>
-                {confirmUnfriend ? `Hủy kết bạn với ${person.name}?` : `Chặn ${person.name}?`}
+                {confirmUnfriend
+                  ? (isEn ? `Unfriend ${person.name}?` : `Hủy kết bạn với ${person.name}?`)
+                  : (isEn ? `Block ${person.name}?` : `Chặn ${person.name}?`)}
               </DialogTitle>
             </DialogHeader>
             <DialogDescription>
               {confirmUnfriend
-                ? "Bài viết ở chế độ Bạn bè của người này sẽ biến mất khỏi trang cá nhân ngay khi backend xác nhận. Bạn vẫn gửi lại lời mời kết bạn được sau đó."
-                : "Chặn sẽ dừng lời mời kết bạn, theo dõi, bình luận, cảm xúc và tin nhắn mới giữa hai bạn. Lịch sử trước đó vẫn được giữ lại: tin nhắn cũ vẫn đọc được, bình luận và cảm xúc đã có không bị xoá."}
+                ? (isEn
+                    ? "Friends-only posts from this person will disappear from their profile as soon as the backend confirms. You can still send a friend request again later."
+                    : "Bài viết ở chế độ Bạn bè của người này sẽ biến mất khỏi trang cá nhân ngay khi backend xác nhận. Bạn vẫn gửi lại lời mời kết bạn được sau đó.")
+                : (isEn
+                    ? "Blocking stops new friend requests, follows, comments, reactions, and messages between you two. Earlier history is preserved: previous messages remain readable and existing comments/reactions are not deleted."
+                    : "Chặn sẽ dừng lời mời kết bạn, theo dõi, bình luận, cảm xúc và tin nhắn mới giữa hai bạn. Lịch sử trước đó vẫn được giữ lại: tin nhắn cũ vẫn đọc được, bình luận và cảm xúc đã có không bị xoá.")}
             </DialogDescription>
             {error && <p className="relationship-error" role="alert">{error}</p>}
             <div className="dialog-actions">
@@ -217,7 +227,7 @@ export function RelationshipActions({ person }: { person: Person }) {
                 disabled={!!pending}
                 onClick={() => setConfirmation(null)}
               >
-                Giữ nguyên
+                {isEn ? "Cancel" : "Giữ nguyên"}
               </Button>
               <Button
                 type="button"
@@ -227,7 +237,7 @@ export function RelationshipActions({ person }: { person: Person }) {
                 onClick={() => void run(confirmUnfriend ? "unfriend" : "block", confirmUnfriend ? "friend" : "block",
                   () => confirmUnfriend ? removeFriend(person.id) : blockUser(person.id))}
               >
-                {confirmUnfriend ? "Hủy kết bạn" : "Chặn người dùng"}
+                {confirmUnfriend ? (isEn ? "Unfriend" : "Hủy kết bạn") : (isEn ? "Block user" : "Chặn người dùng")}
               </Button>
             </div>
           </DialogContent>

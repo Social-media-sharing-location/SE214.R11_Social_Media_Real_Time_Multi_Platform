@@ -82,7 +82,7 @@ test('AC3: the friends screen lists blocked users in their own tab and hides the
 
   const blocked = renderToStaticMarkup(React.createElement(screens.FriendsScreen, { filter: 'blocked' }));
   assert.match(blocked, /href="\/friends\/blocked"/);
-  assert.match(blocked, /Blocked \(1\)/);
+  assert.match(blocked, /(?:Đã chặn|Blocked) \(1\)/);
   assert.match(blocked, /Bị Chặn Rồi/);
   assert.match(blocked, /data-action="unblock"[^>]*data-value="user-4"|data-action="unblock"/);
   assert.doesNotMatch(blocked, /data-action="follow"/);
@@ -125,7 +125,7 @@ test('AC2: another profile renders zero cached FRIENDS posts when profilePostIds
   const html = renderToStaticMarkup(React.createElement(screens.ProfileScreen, { name: 'user-2' }));
   assert.doesNotMatch(html, /id="postp-fr"/, 'cached FRIENDS post must not leak when profilePostIds is cleared/undefined');
   assert.doesNotMatch(html, /id="postp-pub"/, 'no cached posts render before the current visit is authorized');
-  assert.match(html, /0 posts/);
+  assert.match(html, /0 (?:bài viết|posts)/);
 });
 
 test('AC3 / AT-37: a blocked profile states the block, keeps no posts and offers only unblock', () => {

@@ -2,7 +2,7 @@
 import Link from "next/link";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { Heart, MapPin, MessageCircle, MoreHorizontal, Send, Share2, Star } from "lucide-react";
+import { Heart, MapPin, MessageCircle, MoreHorizontal, Send, Share2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -28,6 +28,7 @@ import { useSocial } from "./social-provider";
 import type { Post, PostComment, Attachment } from "@/lib/types";
 import type { ApiError } from "@/lib/api-client";
 import { assetUrl } from "@/lib/adapters";
+import { DEFAULT_LOCALE, resolveLocaleTools, translate, type CopyKey, type Locale } from "@/lib/i18n";
 import { SecureImage, SecureVideo } from "./secure-media";
 import {
   canLegacyEditPost,
@@ -36,6 +37,7 @@ import {
   mapTypedPostError,
 } from "@/lib/place-post-contract";
 import { mapRelationshipError, type RelationshipActionContext } from "@/lib/social-relationship-contract";
+
 const reactions = [
   ["like", "👍", "Like"],
   ["love", "❤️", "Love"],
@@ -44,6 +46,101 @@ const reactions = [
   ["wow", "😮", "Wow"],
   ["angry", "😡", "Angry"],
 ];
+
+function safeLocale(social: unknown): {
+  locale: Locale;
+  t: (key: CopyKey, params?: Record<string, string | number>) => string;
+} {
+  if (typeof resolveLocaleTools === "function") {
+    const tools = resolveLocaleTools(social as { locale?: unknown; setLocale?: (next: Locale) => void });
+    return { locale: tools.locale, t: tools.t };
+  }
+  return {
+    locale: DEFAULT_LOCALE,
+    t: (key, params) => (typeof translate === "function" ? translate(DEFAULT_LOCALE, key, params) : String(key)),
+  };
+}
+
+const AVATAR_TONES = ["#0F766E", "#4338CA", "#047857", "#B45309"] as const;
+
+function initialsOf(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return "?";
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+}
+
+function monogramDataUrl(name: string): string {
+  const safeName = name.trim() || "?";
+  const initials = initialsOf(safeName).replace(/[<>&"']/g, "") || "?";
+  let hash = 0;
+  for (let i = 0; i < safeName.length; i++) {
+    hash = (hash * 31 + safeName.charCodeAt(i)) >>> 0;
+  }
+  const bg = AVATAR_TONES[hash % AVATAR_TONES.length];
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80"><rect width="80" height="80" rx="40" fill="${bg}"/><text x="50%" y="52%" dominant-baseline="central" text-anchor="middle" fill="#ffffff" font-family="system-ui,-apple-system,sans-serif" font-size="30" font-weight="700">${initials}</text></svg>`;
+  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+}
+
+function isBlankPlaceholderAvatar(raw?: string | null): boolean {
+  const value = raw?.trim() ?? "";
+  return (
+    !value ||
+    value.includes("share_avatar_circle.png") ||
+    value.startsWith("http://fixture/") ||
+    /\/media\/avatar\.png(?:$|[?#])/i.test(value)
+  );
+}
+
+function resolveAvatarSrc(rawAvatar: string | undefined | null, displayName: string): string {
+  if (isBlankPlaceholderAvatar(rawAvatar)) return monogramDataUrl(displayName);
+  const resolved = typeof assetUrl === "function" ? assetUrl(rawAvatar ?? undefined) : rawAvatar ?? "";
+  return isBlankPlaceholderAvatar(resolved) ? monogramDataUrl(displayName) : resolved;
+}
+
+function renderReviewScoreRing(score: number) {
+  const clamped = Math.max(0, Math.min(5, score));
+  const radius = 17;
+  const circumference = 2 * Math.PI * radius;
+  const offset = circumference * (1 - clamped / 5);
+  return (
+    <div
+      data-testid="review-score-ring"
+      className="relative inline-flex items-center justify-center w-11 h-11 shrink-0"
+      aria-label={`${clamped}/5`}
+    >
+      <svg width="44" height="44" viewBox="0 0 44 44" aria-hidden="true" className="-rotate-90">
+        <circle
+          cx="22"
+          cy="22"
+          r={radius}
+          fill="none"
+          stroke="var(--surface-subtle)"
+          strokeWidth="4"
+        />
+        <circle
+          cx="22"
+          cy="22"
+          r={radius}
+          fill="none"
+          stroke="var(--score-amber)"
+          strokeWidth="4"
+          strokeLinecap="round"
+          strokeDasharray={circumference}
+          strokeDashoffset={offset}
+        />
+      </svg>
+      <span
+        data-testid="post-review-score"
+        className="absolute text-xs font-bold tabular-nums"
+        style={{ color: "var(--score-amber)" }}
+      >
+        {clamped.toFixed(1)}
+      </span>
+    </div>
+  );
+}
+
 function PostVideo({
   media,
   layoutId,
@@ -51,7 +148,9 @@ function PostVideo({
   media: Attachment;
   layoutId: string;
 }) {
-  const { setPreview } = useSocial();
+  const social = useSocial();
+  const { locale } = safeLocale(social);
+  const { setPreview } = social;
   const videoRef = useRef<HTMLVideoElement>(null),
     [failed, setFailed] = useState(false);
   useEffect(() => {
@@ -59,7 +158,7 @@ function PostVideo({
     return () => video?.pause();
   }, []);
   return (
-    <motion.div layoutId={layoutId} className="post-media post-video">
+    <motion.div layoutId={layoutId} className="post-media post-video rounded-2xl overflow-hidden">
       <SecureVideo
         ref={videoRef}
         src={media.url}
@@ -72,21 +171,32 @@ function PostVideo({
       <Button
         variant="ghost"
         onClick={() => setPreview({ ...media, layoutId })}
-        aria-label={`Open ${media.name}`}
+        aria-label={locale === "en" ? `Open ${media.name}` : `Mở ${media.name}`}
       >
-        Open video preview
+        {locale === "en" ? "Open video preview" : "Mở xem trước video"}
       </Button>
       {failed && (
         <p className="media-error">
-          This video format cannot be played in this browser. Try MP4 or WebM.
+          {locale === "en"
+            ? "This video format cannot be played in this browser. Try MP4 or WebM."
+            : "Trình duyệt không phát được định dạng video này. Hãy thử MP4 hoặc WebM."}
         </p>
       )}
     </motion.div>
   );
 }
+
 export function PostCard({
   post,
-}: { post: Post }) {
+  isActive = false,
+  onFocusPlace,
+}: {
+  post: Post;
+  isActive?: boolean;
+  onFocusPlace?: (placeId: string | null) => void;
+}) {
+  const social = useSocial();
+  const { locale, t } = safeLocale(social);
   const {
     people,
     self,
@@ -105,9 +215,12 @@ export function PostCard({
     addComment,
     loadComments,
     upgradePostVisibility,
-  } = useSocial();
+  } = social;
+
   const own = !!self.id && post.authorId === self.id;
   const person = own ? self : people.find((p) => p.id === post.authorId);
+  const isReview = post.postType === "REVIEW";
+  const variant = isReview ? "REVIEW" : "SHARE";
   // AC2: Backend `permissions` are authoritative — a denied capability is never offered.
   const canViewAuthor = post.permissions?.canViewAuthor !== false;
   const canReact = post.permissions?.canReact !== false;
@@ -115,17 +228,19 @@ export function PostCard({
   const [pending, setPending] = useState("");
   const pendingRef = useRef(false);
   const [actionError, setActionError] = useState("");
+
   async function runAction(
     key: string,
     action: () => Promise<unknown>,
     context?: RelationshipActionContext,
   ): Promise<boolean> {
     if (pendingRef.current) return false;
-    pendingRef.current = true; setPending(key); setActionError("");
-    try { return (await action()) !== false; }
-    // AT-37: a block rejection (403/409 from SE214-64) lands as copy that names the cause and
-    // leaves existing comments/reactions untouched.
-    catch (cause) {
+    pendingRef.current = true;
+    setPending(key);
+    setActionError("");
+    try {
+      return (await action()) !== false;
+    } catch (cause) {
       const message = context
         ? mapRelationshipError(cause, context)
         : cause instanceof Error && cause.message.trim()
@@ -134,14 +249,16 @@ export function PostCard({
       setActionError(message);
       setToast(message, true);
       return false;
+    } finally {
+      pendingRef.current = false;
+      setPending("");
     }
-    finally { pendingRef.current = false; setPending(""); }
   }
-  // One key per (post, version) so a failed retry replays the exact same PATCH.
+
   const upgradeKey = useRef<{ scope: string; key: string } | null>(null);
   const canUpgrade = own && canUpgradeVisibility(post);
   const canEdit = own && canLegacyEditPost(post);
-  // The upgrade lives outside the dialog actions: its failures must not leak into Edit/Delete/Report.
+
   async function upgradeVisibility() {
     if (pendingRef.current) return;
     if (typeof post.version !== "number" || !Number.isSafeInteger(post.version) || post.version < 1) return;
@@ -153,9 +270,12 @@ export function PostCard({
     try {
       await upgradePostVisibility(post.id, expectedVersion, upgradeKey.current.key);
       upgradeKey.current = null;
-      setToast("Bài viết đã được chuyển sang Công khai.");
+      setToast(
+        locale === "en"
+          ? "Post visibility upgraded to Public."
+          : "Bài viết đã được chuyển sang Công khai.",
+      );
     } catch (cause) {
-      // Replaying a key the server already bound to another payload would deadlock the retry.
       if ((cause as ApiError).code === "IDEMPOTENCY_KEY_REUSED") upgradeKey.current = null;
       setToast(mapTypedPostError(cause, "visibility"), true);
     } finally {
@@ -163,6 +283,7 @@ export function PostCard({
       setPending("");
     }
   }
+
   const moreRef = useRef<HTMLButtonElement>(null),
     commentTriggerRef = useRef<HTMLButtonElement>(null),
     shareSubmitRef = useRef<HTMLButtonElement>(null),
@@ -186,9 +307,8 @@ export function PostCard({
   const likeRef = useRef<HTMLButtonElement>(null),
     reactionRef = useRef<HTMLDivElement>(null);
   const selected = reactions.find((r) => r[0] === post.reaction);
-  function withPostSource(media: Attachment, layoutId: string): Attachment & {
-    layoutId: string;
-  } {
+
+  function withPostSource(media: Attachment, layoutId: string): Attachment & { layoutId: string } {
     return {
       ...media,
       layoutId,
@@ -196,266 +316,469 @@ export function PostCard({
       ...(person ? { author: person } : {}),
     };
   }
+
   useEffect(() => {
     if (!picker) return;
     function close(event: PointerEvent) {
-      if (!reactionRef.current?.contains(event.target as Node))
-        setPicker(false);
+      if (!reactionRef.current?.contains(event.target as Node)) setPicker(false);
     }
     document.addEventListener("pointerdown", close);
     return () => document.removeEventListener("pointerdown", close);
   }, [picker]);
+
   async function react(key: string) {
-    // AC3: Backend denied the capability, so no entry point may reach it (hover, focus or touch).
     if (!canReact) return;
-    if (!await runAction("reaction", () => reactToPost(post.id, key), "interact")) return;
+    if (!(await runAction("reaction", () => reactToPost(post.id, key), "interact"))) return;
     setDismissed(true);
     setPicker(false);
     setFloatKey((n) => n + 1);
     likeRef.current?.focus({ preventScroll: true });
   }
+
   async function copyLink() {
     try {
-      await navigator.clipboard.writeText(
-        `${location.origin}/post/${encodeURIComponent(post.id)}`,
-      );
-      setToast("Link copied");
+      await navigator.clipboard.writeText(`${location.origin}/post/${encodeURIComponent(post.id)}`);
+      setToast(t("post.linkCopied"));
     } catch {
       setDialog("copy");
     }
   }
+
   async function submitComment(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!canComment) return;
     const text = comment.trim();
     if (!text || (replyTo && !replyTarget)) return;
     if (editingComment) {
-      if (!await runAction("comment", () => editComment(post.id, editingComment, text), "interact")) return;
+      if (!(await runAction("comment", () => editComment(post.id, editingComment, text), "interact"))) return;
       setEditingComment(null);
       setComment("");
       commentInputRef.current?.focus();
       return;
     }
-    if (!await runAction("comment", () => addComment(post.id, text, replyTarget?.id), "interact")) return;
+    if (!(await runAction("comment", () => addComment(post.id, text, replyTarget?.id), "interact"))) return;
     setComment("");
     setReplyTo(null);
     commentInputRef.current?.focus();
   }
+
   async function submitShare(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const button = shareSubmitRef.current;
     if (!button || !shareRecipients.length) return;
     const rect = button.getBoundingClientRect();
-    const sent = await runAction("share", () => sharePost(post.id, shareRecipients, {
-      x: rect.left + rect.width / 2,
-      y: rect.top + rect.height / 2,
-    }), "message");
+    const sent = await runAction(
+      "share",
+      () =>
+        sharePost(post.id, shareRecipients, {
+          x: rect.left + rect.width / 2,
+          y: rect.top + rect.height / 2,
+        }),
+      "message",
+    );
     if (sent) {
       setShareRecipients([]);
       setShareOpen(false);
     }
   }
+
   const replies = new Map<string, PostComment[]>();
   for (const item of post.comments) {
     if (item.parentId) replies.set(item.parentId, [...(replies.get(item.parentId) || []), item]);
   }
   const orderedComments = post.comments
-    .map((comment, index) => ({ comment, index }))
-    .filter(({ comment }) => !comment.parentId)
+    .map((commentItem, index) => ({ comment: commentItem, index }))
+    .filter(({ comment: item }) => !item.parentId)
     .sort(({ comment: a, index: aIndex }, { comment: b, index: bIndex }) => {
       if (commentSort === "all") return aIndex - bIndex;
       const newestFirst = Date.parse(b.createdAt) - Date.parse(a.createdAt);
       if (commentSort === "newest") return newestFirst || aIndex - bIndex;
       return (replies.get(b.id)?.length || 0) - (replies.get(a.id)?.length || 0) || newestFirst || aIndex - bIndex;
     });
+
   function renderComment(item: PostComment, depth = 0) {
     const children = replies.get(item.id);
+    const isPostAuthor = Boolean(item.authorId && item.authorId === post.authorId);
+    const commenter =
+      item.authorId && item.authorId === self.id
+        ? self
+        : people.find((p) => p.id === item.authorId);
+    const commenterName = item.author?.trim() || commenter?.name || "User";
+    const commentAvatarSrc = resolveAvatarSrc(commenter?.avatar, commenterName);
     return (
-      <article className="comment-thread" key={item.id}
-        data-testid="comment-item" data-comment-id={item.id}
-        data-comment-author={item.author} data-parent-id={item.parentId}
-        aria-label={`Comment by ${item.author}`}>
-        <div className="comment-bubble">
-          <strong className="comment-author">{item.author}</strong>
-          <p className="comment-text" data-testid="comment-text">{item.text}</p>
-          {canComment && (
-            <Button disabled={!!pending} type="button" variant="ghost" className="comment-reply-btn"
-              aria-label={`Reply to ${item.author}`}
-              onClick={() => { setEditingComment(null); setReplyTo(item.id); commentInputRef.current?.focus(); }}>
-              <MessageCircle aria-hidden="true" />Reply
-            </Button>
+      <article
+        className="comment-thread"
+        key={item.id}
+        data-testid="comment-item"
+        data-comment-id={item.id}
+        data-comment-author={item.author}
+        data-parent-id={item.parentId}
+        aria-label={`Comment by ${item.author}`}
+      >
+        <div className="comment-bubble rounded-2xl p-3" style={{ backgroundColor: "var(--surface-subtle)" }}>
+          <div className="flex items-center gap-2 min-w-0">
+            <img
+              src={commentAvatarSrc}
+              alt=""
+              className="w-6 h-6 rounded-full object-cover shrink-0 border"
+              style={{ borderColor: "var(--border-subtle)" }}
+              onError={(event) => {
+                const fallback = monogramDataUrl(commenterName);
+                if (event.currentTarget.src !== fallback) event.currentTarget.src = fallback;
+              }}
+            />
+            <strong className="comment-author truncate" style={{ color: "var(--text-main)" }}>
+              {item.author}
+            </strong>
+            {isPostAuthor && (
+              <span
+                className="rounded-full px-2 py-0.5 text-[10px] font-semibold shrink-0"
+                style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent-ink)" }}
+              >
+                {t("comments.authorBadge")}
+              </span>
+            )}
+          </div>
+          <p className="comment-text break-words" data-testid="comment-text">
+            {item.text}
+          </p>
+          <div className="flex flex-wrap items-center gap-1 mt-1">
+            {canComment && (
+              <Button
+                disabled={!!pending}
+                type="button"
+                variant="ghost"
+                className="comment-reply-btn"
+                aria-label={`Reply to ${item.author}`}
+                onClick={() => {
+                  setEditingComment(null);
+                  setReplyTo(item.id);
+                  commentInputRef.current?.focus();
+                }}
+              >
+                <MessageCircle aria-hidden="true" />
+                {t("comments.reply")}
+              </Button>
+            )}
+            {canComment && item.authorId === self.id && (
+              <Button
+                disabled={!!pending}
+                type="button"
+                variant="ghost"
+                className="comment-reply-btn"
+                data-action="edit-comment"
+                aria-label={`Edit comment by ${item.author}`}
+                onClick={() => {
+                  setReplyTo(null);
+                  setEditingComment(item.id);
+                  setComment(item.text);
+                  commentInputRef.current?.focus();
+                }}
+              >
+                {t("comments.edit")}
+              </Button>
+            )}
+            {item.authorId === self.id && (
+              <Button
+                disabled={!!pending}
+                type="button"
+                variant="ghost"
+                className="comment-reply-btn"
+                data-action="delete-comment"
+                aria-label={`Delete comment by ${item.author}`}
+                onClick={(event) => {
+                  commentDeleteTrigger.current = event.currentTarget;
+                  setDeletingComment(item.id);
+                }}
+              >
+                {t("comments.delete")}
+              </Button>
+            )}
+          </div>
+          {deletingComment === item.id && (
+            <div role="group" aria-label="Confirm comment deletion" className="mt-2 flex flex-wrap items-center gap-2">
+              <p className="m-0 text-xs">{locale === "en" ? "Delete this comment?" : "Xóa bình luận này?"}</p>
+              <Button
+                disabled={!!pending}
+                type="button"
+                variant="outline"
+                size="sm"
+                data-testid="cancel-comment-delete"
+                onClick={() => {
+                  setDeletingComment(null);
+                  commentDeleteTrigger.current?.focus();
+                }}
+              >
+                {t("post.cancel")}
+              </Button>
+              <Button
+                disabled={!!pending}
+                type="button"
+                variant="destructive"
+                size="sm"
+                data-testid="confirm-comment-delete"
+                onClick={async () => {
+                  if (!(await runAction("delete-comment", () => deleteComment(post.id, item.id), "interact"))) return;
+                  setDeletingComment(null);
+                  setEditingComment(null);
+                  setReplyTo(null);
+                  setComment("");
+                  commentInputRef.current?.focus();
+                }}
+              >
+                {t("comments.delete")}
+              </Button>
+            </div>
           )}
-          {canComment && item.authorId === self.id && <Button disabled={!!pending} type="button" variant="ghost" className="comment-reply-btn"
-            data-action="edit-comment" aria-label={`Edit comment by ${item.author}`}
-            onClick={() => { setReplyTo(null); setEditingComment(item.id); setComment(item.text); commentInputRef.current?.focus(); }}>Edit</Button>}
-          {item.authorId === self.id && <Button disabled={!!pending} type="button" variant="ghost" className="comment-reply-btn"
-            data-action="delete-comment" aria-label={`Delete comment by ${item.author}`}
-            onClick={(event) => { commentDeleteTrigger.current = event.currentTarget; setDeletingComment(item.id); }}>Delete</Button>}
-          {deletingComment === item.id && <div role="group" aria-label="Confirm comment deletion">
-            <p>Delete this comment?</p>
-            <Button disabled={!!pending} type="button" variant="outline" data-testid="cancel-comment-delete"
-              onClick={() => { setDeletingComment(null); commentDeleteTrigger.current?.focus(); }}>Cancel</Button>{" "}
-            <Button disabled={!!pending} type="button" variant="destructive" data-testid="confirm-comment-delete" onClick={async () => {
-              if (!await runAction("delete-comment", () => deleteComment(post.id, item.id), "interact")) return;
-              setDeletingComment(null);
-              setEditingComment(null); setReplyTo(null); setComment(""); commentInputRef.current?.focus();
-            }}>Delete</Button>
-          </div>}
         </div>
-        {children && <div className={`comment-replies${depth >= 2 ? " comment-replies-flat" : ""}`}>
-          {children.map((child) => renderComment(child, depth + 1))}
-        </div>}
+        {children && (
+          <div className={`comment-replies${depth >= 2 ? " comment-replies-flat" : ""}`}>
+            {children.map((child) => renderComment(child, depth + 1))}
+          </div>
+        )}
       </article>
     );
   }
+
+  const imageMedia = (post.media ?? [])
+    .map((media, index) => ({ media, index }))
+    .filter(({ media }) => media.type === "image");
+  const audienceLabel =
+    post.audience === "Friends"
+      ? t("post.visibilityFriends")
+      : post.audience === "Public"
+        ? t("post.visibilityPublic")
+        : post.audience;
+
+  const authorDisplayName = (own ? self.name : post.author) || person?.name || "User";
+  const authorAvatarSrc = resolveAvatarSrc(
+    person?.avatar ?? (post as { avatar?: string }).avatar,
+    authorDisplayName,
+  );
+  const authorAvatarImg = (
+    <img
+      className="author-avatar w-10 h-10 rounded-full object-cover block shrink-0 border"
+      style={{ borderColor: "var(--border-subtle)" }}
+      src={authorAvatarSrc}
+      alt={authorDisplayName}
+      onError={(event) => {
+        const fallback = monogramDataUrl(authorDisplayName);
+        if (event.currentTarget.src !== fallback) event.currentTarget.src = fallback;
+      }}
+    />
+  );
+
   return (
     <article
       id={`post${post.id}`}
-      className={`feed-card post-card post-theme-${post.theme}${own ? " new-post" : ""}`}
+      data-post-variant={variant}
+      onMouseEnter={() => {
+        if (post.placeId) onFocusPlace?.(post.placeId);
+      }}
+      onFocus={() => {
+        if (post.placeId) onFocusPlace?.(post.placeId);
+      }}
+      className={`feed-card post-card bento-shell w-full flex flex-col ${isActive ? "is-active" : ""}${own ? " new-post" : ""}`}
     >
-      <div className="card-author-row">
-        {canViewAuthor ? (
-          <Link
-            href={`/profile/${encodeURIComponent(post.authorId || "")}`}
-            aria-label={`View ${post.author} profile`}
-          >
-            <img
-              className="author-avatar"
-              src={assetUrl(person?.avatar)}
-              alt={post.author}
-            />
-          </Link>
-        ) : (
-          <img
-            className="author-avatar"
-            src={assetUrl(person?.avatar)}
-            alt={post.author}
-          />
-        )}
-        <div className="author-meta">
-          {canViewAuthor ? (
-            <Link
-              className="author-name"
-              href={`/profile/${encodeURIComponent(post.authorId || "")}`}
-            >
-              {own ? self.name : post.author}
-            </Link>
-          ) : (
-            <span className="author-name">{own ? self.name : post.author}</span>
-          )}
-          <Link className="post-time" href={`/post/${post.id}`}>
-            {post.time}
-            {post.audience ? ` · ${post.audience}` : ""}
-          </Link>
-        </div>
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button
-              ref={moreRef}
-              variant="ghost"
-              size="icon"
-              className="card-more-btn"
-              aria-label="More options"
-              data-post-id={post.id}
-              disabled={!!pending}
-            >
-              <MoreHorizontal />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            <DropdownMenuItem onSelect={copyLink}>Copy Link</DropdownMenuItem>
-            <DropdownMenuItem
-              disabled={!!pending}
-              onSelect={async () => {
-                if (!await runAction("save", () => toggleSave(post.id))) return;
-                setToast(
-                  saved.includes(post.id)
-                    ? "Post removed from saved"
-                    : "Post saved",
-                );
-              }}
-            >
-              {saved.includes(post.id) ? "Unsave Post" : "Save Post"}
-            </DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => setDialog("report")}>
-              Report
-            </DropdownMenuItem>
-            {own && (
-              <>
-                {canUpgrade && (
-                  <DropdownMenuItem
-                    data-testid="post-upgrade-visibility"
-                    disabled={!!pending}
-                    onSelect={() => void upgradeVisibility()}
-                  >
-                    Chuyển sang Công khai
-                  </DropdownMenuItem>
-                )}
-                {canEdit && (
-                  <DropdownMenuItem onSelect={() => { setEditText(post.text); setDialog("edit"); }}>Edit Post</DropdownMenuItem>
-                )}
-                <DropdownMenuItem onSelect={() => setDialog("delete")}>Delete Post</DropdownMenuItem>
-              </>
+      <div className="bento-core p-4 sm:p-5 flex-1 flex flex-col gap-3 min-w-0">
+        {/* Card Header: Author + Variant Pill + Score Ring (REVIEW) + Menu */}
+        <div className="flex items-start justify-between gap-2.5 min-w-0">
+          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+            {canViewAuthor ? (
+              <Link
+                href={`/profile/${encodeURIComponent(post.authorId || "")}`}
+                aria-label={`View ${authorDisplayName} profile`}
+                className="shrink-0"
+              >
+                {authorAvatarImg}
+              </Link>
+            ) : (
+              authorAvatarImg
             )}
-          </DropdownMenuContent>
-        </DropdownMenu>
-      </div>
-      {(post.placeId || post.postType === "REVIEW") && (
-        <div className="flex flex-wrap items-center gap-2">
-          {post.placeId && (
+
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+                {canViewAuthor ? (
+                  <Link
+                    className="author-name text-sm font-bold truncate max-w-full"
+                    href={`/profile/${encodeURIComponent(post.authorId || "")}`}
+                  >
+                    {own ? self.name : post.author}
+                  </Link>
+                ) : (
+                  <span className="author-name text-sm font-bold truncate max-w-full">
+                    {own ? self.name : post.author}
+                  </span>
+                )}
+                <span
+                  className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold tracking-wide uppercase shrink-0"
+                  style={{
+                    backgroundColor: isReview ? "var(--score-amber-soft)" : "var(--accent-soft)",
+                    color: isReview ? "var(--score-amber)" : "var(--accent-ink)",
+                  }}
+                >
+                  {isReview ? t("post.badgeReview") : t("post.badgeShare")}
+                </span>
+              </div>
+              <Link className="post-time block text-xs truncate" href={`/post/${post.id}`}>
+                {post.time}
+                {audienceLabel ? ` · ${audienceLabel}` : ""}
+              </Link>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            {isReview && typeof post.authorScore === "number" && renderReviewScoreRing(post.authorScore)}
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  ref={moreRef}
+                  variant="ghost"
+                  size="icon"
+                  className="card-more-btn h-8 w-8 rounded-full"
+                  aria-label={t("post.moreActions")}
+                  data-post-id={post.id}
+                  disabled={!!pending}
+                >
+                  <MoreHorizontal size={16} />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem data-menu-action="copy" onSelect={copyLink}>
+                  {t("post.copyLink")}
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  data-menu-action="save"
+                  disabled={!!pending}
+                  onSelect={async () => {
+                    if (!(await runAction("save", () => toggleSave(post.id)))) return;
+                    setToast(
+                      saved.includes(post.id)
+                        ? locale === "en" ? "Post removed from saved" : "Đã bỏ lưu bài viết"
+                        : locale === "en" ? "Post saved" : "Đã lưu bài viết",
+                    );
+                  }}
+                >
+                  {saved.includes(post.id) ? t("post.unsave") : t("post.save")}
+                </DropdownMenuItem>
+                <DropdownMenuItem data-menu-action="report" onSelect={() => setDialog("report")}>
+                  {t("post.report")}
+                </DropdownMenuItem>
+                {own && (
+                  <>
+                    {canUpgrade && (
+                      <DropdownMenuItem
+                        data-menu-action="upgrade"
+                        data-testid="post-upgrade-visibility"
+                        disabled={!!pending}
+                        onSelect={() => void upgradeVisibility()}
+                      >
+                        {t("post.upgradeVisibility")}
+                      </DropdownMenuItem>
+                    )}
+                    {canEdit && (
+                      <DropdownMenuItem
+                        data-menu-action="edit"
+                        onSelect={() => {
+                          setEditText(post.text);
+                          setDialog("edit");
+                        }}
+                      >
+                        {t("post.edit")}
+                      </DropdownMenuItem>
+                    )}
+                    <DropdownMenuItem data-menu-action="delete" onSelect={() => setDialog("delete")}>
+                      {t("post.delete")}
+                    </DropdownMenuItem>
+                  </>
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
+        </div>
+
+        {/* Bound Place Pill */}
+        {post.placeId && (
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
             <Link
-              className="inline-flex items-center gap-1 rounded-full bg-secondary px-2.5 py-0.5 text-xs font-medium"
+              className="inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold no-underline border max-w-full"
+              style={{
+                backgroundColor: "var(--surface-subtle)",
+                borderColor: "var(--border-subtle)",
+                color: "var(--text-main)",
+              }}
               data-testid="post-place-link"
               href={`/places/${encodeURIComponent(post.placeId)}`}
             >
-              <MapPin size={12} aria-hidden="true" />
-              Xem địa điểm
+              <MapPin size={12} className="shrink-0" style={{ color: "var(--accent)" }} aria-hidden="true" />
+              <span className="truncate">
+                {post.location?.trim() || (locale === "en" ? "View place" : "Xem địa điểm")}
+              </span>
             </Link>
-          )}
-          {post.postType === "REVIEW" && typeof post.authorScore === "number" && (
-            <span
-              className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2.5 py-0.5 text-xs font-semibold text-primary"
-              data-testid="post-review-score"
+          </div>
+        )}
+
+        {/* Body Copy */}
+        {post.text && (
+          <div className="min-w-0">
+            <p
+              data-post-text
+              className="m-0 text-[14.5px] leading-relaxed break-words [overflow-wrap:anywhere] whitespace-pre-wrap"
+              style={{ color: "var(--text-main)" }}
             >
-              <Star size={12} aria-hidden="true" />
-              {post.authorScore}/5
-            </span>
-          )}
-        </div>
-      )}
-      {post.text && (
-        <div className="post-text-content">
-          <p data-post-text>
-            {post.text}
-          </p>
-        </div>
-      )}
-      {post.sharedPostId && (
-        <div className="post-text-content">
-          <Link className="underline" href={`/post/${encodeURIComponent(post.sharedPostId)}`}>
-            Xem bài viết gốc
-          </Link>
-        </div>
-      )}
-      {post.media?.some((media) => media.type === "image") && (
-        <div className="post-photo-row" role="group" aria-label="Post photos">
-          {post.media.map((media, i) => media.type === "image" ? (
-            <motion.button
-              layoutId={`post-${post.id}-${i}`}
-              className="post-media post-photo-thumbnail"
-              key={media.url}
-              aria-label={`Open ${media.name}`}
-              onClick={() => setPreview(withPostSource(media, `post-${post.id}-${i}`))}
+              {post.text}
+            </p>
+          </div>
+        )}
+
+        {post.sharedPostId && (
+          <div>
+            <Link
+              className="text-xs font-semibold underline"
+              style={{ color: "var(--accent-ink)" }}
+              href={`/post/${encodeURIComponent(post.sharedPostId)}`}
             >
-              <SecureImage src={media.url} alt={media.name} />
-            </motion.button>
-          ) : null)}
-        </div>
-      )}
-      {post.media?.map((media, i) =>
+              {locale === "en" ? "View original post" : "Xem bài viết gốc"}
+            </Link>
+          </div>
+        )}
+
+        {/* Edge-to-Edge Object-Cover Bento Photo Gallery */}
+        {imageMedia.length > 0 && (
+          <div
+            className="post-photo-row bento-media-grid relative"
+            data-count={Math.min(3, imageMedia.length)}
+            role="group"
+            aria-label="Post photos"
+          >
+            {imageMedia.map(({ media, index }) => (
+              <motion.button
+                layoutId={`post-${post.id}-${index}`}
+                className="post-media post-photo-thumbnail bento-media-item"
+                key={media.url}
+                aria-label={`Open ${media.name}`}
+                onClick={() => setPreview(withPostSource(media, `post-${post.id}-${index}`))}
+              >
+                <SecureImage src={media.url} alt={media.name} />
+              </motion.button>
+            ))}
+            {!isReview && post.location?.trim() && (
+              <span
+                className="inspector-glass pointer-events-none absolute left-2.5 bottom-2.5 inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold max-w-[85%] truncate"
+                style={{ color: "var(--text-main)" }}
+              >
+                <MapPin size={11} style={{ color: "var(--accent)" }} aria-hidden="true" />
+                <span className="truncate">{post.location.trim()}</span>
+              </span>
+            )}
+          </div>
+        )}
+
+        {/* Documents & Videos */}
+        {post.media?.map((media, i) =>
           media.type === "image" ? null : media.type === "document" ? (
             <a
-              className="post-file"
+              className="post-file text-xs font-medium underline"
               key={media.url}
               href={media.url}
               download={media.name}
@@ -470,227 +793,244 @@ export function PostCard({
             />
           ),
         )}
-      {post.location && <p className="post-location">📍 {post.location}</p>}
-      <div className="post-actions-footer">
+
+        {post.location?.trim() && !post.placeId && (
+          <p className="post-location text-xs m-0" style={{ color: "var(--text-sub)" }}>
+            📍 {post.location.trim()}
+          </p>
+        )}
+
+        {/* Footer Actions */}
         <div
-          ref={reactionRef}
-          className={`post-reaction-control ${picker && !dismissed ? "touch-open" : ""} ${dismissed ? "picker-dismissed" : ""}`}
-          onPointerEnter={(e) => {
-            if (canReact && e.pointerType !== "touch") {
-              setDismissed(false);
-              setPicker(true);
-            }
-          }}
-          onPointerLeave={(e) => {
-            if (e.pointerType !== "touch") setPicker(false);
-          }}
-          onFocus={(e) => {
-            if (canReact && !e.currentTarget.contains(e.relatedTarget)) {
-              setDismissed(false);
-              setPicker(true);
-            }
-          }}
-          onBlur={(e) => {
-            if (!e.currentTarget.contains(e.relatedTarget)) setPicker(false);
-          }}
-          onKeyDown={(e) => {
-            if (e.key === "Escape") {
-              setDismissed(true);
-              setPicker(false);
-              likeRef.current?.focus();
-            }
-          }}
+          className="post-actions-footer mt-auto pt-2.5 border-t flex items-center justify-between sm:justify-start gap-1 sm:gap-2 flex-nowrap"
+          style={{ borderColor: "var(--border-subtle)" }}
         >
-          <Button
-            ref={likeRef}
-            variant="ghost"
-            className={`action-btn like-btn ${selected ? "liked" : ""}`}
-            data-testid="post-react"
-            id={`likeBtn${post.id}`}
-            data-reaction={post.reaction || ""}
-            data-likes={post.likes}
-            disabled={!!pending || !canReact}
-            aria-pressed={!!selected}
-            aria-expanded={picker && !dismissed}
-            aria-label={
-              selected
-                ? `${selected[2]} reaction selected. Click to remove`
-                : "React to post. Focus or hover for reactions"
-            }
-            onClick={(e) => {
-              if (!canReact) return;
-              if ((e.nativeEvent as PointerEvent).pointerType === "touch") {
+          <div
+            ref={reactionRef}
+            className={`post-reaction-control shrink-0 ${picker && !dismissed ? "touch-open" : ""} ${dismissed ? "picker-dismissed" : ""}`}
+            onPointerEnter={(e) => {
+              if (canReact && e.pointerType !== "touch") {
                 setDismissed(false);
                 setPicker(true);
-                return;
               }
-              react(post.reaction || "love");
+            }}
+            onPointerLeave={(e) => {
+              if (e.pointerType !== "touch") setPicker(false);
+            }}
+            onFocus={(e) => {
+              if (canReact && !e.currentTarget.contains(e.relatedTarget)) {
+                setDismissed(false);
+                setPicker(true);
+              }
+            }}
+            onBlur={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget)) setPicker(false);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                setDismissed(true);
+                setPicker(false);
+                likeRef.current?.focus();
+              }
             }}
           >
-            <AnimatePresence mode="wait" initial={false}>
-              <motion.span
-                key={selected?.[0] || "none"}
-                className="selected-reaction"
-                initial={{ scale: 0.4 }}
-                animate={{ scale: 1 }}
-                exit={{ scale: 0.4 }}
-                transition={{ type: "spring", stiffness: 500, damping: 18 }}
-              >
-                {selected?.[1] || <Heart className="action-svg heart-svg" />}
-              </motion.span>
-            </AnimatePresence>
-            <span className="btn-text">React</span>
-          </Button>
-          <AnimatePresence>
-            {canReact && picker && !dismissed && (
-              <motion.div
-                role="group"
-                aria-label={`React to ${post.author}'s post`}
-                className="post-reaction-picker motion-picker"
-                initial={{ opacity: 0, y: 8, scale: 0.94 }}
-                animate={{ opacity: 1, y: 0, scale: 1 }}
-                exit={{ opacity: 0, y: 6 }}
-                transition={{ duration: 0.14 }}
-              >
-                {reactions.map(([key, emoji, label], i) => (
-                  <motion.div
-                    key={key}
-                    initial={{ y: 6, opacity: 0 }}
-                    animate={{ y: 0, opacity: 1 }}
-                    transition={{ delay: i * 0.025 }}
-                  >
-                    <Button
-                      variant="ghost"
-                      className="reaction-option"
-                      aria-label={label}
-                      data-reaction={key}
-                      disabled={!!pending || !canReact}
-                      aria-pressed={post.reaction === key}
-                      onClick={() => react(key)}
-                    >
-                      {emoji}
-                    </Button>
-                  </motion.div>
-                ))}
-              </motion.div>
-            )}
-          </AnimatePresence>
-          <AnimatePresence>
-            {selected && floatKey > 0 && (
-              <motion.span
-                key={floatKey}
-                aria-hidden
-                className="reaction-floater"
-                initial={{ opacity: 1, y: 0, scale: 0.7 }}
-                animate={{ opacity: 0, y: -65, scale: 1.3 }}
-                exit={{ opacity: 0 }}
-                transition={{ duration: 0.65 }}
-              >
-                {selected[1]}
-              </motion.span>
-            )}
-          </AnimatePresence>
-        </div>
-        <Button
-          ref={commentTriggerRef}
-          variant="ghost"
-          className="action-btn comment-btn"
-          data-testid="post-comment-trigger"
-          aria-expanded={dialog === "comments"}
-          aria-label="Comment"
-          disabled={!!pending}
-          onClick={() => {
-            setDialog("comments");
-            void runAction("load-comments", () => loadComments(post.id));
-          }}
-        >
-          <MessageCircle className="action-svg" />
-          <span className="btn-text">
-            Comment{(post.commentCount ?? post.comments.length) ? ` (${post.commentCount ?? post.comments.length})` : ""}
-          </span>
-        </Button>
-        <Popover
-          open={shareOpen}
-          onOpenChange={(open) => {
-            if (pendingRef.current) return;
-            setShareOpen(open);
-            if (!open) setShareRecipients([]);
-          }}
-        >
-          <PopoverTrigger asChild>
             <Button
+              ref={likeRef}
               variant="ghost"
-              className="action-btn share-post-trigger"
-              data-testid="share-post-trigger"
-              aria-label="Share"
-              disabled={!!pending}
+              className={`action-btn like-btn rounded-full h-8 px-2 sm:px-2.5 gap-1 sm:gap-1.5 text-xs font-semibold whitespace-nowrap shrink-0 ${selected ? "liked" : ""}`}
+              data-testid="post-react"
+              id={`likeBtn${post.id}`}
+              data-reaction={post.reaction || ""}
+              data-likes={post.likes}
+              disabled={!!pending || !canReact}
+              aria-pressed={!!selected}
+              aria-expanded={picker && !dismissed}
+              aria-label={
+                selected
+                  ? `${selected[2]} reaction selected. Click to remove`
+                  : "React to post. Focus or hover for reactions"
+              }
+              onClick={(e) => {
+                if (!canReact) return;
+                if ((e.nativeEvent as PointerEvent).pointerType === "touch") {
+                  setDismissed(false);
+                  setPicker(true);
+                  return;
+                }
+                react(post.reaction || "love");
+              }}
             >
-              <Share2 className="action-svg" aria-hidden="true" />
-              <span className="btn-text">Share</span>
+              <AnimatePresence mode="wait" initial={false}>
+                <motion.span
+                  key={selected?.[0] || "none"}
+                  className="selected-reaction shrink-0"
+                  initial={{ scale: 0.4 }}
+                  animate={{ scale: 1 }}
+                  exit={{ scale: 0.4 }}
+                  transition={{ type: "spring", stiffness: 500, damping: 18 }}
+                >
+                  {selected?.[1] || <Heart className="action-svg heart-svg shrink-0" size={15} />}
+                </motion.span>
+              </AnimatePresence>
+              <span className="btn-text tabular-nums">
+                {t("post.react")}
+                {post.likes > 0 ? ` (${post.likes})` : ""}
+              </span>
             </Button>
-          </PopoverTrigger>
-          <PopoverContent
-            className="share-post-popover"
-            aria-label="Share post"
-            align="end"
-          >
-            <div className="share-post-heading">
-              <strong>Share this post</strong>
-              <p>Choose one or more friends.</p>
-            </div>
-            {friends.length ? (
-              <form className="share-post-form" onSubmit={submitShare}>
-                <div className="share-recipient-list">
-                  {friends.map((friend) => (
-                    <label className="share-recipient" key={friend}>
-                      <input
-                        type="checkbox"
-                        data-share-recipient={friend}
-                        aria-label={`Share with ${people.find((person) => person.id === friend)?.name || friend}`}
-                        disabled={!!pending}
-                        checked={shareRecipients.includes(friend)}
-                        onChange={(event) =>
-                          setShareRecipients((current) =>
-                            event.target.checked
-                              ? [...current, friend]
-                              : current.filter((name) => name !== friend),
-                          )
-                        }
-                      />
-                      <span>{people.find((person) => person.id === friend)?.name || friend}</span>
-                    </label>
+            <AnimatePresence>
+              {canReact && picker && !dismissed && (
+                <motion.div
+                  role="group"
+                  aria-label={`React to ${post.author}'s post`}
+                  className="post-reaction-picker motion-picker"
+                  initial={{ opacity: 0, y: 8, scale: 0.94 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: 6 }}
+                  transition={{ duration: 0.14 }}
+                >
+                  {reactions.map(([key, emoji, label], i) => (
+                    <motion.div
+                      key={key}
+                      initial={{ y: 6, opacity: 0 }}
+                      animate={{ y: 0, opacity: 1 }}
+                      transition={{ delay: i * 0.025 }}
+                    >
+                      <Button
+                        variant="ghost"
+                        className="reaction-option"
+                        aria-label={label}
+                        data-reaction={key}
+                        disabled={!!pending || !canReact}
+                        aria-pressed={post.reaction === key}
+                        onClick={() => react(key)}
+                      >
+                        {emoji}
+                      </Button>
+                    </motion.div>
                   ))}
-                </div>
-                <div className="share-post-actions">
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    data-testid="share-post-cancel"
-                    disabled={!!pending}
-                    onClick={() => {
-                      setShareRecipients([]);
-                      setShareOpen(false);
-                    }}
-                  >
-                    Cancel
-                  </Button>
-                  <Button
-                    ref={shareSubmitRef}
-                    type="submit"
-                    data-testid="share-post-submit"
-                    disabled={!!pending || !shareRecipients.length}
-                  >
-                    <Send aria-hidden="true" />
-                    Share
-                  </Button>
-                </div>
-              </form>
-            ) : (
-              <p className="share-recipient-empty">No friends to share with yet.</p>
-            )}
-          </PopoverContent>
-        </Popover>
+                </motion.div>
+              )}
+            </AnimatePresence>
+            <AnimatePresence>
+              {selected && floatKey > 0 && (
+                <motion.span
+                  key={floatKey}
+                  aria-hidden
+                  className="reaction-floater"
+                  initial={{ opacity: 1, y: 0, scale: 0.7 }}
+                  animate={{ opacity: 0, y: -65, scale: 1.3 }}
+                  exit={{ opacity: 0 }}
+                  transition={{ duration: 0.65 }}
+                >
+                  {selected[1]}
+                </motion.span>
+              )}
+            </AnimatePresence>
+          </div>
+
+          <Button
+            ref={commentTriggerRef}
+            variant="ghost"
+            className="action-btn comment-btn rounded-full h-8 px-2 sm:px-2.5 gap-1 sm:gap-1.5 text-xs font-semibold whitespace-nowrap shrink-0"
+            data-testid="post-comment-trigger"
+            aria-expanded={dialog === "comments"}
+            aria-label={t("post.comment")}
+            disabled={!!pending}
+            onClick={() => {
+              setDialog("comments");
+              void runAction("load-comments", () => loadComments(post.id));
+            }}
+          >
+            <MessageCircle className="action-svg shrink-0" size={15} />
+            <span className="btn-text tabular-nums">
+              {t("post.comment")}
+              {(post.commentCount ?? post.comments.length) ? ` (${post.commentCount ?? post.comments.length})` : ""}
+            </span>
+          </Button>
+
+          <Popover
+            open={shareOpen}
+            onOpenChange={(open) => {
+              if (pendingRef.current) return;
+              setShareOpen(open);
+              if (!open) setShareRecipients([]);
+            }}
+          >
+            <PopoverTrigger asChild>
+              <Button
+                variant="ghost"
+                className="action-btn share-post-trigger rounded-full h-8 px-2 sm:px-2.5 gap-1 sm:gap-1.5 text-xs font-semibold whitespace-nowrap shrink-0"
+                data-testid="share-post-trigger"
+                aria-label={t("post.share")}
+                disabled={!!pending}
+              >
+                <Share2 className="action-svg shrink-0" size={15} aria-hidden="true" />
+                <span className="btn-text">{t("post.share")}</span>
+              </Button>
+            </PopoverTrigger>
+            <PopoverContent className="share-post-popover" aria-label={t("post.shareDialogTitle")} align="end">
+              <div className="share-post-heading">
+                <strong>{t("post.shareDialogTitle")}</strong>
+                <p>{locale === "en" ? "Choose one or more friends." : "Chọn một hoặc nhiều bạn bè."}</p>
+              </div>
+              {friends.length ? (
+                <form className="share-post-form" onSubmit={submitShare}>
+                  <div className="share-recipient-list">
+                    {friends.map((friend) => (
+                      <label className="share-recipient" key={friend}>
+                        <input
+                          type="checkbox"
+                          data-share-recipient={friend}
+                          aria-label={`Share with ${people.find((personItem) => personItem.id === friend)?.name || friend}`}
+                          disabled={!!pending}
+                          checked={shareRecipients.includes(friend)}
+                          onChange={(event) =>
+                            setShareRecipients((current) =>
+                              event.target.checked
+                                ? [...current, friend]
+                                : current.filter((name) => name !== friend),
+                            )
+                          }
+                        />
+                        <span>{people.find((personItem) => personItem.id === friend)?.name || friend}</span>
+                      </label>
+                    ))}
+                  </div>
+                  <div className="share-post-actions">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      data-testid="share-post-cancel"
+                      disabled={!!pending}
+                      onClick={() => {
+                        setShareRecipients([]);
+                        setShareOpen(false);
+                      }}
+                    >
+                      {t("post.cancel")}
+                    </Button>
+                    <Button
+                      ref={shareSubmitRef}
+                      type="submit"
+                      data-testid="share-post-submit"
+                      disabled={!!pending || !shareRecipients.length}
+                    >
+                      <Send aria-hidden="true" />
+                      {t("post.shareSend")}
+                    </Button>
+                  </div>
+                </form>
+              ) : (
+                <p className="share-recipient-empty">
+                  {locale === "en" ? "No friends to share with yet." : "Chưa có bạn bè để chia sẻ."}
+                </p>
+              )}
+            </PopoverContent>
+          </Popover>
+        </div>
       </div>
+
+      {/* Contextual Side-Sheet Comments & Post Action Dialogs */}
       <Dialog
         open={dialog !== null}
         onOpenChange={(open) => {
@@ -702,19 +1042,12 @@ export function PostCard({
         }}
       >
         <DialogContent
-          className={`platform-dialog${dialog === "comments" ? " comments-dialog" : ""}`}
-          data-testid={dialog === "comments" ? "comment-dialog" : undefined}
-          style={
+          className={
             dialog === "comments"
-              ? {
-                  width: "min(560px, calc(100vw - 32px))",
-                  maxHeight: "calc(100dvh - 32px)",
-                  overflow: "hidden",
-                  display: "flex",
-                  flexDirection: "column",
-                }
-              : undefined
+              ? "platform-dialog comments-dialog comment-side-sheet top-auto right-0 bottom-0 left-0 md:top-0 md:right-0 md:bottom-0 md:left-auto translate-x-0 translate-y-0 max-w-full sm:max-w-[460px]"
+              : "platform-dialog"
           }
+          data-testid={dialog === "comments" ? "comment-dialog" : undefined}
           onCloseAutoFocus={(event) => {
             event.preventDefault();
             const closing = closingDialog.current;
@@ -724,29 +1057,26 @@ export function PostCard({
             } else if (deleting.current) {
               deleting.current = false;
               requestAnimationFrame(() =>
-                document.getElementById("mainContent")?.focus({
-                  preventScroll: true,
-                }),
+                document.getElementById("mainContent")?.focus({ preventScroll: true }),
               );
             } else if (moreRef.current?.isConnected) {
               moreRef.current.focus({ preventScroll: true });
             } else {
-              document.getElementById("mainContent")?.focus({
-                preventScroll: true,
-              });
+              document.getElementById("mainContent")?.focus({ preventScroll: true });
             }
           }}
         >
-          <DialogHeader>
+          <DialogHeader className={dialog === "comments" ? "pr-11" : undefined}>
             <DialogTitle>
               {dialog === "comments"
-                ? "Comments"
+                ? t("comments.title")
                 : dialog === "copy"
-                ? "Copy post link"
-                : dialog === "delete"
-                  ? "Delete post?"
-                  : dialog === "edit" ? "Edit post"
-                  : "Report post"}
+                  ? t("post.copyLink")
+                  : dialog === "delete"
+                    ? t("post.deleteDialogTitle")
+                    : dialog === "edit"
+                      ? t("post.editDialogTitle")
+                      : t("post.reportDialogTitle")}
             </DialogTitle>
             <DialogDescription className="sr-only">
               {dialog === "comments"
@@ -754,59 +1084,105 @@ export function PostCard({
                 : "Review this post action before submitting."}
             </DialogDescription>
           </DialogHeader>
-          {actionError && <div role="alert"><p>{actionError}</p>{dialog === "comments" && <Button disabled={!!pending} onClick={() => void runAction("load-comments", () => loadComments(post.id))}>Reload comments</Button>}</div>}
+
+          {actionError && (
+            <div role="alert">
+              <p>{actionError}</p>
+              {dialog === "comments" && (
+                <Button disabled={!!pending} onClick={() => void runAction("load-comments", () => loadComments(post.id))}>
+                  {t("shell.retry")}
+                </Button>
+              )}
+            </div>
+          )}
+
           {dialog === "comments" ? (
             <>
-              {pending === "load-comments" && <p role="status">Loading comments…</p>}
-              <label className="comment-sort-label">
-                Sort comments
+              {pending === "load-comments" && <p role="status">{t("feed.loading")}</p>}
+              <label className="comment-sort-label pr-11 text-xs font-semibold flex items-center justify-between gap-2">
+                <span>{t("comments.sortLabel")}</span>
                 <select
-                  className="comment-sort"
+                  className="comment-sort rounded-full px-2.5 py-1 text-xs border"
+                  style={{ backgroundColor: "var(--surface-subtle)", borderColor: "var(--border-subtle)" }}
                   data-testid="comment-sort"
-                  aria-label="Sort comments"
+                  aria-label={t("comments.sortLabel")}
                   value={commentSort}
                   onChange={(event) =>
-                    setCommentSort(
-                      event.target.value as "relevant" | "newest" | "all",
-                    )
+                    setCommentSort(event.target.value as "relevant" | "newest" | "all")
                   }
                 >
-                  <option value="relevant">Most relevant</option>
-                  <option value="newest">Newest</option>
-                  <option value="all">All comments</option>
+                  <option value="relevant">{locale === "en" ? "Most relevant" : "Liên quan nhất"}</option>
+                  <option value="newest">{t("comments.sortNewest")}</option>
+                  <option value="all">{locale === "en" ? "All comments" : "Tất cả bình luận"}</option>
                 </select>
               </label>
               <div
-                className="comments-list"
+                className="comments-list flex flex-col gap-2.5"
                 data-testid="comment-list"
                 style={{ overflowY: "auto", flex: "1 1 auto", minHeight: 0 }}
               >
                 {orderedComments.length === 0 && (
-                  <p className="comment-empty">Be the first to comment.</p>
+                  <p className="comment-empty text-sm" style={{ color: "var(--text-sub)" }}>
+                    {t("comments.empty")}
+                  </p>
                 )}
                 {orderedComments.map(({ comment: item }) => renderComment(item))}
               </div>
               {canComment ? (
                 <>
-                  {replyTarget && <div className="comment-reply-context" id={`reply-context-${post.id}`} aria-live="polite">
-                    <span>Replying to <strong>{replyTarget.author}</strong></span>
-                    <Button disabled={!!pending} type="button" variant="ghost" aria-label="Cancel reply"
-                      onClick={() => { setReplyTo(null); commentInputRef.current?.focus(); }}>Cancel</Button>
-                  </div>}
-                  {editingComment && <div className="comment-reply-context" aria-live="polite">
-                    <span>Editing your comment</span>
-                    <Button disabled={!!pending} type="button" variant="ghost" onClick={() => { setEditingComment(null); setComment(""); commentInputRef.current?.focus(); }}>Cancel edit</Button>
-                  </div>}
-                  <form
-                    className="comment-input-wrap"
-                    onSubmit={submitComment}
-                  >
+                  {replyTarget && (
+                    <div className="comment-reply-context" id={`reply-context-${post.id}`} aria-live="polite">
+                      <span>
+                        {t("comments.replyingTo", { name: replyTarget.author })}
+                      </span>
+                      <Button
+                        disabled={!!pending}
+                        type="button"
+                        variant="ghost"
+                        aria-label={t("comments.cancelReply")}
+                        onClick={() => {
+                          setReplyTo(null);
+                          commentInputRef.current?.focus();
+                        }}
+                      >
+                        {t("post.cancel")}
+                      </Button>
+                    </div>
+                  )}
+                  {editingComment && (
+                    <div className="comment-reply-context" aria-live="polite">
+                      <span>{locale === "en" ? "Editing your comment" : "Đang sửa bình luận"}</span>
+                      <Button
+                        disabled={!!pending}
+                        type="button"
+                        variant="ghost"
+                        onClick={() => {
+                          setEditingComment(null);
+                          setComment("");
+                          commentInputRef.current?.focus();
+                        }}
+                      >
+                        {t("post.cancel")}
+                      </Button>
+                    </div>
+                  )}
+                  <form className="comment-input-wrap" onSubmit={submitComment}>
                     <Input
                       ref={commentInputRef}
                       className="comment-input"
-                      aria-label={editingComment ? "Edit comment" : replyTarget ? `Reply to ${replyTarget.author}` : "Write a comment"}
+                      aria-label={
+                        editingComment
+                          ? t("comments.edit")
+                          : replyTarget
+                            ? t("comments.replyingTo", { name: replyTarget.author })
+                            : t("comments.placeholder")
+                      }
                       aria-describedby={replyTarget ? `reply-context-${post.id}` : undefined}
-                      placeholder={replyTarget ? `Reply to ${replyTarget.author}...` : "Write a comment..."}
+                      placeholder={
+                        replyTarget
+                          ? `${t("comments.replyingTo", { name: replyTarget.author })}…`
+                          : t("comments.placeholder")
+                      }
                       maxLength={2000}
                       value={comment}
                       disabled={!!pending}
@@ -817,69 +1193,88 @@ export function PostCard({
                       type="submit"
                       disabled={!!pending || !comment.trim()}
                     >
-                      {editingComment ? "Save" : "Post"}
+                      {editingComment ? t("comments.save") : t("comments.send")}
                     </Button>
                   </form>
                 </>
               ) : (
                 <div className="relationship-notice" role="status" style={{ marginBottom: 0 }}>
-                  <p>Không thể bình luận mới trên bài viết này. Bình luận trước đó vẫn được giữ lại để xem.</p>
+                  <p>
+                    {locale === "en"
+                      ? "New comments are disabled on this post. Earlier comments remain visible."
+                      : "Không thể bình luận mới trên bài viết này. Bình luận trước đó vẫn được giữ lại để xem."}
+                  </p>
                 </div>
               )}
             </>
           ) : dialog === "edit" ? (
             canEdit ? (
-              <form className="grid gap-4" onSubmit={async (event) => {
-                event.preventDefault();
-                if (!canEdit) return;
-                if (await runAction("edit", () => editPost(post.id, editText))) { setDialog(null); setToast("Post updated"); }
-              }}>
-                <Textarea disabled={!!pending} aria-label="Edit post text" value={editText} maxLength={10000}
-                  onChange={(event) => setEditText(event.target.value)} autoFocus />
+              <form
+                className="grid gap-4"
+                onSubmit={async (event) => {
+                  event.preventDefault();
+                  if (!canEdit) return;
+                  if (await runAction("edit", () => editPost(post.id, editText))) {
+                    setDialog(null);
+                    setToast(locale === "en" ? "Post updated" : "Đã cập nhật bài viết");
+                  }
+                }}
+              >
+                <Textarea
+                  disabled={!!pending}
+                  data-testid="edit-post-textarea"
+                  aria-label={t("post.editTextareaLabel")}
+                  value={editText}
+                  maxLength={10000}
+                  onChange={(event) => setEditText(event.target.value)}
+                  autoFocus
+                />
                 <div className="flex justify-end gap-2">
-                  <Button disabled={!!pending} type="button" variant="outline" onClick={() => setDialog(null)}>Cancel</Button>
-                  <Button type="submit" data-testid="save-post-edit" disabled={!!pending || (!editText.trim() && !post.media?.length)}>Save changes</Button>
+                  <Button disabled={!!pending} type="button" variant="outline" onClick={() => setDialog(null)}>
+                    {t("post.cancel")}
+                  </Button>
+                  <Button
+                    type="submit"
+                    data-testid="save-post-edit"
+                    disabled={!!pending || (!editText.trim() && !post.media?.length)}
+                  >
+                    {t("post.editSave")}
+                  </Button>
                 </div>
               </form>
             ) : null
           ) : dialog === "delete" ? (
             <div className="grid gap-4">
-              <p>This post and its attached media will be removed.</p>
+              <p>{t("post.deleteDialogBody")}</p>
               <div className="flex justify-end gap-2">
                 <Button disabled={!!pending} variant="outline" onClick={() => setDialog(null)}>
-                  Cancel
+                  {t("post.cancel")}
                 </Button>
                 <Button
                   variant="destructive"
                   data-testid="delete-post-confirm"
                   disabled={!!pending}
                   onClick={async () => {
-                    if (!await runAction("delete", () => deletePost(post.id))) return;
+                    if (!(await runAction("delete", () => deletePost(post.id)))) return;
                     deleting.current = true;
                     setDialog(null);
-                    setToast("Post deleted");
+                    setToast(locale === "en" ? "Post deleted" : "Đã xóa bài viết");
                     requestAnimationFrame(() =>
-                      document.getElementById("mainContent")?.focus({
-                        preventScroll: true,
-                      }),
+                      document.getElementById("mainContent")?.focus({ preventScroll: true }),
                     );
                   }}
                 >
-                  Delete Post
+                  {t("post.deleteConfirm")}
                 </Button>
               </div>
             </div>
           ) : dialog === "copy" ? (
             <>
-              <p>Copy this link to open the post directly.</p>
+              <p>{locale === "en" ? "Copy this link to open the post directly." : "Sao chép liên kết bên dưới để mở trực tiếp bài viết."}</p>
               <Input
                 aria-label="Post link"
                 readOnly
-                value={
-                  typeof location === "undefined"
-                    ? ""
-                    : `${location.origin}/post/${post.id}`
-                }
+                value={typeof location === "undefined" ? "" : `${location.origin}/post/${post.id}`}
               />
             </>
           ) : (
@@ -887,41 +1282,44 @@ export function PostCard({
               className="grid gap-4"
               onSubmit={async (e) => {
                 e.preventDefault();
-                const data = new FormData(e.currentTarget);
-                const reason = String(data.get("reason"));
+                const formData = new FormData(e.currentTarget);
+                const reason = String(formData.get("reason"));
                 if (!reason) return;
-                if (!await runAction("report", () => reportPost(post.id, reason, String(data.get("details") ?? "").trim().slice(0, 500)))) return;
+                if (
+                  !(await runAction("report", () =>
+                    reportPost(post.id, reason, String(formData.get("details") ?? "").trim().slice(0, 500)),
+                  ))
+                )
+                  return;
                 setDialog(null);
-                setToast("Report submitted");
+                setToast(locale === "en" ? "Report submitted" : "Đã gửi báo cáo");
               }}
             >
-              <p>
-                Send this report to the moderation team.
-              </p>
+              <p>{locale === "en" ? "Send this report to the moderation team." : "Gửi báo cáo này đến đội ngũ kiểm duyệt."}</p>
               <label>
-                Reason
+                {locale === "en" ? "Reason" : "Lý do"}
                 <select name="reason" required disabled={!!pending}>
-                  <option value="">Select a reason</option>
+                  <option value="">{locale === "en" ? "Select a reason" : "Chọn lý do"}</option>
                   <option value="SPAM">Spam</option>
-                  <option value="HARASSMENT">Harassment</option>
-                  <option value="HATE_SPEECH">Hate speech</option>
-                  <option value="NUDITY">Nudity</option>
-                  <option value="VIOLENCE">Violence</option>
-                  <option value="MISINFORMATION">Misinformation</option>
-                  <option value="OTHER">Other</option>
+                  <option value="HARASSMENT">{locale === "en" ? "Harassment" : "Quấy rối"}</option>
+                  <option value="HATE_SPEECH">{locale === "en" ? "Hate speech" : "Ngôn từ thù ghét"}</option>
+                  <option value="NUDITY">{locale === "en" ? "Nudity" : "Nội dung nhạy cảm"}</option>
+                  <option value="VIOLENCE">{locale === "en" ? "Violence" : "Bạo lực"}</option>
+                  <option value="MISINFORMATION">{locale === "en" ? "Misinformation" : "Thông tin sai lệch"}</option>
+                  <option value="OTHER">{locale === "en" ? "Other" : "Khác"}</option>
                 </select>
               </label>
               <label>
-                More details
+                {locale === "en" ? "More details" : "Chi tiết thêm"}
                 <textarea
                   name="details"
                   maxLength={500}
                   disabled={!!pending}
-                  placeholder="Optional context"
+                  placeholder={locale === "en" ? "Optional context" : "Thông tin bổ sung (tùy chọn)"}
                 />
               </label>
               <Button type="submit" disabled={!!pending} className="primary-btn">
-                Submit report
+                {t("post.reportSubmit")}
               </Button>
             </form>
           )}
