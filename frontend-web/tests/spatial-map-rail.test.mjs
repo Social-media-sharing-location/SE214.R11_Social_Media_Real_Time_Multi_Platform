@@ -1,0 +1,97 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
+import { test } from 'node:test';
+import ts from 'typescript';
+import * as i18n from '../src/lib/i18n.ts';
+import * as placeContract from '../src/lib/place-contract.ts';
+
+const jsx = (type, props) => ({ type, props });
+const flatten = tree => Array.isArray(tree) ? tree.flatMap(flatten) : tree && typeof tree === 'object' ? [tree, ...flatten(tree.props?.children)] : [];
+
+function loadSpatialMapRail({ posts = [], people = [], following = [], blocked = [], locale = 'vi', activePlaceId = null } = {}) {
+  let geoCalled = 0;
+  let openedPlace = null;
+  let selectedPlace = null;
+  const social = {
+    self: { id: 'u1', name: 'Nguyễn Minh Quân', avatar: 'share_avatar_circle.png' },
+    feedPosts: posts,
+    people,
+    following,
+    blocked,
+    locale,
+    setLocale() {},
+    openComposerForPlace(place) { openedPlace = place; },
+    toggleFollow: async () => {},
+    setToast() {},
+  };
+  const exports = {};
+  runInNewContext(
+    ts.transpileModule(readFileSync(new URL('../src/components/spatial-map-rail.tsx', import.meta.url), 'utf8'), {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
+    }).outputText,
+    {
+      exports,
+      navigator: {
+        get geolocation() {
+          geoCalled += 1;
+          return {};
+        },
+      },
+      require: name => {
+        if (name === 'react') return { useState: v => [v, () => {}], useMemo: fn => fn(), useRef: v => ({ current: v }) };
+        if (name === 'react/jsx-runtime') return { jsx, jsxs: jsx, Fragment: 'fragment' };
+        if (name === 'next/link') return { default: 'a' };
+        if (name === './social-provider') return { useSocial: () => social };
+        if (name === '@/lib/i18n') return i18n;
+        if (name === '@/lib/place-contract') return placeContract;
+        if (name === '@/lib/adapters') return { assetUrl: v => v };
+        if (name === '@/lib/social-relationship-contract') return { mapRelationshipError: () => 'err' };
+        if (name === './ui/button') return { Button: 'button' };
+        return new Proxy({}, { get: (_, key) => key });
+      },
+    },
+  );
+  const tree = exports.SpatialMapRail({
+    activePlaceId,
+    onSelectPlace: id => { selectedPlace = id; },
+  });
+  return { exports, nodes: flatten(tree), getGeoCalled: () => geoCalled, getOpenedPlace: () => openedPlace, getSelectedPlace: () => selectedPlace };
+}
+
+test('deriveSpatialSpots extracts place-linked posts and pads with Saigon landmarks without touching geolocation', () => {
+  const { exports, getGeoCalled } = loadSpatialMapRail();
+  const emptySpots = exports.deriveSpatialSpots([], 'vi');
+  assert.ok(emptySpots.length >= 3, 'returns deterministic Saigon fallback spots when feed is empty');
+  assert.equal(getGeoCalled(), 0, 'never accesses navigator.geolocation');
+
+  const enSpots = exports.deriveSpatialSpots([], 'en');
+  assert.notEqual(emptySpots[0].statusLabel, enSpots[0].statusLabel);
+
+  const posts = [
+    { id: 'p1', placeId: 'place-cafe-1', location: 'Cà phê Góc Sân', authorScore: 5, postType: 'REVIEW', author: 'A', text: 'Ngon', theme: 'blue', time: 'now', likes: 2, comments: [] },
+    { id: 'p2', placeId: 'place-cafe-1', location: 'Cà phê Góc Sân', authorScore: 4, postType: 'REVIEW', author: 'B', text: 'Ổn', theme: 'blue', time: 'now', likes: 1, comments: [] },
+  ];
+  const merged = exports.deriveSpatialSpots(posts, 'vi');
+  assert.equal(merged[0].id, 'place-cafe-1');
+  assert.equal(merged[0].name, 'Cà phê Góc Sân');
+  assert.equal(merged[0].reviewCount, 2);
+  assert.equal(merged[0].score, 4.5);
+  assert.ok(merged.length >= 3);
+});
+
+test('SpatialMapRail renders directions link, place detail link, and single-line suggestion names without vertical stacks', () => {
+  const { nodes, getGeoCalled } = loadSpatialMapRail({
+    people: [
+      { id: 'u1', name: 'Nguyễn Minh Quân', avatar: 'a.png', bio: '', location: '' },
+      { id: 'u2', name: 'Trần Nguyễn Phương Anh', avatar: 'b.png', bio: '', location: '' },
+    ],
+  });
+  assert.equal(getGeoCalled(), 0);
+  assert.ok(nodes.some(n => n.props?.['data-testid'] === 'spatial-directions-link'), 'renders Google Maps directions link');
+  assert.ok(nodes.some(n => typeof n.props?.href === 'string' && n.props.href.startsWith('/places/')), 'links to place detail page');
+  const stackedSpans = nodes.filter(n => typeof n.props?.className === 'string' && n.props.className.includes('name-line'));
+  assert.equal(stackedSpans.length, 0, 'never splits Vietnamese person names into vertical name-line spans');
+  const suggestionName = nodes.find(n => n.props?.children === 'Trần Nguyễn Phương Anh');
+  assert.ok(suggestionName, 'renders full multi-word Vietnamese name on a single element');
+});
