@@ -6,6 +6,7 @@ import ts from 'typescript';
 import * as adapters from '../src/lib/adapters.ts';
 import * as i18n from '../src/lib/i18n.ts';
 import * as profileContract from '../src/lib/profile-contract.ts';
+import * as savedContract from '../src/lib/saved-contract.ts';
 import * as socialContract from '../src/lib/social-relationship-contract.ts';
 
 const settle = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); };
@@ -82,6 +83,7 @@ function settingsHarness({ self = SELF, updateProfile, updateAvatar, updateCover
       : name.includes('lib/i18n') ? i18n
       : name.includes('social-relationship-contract') ? socialContract
       : name.includes('profile-contract') ? profileContract
+      : name.includes('saved-contract') ? savedContract
       : any,
   }, { window: { location: { origin: 'http://localhost' } }, URL, URLSearchParams, process: { env: {} } });
 

@@ -37,6 +37,7 @@ import {
   validateProfileImageFile,
 } from "@/lib/profile-contract";
 import { assetUrl } from "@/lib/adapters";
+import { orderSavedPosts } from "@/lib/saved-contract";
 import { DEFAULT_LOCALE, normalizeLocale, resolveLocaleTools, translate, type CopyKey, type Locale } from "@/lib/i18n";
 import type { Person, Post } from "@/lib/types";
 
@@ -891,6 +892,8 @@ export function ProfileScreen({ name = "" }: { name?: string }) {
     friends,
     following,
     saved,
+    savedSynced,
+    refreshSaved,
     blocked,
     profilePostIds,
     loadProfile,
@@ -898,6 +901,8 @@ export function ProfileScreen({ name = "" }: { name?: string }) {
   } = social;
   const action = useAsyncAction();
   const { run } = action;
+  const savedAction = useAsyncAction();
+  const { run: runSaved } = savedAction;
   const profileId = name || self.id;
   useEffect(() => {
     if (!profileId) return;
@@ -906,21 +911,36 @@ export function ProfileScreen({ name = "" }: { name?: string }) {
       if (profileId && profileId !== self.id) clearProfilePosts?.(profileId);
     };
   }, [profileId, self.id, loadProfile, clearProfilePosts, run]);
-  const [tab, setTab] = useState("posts");
-  const contentMotion = useAnimationControls();
-  const previousTab = useRef(tab);
+  const [tab, setTab] = useState(() => {
+    if (!name && typeof window !== "undefined") {
+      try {
+        const params = new URLSearchParams(window.location.search || "");
+        if (params.get("tab") === "saved") return "saved";
+      } catch {
+        // Ignore non-standard location objects in synthetic environments.
+      }
+    }
+    return "posts";
+  });
+  const person = people.find((person) => person.id === profileId);
+  const isSelf = person?.id === self.id;
+  const isBlocked = !!person && blocked.includes(person.id);
+  const effectiveTab = !isSelf && tab === "saved" ? "posts" : tab;
   useEffect(() => {
-    if (previousTab.current === tab) return;
-    previousTab.current = tab;
+    if (!isSelf || effectiveTab !== "saved" || typeof refreshSaved !== "function") return;
+    void runSaved("saved", () => refreshSaved());
+  }, [isSelf, effectiveTab, refreshSaved, runSaved]);
+  const contentMotion = useAnimationControls();
+  const previousTab = useRef(effectiveTab);
+  useEffect(() => {
+    if (previousTab.current === effectiveTab) return;
+    previousTab.current = effectiveTab;
     void contentMotion.start({
       opacity: [0.96, 1],
       y: [4, 0],
       transition: { duration: 0.24, ease: [0.2, 0.8, 0.2, 1] },
     });
-  }, [contentMotion, tab]);
-  const person = people.find((person) => person.id === profileId);
-  const isSelf = person?.id === self.id;
-  const isBlocked = !!person && blocked.includes(person.id);
+  }, [contentMotion, effectiveTab]);
   // AC2: only the latest `GET /api/posts/author/{id}` answer may decide what this page renders.
   // Another user's page never falls back to the global cache — that is the leak this fixes.
   const authorizedIds = profileId ? profilePostIds[profileId] : undefined;
@@ -933,9 +953,11 @@ export function ProfileScreen({ name = "" }: { name?: string }) {
       : action.pending === "profile" || !!action.error || authorizedIds === undefined
         ? []
         : authorizedIds.map((id) => posts.find((post) => post.id === id)).filter((post): post is Post => !!post);
+  const savedIds = Array.isArray(saved) ? saved : [];
+  const savedPosts: Post[] = isSelf ? orderSavedPosts(savedIds, posts) : [];
   const list =
-    tab === "saved" && isSelf
-      ? posts.filter((post) => saved.includes(post.id))
+    effectiveTab === "saved" && isSelf
+      ? savedPosts
       : ownPosts;
   const photos = ownPosts
     .flatMap((post) =>
@@ -1052,6 +1074,14 @@ export function ProfileScreen({ name = "" }: { name?: string }) {
                           >
                             {following.length} {isEn ? "known following" : "đang theo dõi"}
                           </Link>
+                          <button
+                            type="button"
+                            data-action="profile-saved-stat"
+                            className="text-link bg-transparent border-0 p-0 cursor-pointer"
+                            onClick={() => setTab("saved")}
+                          >
+                            {savedPosts.length} {t("saved.statLabel").toLowerCase()}
+                          </button>
                         </>
                       ) : (
                         <>
@@ -1092,8 +1122,8 @@ export function ProfileScreen({ name = "" }: { name?: string }) {
                     variant="ghost"
                     data-action="profile-tab"
                     data-value={value}
-                    className={`tab-link h-auto rounded-none px-0${tab === value ? " active" : ""}`}
-                    aria-pressed={tab === value}
+                    className={`tab-link h-auto rounded-none px-0${effectiveTab === value ? " active" : ""}`}
+                    aria-pressed={effectiveTab === value}
                     onClick={() => setTab(value)}
                   >
                     {label}
@@ -1126,7 +1156,7 @@ export function ProfileScreen({ name = "" }: { name?: string }) {
                       </Button>
                     </div>
                   </div>
-                ) : tab === "photos" ? (
+                ) : effectiveTab === "photos" ? (
                   photos.length ? (
                     <MediaGrid items={photos} />
                   ) : (
@@ -1134,12 +1164,47 @@ export function ProfileScreen({ name = "" }: { name?: string }) {
                       {isEn ? "Shared photos will appear here." : "Ảnh đã chia sẻ sẽ xuất hiện tại đây."}
                     </Empty>
                   )
+                ) : effectiveTab === "saved" && isSelf ? (
+                  savedAction.error ? (
+                    <div className="bento-shell">
+                      <div className="bento-core empty-state p-6" role="alert">
+                        <span className="empty-symbol" aria-hidden="true">
+                          ✳
+                        </span>
+                        <h2>{t("saved.loadError")}</h2>
+                        <p>{savedAction.error}</p>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          className="rounded-full"
+                          data-action="retry-saved"
+                          onClick={() => {
+                            if (typeof refreshSaved === "function") {
+                              void runSaved("saved", () => refreshSaved());
+                            }
+                          }}
+                        >
+                          {t("saved.retry")}
+                        </Button>
+                      </div>
+                    </div>
+                  ) : savedAction.pending === "saved" && !savedPosts.length && savedSynced === false ? (
+                    <Empty title={t("saved.loading")}>
+                      {isEn ? "Checking current access permissions…" : "Đang kiểm tra quyền xem hiện tại từ máy chủ…"}
+                    </Empty>
+                  ) : savedPosts.length ? (
+                    <div data-testid="saved-posts-list" className="space-y-4">
+                      {savedPosts.map((post) => (
+                        <PostCard key={post.id} post={post} />
+                      ))}
+                    </div>
+                  ) : (
+                    <Empty title={t("saved.emptyTitle")}>
+                      {t("saved.emptyBody")}
+                    </Empty>
+                  )
                 ) : list.length ? (
                   list.map((post) => <PostCard key={post.id} post={post} />)
-                ) : tab === "saved" ? (
-                  <Empty title={isEn ? "Keep something for later" : "Chưa có bài viết đã lưu"}>
-                    {isEn ? "Choose Save Post from a post’s menu to find it here." : "Chọn Lưu bài viết từ menu bài đăng để xem lại tại đây."}
-                  </Empty>
                 ) : isSelf ? (
                   <Empty title={isEn ? "A fresh page" : "Trang cá nhân mới"}>
                     {t("profile.emptyPosts")}
