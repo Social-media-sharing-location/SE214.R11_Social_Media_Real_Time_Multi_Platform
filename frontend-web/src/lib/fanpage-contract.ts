@@ -91,7 +91,7 @@ export type VerificationPage = {
 export type FanpageMediaMetadata = {
   id: string;
   url: string;
-  ownerId?: string;
+  ownerId?: string | null;
   contentType?: string;
   purpose?: string;
   sizeBytes?: number;
@@ -395,7 +395,7 @@ export function parseFanpageMediaMetadata(value: unknown): FanpageMediaMetadata 
   if (!isPlainObject(value)) return null;
   const { id, url, ownerId, contentType, purpose, sizeBytes, createdAt } = value;
   if (!isNonBlankString(id) || !isSafeMediaUrl(url)) return null;
-  if (ownerId !== undefined && typeof ownerId !== "string") return null;
+  if (ownerId !== undefined && ownerId !== null && typeof ownerId !== "string") return null;
   if (contentType !== undefined && typeof contentType !== "string") return null;
   if (purpose !== undefined && typeof purpose !== "string") return null;
   if (sizeBytes !== undefined && !isNonNegativeInt(sizeBytes)) return null;
