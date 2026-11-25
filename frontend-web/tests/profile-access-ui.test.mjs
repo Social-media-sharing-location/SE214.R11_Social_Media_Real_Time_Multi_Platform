@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import ts from 'typescript';
 import { ApiError, SessionChangedError } from '../src/lib/api-client.ts';
 import * as adapters from '../src/lib/adapters.ts';
+import * as i18n from '../src/lib/i18n.ts';
 import * as profileContract from '../src/lib/profile-contract.ts';
 import * as socialContract from '../src/lib/social-relationship-contract.ts';
 
@@ -58,6 +59,7 @@ function render(component, props, social) {
       : name.includes('post-card') ? { PostCard: 'post-card' }
       : name.includes('viewers') ? { MediaGrid: 'media-grid' }
       : name.includes('lib/adapters') ? adapters
+      : name.includes('lib/i18n') ? i18n
       : name.includes('api-client') ? { ApiError, SessionChangedError }
       : name.includes('social-relationship-contract') ? socialContract
       : name.includes('profile-contract') ? profileContract
@@ -206,7 +208,7 @@ test('AC3: a 5xx keeps the Retry control so a transient failure is recoverable',
   const view = render('PostDetail', { id: 'post-9' }, social);
   await settle();
   view.render();
-  assert.ok(view.bodyText().includes('Retry'), 'a transient failure stays retryable');
+  assert.match(view.bodyText(), /Thử lại|Retry/, 'a transient failure stays retryable');
   assert.ok(!view.bodyText().includes('Bài viết không tồn tại'), 'a 5xx is not reported as a permanent denial');
 });
 

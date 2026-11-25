@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import ts from 'typescript';
 import { ApiError, SessionChangedError } from '../src/lib/api-client.ts';
 import * as adapters from '../src/lib/adapters.ts';
+import * as i18n from '../src/lib/i18n.ts';
 import * as postContract from '../src/lib/place-post-contract.ts';
 
 function postCardHarness({ post, upgrade = async () => {} }) {
@@ -55,8 +56,10 @@ function postCardHarness({ post, upgrade = async () => {} }) {
       : name.includes('ui/popover') ? { Popover: 'popover', PopoverContent: 'popover-content', PopoverTrigger: 'popover-trigger' }
       : name.includes('ui/') ? new Proxy({}, { get: (_t, k) => `ui:${String(k)}` })
       : name.includes('social-provider') ? { useSocial: () => social }
+      : name.includes('app-shell') ? { useSpatialFocus: () => ({ activePlaceId: null, setActivePlaceId() {} }) }
       : name.includes('secure-media') ? { SecureImage: 'secure-image', SecureVideo: 'secure-video' }
       : name.includes('lib/adapters') ? adapters
+      : name.includes('lib/i18n') ? i18n
       : name.includes('place-post-contract') ? postContract
       : fallback,
   });
@@ -89,14 +92,20 @@ function postCardHarness({ post, upgrade = async () => {} }) {
     return parts.join(' ');
   }
   h.alerts = () => nodes.filter(node => node.props?.role === 'alert').map(textOf);
-  h.openMenuAction = label => {
-    const item = nodes.find(node => node.type === 'dropdown-item' && [].concat(node.props.children).flat().includes(label));
-    assert.ok(item, `${label} action exists`);
+  h.openMenuAction = actionOrLabel => {
+    const item = nodes.find(
+      node =>
+        node.type === 'dropdown-item' &&
+        (node.props?.['data-menu-action'] === actionOrLabel ||
+          [].concat(node.props.children).flat().includes(actionOrLabel)),
+    );
+    assert.ok(item, `${actionOrLabel} action exists`);
     item.props.onSelect();
     h.render();
   };
-  h.openEdit = () => h.openMenuAction('Edit Post');
-  h.openDelete = () => h.openMenuAction('Delete Post');
+  h.hasMenuAction = action => nodes.some(node => node.type === 'dropdown-item' && node.props?.['data-menu-action'] === action);
+  h.openEdit = () => h.openMenuAction('edit');
+  h.openDelete = () => h.openMenuAction('delete');
   return h;
 }
 
@@ -206,14 +215,14 @@ test('Important #7: an upgrade error never leaks into the Edit/Delete dialog err
 
 test('PR #60 review: Edit Post is shown for own legacy posts and hidden for own typed SHARE/REVIEW posts', () => {
   const legacy = postCardHarness({ post: basePost({ postType: undefined, publishStatus: undefined, placeId: undefined, authorScore: undefined }) });
-  assert.equal(legacy.menuItems().includes('Edit Post'), true, 'own legacy post keeps Edit Post');
+  assert.equal(legacy.hasMenuAction('edit'), true, 'own legacy post keeps Edit Post');
   legacy.openEdit();
 
   const share = postCardHarness({ post: basePost({ postType: 'SHARE', authorScore: undefined }) });
-  assert.equal(share.menuItems().includes('Edit Post'), false, 'own SHARE post hides Edit Post');
-  assert.equal(share.menuItems().includes('Delete Post'), true, 'own SHARE post keeps Delete Post');
+  assert.equal(share.hasMenuAction('edit'), false, 'own SHARE post hides Edit Post');
+  assert.equal(share.hasMenuAction('delete'), true, 'own SHARE post keeps Delete Post');
 
   const review = postCardHarness({ post: basePost({ postType: 'REVIEW' }) });
-  assert.equal(review.menuItems().includes('Edit Post'), false, 'own REVIEW post hides Edit Post');
-  assert.equal(review.menuItems().includes('Delete Post'), true, 'own REVIEW post keeps Delete Post');
+  assert.equal(review.hasMenuAction('edit'), false, 'own REVIEW post hides Edit Post');
+  assert.equal(review.hasMenuAction('delete'), true, 'own REVIEW post keeps Delete Post');
 });

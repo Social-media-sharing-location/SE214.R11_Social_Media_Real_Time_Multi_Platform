@@ -119,6 +119,35 @@ select:focus-visible {
 .post-photo-row { display: flex; gap: 10px; max-width: 100%; margin-top: 8px; padding: 6px 6px 10px; overflow-x: auto; scrollbar-width: thin; }
 .post-photo-row .post-photo-thumbnail { display: flex; align-items: center; justify-content: center; flex: 0 0 200px; width: 200px; height: 160px; margin-top: 0; background: var(--nav-hover); }
 .post-photo-thumbnail img { display: block; width: 100%; height: 100%; object-fit: scale-down; }
+.bento-media-grid {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: minmax(0, 1fr);
+  width: 100%;
+  min-width: 0;
+}
+.bento-media-grid[data-count="2"] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.bento-media-grid[data-count="3"] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.bento-media-grid[data-count="3"] .bento-media-item:first-child {
+  grid-column: 1 / -1;
+}
+.bento-media-item {
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  border-radius: 18px;
+  overflow: hidden;
+  background: var(--surface-subtle);
+}
+.bento-media-item img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
 .comment-thread { min-width: 0; }
 .comment-bubble { padding: 12px 14px 4px; border-radius: 12px; background: var(--nav-hover); overflow-wrap: anywhere; }
 .comment-author { font-size: 13px; }
