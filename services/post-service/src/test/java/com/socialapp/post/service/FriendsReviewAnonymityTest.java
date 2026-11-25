@@ -78,6 +78,8 @@ class FriendsReviewAnonymityTest {
         relate("stranger", false, false);
         relate("blocked", true, false);
         relate("page-admin", false, false);
+        relate("blocked-admin", true, false);
+        when(fanpages.isOfficialFanpageManager("page", "place", "blocked-admin")).thenReturn(true);
         when(fanpages.isOfficialFanpageManager("page", "place", "page-admin")).thenReturn(true);
         when(accounts.get(anyString())).thenAnswer(call -> ApiResponse.success(new PostAccountClient.Account(call.getArgument(0), "ACTIVE")));
         when(posts.find("review")).thenReturn(Optional.of(PlaceLinkedPostReadTest.row("FRIENDS")));
@@ -167,6 +169,23 @@ class FriendsReviewAnonymityTest {
         assertCode(() -> service.read("review", "stranger", "page"), 403, "PERMISSION_DENIED");
         // Without the context the same manager is an ordinary outsider.
         assertThat(list("page-admin").get(0).path("accessMode").asText()).isEqualTo("ANONYMOUS_READ_ONLY");
+    }
+
+    @Test
+    void blockedFanpageManagerStillSeesNothingOfAFriendsReview() {
+        assertThat(list("blocked-admin", "page")).isEmpty();
+        assertCode(() -> service.read("review", "blocked-admin", "page"), 404, "RESOURCE_NOT_FOUND");
+        assertCode(() -> ratings.reviewRating("review", "blocked-admin", "page"), 404, "RESOURCE_NOT_FOUND");
+    }
+
+    @Test
+    void fanpageContextDoesNotRevealAFriendsShareOfANonFriend() {
+        var share = PlaceLinkedPostReadTest.row("FRIENDS");
+        share.put("post_type", "SHARE");
+        when(posts.find("review")).thenReturn(Optional.of(share));
+        when(audience.published("place", 20, 0)).thenReturn(List.of(share));
+        assertThat(list("page-admin", "page")).isEmpty();
+        assertCode(() -> service.read("review", "page-admin", "page"), 404, "RESOURCE_NOT_FOUND");
     }
 
     @Test

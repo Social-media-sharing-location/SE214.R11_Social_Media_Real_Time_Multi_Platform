@@ -59,7 +59,12 @@ public class PlaceLinkedPostAccess {
         if (actingFanpageId == null) return classify(row, viewer);
         requireFanpageContext(actingFanpageId, (String) row.get("place_id"), viewer);
         Mode personal = classify(row, viewer);
-        return personal == Mode.BLOCKED || personal == Mode.OWNER ? personal : Mode.FANPAGE;
+        // BR-09: the Official Fanpage sees the author of a PUBLIC post and of a FRIENDS REVIEW (ANONYMOUS for an
+        // outsider). A FRIENDS SHARE of a non-friend stays hidden, and a block always hides.
+        return switch (personal) {
+            case OWNER, BLOCKED, HIDDEN -> personal;
+            case FULL, ANONYMOUS, FANPAGE -> Mode.FANPAGE;
+        };
     }
 
     public void requireFanpageContext(String fanpageId, String placeId, String viewer) {
