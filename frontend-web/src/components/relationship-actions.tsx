@@ -60,7 +60,7 @@ export function RelationshipActions({ person }: { person: Person }) {
     friendship: { status, friendshipId: relation?.friendshipId ?? null },
     following: isFollowing,
     blockedBySelf: isBlocked,
-  });
+  }, locale);
 
   async function run(key: string, context: RelationshipActionContext, action: () => Promise<unknown>) {
     if (pending) return;
