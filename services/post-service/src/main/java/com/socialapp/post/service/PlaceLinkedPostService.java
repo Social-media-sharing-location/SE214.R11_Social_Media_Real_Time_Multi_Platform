@@ -12,7 +12,9 @@ import com.socialapp.post.client.PostRelationshipClient;
 import com.socialapp.post.dto.PlaceLinkedPostPayload;
 import com.socialapp.post.repository.PlaceLinkedPostRepository;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -25,6 +27,7 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -36,15 +39,19 @@ public class PlaceLinkedPostService {
     private final PostRelationshipClient relationships;
     private final ObjectMapper mapper;
     private final Clock clock;
+    private final TransactionTemplate transactionTemplate;
 
     @org.springframework.beans.factory.annotation.Autowired
     public PlaceLinkedPostService(PlaceLinkedPostRepository posts, PostMediaClient media, PostAccountClient accounts,
-                                  PostRelationshipClient relationships, ObjectMapper mapper) {
-        this(posts, media, accounts, relationships, mapper, Clock.systemUTC());
+                                  PostRelationshipClient relationships, ObjectMapper mapper,
+                                  PlatformTransactionManager transactionManager) {
+        this(posts, media, accounts, relationships, mapper, Clock.systemUTC(),
+                new TransactionTemplate(Objects.requireNonNull(transactionManager, "transactionManager is required")));
     }
 
-    PlaceLinkedPostService(PlaceLinkedPostRepository posts, PostMediaClient media, PostAccountClient accounts,
-                           PostRelationshipClient relationships, ObjectMapper mapper, Clock clock) {
+    public PlaceLinkedPostService(PlaceLinkedPostRepository posts, PostMediaClient media, PostAccountClient accounts,
+                                  PostRelationshipClient relationships, ObjectMapper mapper, Clock clock,
+                                  TransactionTemplate transactionTemplate) {
         this.posts = posts;
         this.media = media;
         this.accounts = accounts;
@@ -52,6 +59,7 @@ public class PlaceLinkedPostService {
         this.mapper = mapper;
         this.clock = clock;
         this.access = new PlaceLinkedPostAccess(relationships);
+        this.transactionTemplate = Objects.requireNonNull(transactionTemplate, "transactionTemplate is required");
     }
 
     // Setter injection keeps the existing constructors (and their callers) unchanged.
@@ -60,77 +68,88 @@ public class PlaceLinkedPostService {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     void setAccess(PlaceLinkedPostAccess access) { this.access = access; }
 
-    @Transactional
     public JsonNode create(JsonNode body, String key) {
         String actor = CurrentUserContext.getUserId();
         if (actor == null || actor.isBlank()) fail(401, "UNAUTHENTICATED", "Authentication required");
         PlaceLinkedPostPayload.validationError(body).ifPresent(code -> fail(422, code, "Invalid place-linked Post payload"));
         if (key == null || key.isBlank() || key.length() > 128) fail(400, "BAD_REQUEST", "Idempotency-Key is required (1–128 characters)");
+
+        // 1. External dependencies verification OUTSIDE of database transaction (TD-POST-01)
         var account = accounts.get(actor);
         if (account == null || !account.success() || account.data() == null
                 || !actor.equals(account.data().id()) || !"ACTIVE".equals(account.data().status())) {
             fail(403, "PERMISSION_DENIED", "Account is not active");
         }
         String hash = hash(canonical(body));
-        posts.lock("create-post:" + actor + ":" + key);
-        var replay = posts.replay(actor, key);
-        if (replay.isPresent()) {
-            if (!hash.equals(replay.get().get("request_hash"))) fail(409, "IDEMPOTENCY_KEY_REUSED", "Key already used with another payload");
-            return parse((String) replay.get().get("body"));
+        var prior = posts.replay(actor, key);
+        if (prior.isPresent()) {
+            if (!hash.equals(prior.get().get("request_hash"))) fail(409, "IDEMPOTENCY_KEY_REUSED", "Key already used with another payload");
+            return parse((String) prior.get().get("body"));
         }
 
-        boolean review = "REVIEW".equals(body.path("postType").textValue());
-        boolean pending = body.has("placeProposalId");
-        String category;
-        String place = pending ? null : body.get("placeId").textValue();
-        if (pending) {
-            var proposal = posts.proposal(body.get("placeProposalId").textValue())
-                    .orElseThrow(() -> new PostPayloadFailure(404, "RESOURCE_NOT_FOUND", "Proposal not found"));
-            if (!actor.equals(proposal.get("proposer_id"))) fail(403, "PERMISSION_DENIED", "Proposal belongs to another user");
-            if (!"PENDING".equals(proposal.get("status"))) fail(409, "PROPOSAL_ALREADY_DECIDED", "Proposal is no longer pending");
-            category = (String) proposal.get("primary_category_id");
-        } else {
-            var target = posts.place(place)
-                    .orElseThrow(() -> new PostPayloadFailure(404, "PLACE_NOT_FOUND", "Place not found"));
-            if (!"ACTIVE".equals(target.get("record_status"))) fail(404, "PLACE_NOT_FOUND", "Place not found");
-            String status = (String) target.get("business_status");
-            if (!"ACTIVE".equals(status) && !("TEMPORARILY_CLOSED".equals(status) && !review)) {
-                throw new PostPayloadFailure(409, "PLACE_CLOSED", "Place does not allow this Post type", Map.of("businessStatus", status));
-            }
-            category = (String) target.get("primary_category_id");
-            if (review) {
-                posts.lock("review:" + actor + ":" + place);
-                posts.lastReview(actor, place).ifPresent(last -> {
-                    Instant retryAt = last.plus(Duration.ofDays(30));
-                    if (clock.instant().isBefore(retryAt)) {
-                        throw new PostPayloadFailure(409, "REVIEW_COOLDOWN", "A REVIEW requires 30 days between publications", Map.of("retryAt", retryAt.toString()));
-                    }
-                });
-            }
-        }
-        for (JsonNode answer : body.path("review").path("attributes")) {
-            if (!posts.attributeAllowed(category, answer.get("attributeId").textValue())) {
-                fail(422, "INVALID_ATTRIBUTE", "Attribute does not belong to the primary category");
-            }
-        }
         String content = body.path("content").asText(null);
         if (ProfanityFilter.containsProfanity(content)) fail(422, "INVALID_POST_PAYLOAD", "Content violates community guidelines");
         List<String> urls = mediaUrls(actor, body.path("mediaIds"));
-        String id = UUID.randomUUID().toString();
-        Instant now = clock.instant();
-        posts.insert(id, actor, body, urls, now);
-        var result = new LinkedHashMap<String, Object>();
-        result.put("postId", id);
-        result.put("postType", body.get("postType").textValue());
-        result.put(pending ? "placeProposalId" : "placeId", body.get(pending ? "placeProposalId" : "placeId").textValue());
-        result.put("visibility", body.get("visibility").textValue());
-        result.put("publishStatus", pending ? "PENDING_PLACE" : "PUBLISHED");
-        result.put("editCount", 0);
-        result.put("version", 1);
-        JsonNode json = mapper.valueToTree(result);
-        posts.remember(actor, key, hash, json.toString());
-        if (!pending) posts.enqueue(id, serialize(new PostCreatedEvent(id, actor, null, null, body.get("visibility").textValue(), now)));
-        return json;
+
+        // 2. Database persistence & lock INSIDE scoped transaction
+        return transactionTemplate.execute(txStatus -> {
+            posts.lock("create-post:" + actor + ":" + key);
+            var replay = posts.replay(actor, key);
+            if (replay.isPresent()) {
+                if (!hash.equals(replay.get().get("request_hash"))) fail(409, "IDEMPOTENCY_KEY_REUSED", "Key already used with another payload");
+                return parse((String) replay.get().get("body"));
+            }
+
+            boolean review = "REVIEW".equals(body.path("postType").textValue());
+            boolean pending = body.has("placeProposalId");
+            String category;
+            String place = pending ? null : body.get("placeId").textValue();
+            if (pending) {
+                var proposal = posts.proposal(body.get("placeProposalId").textValue())
+                        .orElseThrow(() -> new PostPayloadFailure(404, "RESOURCE_NOT_FOUND", "Proposal not found"));
+                if (!actor.equals(proposal.get("proposer_id"))) fail(403, "PERMISSION_DENIED", "Proposal belongs to another user");
+                if (!"PENDING".equals(proposal.get("status"))) fail(409, "PROPOSAL_ALREADY_DECIDED", "Proposal is no longer pending");
+                category = (String) proposal.get("primary_category_id");
+            } else {
+                var target = posts.place(place)
+                        .orElseThrow(() -> new PostPayloadFailure(404, "PLACE_NOT_FOUND", "Place not found"));
+                if (!"ACTIVE".equals(target.get("record_status"))) fail(404, "PLACE_NOT_FOUND", "Place not found");
+                String bizStatus = (String) target.get("business_status");
+                if (!"ACTIVE".equals(bizStatus) && !("TEMPORARILY_CLOSED".equals(bizStatus) && !review)) {
+                    throw new PostPayloadFailure(409, "PLACE_CLOSED", "Place does not allow this Post type", Map.of("businessStatus", bizStatus));
+                }
+                category = (String) target.get("primary_category_id");
+                if (review) {
+                    posts.lock("review:" + actor + ":" + place);
+                    posts.lastReview(actor, place).ifPresent(last -> {
+                        Instant retryAt = last.plus(Duration.ofDays(30));
+                        if (clock.instant().isBefore(retryAt)) {
+                            throw new PostPayloadFailure(409, "REVIEW_COOLDOWN", "A REVIEW requires 30 days between publications", Map.of("retryAt", retryAt.toString()));
+                        }
+                    });
+                }
+            }
+            for (JsonNode answer : body.path("review").path("attributes")) {
+                if (!posts.attributeAllowed(category, answer.get("attributeId").textValue())) {
+                    fail(422, "INVALID_ATTRIBUTE", "Attribute does not belong to the primary category");
+                }
+            }
+            String id = UUID.randomUUID().toString();
+            Instant now = clock.instant();
+            posts.insert(id, actor, body, urls, now);
+            var result = new LinkedHashMap<String, Object>();
+            result.put("postId", id);
+            result.put("postType", body.get("postType").textValue());
+            result.put(pending ? "placeProposalId" : "placeId", body.get(pending ? "placeProposalId" : "placeId").textValue());
+            result.put("visibility", body.get("visibility").textValue());
+            result.put("publishStatus", pending ? "PENDING_PLACE" : "PUBLISHED");
+            result.put("editCount", 0);
+            result.put("version", 1);
+            JsonNode json = mapper.valueToTree(result);
+            posts.remember(actor, key, hash, json.toString());
+            if (!pending) posts.enqueue(id, serialize(new PostCreatedEvent(id, actor, null, null, body.get("visibility").textValue(), now)));
+            return json;
+        });
     }
 
     public Optional<JsonNode> read(String id, String viewer) {

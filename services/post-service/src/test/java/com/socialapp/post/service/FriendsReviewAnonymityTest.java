@@ -23,6 +23,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -68,7 +69,8 @@ class FriendsReviewAnonymityTest {
     void setup() {
         var access = new PlaceLinkedPostAccess(relationships, fanpages);
         var clock = Clock.fixed(now, ZoneOffset.UTC);
-        service = new PlaceLinkedPostService(posts, mock(PostMediaClient.class), accounts, relationships, mapper, clock);
+        service = new PlaceLinkedPostService(posts, mock(PostMediaClient.class), accounts, relationships, mapper, clock,
+                mock(TransactionTemplate.class));
         service.setAccess(access);
         ratings = new ReviewRatingService(posts, ratingRows, mock(PlaceScoreRepository.class), idempotency, accounts,
                 access, mapper, clock);

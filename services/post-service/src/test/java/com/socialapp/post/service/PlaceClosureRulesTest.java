@@ -19,6 +19,9 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.transaction.TransactionStatus;
+import org.springframework.transaction.support.TransactionCallback;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.sql.Timestamp;
 import java.time.Clock;
@@ -68,8 +71,14 @@ class PlaceClosureRulesTest {
         media = mock(PostMediaClient.class);
         accounts = mock(PostAccountClient.class);
         relationships = mock(PostRelationshipClient.class);
+        TransactionTemplate txTemplate = mock(TransactionTemplate.class);
+        when(txTemplate.execute(any())).thenAnswer(inv -> {
+            @SuppressWarnings("unchecked")
+            TransactionCallback<JsonNode> cb = (TransactionCallback<JsonNode>) inv.getArgument(0);
+            return cb.doInTransaction(mock(TransactionStatus.class));
+        });
         service = new PlaceLinkedPostService(repository, media, accounts, relationships, mapper,
-                Clock.fixed(now, ZoneOffset.UTC));
+                Clock.fixed(now, ZoneOffset.UTC), txTemplate);
         mvc = MockMvcBuilders.standaloneSetup(
                         new PostController(mock(PostService.class), mapper, service),
                         new ReviewController(service))

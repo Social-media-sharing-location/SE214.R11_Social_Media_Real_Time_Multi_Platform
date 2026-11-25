@@ -25,6 +25,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
 import org.springframework.transaction.interceptor.TransactionInterceptor;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -66,10 +67,10 @@ class PlaceLinkedPostPostgresTest {
         Flyway.configure().dataSource(url, user, password).defaultSchema(schema).load().migrate();
         var dataSource = new DriverManagerDataSource(url + (url.contains("?") ? "&" : "?") + "currentSchema=" + schema, user, password);
         jdbc = new JdbcTemplate(dataSource);
-        var target = new PlaceLinkedPostService(new PlaceLinkedPostRepository(jdbc, schema), media, accounts,
-                relationships, mapper, Clock.fixed(now, ZoneOffset.UTC));
-        var proxy = new ProxyFactory(target);
         transactions = new DataSourceTransactionManager(dataSource);
+        var target = new PlaceLinkedPostService(new PlaceLinkedPostRepository(jdbc, schema), media, accounts,
+                relationships, mapper, Clock.fixed(now, ZoneOffset.UTC), new TransactionTemplate(transactions));
+        var proxy = new ProxyFactory(target);
         proxy.addAdvice(new TransactionInterceptor(transactions, new AnnotationTransactionAttributeSource()));
         service = (PlaceLinkedPostService) proxy.getProxy();
         mvc = MockMvcBuilders.standaloneSetup(
@@ -123,6 +124,26 @@ class PlaceLinkedPostPostgresTest {
         assertThat(service.read(first.path("postId").asText(), "actor").orElseThrow().path("review").path("authorScore").asInt()).isEqualTo(5);
         ((com.fasterxml.jackson.databind.node.ObjectNode) body).put("content", "Changed");
         assertCode(() -> service.create(body, "request"), "IDEMPOTENCY_KEY_REUSED");
+    }
+
+    @Test
+    void replayAfterMediaBecomesUnavailableReturnsStoredResponseWithoutCallingMediaService() throws Exception {
+        var request = (com.fasterxml.jackson.databind.node.ObjectNode) body("SHARE", false);
+        request.putArray("mediaIds").add("image");
+        when(media.get("image")).thenReturn(ApiResponse.success(
+                new PostMediaClient.Media("image", "actor", "https://media/image.jpg", "image/jpeg")));
+
+        JsonNode first = service.create(request, "media-replay");
+        when(media.get("image")).thenThrow(new IllegalStateException("media service unavailable"));
+
+        JsonNode replay = service.create(request, "media-replay");
+
+        assertThat(replay).isEqualTo(first);
+        var changedPayload = request.deepCopy();
+        changedPayload.put("content", "Different payload");
+        assertCode(() -> service.create(changedPayload, "media-replay"), "IDEMPOTENCY_KEY_REUSED");
+        assertThat(count("posts")).isEqualTo(1);
+        verify(media, times(1)).get("image");
     }
 
     @Test

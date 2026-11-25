@@ -22,6 +22,8 @@ import com.socialapp.common.security.JwtTokenProvider;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -296,13 +298,14 @@ class AuthServiceTest {
                 .isInstanceOf(UnauthorizedException.class);
     }
 
-    @Test
-    void refresh_bannedAccount_throwsUnauthorizedWithoutIssuingAccessToken() {
+    @ParameterizedTest
+    @EnumSource(value = AccountStatus.class, mode = EnumSource.Mode.EXCLUDE, names = {"ACTIVE"})
+    void refresh_nonActiveAccountStatus_throwsUnauthorizedWithoutIssuingAccessToken(AccountStatus nonActiveStatus) {
         RefreshToken tokenRow = RefreshToken.builder()
                 .id("rt-1").accountId("acc-1").token("refresh-token")
                 .expiresAt(Instant.now().plusSeconds(3600)).revoked(false).build();
-        Account account = activeAccount("acc-1", "banned@social.app", "hashed");
-        account.setStatus(AccountStatus.BANNED);
+        Account account = activeAccount("acc-1", "nonactive@social.app", "hashed");
+        account.setStatus(nonActiveStatus);
         when(refreshTokenRepository.findByToken("refresh-token")).thenReturn(Optional.of(tokenRow));
         when(accountRepository.findById("acc-1")).thenReturn(Optional.of(account));
 

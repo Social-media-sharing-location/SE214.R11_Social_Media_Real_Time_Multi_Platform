@@ -114,22 +114,22 @@ JAVA_HOME="$(/usr/libexec/java_home -v 17)" mvn -f infra/api-gateway/pom.xml tes
 [INFO] Running com.socialapp.gateway.config.TrustedProxyClientIpResolverTest
 [INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0
 [INFO] Running com.socialapp.gateway.filter.JwtAuthenticationFilterTest
-[INFO] Tests run: 17, Failures: 0, Errors: 0, Skipped: 0
+[INFO] Tests run: 23, Failures: 0, Errors: 0, Skipped: 0
 [INFO] Running com.socialapp.gateway.filter.GatewayRateLimitingSimulationTest
 [INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0
 [INFO] Running com.socialapp.gateway.filter.GatewaySafeLoggingFilterTest
-[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0
+[INFO] Tests run: 7, Failures: 0, Errors: 0, Skipped: 0
 [INFO] Running com.socialapp.gateway.filter.RateLimitResponseDecoratorFilterTest
-[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0
+[INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0
 [INFO] Running com.socialapp.gateway.error.GatewayErrorWebExceptionHandlerTest
-[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0
+[INFO] Tests run: 8, Failures: 0, Errors: 0, Skipped: 0
 [INFO] 
 [INFO] Results:
-[INFO] Tests run: 32, Failures: 0, Errors: 0, Skipped: 0
+[INFO] Tests run: 47, Failures: 0, Errors: 0, Skipped: 0
 [INFO] BUILD SUCCESS
 ```
 
-Toàn bộ **32/32 tests** của module `infra/api-gateway` đều **PASS 100%**.
+Toàn bộ **47/47 tests** của module `infra/api-gateway` đều **PASS 100%** trên lần chạy module sau sửa; số đếm gồm 23 test `JwtAuthenticationFilter`, 8 test `GatewayErrorWebExceptionHandler`, 7 test `GatewaySafeLoggingFilter` và 9 test từ các suite gateway còn lại.
 
 ---
 

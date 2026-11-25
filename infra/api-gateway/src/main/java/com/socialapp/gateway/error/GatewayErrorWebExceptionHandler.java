@@ -3,6 +3,7 @@ package com.socialapp.gateway.error;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import com.socialapp.common.dto.ApiResponse;
+import com.socialapp.gateway.util.TraceIdResolver;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.web.reactive.error.ErrorWebExceptionHandler;
@@ -58,15 +59,14 @@ public class GatewayErrorWebExceptionHandler implements ErrorWebExceptionHandler
         response.setStatusCode(status);
         response.getHeaders().setContentType(MediaType.APPLICATION_JSON);
 
-        // Ensure X-Trace-Id header is present on error responses
-        if (!response.getHeaders().containsKey("X-Trace-Id")) {
-            String traceId = (String) exchange.getAttributes().get("GATEWAY_TRACE_ID");
-            if (traceId != null && !traceId.isBlank()) {
-                response.getHeaders().set("X-Trace-Id", traceId);
-            }
+        // Ensure X-Trace-Id header is present on error responses (including unmatched routes)
+        String traceId = response.getHeaders().getFirst("X-Trace-Id");
+        if (!TraceIdResolver.isSafe(traceId)) {
+            traceId = TraceIdResolver.resolve(exchange.getAttributes().get("GATEWAY_TRACE_ID") instanceof String id ? id : null,
+                    exchange.getRequest().getHeaders());
+            response.getHeaders().set("X-Trace-Id", traceId);
         }
 
-        String traceId = response.getHeaders().getFirst("X-Trace-Id");
         log.error("[GATEWAY_EXCEPTION] traceId={}, status={}, message={}, error={}",
                 traceId, status.value(), message, ex.getMessage());
 

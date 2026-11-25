@@ -14,6 +14,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -44,7 +45,7 @@ class ShareEditLimitTest {
     private final Instant now = Instant.parse("2026-11-23T00:00:00Z");
     private final PostRelationshipClient relationships = mock(PostRelationshipClient.class);
     private final PlaceLinkedPostService service = new PlaceLinkedPostService(posts, media, accounts,
-            relationships, mapper, Clock.fixed(now, ZoneOffset.UTC));
+            relationships, mapper, Clock.fixed(now, ZoneOffset.UTC), mock(TransactionTemplate.class));
     private String privacy = "FRIENDS";
 
     @BeforeEach

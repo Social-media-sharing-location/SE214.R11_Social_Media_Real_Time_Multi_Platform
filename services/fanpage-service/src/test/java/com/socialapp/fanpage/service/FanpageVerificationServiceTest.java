@@ -23,12 +23,14 @@ import com.socialapp.fanpage.repository.FanpageRepository;
 import com.socialapp.fanpage.repository.PageAdminRepository;
 import feign.FeignException;
 import feign.Request;
+import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.domain.Page;
@@ -47,6 +49,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -68,6 +71,9 @@ class FanpageVerificationServiceTest {
 
     @Mock
     private JdbcTemplate jdbcTemplate;
+
+    @Mock
+    private EntityManager entityManager;
 
     @InjectMocks
     private FanpageVerificationService verificationService;
@@ -622,6 +628,7 @@ class FanpageVerificationServiceTest {
                 .build();
 
         when(verificationRepository.findById("verif-1")).thenReturn(Optional.of(verification));
+        when(verificationRepository.findStatusById("verif-1")).thenReturn(Optional.of(VerificationStatus.PENDING));
         when(verificationRepository.save(any(FanpagePlaceVerification.class))).thenAnswer(inv -> inv.getArgument(0));
 
         VerificationDecisionRequest request = new VerificationDecisionRequest("REJECT", "Insufficient evidence of physical branch");
@@ -632,6 +639,71 @@ class FanpageVerificationServiceTest {
         assertThat(response.reviewedBy()).isEqualTo("admin-user");
 
         verify(fanpageRepository, never()).save(any());
+        InOrder decisionOrder = inOrder(verificationRepository, jdbcTemplate);
+        decisionOrder.verify(verificationRepository).findById("verif-1");
+        decisionOrder.verify(jdbcTemplate).query(eq("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))"),
+                any(org.springframework.jdbc.core.RowCallbackHandler.class), eq("fanpage-place:place-1"));
+        decisionOrder.verify(verificationRepository).findStatusById("verif-1");
+    }
+
+    @Test
+    void reviewDecision_rejectAfterApproved_throwsConflict() {
+        CurrentUserContext.setForTests("admin-user", List.of("ADMIN"));
+
+        FanpagePlaceVerification verification = FanpagePlaceVerification.builder()
+                .id("verif-1")
+                .fanpageId("page-1")
+                .placeId("place-1")
+                .applicantId("owner-1")
+                .status(VerificationStatus.PENDING)
+                .build();
+
+        when(verificationRepository.findById("verif-1")).thenReturn(Optional.of(verification));
+        // After lock, status in DB is APPROVED because another admin approved concurrently
+        when(verificationRepository.findStatusById("verif-1")).thenReturn(Optional.of(VerificationStatus.APPROVED));
+
+        VerificationDecisionRequest request = new VerificationDecisionRequest("REJECT", "Late rejection");
+
+        assertThatThrownBy(() -> verificationService.reviewDecision("verif-1", request))
+                .isInstanceOf(ConflictException.class)
+                .hasMessageContaining("already been processed: APPROVED");
+
+        verify(verificationRepository, never()).save(any());
+        InOrder decisionOrder = inOrder(verificationRepository, jdbcTemplate);
+        decisionOrder.verify(verificationRepository).findById("verif-1");
+        decisionOrder.verify(jdbcTemplate).query(eq("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))"),
+                any(org.springframework.jdbc.core.RowCallbackHandler.class), eq("fanpage-place:place-1"));
+        decisionOrder.verify(verificationRepository).findStatusById("verif-1");
+    }
+
+    @Test
+    void reviewDecision_approveAfterRejected_throwsConflict() {
+        CurrentUserContext.setForTests("admin-user", List.of("ADMIN"));
+
+        FanpagePlaceVerification verification = FanpagePlaceVerification.builder()
+                .id("verif-1")
+                .fanpageId("page-1")
+                .placeId("place-1")
+                .applicantId("owner-1")
+                .status(VerificationStatus.PENDING)
+                .build();
+
+        when(verificationRepository.findById("verif-1")).thenReturn(Optional.of(verification));
+        // After lock, status in DB is REJECTED because another admin rejected concurrently
+        when(verificationRepository.findStatusById("verif-1")).thenReturn(Optional.of(VerificationStatus.REJECTED));
+
+        VerificationDecisionRequest request = new VerificationDecisionRequest("APPROVE", null);
+
+        assertThatThrownBy(() -> verificationService.reviewDecision("verif-1", request))
+                .isInstanceOf(ConflictException.class)
+                .hasMessageContaining("already been processed: REJECTED");
+
+        verify(verificationRepository, never()).save(any());
+        InOrder decisionOrder = inOrder(verificationRepository, jdbcTemplate);
+        decisionOrder.verify(verificationRepository).findById("verif-1");
+        decisionOrder.verify(jdbcTemplate).query(eq("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))"),
+                any(org.springframework.jdbc.core.RowCallbackHandler.class), eq("fanpage-place:place-1"));
+        decisionOrder.verify(verificationRepository).findStatusById("verif-1");
     }
 
     @Test
@@ -730,20 +802,33 @@ class FanpageVerificationServiceTest {
                 .status(VerificationStatus.APPROVED)
                 .build();
 
-        when(verificationRepository.findById("verif-1"))
-                .thenReturn(Optional.of(verification))
-                .thenReturn(Optional.of(committedApproved));
+        when(verificationRepository.findById("verif-1")).thenReturn(Optional.of(verification));
         // After lock, fresh status in DB is now APPROVED because thread 1 already committed
         when(verificationRepository.findStatusById("verif-1")).thenReturn(Optional.of(VerificationStatus.APPROVED));
+        org.mockito.Mockito.doAnswer(invocation -> {
+            verification.setStatus(committedApproved.getStatus());
+            verification.setReviewedBy("other-admin");
+            verification.setReviewedAt(Instant.parse("2026-11-25T00:00:00Z"));
+            return null;
+        }).when(entityManager).refresh(verification);
 
         VerificationDecisionRequest request = new VerificationDecisionRequest("APPROVE", null);
         VerificationResponse response = verificationService.reviewDecision("verif-1", request);
 
         assertThat(response.status()).isEqualTo(VerificationStatus.APPROVED);
         assertThat(response.id()).isEqualTo("verif-1");
+        assertThat(response.reviewedBy()).isEqualTo("other-admin");
+        verify(entityManager).refresh(verification);
         // Verify verification is NOT marked CONFLICT and fanpage is NOT modified again
         verify(verificationRepository, never()).save(any());
         verify(fanpageRepository, never()).save(any());
+
+        InOrder decisionOrder = inOrder(verificationRepository, jdbcTemplate, entityManager);
+        decisionOrder.verify(verificationRepository).findById("verif-1");
+        decisionOrder.verify(jdbcTemplate).query(eq("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))"),
+                any(org.springframework.jdbc.core.RowCallbackHandler.class), eq("fanpage-place:place-1"));
+        decisionOrder.verify(verificationRepository).findStatusById("verif-1");
+        decisionOrder.verify(entityManager).refresh(verification);
     }
 
     // ==========================================
