@@ -129,3 +129,19 @@ test('Comments dialog uses comment-side-sheet class while keeping comment-dialog
   assert.match(String(dialog.props?.className ?? ''), /\bcomment-side-sheet\b/);
   assert.ok(nodes.some(n => n.props?.['data-testid'] === 'comment-sort'));
 });
+
+test('Mixed [video, image] post preserves original media indices for layoutId without collisions', () => {
+  const mixed = {
+    ...sampleShare,
+    id: 'post-mixed',
+    media: [
+      { type: 'video', url: '/api/media/v1/content/clip.mp4', name: 'clip.mp4' },
+      { type: 'image', url: '/api/media/i1/content/pic.jpg', name: 'pic.jpg' },
+    ],
+  };
+  const { nodes } = renderPostCard({ post: mixed });
+  const imgBtn = nodes.find(n => n.props?.className?.includes?.('post-photo-thumbnail'));
+  assert.equal(imgBtn?.props?.layoutId, 'post-post-mixed-1', 'image uses original post.media index 1, not filtered index 0');
+  const videoNode = nodes.find(n => n.props?.layoutId === 'post-post-mixed-0');
+  assert.ok(videoNode, 'video keeps original post.media index 0');
+});
