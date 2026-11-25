@@ -25,6 +25,7 @@ import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -44,11 +45,12 @@ class NotificationEventListenerTest {
     @Mock
     private NotificationRepository notificationRepository;
 
+    private SimpMessagingTemplate messagingTemplate;
     private NotificationEventListener listener;
 
     @BeforeEach
     void setUp() {
-        SimpMessagingTemplate messagingTemplate = mock(SimpMessagingTemplate.class);
+        messagingTemplate = mock(SimpMessagingTemplate.class);
         NotificationService notificationService = new NotificationService(notificationRepository, messagingTemplate);
         listener = new NotificationEventListener(notificationService);
     }
@@ -268,6 +270,7 @@ class NotificationEventListenerTest {
         assertThat(saved.getTargetType()).isEqualTo("POST");
         assertThat(saved.getTargetId()).isEqualTo("post-pending-1");
         assertThat(saved.getMessage()).isEqualTo("Không xác minh được địa điểm");
+        verify(messagingTemplate).convertAndSendToUser(eq("author-1"), eq("/queue/notifications"), eq(saved));
     }
 
     @Test
@@ -300,6 +303,10 @@ class NotificationEventListenerTest {
         ArgumentCaptor<Notification> captor = ArgumentCaptor.forClass(Notification.class);
         verify(notificationRepository, times(2)).insert(captor.capture());
         assertThat(captor.getAllValues().get(0).getMessage()).contains("2026-12-25T10:00:00Z");
+        ArgumentCaptor<Notification> pushed = ArgumentCaptor.forClass(Notification.class);
+        verify(messagingTemplate, times(2)).convertAndSendToUser(eq("author-1"), eq("/queue/notifications"), pushed.capture());
+        assertThat(pushed.getAllValues().get(0).getId()).isEqualTo("post-discarded:evt-cooldown-1");
+        assertThat(pushed.getAllValues().get(1)).isSameAs(persisted);
         verify(notificationRepository, never()).save(any());
     }
 }

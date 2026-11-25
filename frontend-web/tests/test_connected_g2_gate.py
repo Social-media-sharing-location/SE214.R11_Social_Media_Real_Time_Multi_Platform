@@ -122,10 +122,14 @@ async def run(browser):
         assert review_resp["status"] == 201 and review_resp["payload"]["data"]["publishStatus"] == "PENDING_PLACE", review_resp
         review_id = review_resp["payload"]["data"]["postId"]
 
-        # AT-02: author sees OWNER_STATE PENDING_PLACE; feed/search and other users never see pending posts
+        # AT-02: author sees OWNER_STATE PENDING_PLACE; guest, feed/search, and other users never see pending posts
         owner_read = await authenticated_http(browser, "/api/posts/" + review_id)
         assert owner_read["status"] == 200 and owner_read["payload"]["data"]["publishStatus"] == "PENDING_PLACE", owner_read
         assert owner_read["payload"]["data"]["accessMode"] == "OWNER_STATE", owner_read
+        guest_pending_status = await browser.evaluate(
+            f'(async () => (await fetch("/api/posts/{share_id}")).status)()'
+        )
+        assert guest_pending_status == 404, guest_pending_status
         feed_before = await authenticated_http(browser, "/api/posts/search?q=G2")
         assert feed_before["status"] == 200 and feed_before["payload"]["data"]["content"] == [], feed_before
         assert not control("/__test/state")["places"], "AT-02 no Place exists before approval"
@@ -192,7 +196,7 @@ async def run(browser):
 
             # ------------------------------------------------------------------
             # Scenario 3 (AT-04, AT-22):
-            # Reject proposal -> discard pending post & notify author;
+            # Reject address-only proposal -> discard pending post & notify author via /api/notifications/me;
             # 2nd pending REVIEW on same proposal -> cooldown discard & notify with retryAt.
             # ------------------------------------------------------------------
             rej_prop = (await authenticated_http(
@@ -203,8 +207,6 @@ async def run(browser):
                     "primaryCategoryId": "cafe",
                     "imageIds": list(proposal["imageIds"]),
                     "address": "999 Đường Ảo",
-                    "latitude": 10.77,
-                    "longitude": 106.66,
                 },
                 headers={"Idempotency-Key": "g2-s3-rej-prop"},
             ))["payload"]["data"]
@@ -228,16 +230,44 @@ async def run(browser):
                 headers={"Idempotency-Key": "g2-s3-reject-decision"},
             )
             assert rej_decision["status"] == 200 and rej_decision["payload"]["data"]["status"] == "REJECTED", rej_decision
+
+            # Opposite APPROVE without location on a REJECTED address-only proposal returns 409 (never 422 INVALID_LOCATION)
+            reused_key_approve = await authenticated_http(
+                admin,
+                f"/api/place-proposals/{rej_prop['id']}/decision",
+                {"decision": "APPROVE"},
+                headers={"Idempotency-Key": "g2-s3-reject-decision"},
+            )
+            assert reused_key_approve["status"] == 409, reused_key_approve
+            opposite_approve = await authenticated_http(
+                admin,
+                f"/api/place-proposals/{rej_prop['id']}/decision",
+                {"decision": "APPROVE"},
+                headers={"Idempotency-Key": "g2-s3-opposite-approve"},
+            )
+            assert opposite_approve["status"] == 409 and opposite_approve["payload"]["code"] == "PROPOSAL_ALREADY_DECIDED", opposite_approve
+
+            # Author reads OWNER_STATE DISCARDED; guest still receives 404; /api/notifications/me returns POST_DISCARDED
+            owner_discarded = await authenticated_http(browser, "/api/posts/" + rej_post_id)
+            assert owner_discarded["status"] == 200 and owner_discarded["payload"]["data"]["publishStatus"] == "DISCARDED", owner_discarded
+            assert owner_discarded["payload"]["data"]["accessMode"] == "OWNER_STATE", owner_discarded
+            guest_discarded_status = await browser.evaluate(
+                f'(async () => (await fetch("/api/posts/{rej_post_id}")).status)()'
+            )
+            assert guest_discarded_status == 404, guest_discarded_status
+
             state = control("/__test/state")
             assert not any(p.get("proposalId") == rej_prop["id"] for p in state["places"])
             assert not any(p["id"] == rej_post_id for p in state["posts"])
+            notif_me_after_reject = await authenticated_http(browser, "/api/notifications/me")
+            assert notif_me_after_reject["status"] == 200, notif_me_after_reject
             assert any(
                 n["recipientId"] == "user-1"
                 and n["type"] == "POST_DISCARDED"
                 and n["targetId"] == rej_post_id
                 and "Không xác minh được địa điểm" in n["message"]
-                for n in state["notifications"]
-            ), state["notifications"]
+                for n in notif_me_after_reject["payload"]["data"]["content"]
+            ), notif_me_after_reject
 
             # AT-22: 2 pending REVIEWs by same author on one proposal -> 2nd discarded with retryAt notification
             cd_prop = (await authenticated_http(
@@ -285,16 +315,20 @@ async def run(browser):
             )
             assert cd_approve["status"] == 200, cd_approve
             cd_place_id = cd_approve["payload"]["data"]["placeId"]
+            owner_cd_discarded = await authenticated_http(browser, "/api/posts/" + cd_r2)
+            assert owner_cd_discarded["status"] == 200 and owner_cd_discarded["payload"]["data"]["publishStatus"] == "DISCARDED", owner_cd_discarded
             state = control("/__test/state")
             cd_published = [p["postId"] for p in state["placePosts"] if p["placeId"] == cd_place_id]
             assert cd_published == [cd_r1], cd_published
+            notif_me_after_cd = await authenticated_http(browser, "/api/notifications/me")
+            assert notif_me_after_cd["status"] == 200, notif_me_after_cd
             assert any(
                 n["recipientId"] == "user-1"
                 and n["type"] == "POST_DISCARDED"
                 and n["targetId"] == cd_r2
                 and "Có thể tạo REVIEW mới từ" in n["message"]
-                for n in state["notifications"]
-            ), state["notifications"]
+                for n in notif_me_after_cd["payload"]["data"]["content"]
+            ), notif_me_after_cd
 
         # ------------------------------------------------------------------
         # Scenario 4 (AT-42, AT-43, AT-45, AT-46):

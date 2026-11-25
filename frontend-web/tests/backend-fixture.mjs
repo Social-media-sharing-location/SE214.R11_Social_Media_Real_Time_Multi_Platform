@@ -259,6 +259,7 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
         authorId: actor,
         postType: body.postType,
         visibility: body.visibility,
+        publishStatus: 'PENDING_PLACE',
         ...(body.content !== undefined ? { content: body.content } : {}),
         mediaUrls,
         ...(body.review !== undefined ? { review: body.review } : {}),
@@ -392,7 +393,7 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
           postType: pendingPost.postType,
           visibility: pendingPost.visibility,
           placeProposalId: pendingPost.placeProposalId,
-          publishStatus: 'PENDING_PLACE',
+          publishStatus: pendingPost.publishStatus,
           editCount: 0,
           version: 1,
           accessMode: 'OWNER_STATE',
@@ -523,9 +524,10 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
             return view;
           }
           Object.assign(proposal, { status: 'REJECTED', rejectionReason: reason });
-          const linked = state.pendingPlacePosts.filter(item => item.placeProposalId === proposal.id);
-          state.pendingPlacePosts = state.pendingPlacePosts.filter(item => item.placeProposalId !== proposal.id);
+          const linked = state.pendingPlacePosts.filter(item => item.placeProposalId === proposal.id && item.publishStatus === 'PENDING_PLACE');
           for (const pending of linked) {
+            pending.publishStatus = 'DISCARDED';
+            pending.discardReason = reason;
             state.notifications.unshift({
               id: id('notification'),
               recipientId: pending.authorId,
@@ -542,7 +544,7 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
           state.proposalIdempotency[idemKey] = { fingerprint: fp, response: view };
           return view;
         }
-        let resolved;
+        let explicitLocation = null;
         if (body.location !== undefined) {
           const loc = body.location;
           valid(
@@ -553,8 +555,30 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
             422,
             'INVALID_LOCATION',
           );
-          resolved = { address: loc.address.trim(), latitude: normalizeZero(loc.latitude), longitude: normalizeZero(loc.longitude) };
-        } else {
+          explicitLocation = { address: loc.address.trim(), latitude: normalizeZero(loc.latitude), longitude: normalizeZero(loc.longitude) };
+        }
+        const fp = JSON.stringify({ decision: 'APPROVE', ...(explicitLocation ? { location: explicitLocation } : {}) });
+        const previous = state.proposalIdempotency[idemKey];
+        if (previous) {
+          valid(previous.fingerprint === fp, 'Khóa đã dùng cho dữ liệu khác', 409, 'IDEMPOTENCY_CONFLICT');
+          return previous.response;
+        }
+        if (proposal.status === 'REJECTED') valid(false, 'Đề xuất đã được quyết định ngược lại', 409, 'PROPOSAL_ALREADY_DECIDED');
+        if (proposal.status === 'APPROVED') {
+          if (explicitLocation) {
+            valid(
+              proposal.address === explicitLocation.address && proposal.latitude === explicitLocation.latitude && proposal.longitude === explicitLocation.longitude,
+              'Đề xuất đã được quyết định với vị trí khác',
+              409,
+              'PROPOSAL_ALREADY_DECIDED',
+            );
+          }
+          const view = proposalView(proposal);
+          state.proposalIdempotency[idemKey] = { fingerprint: fp, response: view };
+          return view;
+        }
+        let resolved = explicitLocation;
+        if (!resolved) {
           valid(
             typeof proposal.address === 'string' && proposal.address.trim().length > 0
               && validAxis(proposal.latitude, 90) && validAxis(proposal.longitude, 180),
@@ -563,24 +587,6 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
             'INVALID_LOCATION',
           );
           resolved = { address: proposal.address.trim(), latitude: normalizeZero(proposal.latitude), longitude: normalizeZero(proposal.longitude) };
-        }
-        const fp = JSON.stringify({ decision: 'APPROVE', location: resolved });
-        const previous = state.proposalIdempotency[idemKey];
-        if (previous) {
-          valid(previous.fingerprint === fp, 'Khóa đã dùng cho dữ liệu khác', 409, 'IDEMPOTENCY_CONFLICT');
-          return previous.response;
-        }
-        if (proposal.status === 'REJECTED') valid(false, 'Đề xuất đã được quyết định ngược lại', 409, 'PROPOSAL_ALREADY_DECIDED');
-        if (proposal.status === 'APPROVED') {
-          valid(
-            proposal.address === resolved.address && proposal.latitude === resolved.latitude && proposal.longitude === resolved.longitude,
-            'Đề xuất đã được quyết định với vị trí khác',
-            409,
-            'PROPOSAL_ALREADY_DECIDED',
-          );
-          const view = proposalView(proposal);
-          state.proposalIdempotency[idemKey] = { fingerprint: fp, response: view };
-          return view;
         }
         // One synchronous fixture mutation, not evidence of PostgreSQL transaction atomicity.
         const place = {
@@ -596,13 +602,15 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
         };
         state.places.push(place);
         Object.assign(proposal, { status: 'APPROVED', address: resolved.address, latitude: resolved.latitude, longitude: resolved.longitude, placeId: place.id });
-        const linked = state.pendingPlacePosts.filter(item => item.placeProposalId === proposal.id);
-        state.pendingPlacePosts = state.pendingPlacePosts.filter(item => item.placeProposalId !== proposal.id);
+        const linked = state.pendingPlacePosts.filter(item => item.placeProposalId === proposal.id && item.publishStatus === 'PENDING_PLACE');
+        const publishedIds = new Set();
         const reviewedAuthors = new Set();
         const publishedScores = [];
         for (const pending of linked) {
           if (pending.postType === 'REVIEW' && reviewedAuthors.has(pending.authorId)) {
             const retryAt = new Date(Date.now() + 30 * 86_400_000).toISOString();
+            pending.publishStatus = 'DISCARDED';
+            pending.discardReason = 'REVIEW requires 30 days between publications';
             state.notifications.unshift({
               id: id('notification'),
               recipientId: pending.authorId,
@@ -616,6 +624,7 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
             });
             continue;
           }
+          publishedIds.add(pending.postId);
           const publishedAt = stamp();
           state.posts.unshift({
             id: pending.postId, authorId: pending.authorId, content: pending.content || '', mediaUrls: pending.mediaUrls,
@@ -640,6 +649,9 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
             reviewedAuthors.add(pending.authorId);
             if (typeof pending.review?.authorScore === 'number') publishedScores.push(pending.review.authorScore);
           }
+        }
+        if (publishedIds.size) {
+          state.pendingPlacePosts = state.pendingPlacePosts.filter(item => !publishedIds.has(item.postId));
         }
         if (publishedScores.length) {
           const avg = publishedScores.reduce((sum, score) => sum + score, 0) / publishedScores.length;
@@ -871,6 +883,10 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
       }
       if (method === 'GET' && !req.headers.authorization && /^\/api\/posts\/([^/]+)$/.test(path) && !['/api/posts/batch', '/api/posts/search'].includes(path)) {
         const postId = path.slice('/api/posts/'.length);
+        if (state.pendingPlacePosts.some(item => item.postId === postId)) {
+          entry.actor = null;
+          valid(false, 'Post not found', 404, 'RESOURCE_NOT_FOUND');
+        }
         const post = state.posts.find(item => item.id === postId);
         if (post && post.postType !== undefined) {
           entry.actor = null;

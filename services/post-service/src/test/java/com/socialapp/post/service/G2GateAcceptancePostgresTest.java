@@ -66,8 +66,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * SE214-29 (#36) — End-to-end Gate G2 acceptance tests across real PostgreSQL 16 (Flyway V1–V6)
- * and the HTTP controller chain: ProposalController -> PostController -> ProposalDecisionController
+ * SE214-29 (#36) — End-to-end Gate G2 acceptance tests across real PostgreSQL (Flyway V1–V6,
+ * PostgreSQL 18.7 on CI ubuntu-latest) and the HTTP controller chain:
+ * ProposalController -> PostController -> ProposalDecisionController
  * -> ProposalPostProcessor -> PostOutboxPublisher -> PlaceController & PostAudienceController.
  *
  * Covers SRS v1.4 AT-01..AT-04, AT-22, AT-41, AT-42, AT-44, and the server side of AT-45.
@@ -131,6 +132,7 @@ class G2GateAcceptancePostgresTest {
                         new ProposalDecisionController(decisionService),
                         new PlaceController(placeQueryService, mapper),
                         new PostAudienceController(audienceService))
+                .defaultResponseCharacterEncoding(StandardCharsets.UTF_8)
                 .setControllerAdvice(
                         new ProposalExceptionHandler(),
                         new PostPayloadExceptionHandler(),
