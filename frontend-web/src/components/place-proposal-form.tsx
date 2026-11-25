@@ -142,40 +142,19 @@ export function PlaceProposalForm() {
   const submitting = useRef(false);
   const alive = useRef(true);
   const objectUrl = useRef("");
-  const pickerWrapperRef = useRef<HTMLDivElement>(null);
   const [pickerStatus, setPickerStatus] = useState<"loading" | "ready" | "unconfigured" | "error">("loading");
 
-  useEffect(() => {
-    const container = pickerWrapperRef.current;
-    if (!pickerOpen || !container || typeof MutationObserver !== "function") return;
-    let active = true;
-    const syncPickerStatus = () => {
-      if (!active) return;
-      const region = container.querySelector('[role="region"]');
-      const alertEl = container.querySelector('[role="alert"]');
-      if (region && !region.hasAttribute("hidden") && region.getAttribute("aria-busy") === "false") {
-        setPickerStatus("ready");
-        return;
-      }
-      if (alertEl) {
-        const message = alertEl.textContent || "";
-        if (message.includes("not configured") || message.includes("chưa được cấu hình")) {
-          setPickerStatus("unconfigured");
-        } else {
-          setPickerStatus("error");
-        }
-        return;
-      }
-      setPickerStatus("loading");
-    };
-    void Promise.resolve().then(syncPickerStatus);
-    const observer = new MutationObserver(syncPickerStatus);
-    observer.observe(container, { childList: true, subtree: true, attributes: true, characterData: true });
-    return () => {
-      active = false;
-      observer.disconnect();
-    };
-  }, [pickerOpen]);
+  function handlePickerStatusChange(status: { phase: "loading" | "ready" | "error"; message: string }) {
+    const next: "loading" | "ready" | "unconfigured" | "error" =
+      status.phase === "ready"
+        ? "ready"
+        : status.phase === "error"
+          ? status.message.includes("not configured") || status.message.includes("chưa được cấu hình")
+            ? "unconfigured"
+            : "error"
+          : "loading";
+    setPickerStatus(prev => (prev === next ? prev : next));
+  }
 
   function selectPoint(point: ProposalPoint | null) {
     if (submitting.current || pendingRequest.current) return;
@@ -491,7 +470,6 @@ export function PlaceProposalForm() {
           </div>
           <div
             id="proposal-location"
-            ref={pickerWrapperRef}
             data-selected-location={coordinates ? "true" : "false"}
             data-picker-status={pickerOpen ? pickerStatus : "closed"}
             className={
@@ -546,7 +524,7 @@ export function PlaceProposalForm() {
                 </div>
               </div>
             )}
-            {pickerOpen && <ProposalLocationPicker value={coordinates} onChange={selectPoint} disabled={busy || uncertain} locale={locale} />}
+            {pickerOpen && <ProposalLocationPicker value={coordinates} onChange={selectPoint} disabled={busy || uncertain} locale={locale} onStatusChange={handlePickerStatusChange} />}
             {!pickerOpen && coordinates && (
               <p className="rounded-xl border border-border bg-background px-3 py-2 text-sm font-medium tabular-nums">
                 {isEn ? "Selected pin:" : "Ghim đã chọn:"} {coordinates.latitude}, {coordinates.longitude}
