@@ -24,6 +24,7 @@ import { Viewers } from "./viewers";
 import { SpatialMapRail } from "./spatial-map-rail";
 import { decodeRoute } from "@/lib/route";
 import { assetUrl } from "@/lib/adapters";
+import { monogramAvatarDataUrl, resolveAvatarSrc } from "@/lib/avatar";
 import { DEFAULT_LOCALE, resolveLocaleTools, translate, type CopyKey, type Locale } from "@/lib/i18n";
 import { useProposalAdminAccess } from "./proposal-admin-access";
 
@@ -59,6 +60,18 @@ function safeLocale(social: unknown): {
     setLocale: () => {},
     t: (key, params) => (typeof translate === "function" ? translate(DEFAULT_LOCALE, key, params) : String(key)),
   };
+}
+
+function safeAvatarSrc(avatar?: string, name?: string): string {
+  if (typeof resolveAvatarSrc === "function") return resolveAvatarSrc(avatar, name);
+  return typeof assetUrl === "function" ? assetUrl(avatar) : avatar || "";
+}
+
+function safeMonogramFallback(name?: string): string {
+  if (typeof monogramAvatarDataUrl === "function") return monogramAvatarDataUrl(name);
+  const label = (name || "VS").trim().slice(0, 2).toUpperCase() || "VS";
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><rect width="64" height="64" rx="32" fill="#0d9488"/><text x="50%" y="52%" dominant-baseline="central" text-anchor="middle" fill="#ffffff" font-family="system-ui,sans-serif" font-size="24" font-weight="700">${label}</text></svg>`;
+  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
 }
 
 function internalPath(path: string | null | undefined) {
@@ -122,7 +135,7 @@ function renderLocaleSwitch({
         data-testid="locale-vi"
         aria-pressed={locale === "vi"}
         onClick={() => setLocale("vi")}
-        className="px-2 py-1 rounded-full text-[11px] font-bold tabular-nums border-0 cursor-pointer"
+        className="px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-full text-[10.5px] sm:text-[11px] font-bold tabular-nums border-0 cursor-pointer"
         style={{
           backgroundColor: locale === "vi" ? "var(--accent)" : "transparent",
           color: locale === "vi" ? "var(--accent-fg)" : "var(--text-sub)",
@@ -136,7 +149,7 @@ function renderLocaleSwitch({
         data-testid="locale-en"
         aria-pressed={locale === "en"}
         onClick={() => setLocale("en")}
-        className="px-2 py-1 rounded-full text-[11px] font-bold tabular-nums border-0 cursor-pointer"
+        className="px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-full text-[10.5px] sm:text-[11px] font-bold tabular-nums border-0 cursor-pointer"
         style={{
           backgroundColor: locale === "en" ? "var(--accent)" : "transparent",
           color: locale === "en" ? "var(--accent-fg)" : "var(--text-sub)",
@@ -287,7 +300,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       return returnSource && !returnSource.startsWith("/places") ? returnSource : "/";
     if (section === "profile")
       return isSelf
-        ? "/"
+        ? null
         : returnSource && !returnSource.startsWith("/profile")
           ? returnSource
           : "/friends";
@@ -312,7 +325,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         friends: t("friends.title"),
         notifications: t("notifications.title"),
         settings: t("settings.title"),
-        profile: t("profile.postsTitle"),
+        profile: isSelf ? (locale === "en" ? "My profile" : "Trang cá nhân") : (locale === "en" ? "Profile" : "Hồ sơ"),
         post: t("nav.feed"),
         places: t("shell.guestPlaceHeading"),
         proposals: pathname === "/proposals/admin" ? t("proposals.adminTitle") : t("proposals.pageTitle"),
@@ -539,9 +552,9 @@ export function AppShell({ children }: { children: ReactNode }) {
       </a>
 
       {/* Floating Dynamic Pill Dock */}
-      <header className="sticky top-0 z-40 px-2.5 sm:px-4 pt-2.5 pb-1.5">
+      <header className="sticky top-0 z-40 px-2 sm:px-4 pt-2 sm:pt-2.5 pb-1">
         <div className="mx-auto max-w-[1520px]">
-          <div className="pill-dock rounded-[24px] lg:rounded-full px-2.5 sm:px-3.5 py-1.5 flex flex-wrap lg:flex-nowrap items-center justify-between gap-2 min-w-0">
+          <div className="pill-dock rounded-[22px] lg:rounded-full px-2 sm:px-3.5 py-1.5 flex flex-wrap lg:flex-nowrap items-center justify-between gap-1.5 sm:gap-2 min-w-0">
             {/* Brand Mark */}
             <Link
               href="/"
@@ -549,10 +562,10 @@ export function AppShell({ children }: { children: ReactNode }) {
               style={{ color: "var(--text-main)" }}
             >
               <span
-                className="w-8 h-8 rounded-full flex items-center justify-center shrink-0"
+                className="w-7 h-7 sm:w-8 sm:h-8 rounded-full flex items-center justify-center shrink-0"
                 style={{ backgroundColor: "var(--accent)", color: "var(--accent-fg)" }}
               >
-                <MapPin size={16} aria-hidden="true" />
+                <MapPin size={15} aria-hidden="true" />
               </span>
               <span className="leading-tight hidden sm:block">
                 <span className="block text-[13.5px] font-bold tracking-tight">{t("brand.name")}</span>
@@ -569,7 +582,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             <nav
               id="navMenu"
               aria-label={t("nav.primaryLabel")}
-              className="flex items-center gap-1 overflow-x-auto no-scrollbar px-0.5 min-w-0 w-full lg:w-auto order-3 lg:order-2"
+              className="flex flex-nowrap items-center gap-1 overflow-x-auto no-scrollbar px-0.5 min-w-0 basis-full lg:basis-auto w-full lg:w-auto order-3 lg:order-2"
             >
               {destinations.map(([path, labelKey, Icon]) => {
                 const isActive = active === path;
@@ -635,12 +648,13 @@ export function AppShell({ children }: { children: ReactNode }) {
             </nav>
 
             {/* Right Controls */}
-            <div className="quick-nav flex items-center gap-1 sm:gap-1.5 shrink-0 order-2 lg:order-3">
+            <div className="quick-nav flex flex-nowrap items-center gap-1 sm:gap-1.5 shrink-0 order-2 lg:order-3">
               {isFeedRoute && (
                 <button
                   type="button"
                   onClick={() => setMobileShowMap(v => !v)}
-                  className="lg:hidden inline-flex items-center gap-1 rounded-full px-2 h-8 text-xs font-semibold border cursor-pointer"
+                  aria-label={mobileShowMap ? t("shell.showFeed") : t("shell.showMap")}
+                  className="lg:hidden inline-flex items-center justify-center gap-1 rounded-full w-8 h-8 p-0 sm:w-auto sm:px-2.5 text-xs font-semibold border cursor-pointer shrink-0"
                   style={{
                     backgroundColor: "var(--surface-subtle)",
                     borderColor: "var(--border-subtle)",
@@ -655,13 +669,14 @@ export function AppShell({ children }: { children: ReactNode }) {
               <button
                 type="button"
                 data-testid="dock-new-experience"
+                aria-label={t("shell.newExperience")}
+                title={t("shell.newExperience")}
                 onClick={triggerNewExperience}
-                className="inline-flex items-center gap-1 rounded-full px-2.5 sm:px-3.5 h-8 text-xs font-semibold border-0 cursor-pointer shrink-0"
+                className="inline-flex items-center justify-center gap-1 rounded-full w-8 h-8 p-0 sm:w-auto sm:px-3.5 text-xs font-semibold border-0 cursor-pointer shrink-0"
                 style={{ backgroundColor: "var(--accent)", color: "var(--accent-fg)" }}
               >
                 <Plus size={14} aria-hidden="true" />
                 <span className="hidden sm:inline">{t("shell.newExperience")}</span>
-                <span className="sm:hidden">{t("shell.newShort")}</span>
               </button>
 
               {renderLocaleSwitch({ locale, setLocale, ariaLabel: t("shell.languageSwitch") })}
@@ -688,8 +703,12 @@ export function AppShell({ children }: { children: ReactNode }) {
               >
                 <img
                   className="w-7 h-7 rounded-full object-cover block shrink-0"
-                  src={assetUrl(self.avatar)}
+                  src={safeAvatarSrc(self.avatar, self.name)}
                   alt={self.name}
+                  onError={e => {
+                    e.currentTarget.onerror = null;
+                    e.currentTarget.src = safeMonogramFallback(self.name);
+                  }}
                 />
                 <span className="hidden xl:inline text-xs font-semibold max-w-[110px] truncate">
                   {self.name}
