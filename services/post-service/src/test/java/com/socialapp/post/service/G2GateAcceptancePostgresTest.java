@@ -43,6 +43,7 @@ import org.springframework.transaction.annotation.AnnotationTransactionAttribute
 import org.springframework.transaction.interceptor.TransactionInterceptor;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.nio.charset.StandardCharsets;
 import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Duration;
@@ -177,7 +178,7 @@ class G2GateAcceptancePostgresTest {
                         .content(payloadJson))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.data.status").value("PENDING"))
-                .andReturn().getResponse().getContentAsString();
+                .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
         return mapper.readTree(body).path("data").path("id").asText();
     }
 
@@ -189,7 +190,7 @@ class G2GateAcceptancePostgresTest {
                         .content(payloadJson))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.data.publishStatus").value("PENDING_PLACE"))
-                .andReturn().getResponse().getContentAsString();
+                .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
         return mapper.readTree(body).path("data").path("postId").asText();
     }
 
@@ -285,7 +286,7 @@ class G2GateAcceptancePostgresTest {
                         .content("{\"decision\":\"APPROVE\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("APPROVED"))
-                .andReturn().getResponse().getContentAsString();
+                .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
         String placeId = mapper.readTree(firstApproveBody).path("data").path("placeId").asText();
         assertThat(placeId).isNotBlank();
 
@@ -350,7 +351,7 @@ class G2GateAcceptancePostgresTest {
         String placePostsBody = mvc.perform(get("/api/places/" + placeId + "/posts"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.totalElements").value(2))
-                .andReturn().getResponse().getContentAsString();
+                .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
         JsonNode items = mapper.readTree(placePostsBody).path("data").path("content");
         assertThat(items).hasSize(2);
         assertThat(items).anySatisfy(item -> {
@@ -496,7 +497,7 @@ class G2GateAcceptancePostgresTest {
                                 + "\"latitude\":10.7743,\"longitude\":106.7038}}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("APPROVED"))
-                .andReturn().getResponse().getContentAsString();
+                .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
         String placeId = mapper.readTree(approvedBody).path("data").path("placeId").asText();
 
         CurrentUserContext.clearForTests();
