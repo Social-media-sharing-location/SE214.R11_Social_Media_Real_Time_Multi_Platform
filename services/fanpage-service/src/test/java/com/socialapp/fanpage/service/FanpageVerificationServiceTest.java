@@ -669,6 +669,11 @@ class FanpageVerificationServiceTest {
                 .hasMessageContaining("already been processed: APPROVED");
 
         verify(verificationRepository, never()).save(any());
+        InOrder decisionOrder = inOrder(verificationRepository, jdbcTemplate);
+        decisionOrder.verify(verificationRepository).findById("verif-1");
+        decisionOrder.verify(jdbcTemplate).query(eq("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))"),
+                any(org.springframework.jdbc.core.RowCallbackHandler.class), eq("fanpage-place:place-1"));
+        decisionOrder.verify(verificationRepository).findStatusById("verif-1");
     }
 
     @Test
@@ -694,6 +699,11 @@ class FanpageVerificationServiceTest {
                 .hasMessageContaining("already been processed: REJECTED");
 
         verify(verificationRepository, never()).save(any());
+        InOrder decisionOrder = inOrder(verificationRepository, jdbcTemplate);
+        decisionOrder.verify(verificationRepository).findById("verif-1");
+        decisionOrder.verify(jdbcTemplate).query(eq("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))"),
+                any(org.springframework.jdbc.core.RowCallbackHandler.class), eq("fanpage-place:place-1"));
+        decisionOrder.verify(verificationRepository).findStatusById("verif-1");
     }
 
     @Test
