@@ -4,7 +4,9 @@ import com.socialapp.post.client.PostRelationshipClient;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
+import java.util.HashMap;
 import java.util.Map;
+import java.util.function.Function;
 
 /**
  * Read access to a PUBLISHED place-linked Post (FR-09, BR-09, PB-02).
@@ -35,12 +37,32 @@ public class PlaceLinkedPostAccess {
     }
 
     public Mode classify(Map<String, Object> row, String viewer) {
+        return classify(row, viewer, author -> relationships.get(author, viewer));
+    }
+
+    /** One relationship lookup per author for a whole list, instead of one per Post. */
+    public Function<String, PostRelationshipClient.Relationship> memoizedLookup(String viewer) {
+        var cache = new HashMap<String, PostRelationshipClient.Relationship>();
+        return author -> cache.computeIfAbsent(author, key -> relationships.get(key, viewer));
+    }
+
+    /**
+     * Like {@link #classify(Map, String, String)} for a list: {@code actingFanpageId} was already verified once by the
+     * caller (requireFanpageContext), and relationships come from the given lookup.
+     */
+    public Mode classifyInVerifiedContext(Map<String, Object> row, String viewer, boolean fanpageContext,
+                                          Function<String, PostRelationshipClient.Relationship> lookup) {
+        Mode personal = classify(row, viewer, lookup);
+        return fanpageContext ? inFanpageContext(personal) : personal;
+    }
+
+    private Mode classify(Map<String, Object> row, String viewer, Function<String, PostRelationshipClient.Relationship> lookup) {
         boolean authenticated = viewer != null && !viewer.isBlank();
         if (authenticated && viewer.equals(row.get("author_id"))) return Mode.OWNER;
         boolean isPublic = "PUBLIC".equals(row.get("privacy"));
         boolean review = "REVIEW".equals(row.get("post_type"));
         if (!authenticated) return isPublic ? Mode.FULL : review ? Mode.ANONYMOUS : Mode.HIDDEN;
-        var relationship = relationships.get((String) row.get("author_id"), viewer);
+        var relationship = lookup.apply((String) row.get("author_id"));
         if (relationship == null) {
             throw new PostPayloadFailure(503, "SERVICE_UNAVAILABLE", "Cannot verify the relationship right now, please retry");
         }
@@ -59,8 +81,14 @@ public class PlaceLinkedPostAccess {
         if (actingFanpageId == null) return classify(row, viewer);
         requireFanpageContext(actingFanpageId, (String) row.get("place_id"), viewer);
         Mode personal = classify(row, viewer);
-        // BR-09: the Official Fanpage sees the author of a PUBLIC post and of a FRIENDS REVIEW (ANONYMOUS for an
-        // outsider). A FRIENDS SHARE of a non-friend stays hidden, and a block always hides.
+        return inFanpageContext(personal);
+    }
+
+    /**
+     * BR-09: the Official Fanpage sees the author of a PUBLIC post and of a FRIENDS REVIEW (ANONYMOUS for an
+     * outsider). A FRIENDS SHARE of a non-friend stays hidden, and a block always hides.
+     */
+    private static Mode inFanpageContext(Mode personal) {
         return switch (personal) {
             case OWNER, BLOCKED, HIDDEN -> personal;
             case FULL, ANONYMOUS, FANPAGE -> Mode.FANPAGE;

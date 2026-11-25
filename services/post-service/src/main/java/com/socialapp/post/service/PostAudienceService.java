@@ -64,21 +64,35 @@ public class PostAudienceService {
         if (!audience.placeVisible(placeId)) throw new PostPayloadFailure(404, "PLACE_NOT_FOUND", "Place not found");
         if (actingFanpageId != null) access.requireFanpageContext(actingFanpageId, placeId, viewer);
         var request = PageRequest.of(page, size);
-        var items = new ArrayList<JsonNode>();
-        for (var row : audience.published(placeId, size, request.getOffset())) {
-            switch (access.classify(row, viewer, actingFanpageId)) {
-                case OWNER, FULL, FANPAGE -> {
-                    try {
-                        posts.read((String) row.get("id"), viewer, actingFanpageId).ifPresent(items::add);
-                    } catch (PostPayloadFailure gone) {
-                        if (gone.status() != 404) throw gone; // removed or blocked meanwhile
-                    }
-                }
-                case ANONYMOUS -> items.add(anonymous(row));
-                default -> { }
+        // Decide visibility for every Post first (one relationship lookup per author), then page the visible ones, so
+        // totalElements and the pages never include Posts this viewer cannot see.
+        var lookup = access.memoizedLookup(viewer);
+        var visible = new ArrayList<Map<String, Object>>();
+        var modes = new ArrayList<PlaceLinkedPostAccess.Mode>();
+        for (var row : audience.published(placeId)) {
+            var mode = access.classifyInVerifiedContext(row, viewer, actingFanpageId != null, lookup);
+            if (mode == PlaceLinkedPostAccess.Mode.OWNER || mode == PlaceLinkedPostAccess.Mode.FULL
+                    || mode == PlaceLinkedPostAccess.Mode.FANPAGE || mode == PlaceLinkedPostAccess.Mode.ANONYMOUS) {
+                visible.add(row);
+                modes.add(mode);
             }
         }
-        return PageResponse.from(new PageImpl<>(items, request, audience.countPublished(placeId)));
+        int from = (int) Math.min(request.getOffset(), visible.size());
+        int to = Math.min(from + size, visible.size());
+        var items = new ArrayList<JsonNode>();
+        for (int i = from; i < to; i++) {
+            var row = visible.get(i);
+            if (modes.get(i) == PlaceLinkedPostAccess.Mode.ANONYMOUS) {
+                items.add(anonymous(row));
+                continue;
+            }
+            try {
+                posts.read((String) row.get("id"), viewer, actingFanpageId).ifPresent(items::add);
+            } catch (PostPayloadFailure gone) {
+                if (gone.status() != 404) throw gone; // removed or blocked meanwhile
+            }
+        }
+        return PageResponse.from(new PageImpl<>(items, request, visible.size()));
     }
 
     /** AnonymousReview: no author id, media URLs or other identity, all interactions off. */
