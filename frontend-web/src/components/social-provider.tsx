@@ -263,6 +263,7 @@ function useSocialState() {
     if (!api.getSession()) return;
     const version = api.getVersion(); if (refreshPending.current?.version === version) return refreshPending.current.promise;
     const promise = (async () => {
+      fetchedPlaceIds.current.clear();
       setLoading(true); setError("");
       try {
         const result = await Promise.allSettled([
@@ -375,6 +376,9 @@ function useSocialState() {
     const version = typeof updated?.version === "number" ? updated.version : expectedVersion + 1;
     setPosts(current => current.map(post => post.id === postId ? { ...post, audience: "Public", version } : post));
   }), [perform]);
+  const openComposer = useCallback(() => {
+    setComposerSignal(value => value + 1);
+  }, []);
   const openComposerForPlace = useCallback((place: PlaceDetail) => {
     setComposerDraft(current => openComposerDraftForPlace(typedDraftOf(current), place));
     setComposerSignal(value => value + 1);
@@ -675,7 +679,14 @@ function useSocialState() {
             api.request<unknown>(`/api/places/${encodedId}/rating`),
           ]);
           if (version !== api.getVersion()) return;
-          const rawDetail = detailRes.status === "fulfilled" ? detailRes.value : null;
+          if (detailRes.status === "rejected") {
+            const err = detailRes.reason;
+            const status = err instanceof ApiError ? err.status : 0;
+            // Allow retries after transient network/5xx errors; avoid retry storms on 404/403.
+            if (status !== 404 && status !== 403) fetchedPlaceIds.current.delete(placeId);
+            return;
+          }
+          const rawDetail = detailRes.value;
           const rawRating = ratingRes.status === "fulfilled" ? ratingRes.value : null;
           const detailSource =
             rawDetail && typeof rawDetail === "object" && !Array.isArray(rawDetail) && "place" in rawDetail
@@ -692,6 +703,19 @@ function useSocialState() {
                   : rec;
               const lat = typeof loc.latitude === "number" && Number.isFinite(loc.latitude) ? loc.latitude : null;
               const lng = typeof loc.longitude === "number" && Number.isFinite(loc.longitude) ? loc.longitude : null;
+              const validBusinessStatus =
+                rec.businessStatus === "ACTIVE" ||
+                rec.businessStatus === "TEMPORARILY_CLOSED" ||
+                rec.businessStatus === "PERMANENTLY_CLOSED" ||
+                rec.businessStatus === "RELOCATED"
+                  ? rec.businessStatus
+                  : "ACTIVE";
+              const validRecordStatus =
+                rec.recordStatus === "ACTIVE" ||
+                rec.recordStatus === "MERGED" ||
+                rec.recordStatus === "ARCHIVED"
+                  ? rec.recordStatus
+                  : "ACTIVE";
               resolved = {
                 id: rec.id,
                 name: rec.name,
@@ -702,8 +726,8 @@ function useSocialState() {
                 secondaryCategoryIds: Array.isArray(rec.secondaryCategoryIds)
                   ? rec.secondaryCategoryIds.filter((item): item is string => typeof item === "string")
                   : [],
-                businessStatus: "ACTIVE",
-                recordStatus: "ACTIVE",
+                businessStatus: validBusinessStatus,
+                recordStatus: validRecordStatus,
                 location: {
                   address: typeof loc.address === "string" ? loc.address : "",
                   latitude: lat !== null && lng !== null ? lat : null,
@@ -726,7 +750,7 @@ function useSocialState() {
             : resolved;
           setPlacesById(current => ({ ...current, [placeId]: summary }));
         } catch {
-          // Silently ignore unseeded or inaccessible places so feed rendering never breaks.
+          fetchedPlaceIds.current.delete(placeId);
         }
       }),
     );
@@ -768,7 +792,7 @@ function useSocialState() {
       ? "Drafts & preferences stay in this browser; account and social data live on the backend."
       : "Bản nháp/tùy chọn lưu theo tài khoản trên trình duyệt; dữ liệu nghiệp vụ lưu ở backend.", storageError,
     toast, setToast, shareFlight, clearShareFlight, chatConnected,
-    createPost, createTypedPost, upgradePostVisibility, openComposerForPlace, composerSignal,
+    createPost, createTypedPost, upgradePostVisibility, openComposer, openComposerForPlace, composerSignal,
     editPost, deletePost, addComment, loadComments, editComment, deleteComment, reactToPost, toggleSave, reportPost,
     loadPost, loadProfile, clearProfilePosts, searchPeople, updateProfile, updateAvatar, updateCover, toggleFollow, acceptFriend, declineFriend, cancelFriendRequest, requestFriend, removeFriend, blockUser, unblockUser,
     openConversation, sendMessage, sharePost, readNotifications,
@@ -776,9 +800,10 @@ function useSocialState() {
   };
 }
 type RawSocialState = ReturnType<typeof useSocialState>;
-export type SocialContextValue = Omit<RawSocialState, "clearProfilePosts" | "placesById"> & {
+export type SocialContextValue = Omit<RawSocialState, "clearProfilePosts" | "placesById" | "openComposer"> & {
   clearProfilePosts?: RawSocialState["clearProfilePosts"];
   placesById?: RawSocialState["placesById"];
+  openComposer?: RawSocialState["openComposer"];
 };
 const SocialContext = createContext<SocialContextValue | null>(null);
 export function SocialProvider({ children }: { children: ReactNode }) {
