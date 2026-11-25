@@ -5,10 +5,12 @@ import {
   businessStatusLabel,
   categoryLabel,
   formatCoordinate,
+  isPlaceInteractionClosed,
   parsePlaceDetail,
   parsePlacePostPage,
   parsePlacePostRead,
   parsePlaceRating,
+  parseReviewRatingSummary,
 } from '../src/lib/place-contract.ts';
 
 test('AT-43 buildGoogleMapsDirectionsUrl produces exact Google Maps URL and normalizes -0 and small exponents', () => {
@@ -92,4 +94,58 @@ test('parsePlacePostRead enforces strict PostFull vs ANONYMOUS_READ_ONLY privacy
   const page = parsePlacePostPage({ content: [anon, fullReview], page: 0, size: 20, totalElements: 2, totalPages: 1, last: true });
   assert.equal(page?.content.length, 2);
   assert.equal(parsePlacePostPage({ content: [{ bad: true }], page: 0, size: 20, totalElements: 1, totalPages: 1, last: true }), null);
+
+  const withEditMeta = parsePlacePostRead({ ...fullReview, editCount: 1, version: 3 });
+  assert.equal(withEditMeta?.editCount, 1);
+  assert.equal(withEditMeta?.version, 3);
+  assert.equal(parsePlacePostRead({ ...fullReview, editCount: 3 }), null);
+  assert.equal(parsePlacePostRead({ ...fullReview, version: 0 }), null);
+});
+
+test('parseReviewRatingSummary validates guest, authenticated, and malformed summaries', () => {
+  const guest = {
+    reviewId: 'r1',
+    authorScore: 5,
+    communityCount: 0,
+    communityAverage: null,
+    reviewScore: 5,
+    weight: 1,
+    summaryVersion: 1,
+  };
+  assert.deepEqual(parseReviewRatingSummary(guest), guest);
+
+  const rated = {
+    reviewId: 'r1',
+    authorScore: 5,
+    communityCount: 1,
+    communityAverage: 3,
+    reviewScore: 4,
+    weight: 2,
+    myScore: 3,
+    summaryVersion: 2,
+  };
+  assert.deepEqual(parseReviewRatingSummary(rated), rated);
+  assert.deepEqual(parseReviewRatingSummary({ ...rated, myScore: null }), { ...rated, myScore: null });
+
+  assert.equal(parseReviewRatingSummary({ ...guest, authorScore: 0 }), null);
+  assert.equal(parseReviewRatingSummary({ ...guest, communityCount: 0, communityAverage: 4 }), null);
+  assert.equal(parseReviewRatingSummary({ ...rated, myScore: 6 }), null);
+  assert.equal(parseReviewRatingSummary({ ...guest, reviewId: '' }), null);
+});
+
+test('isPlaceInteractionClosed and localized businessStatusLabel enforce closure rules', () => {
+  assert.equal(isPlaceInteractionClosed(null), false);
+  assert.equal(isPlaceInteractionClosed(undefined), false);
+  assert.equal(isPlaceInteractionClosed({ businessStatus: 'ACTIVE', recordStatus: 'ACTIVE' }), false);
+  assert.equal(isPlaceInteractionClosed({ businessStatus: 'TEMPORARILY_CLOSED', recordStatus: 'ACTIVE' }), false);
+  assert.equal(isPlaceInteractionClosed({ businessStatus: 'PERMANENTLY_CLOSED', recordStatus: 'ACTIVE' }), true);
+  assert.equal(isPlaceInteractionClosed({ businessStatus: 'RELOCATED', recordStatus: 'ACTIVE' }), true);
+  assert.equal(isPlaceInteractionClosed({ businessStatus: 'ACTIVE', recordStatus: 'ARCHIVED' }), true);
+  assert.equal(isPlaceInteractionClosed({ businessStatus: 'ACTIVE', recordStatus: 'MERGED' }), true);
+
+  assert.equal(businessStatusLabel('TEMPORARILY_CLOSED', 'en'), 'Temporarily closed');
+  assert.equal(businessStatusLabel('ACTIVE', 'en'), 'Active');
+  assert.equal(businessStatusLabel('PERMANENTLY_CLOSED', 'en'), 'Permanently closed');
+  assert.equal(businessStatusLabel('RELOCATED', 'en'), 'Relocated');
+  assert.equal(businessStatusLabel('TEMPORARILY_CLOSED'), 'Tạm đóng cửa');
 });

@@ -6,7 +6,14 @@ const SESSION_KEY = "vibesocial.session.v1";
 export class ApiError extends Error {
   status: number;
   code?: string;
-  constructor(message: string, status: number, code?: string) { super(message); this.status = status; if (code) this.code = code; this.name = "ApiError"; }
+  readonly details?: Record<string, unknown>;
+  constructor(message: string, status: number, code?: string, details?: Record<string, unknown>) {
+    super(message);
+    this.status = status;
+    if (code) this.code = code;
+    if (details) this.details = details;
+    this.name = "ApiError";
+  }
 }
 export class SessionChangedError extends Error {
   constructor() { super("Phiên đăng nhập đã thay đổi. Vui lòng thử lại."); this.name = "SessionChangedError"; }
@@ -136,7 +143,7 @@ export class ApiClient {
       return this.request<T>(path, { ...options, retryAuth: false });
     }
     if (response.status === 204) return undefined as T;
-    let envelope: { success?: boolean; message?: string; code?: string; data?: T };
+    let envelope: { success?: boolean; message?: string; code?: string; details?: unknown; data?: T };
     try { envelope = await response.json(); }
     catch { throw new ApiError(`API không trả JSON (HTTP ${response.status}). Kiểm tra gateway/proxy.`, response.status); }
     if (epoch !== this.epoch) throw new SessionChangedError();
@@ -145,7 +152,11 @@ export class ApiClient {
       if (response.status === 401 && !anonymous) this.setSession(null);
       // PB-02 error envelopes carry a stable machine-readable `code` (e.g. INVALID_ATTRIBUTE).
       const code = typeof envelope.code === "string" && envelope.code.trim() ? envelope.code : undefined;
-      throw new ApiError(envelope.message || `Yêu cầu thất bại (HTTP ${response.status}).`, response.status, code);
+      const details =
+        typeof envelope.details === "object" && envelope.details !== null && !Array.isArray(envelope.details)
+          ? (envelope.details as Record<string, unknown>)
+          : undefined;
+      throw new ApiError(envelope.message || `Yêu cầu thất bại (HTTP ${response.status}).`, response.status, code, details);
     }
     return envelope.data as T;
   }

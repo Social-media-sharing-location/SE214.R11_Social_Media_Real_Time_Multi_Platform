@@ -52,7 +52,11 @@ export function toPost(dto: PostDto, people: Person[], currentUserId: string): P
     ...(dto.placeProposalId ? { placeProposalId: dto.placeProposalId } : {}),
     ...(dto.publishStatus ? { publishStatus: dto.publishStatus } : {}),
     ...(typeof dto.version === "number" ? { version: dto.version } : {}),
+    ...(typeof dto.editCount === "number" ? { editCount: dto.editCount } : {}),
     ...(dto.review ? { authorScore: dto.review.authorScore } : {}),
+    ...(Array.isArray(dto.review?.attributes)
+      ? { reviewAttributes: dto.review.attributes.map(item => ({ attributeId: item.attributeId, score: item.score })) }
+      : {}),
     ...(dto.accessMode ? { accessMode: dto.accessMode } : {}),
     ...(dto.permissions ? { permissions: { ...dto.permissions } } : {}),
     id, authorId, author: people.find(person => person.id === authorId)?.name || dto.author?.displayName || authorId,

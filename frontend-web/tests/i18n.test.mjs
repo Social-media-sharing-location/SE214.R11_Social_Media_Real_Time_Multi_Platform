@@ -51,3 +51,43 @@ test('translate interpolates {count}/{name} and resolveLocaleTools works when so
   assert.equal(tools.t('nav.feed'), DICTIONARY.vi['nav.feed']);
   assert.doesNotThrow(() => tools.setLocale('en'));
 });
+
+test('Sprint 2 UI wiring keys exist in both vi and en dictionaries', () => {
+  const required = [
+    'rating.effectiveLabel',
+    'rating.authorLabel',
+    'rating.communityLabel',
+    'rating.communityEmpty',
+    'rating.weightLabel',
+    'rating.ratePrompt',
+    'rating.yourRating',
+    'rating.ownDisabled',
+    'rating.guestPrompt',
+    'rating.closedDisabled',
+    'rating.anonymousDisabled',
+    'rating.savedToast',
+    'post.editRemaining',
+    'post.editLimitReached',
+    'post.editReviewMediaLocked',
+    'post.editNoChanges',
+    'post.editClosedDisabled',
+    'post.editScoreLabel',
+    'post.editMediaLabel',
+    'post.editAddMedia',
+    'post.editLoading',
+    'post.editUpdatedToast',
+    'place.closureTempBanner',
+    'place.closurePermBanner',
+    'place.closureRelocatedBanner',
+    'place.writeShareOnly',
+    'post.closurePermBanner',
+    'post.closureRelocatedBanner',
+    'composer.closureTempNotice',
+    'composer.closurePermNotice',
+    'composer.closureRelocatedNotice',
+  ];
+  for (const key of required) {
+    assert.ok(DICTIONARY.vi[key]?.trim(), `vi missing ${key}`);
+    assert.ok(DICTIONARY.en[key]?.trim(), `en missing ${key}`);
+  }
+});

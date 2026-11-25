@@ -241,3 +241,42 @@ test('wrong or exhausted OTP stays an error without an auth refresh', async t =>
   assert.equal(calls.length, 1);
   assert.equal(client.getSession(), null);
 });
+
+test('ApiError captures plain-object error envelope details and ignores non-object details', async t => {
+  const { client } = await fixture(t, c => c.path.endsWith('/conflict')
+    ? { status: 409, body: { success: false, code: 'CONCURRENT_MODIFICATION', message: 'stale', details: { currentVersion: 3, editCount: 1 } } }
+    : { status: 409, body: { success: false, code: 'CONCURRENT_MODIFICATION', message: 'stale', details: ['not-an-object'] } });
+  await assert.rejects(
+    client.request('/api/posts/conflict'),
+    error => error instanceof ApiError && error.code === 'CONCURRENT_MODIFICATION' && error.details?.currentVersion === 3 && error.details?.editCount === 1,
+  );
+  await assert.rejects(
+    client.request('/api/posts/bad-details'),
+    error => error instanceof ApiError && error.details === undefined,
+  );
+});
+
+test('adapters.toPost hydrates editCount and reviewAttributes when present and omits them when absent', () => {
+  const person = { id: 'author-1', name: 'Author', avatar: 'share_avatar_circle.png', bio: '', location: '' };
+  const rich = adapters.toPost({
+    id: 'post-rich',
+    authorId: 'author-1',
+    postType: 'REVIEW',
+    placeId: 'place-1',
+    publishStatus: 'PUBLISHED',
+    version: 2,
+    editCount: 1,
+    content: 'Great coffee',
+    review: { authorScore: 5, attributes: [{ attributeId: 'drink-quality', score: 5 }] },
+  }, [person], 'author-1');
+  assert.equal(rich.editCount, 1);
+  assert.deepEqual(rich.reviewAttributes, [{ attributeId: 'drink-quality', score: 5 }]);
+
+  const plain = adapters.toPost({
+    id: 'post-plain',
+    authorId: 'author-1',
+    content: 'Hello',
+  }, [person], 'author-1');
+  assert.equal('editCount' in plain, false);
+  assert.equal('reviewAttributes' in plain, false);
+});
