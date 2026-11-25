@@ -189,6 +189,13 @@ public class PlaceLinkedPostRepository {
                 (rs, row) -> Map.<String,Object>of("attributeId", rs.getString(1), "score", rs.getInt(2)), id);
     }
 
+    /** Authors of REVIEWs published at the Place no later than {@code until}, each listed once. */
+    public List<String> reviewAuthorsAt(String placeId, Instant until) {
+        return jdbc.queryForList("select distinct author_id from " + schema + "posts where place_id=? and post_type='REVIEW' "
+                + "and publish_status='PUBLISHED' and published_at<=? order by author_id", String.class,
+                placeId, java.sql.Timestamp.from(until));
+    }
+
     public void enqueue(String id, String json) {
         jdbc.update("insert into " + schema + "post_outbox(event_id,event_type,aggregate_id,payload) values (?::uuid,'POST_CREATED',?,?::jsonb)",
                 java.util.UUID.randomUUID().toString(), id, json);

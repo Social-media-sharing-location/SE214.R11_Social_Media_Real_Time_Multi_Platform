@@ -38,6 +38,11 @@ import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import com.socialapp.common.event.FanpagePlaceVerifiedEvent;
+import com.socialapp.common.event.KafkaTopics;
 
 import java.time.Instant;
 import java.util.Collections;
@@ -52,6 +57,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -74,6 +80,9 @@ class FanpageVerificationServiceTest {
 
     @Mock
     private EntityManager entityManager;
+
+    @Mock
+    private KafkaTemplate<String, Object> kafkaTemplate;
 
     @InjectMocks
     private FanpageVerificationService verificationService;
@@ -150,6 +159,8 @@ class FanpageVerificationServiceTest {
         ArgumentCaptor<FanpagePlaceVerification> captor = ArgumentCaptor.forClass(FanpagePlaceVerification.class);
         verify(verificationRepository).save(captor.capture());
         assertThat(captor.getValue().getStatus()).isEqualTo(VerificationStatus.PENDING);
+        // SE214-66: a pending request is not a takeover.
+        verifyNoInteractions(kafkaTemplate);
     }
 
     @Test
@@ -503,6 +514,79 @@ class FanpageVerificationServiceTest {
         assertThat(page.getVerifiedAt()).isNotNull();
 
         verify(fanpageRepository).save(page);
+        ArgumentCaptor<Object> event = ArgumentCaptor.forClass(Object.class);
+        verify(kafkaTemplate).send(eq(KafkaTopics.FANPAGE_PLACE_VERIFIED), eq("place-1"), event.capture());
+        assertThat(event.getValue()).isInstanceOfSatisfying(FanpagePlaceVerifiedEvent.class, takeover -> {
+            assertThat(takeover.verificationId()).isEqualTo("verif-1");
+            assertThat(takeover.fanpageId()).isEqualTo("page-1");
+            assertThat(takeover.placeId()).isEqualTo("place-1");
+            assertThat(takeover.reviewedBy()).isEqualTo("admin-user");
+            assertThat(takeover.verifiedAt()).isEqualTo(page.getVerifiedAt());
+        });
+    }
+
+    private FanpagePlaceVerification stubApprovablePending(Fanpage page) {
+        FanpagePlaceVerification verification = FanpagePlaceVerification.builder()
+                .id("verif-1").fanpageId(page.getId()).placeId("place-1").applicantId("owner-1")
+                .status(VerificationStatus.PENDING).build();
+        when(verificationRepository.findById("verif-1")).thenReturn(Optional.of(verification));
+        when(verificationRepository.findStatusById("verif-1")).thenReturn(Optional.of(VerificationStatus.PENDING));
+        when(placeClient.getPlace("place-1")).thenReturn(
+                ApiResponse.success(new PlaceClient.PlaceDto("place-1", "Highland Coffee", "cafe-cat", "ACTIVE")));
+        when(verificationRepository.existsByPlaceIdAndStatusAndIdNot("place-1", VerificationStatus.APPROVED, "verif-1")).thenReturn(false);
+        when(fanpageRepository.findById(page.getId())).thenReturn(Optional.of(page));
+        when(verificationRepository.save(any(FanpagePlaceVerification.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(fanpageRepository.save(any(Fanpage.class))).thenAnswer(inv -> inv.getArgument(0));
+        return verification;
+    }
+
+    /** SE214-66: the takeover is announced only once the approval has committed. */
+    @Test
+    void reviewDecision_approveInTransaction_announcesTakeoverOnlyAfterCommit() {
+        CurrentUserContext.setForTests("admin-user", List.of("ADMIN"));
+        stubApprovablePending(createPage("page-1", "owner-1"));
+        TransactionSynchronizationManager.initSynchronization();
+        try {
+            verificationService.reviewDecision("verif-1", new VerificationDecisionRequest("APPROVE", null));
+            verifyNoInteractions(kafkaTemplate);
+
+            for (TransactionSynchronization synchronization : TransactionSynchronizationManager.getSynchronizations()) {
+                synchronization.afterCommit();
+            }
+            verify(kafkaTemplate).send(eq(KafkaTopics.FANPAGE_PLACE_VERIFIED), eq("place-1"), any(FanpagePlaceVerifiedEvent.class));
+        } finally {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
+    }
+
+    /** SE214-66: Kafka failing after the commit must not turn the saved approval into an error. */
+    @Test
+    void reviewDecision_approve_sendFailureAfterCommitStillReturnsApproved() {
+        CurrentUserContext.setForTests("admin-user", List.of("ADMIN"));
+        stubApprovablePending(createPage("page-1", "owner-1"));
+        when(kafkaTemplate.send(eq(KafkaTopics.FANPAGE_PLACE_VERIFIED), eq("place-1"), any()))
+                .thenThrow(new IllegalStateException("Kafka unreachable"));
+
+        VerificationResponse response = verificationService.reviewDecision("verif-1", new VerificationDecisionRequest("APPROVE", null));
+
+        assertThat(response.status()).isEqualTo(VerificationStatus.APPROVED);
+    }
+
+    /** SE214-66: a rolled-back approval tells no REVIEW author anything. */
+    @Test
+    void reviewDecision_approveRolledBack_announcesNothing() {
+        CurrentUserContext.setForTests("admin-user", List.of("ADMIN"));
+        stubApprovablePending(createPage("page-1", "owner-1"));
+        TransactionSynchronizationManager.initSynchronization();
+        try {
+            verificationService.reviewDecision("verif-1", new VerificationDecisionRequest("APPROVE", null));
+            for (TransactionSynchronization synchronization : TransactionSynchronizationManager.getSynchronizations()) {
+                synchronization.afterCompletion(TransactionSynchronization.STATUS_ROLLED_BACK);
+            }
+            verifyNoInteractions(kafkaTemplate);
+        } finally {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
     }
 
     @Test
@@ -539,6 +623,7 @@ class FanpageVerificationServiceTest {
         verify(verificationRepository).save(secondVerification);
         // Fanpage is NOT updated to verified
         verify(fanpageRepository, never()).save(any());
+        verifyNoInteractions(kafkaTemplate);
     }
 
     @Test
@@ -639,6 +724,7 @@ class FanpageVerificationServiceTest {
         assertThat(response.reviewedBy()).isEqualTo("admin-user");
 
         verify(fanpageRepository, never()).save(any());
+        verifyNoInteractions(kafkaTemplate);
         InOrder decisionOrder = inOrder(verificationRepository, jdbcTemplate);
         decisionOrder.verify(verificationRepository).findById("verif-1");
         decisionOrder.verify(jdbcTemplate).query(eq("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))"),
@@ -780,6 +866,7 @@ class FanpageVerificationServiceTest {
         assertThat(response.id()).isEqualTo("verif-1");
         verify(verificationRepository, never()).save(any());
         verify(fanpageRepository, never()).save(any());
+        verifyNoInteractions(kafkaTemplate);
     }
 
     @Test
@@ -822,6 +909,7 @@ class FanpageVerificationServiceTest {
         // Verify verification is NOT marked CONFLICT and fanpage is NOT modified again
         verify(verificationRepository, never()).save(any());
         verify(fanpageRepository, never()).save(any());
+        verifyNoInteractions(kafkaTemplate);
 
         InOrder decisionOrder = inOrder(verificationRepository, jdbcTemplate, entityManager);
         decisionOrder.verify(verificationRepository).findById("verif-1");
