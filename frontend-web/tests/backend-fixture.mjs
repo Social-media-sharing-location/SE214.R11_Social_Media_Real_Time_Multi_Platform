@@ -739,7 +739,7 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
       };
       const requireSavedParams = (tType, tId) => {
         valid(validSavedTypes.includes(tType) && typeof tId === 'string' && tId.trim().length > 0, 'targetType and targetId are required', 400);
-        return [tType, tId.trim()];
+        return [tType, tId];
       };
       if (path === '/api/saved/mine' && method === 'GET') {
         const visibleRows = state.saved.filter(r => {
