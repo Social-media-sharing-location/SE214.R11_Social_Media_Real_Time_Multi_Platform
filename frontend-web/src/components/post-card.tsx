@@ -2,7 +2,7 @@
 import Link from "next/link";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { Heart, MapPin, MessageCircle, MoreHorizontal, Send, Share2, Star } from "lucide-react";
+import { Heart, MapPin, MessageCircle, MoreHorizontal, Send, Share2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -61,11 +61,41 @@ function safeLocale(social: unknown): {
   };
 }
 
+const AVATAR_TONES = ["#0F766E", "#4338CA", "#047857", "#B45309"] as const;
+
 function initialsOf(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
   if (parts.length === 0) return "?";
   if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
   return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+}
+
+function monogramDataUrl(name: string): string {
+  const safeName = name.trim() || "?";
+  const initials = initialsOf(safeName).replace(/[<>&"']/g, "") || "?";
+  let hash = 0;
+  for (let i = 0; i < safeName.length; i++) {
+    hash = (hash * 31 + safeName.charCodeAt(i)) >>> 0;
+  }
+  const bg = AVATAR_TONES[hash % AVATAR_TONES.length];
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80"><rect width="80" height="80" rx="40" fill="${bg}"/><text x="50%" y="52%" dominant-baseline="central" text-anchor="middle" fill="#ffffff" font-family="system-ui,-apple-system,sans-serif" font-size="30" font-weight="700">${initials}</text></svg>`;
+  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+}
+
+function isBlankPlaceholderAvatar(raw?: string | null): boolean {
+  const value = raw?.trim() ?? "";
+  return (
+    !value ||
+    value.includes("share_avatar_circle.png") ||
+    value.startsWith("http://fixture/") ||
+    /\/media\/avatar\.png(?:$|[?#])/i.test(value)
+  );
+}
+
+function resolveAvatarSrc(rawAvatar: string | undefined | null, displayName: string): string {
+  if (isBlankPlaceholderAvatar(rawAvatar)) return monogramDataUrl(displayName);
+  const resolved = typeof assetUrl === "function" ? assetUrl(rawAvatar ?? undefined) : rawAvatar ?? "";
+  return isBlankPlaceholderAvatar(resolved) ? monogramDataUrl(displayName) : resolved;
 }
 
 function renderReviewScoreRing(score: number) {
@@ -365,7 +395,12 @@ export function PostCard({
   function renderComment(item: PostComment, depth = 0) {
     const children = replies.get(item.id);
     const isPostAuthor = Boolean(item.authorId && item.authorId === post.authorId);
-    const commenter = people.find((p) => p.id === item.authorId);
+    const commenter =
+      item.authorId && item.authorId === self.id
+        ? self
+        : people.find((p) => p.id === item.authorId);
+    const commenterName = item.author?.trim() || commenter?.name || "User";
+    const commentAvatarSrc = resolveAvatarSrc(commenter?.avatar, commenterName);
     return (
       <article
         className="comment-thread"
@@ -378,21 +413,16 @@ export function PostCard({
       >
         <div className="comment-bubble rounded-2xl p-3" style={{ backgroundColor: "var(--surface-subtle)" }}>
           <div className="flex items-center gap-2 min-w-0">
-            {commenter?.avatar ? (
-              <img
-                src={assetUrl(commenter.avatar)}
-                alt=""
-                className="w-6 h-6 rounded-full object-cover shrink-0"
-              />
-            ) : (
-              <span
-                aria-hidden="true"
-                className="w-6 h-6 rounded-full inline-flex items-center justify-center text-[10px] font-bold shrink-0"
-                style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent-ink)" }}
-              >
-                {initialsOf(item.author)}
-              </span>
-            )}
+            <img
+              src={commentAvatarSrc}
+              alt=""
+              className="w-6 h-6 rounded-full object-cover shrink-0 border"
+              style={{ borderColor: "var(--border-subtle)" }}
+              onError={(event) => {
+                const fallback = monogramDataUrl(commenterName);
+                if (event.currentTarget.src !== fallback) event.currentTarget.src = fallback;
+              }}
+            />
             <strong className="comment-author truncate" style={{ color: "var(--text-main)" }}>
               {item.author}
             </strong>
@@ -514,6 +544,24 @@ export function PostCard({
         ? t("post.visibilityPublic")
         : post.audience;
 
+  const authorDisplayName = (own ? self.name : post.author) || person?.name || "User";
+  const authorAvatarSrc = resolveAvatarSrc(
+    person?.avatar ?? (post as { avatar?: string }).avatar,
+    authorDisplayName,
+  );
+  const authorAvatarImg = (
+    <img
+      className="author-avatar w-10 h-10 rounded-full object-cover block shrink-0 border"
+      style={{ borderColor: "var(--border-subtle)" }}
+      src={authorAvatarSrc}
+      alt={authorDisplayName}
+      onError={(event) => {
+        const fallback = monogramDataUrl(authorDisplayName);
+        if (event.currentTarget.src !== fallback) event.currentTarget.src = fallback;
+      }}
+    />
+  );
+
   return (
     <article
       id={`post${post.id}`}
@@ -533,23 +581,13 @@ export function PostCard({
             {canViewAuthor ? (
               <Link
                 href={`/profile/${encodeURIComponent(post.authorId || "")}`}
-                aria-label={`View ${post.author} profile`}
+                aria-label={`View ${authorDisplayName} profile`}
                 className="shrink-0"
               >
-                <img
-                  className="author-avatar w-10 h-10 rounded-full object-cover block border"
-                  style={{ borderColor: "var(--border-subtle)" }}
-                  src={assetUrl(person?.avatar)}
-                  alt={post.author}
-                />
+                {authorAvatarImg}
               </Link>
             ) : (
-              <img
-                className="author-avatar w-10 h-10 rounded-full object-cover block shrink-0 border"
-                style={{ borderColor: "var(--border-subtle)" }}
-                src={assetUrl(person?.avatar)}
-                alt={post.author}
-              />
+              authorAvatarImg
             )}
 
             <div className="min-w-0 flex-1">
@@ -653,33 +691,24 @@ export function PostCard({
           </div>
         </div>
 
-        {/* Bound Place Pill & Review Quick Meta */}
-        {(post.placeId || (isReview && typeof post.authorScore === "number")) && (
+        {/* Bound Place Pill */}
+        {post.placeId && (
           <div className="flex flex-wrap items-center gap-2 min-w-0">
-            {post.placeId && (
-              <Link
-                className="inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold no-underline border max-w-full"
-                style={{
-                  backgroundColor: "var(--surface-subtle)",
-                  borderColor: "var(--border-subtle)",
-                  color: "var(--text-main)",
-                }}
-                data-testid="post-place-link"
-                href={`/places/${encodeURIComponent(post.placeId)}`}
-              >
-                <MapPin size={12} className="shrink-0" style={{ color: "var(--accent)" }} aria-hidden="true" />
-                <span className="truncate">{post.location || t("map.viewPlace")}</span>
-              </Link>
-            )}
-            {isReview && typeof post.authorScore === "number" && (
-              <span
-                className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-semibold tabular-nums"
-                style={{ backgroundColor: "var(--score-amber-soft)", color: "var(--score-amber)" }}
-              >
-                <Star size={12} fill="currentColor" aria-hidden="true" />
-                {post.authorScore}/5
+            <Link
+              className="inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold no-underline border max-w-full"
+              style={{
+                backgroundColor: "var(--surface-subtle)",
+                borderColor: "var(--border-subtle)",
+                color: "var(--text-main)",
+              }}
+              data-testid="post-place-link"
+              href={`/places/${encodeURIComponent(post.placeId)}`}
+            >
+              <MapPin size={12} className="shrink-0" style={{ color: "var(--accent)" }} aria-hidden="true" />
+              <span className="truncate">
+                {post.location?.trim() || (locale === "en" ? "View place" : "Xem địa điểm")}
               </span>
-            )}
+            </Link>
           </div>
         )}
 
@@ -727,13 +756,13 @@ export function PostCard({
                 <SecureImage src={media.url} alt={media.name} />
               </motion.button>
             ))}
-            {!isReview && post.location && (
+            {!isReview && post.location?.trim() && (
               <span
                 className="inspector-glass pointer-events-none absolute left-2.5 bottom-2.5 inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold max-w-[85%] truncate"
                 style={{ color: "var(--text-main)" }}
               >
                 <MapPin size={11} style={{ color: "var(--accent)" }} aria-hidden="true" />
-                <span className="truncate">{post.location}</span>
+                <span className="truncate">{post.location.trim()}</span>
               </span>
             )}
           </div>
@@ -759,20 +788,20 @@ export function PostCard({
           ),
         )}
 
-        {post.location && !post.placeId && (
+        {post.location?.trim() && !post.placeId && (
           <p className="post-location text-xs m-0" style={{ color: "var(--text-sub)" }}>
-            📍 {post.location}
+            📍 {post.location.trim()}
           </p>
         )}
 
         {/* Footer Actions */}
         <div
-          className="post-actions-footer mt-auto pt-2.5 border-t flex flex-wrap items-center gap-1.5"
+          className="post-actions-footer mt-auto pt-2.5 border-t flex items-center justify-between sm:justify-start gap-1 sm:gap-2 flex-nowrap"
           style={{ borderColor: "var(--border-subtle)" }}
         >
           <div
             ref={reactionRef}
-            className={`post-reaction-control ${picker && !dismissed ? "touch-open" : ""} ${dismissed ? "picker-dismissed" : ""}`}
+            className={`post-reaction-control shrink-0 ${picker && !dismissed ? "touch-open" : ""} ${dismissed ? "picker-dismissed" : ""}`}
             onPointerEnter={(e) => {
               if (canReact && e.pointerType !== "touch") {
                 setDismissed(false);
@@ -802,7 +831,7 @@ export function PostCard({
             <Button
               ref={likeRef}
               variant="ghost"
-              className={`action-btn like-btn rounded-full h-8 px-2.5 text-xs font-semibold ${selected ? "liked" : ""}`}
+              className={`action-btn like-btn rounded-full h-8 px-2 sm:px-2.5 gap-1 sm:gap-1.5 text-xs font-semibold whitespace-nowrap shrink-0 ${selected ? "liked" : ""}`}
               data-testid="post-react"
               id={`likeBtn${post.id}`}
               data-reaction={post.reaction || ""}
@@ -828,13 +857,13 @@ export function PostCard({
               <AnimatePresence mode="wait" initial={false}>
                 <motion.span
                   key={selected?.[0] || "none"}
-                  className="selected-reaction"
+                  className="selected-reaction shrink-0"
                   initial={{ scale: 0.4 }}
                   animate={{ scale: 1 }}
                   exit={{ scale: 0.4 }}
                   transition={{ type: "spring", stiffness: 500, damping: 18 }}
                 >
-                  {selected?.[1] || <Heart className="action-svg heart-svg" size={15} />}
+                  {selected?.[1] || <Heart className="action-svg heart-svg shrink-0" size={15} />}
                 </motion.span>
               </AnimatePresence>
               <span className="btn-text tabular-nums">
@@ -896,7 +925,7 @@ export function PostCard({
           <Button
             ref={commentTriggerRef}
             variant="ghost"
-            className="action-btn comment-btn rounded-full h-8 px-2.5 text-xs font-semibold"
+            className="action-btn comment-btn rounded-full h-8 px-2 sm:px-2.5 gap-1 sm:gap-1.5 text-xs font-semibold whitespace-nowrap shrink-0"
             data-testid="post-comment-trigger"
             aria-expanded={dialog === "comments"}
             aria-label={t("post.comment")}
@@ -906,7 +935,7 @@ export function PostCard({
               void runAction("load-comments", () => loadComments(post.id));
             }}
           >
-            <MessageCircle className="action-svg" size={15} />
+            <MessageCircle className="action-svg shrink-0" size={15} />
             <span className="btn-text tabular-nums">
               {t("post.comment")}
               {(post.commentCount ?? post.comments.length) ? ` (${post.commentCount ?? post.comments.length})` : ""}
@@ -924,12 +953,12 @@ export function PostCard({
             <PopoverTrigger asChild>
               <Button
                 variant="ghost"
-                className="action-btn share-post-trigger rounded-full h-8 px-2.5 text-xs font-semibold"
+                className="action-btn share-post-trigger rounded-full h-8 px-2 sm:px-2.5 gap-1 sm:gap-1.5 text-xs font-semibold whitespace-nowrap shrink-0"
                 data-testid="share-post-trigger"
                 aria-label={t("post.share")}
                 disabled={!!pending}
               >
-                <Share2 className="action-svg" size={15} aria-hidden="true" />
+                <Share2 className="action-svg shrink-0" size={15} aria-hidden="true" />
                 <span className="btn-text">{t("post.share")}</span>
               </Button>
             </PopoverTrigger>
@@ -1007,7 +1036,11 @@ export function PostCard({
         }}
       >
         <DialogContent
-          className={`platform-dialog${dialog === "comments" ? " comments-dialog comment-side-sheet" : ""}`}
+          className={
+            dialog === "comments"
+              ? "platform-dialog comments-dialog comment-side-sheet top-auto right-0 bottom-0 left-0 md:top-0 md:right-0 md:bottom-0 md:left-auto translate-x-0 translate-y-0 max-w-full sm:max-w-[460px]"
+              : "platform-dialog"
+          }
           data-testid={dialog === "comments" ? "comment-dialog" : undefined}
           onCloseAutoFocus={(event) => {
             event.preventDefault();
@@ -1027,7 +1060,7 @@ export function PostCard({
             }
           }}
         >
-          <DialogHeader>
+          <DialogHeader className={dialog === "comments" ? "pr-11" : undefined}>
             <DialogTitle>
               {dialog === "comments"
                 ? t("comments.title")
@@ -1060,7 +1093,7 @@ export function PostCard({
           {dialog === "comments" ? (
             <>
               {pending === "load-comments" && <p role="status">{t("feed.loading")}</p>}
-              <label className="comment-sort-label text-xs font-semibold flex items-center justify-between gap-2">
+              <label className="comment-sort-label pr-11 text-xs font-semibold flex items-center justify-between gap-2">
                 <span>{t("comments.sortLabel")}</span>
                 <select
                   className="comment-sort rounded-full px-2.5 py-1 text-xs border"
