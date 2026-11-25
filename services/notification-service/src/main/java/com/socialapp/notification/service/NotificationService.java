@@ -104,12 +104,20 @@ public class NotificationService {
         notificationRepository.saveAll(unread);
     }
 
-    /** Unread notifications the recipient would actually see (a block hides them from the list too). */
+    /**
+     * Unread notifications the recipient would actually see: a block hides them from the list, so they
+     * are not counted either. One count query, plus one relationship check per distinct unread actor.
+     */
     public long unreadCount(String userId) {
+        long unread = notificationRepository.countByRecipientIdAndReadFalse(userId);
+        if (unread == 0) return 0;
         NotificationAccessPolicy.Viewer viewer = accessPolicy.forRecipient(userId);
-        return notificationRepository.findByRecipientIdAndReadFalse(userId).stream()
-                .filter(notification -> !viewer.hidden(notification))
-                .count();
+        List<String> blockedActors = notificationRepository.findUnreadActorIds(userId).stream()
+                .filter(viewer::isBlocked)
+                .toList();
+        if (blockedActors.isEmpty()) return unread;
+        return unread - notificationRepository.countByRecipientIdAndReadFalseAndActorIdInAndTypeNotIn(
+                userId, blockedActors, NotificationAccessPolicy.SYSTEM);
     }
 
     public void delete(String id, String userId) {

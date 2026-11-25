@@ -35,7 +35,8 @@ import java.util.Set;
 @RequiredArgsConstructor
 public class NotificationAccessPolicy {
 
-    private static final Set<NotificationType> SYSTEM =
+    /** Notifications about the recipient's own content from an Admin decision; never filtered. */
+    public static final Set<NotificationType> SYSTEM =
             EnumSet.of(NotificationType.POST_DISCARDED, NotificationType.PLACE_PROPOSAL, NotificationType.PENDING_POST);
 
     private final PostReadAccessClient posts;
@@ -76,11 +77,9 @@ public class NotificationAccessPolicy {
             return Optional.of(NotificationResponse.full(notification));
         }
 
-        /** Block only; used where the content of the notification is not shown (unread badge). */
-        public boolean hidden(Notification notification) {
-            String actor = notification.getActorId();
-            return !SYSTEM.contains(notification.getType()) && actor != null && !actor.equals(recipientId)
-                    && blocked(actor).orElse(false);
+        /** True only for a confirmed block in either direction (an unverifiable actor is not counted as blocked). */
+        public boolean isBlocked(String actor) {
+            return actor != null && !actor.equals(recipientId) && blocked(actor).orElse(false);
         }
 
         private Optional<Boolean> blocked(String actor) {

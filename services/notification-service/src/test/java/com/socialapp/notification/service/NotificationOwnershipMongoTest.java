@@ -81,4 +81,23 @@ class NotificationOwnershipMongoTest {
         assertThat(repository.findById("comment:c1").orElseThrow().isRead()).isFalse();
         assertThat(repository.count()).isEqualTo(2);
     }
+
+    @Test
+    void unreadCountLeavesOutBlockedActorsButKeepsSystemNotifications() {
+        listener.onCommentCreated(new CommentCreatedEvent("c1", "POST", "post-1", "alice", "bob", null, now));
+        listener.onCommentCreated(new CommentCreatedEvent("c2", "POST", "post-1", "alice", "bob", null, now));
+        listener.onFollow(new FollowEvent("carol", "bob", now));
+        listener.onPostDiscarded(new com.socialapp.common.event.PostDiscardedEvent("e1", "pending", "proposal", "bob",
+                "alice", "PROPOSAL_REJECTED", "Rejected", null, 2, now));
+        listener.onCommentCreated(new CommentCreatedEvent("c3", "POST", "post-2", "alice", "dave", null, now));
+
+        assertThat(repository.findUnreadActorIds("bob")).containsExactlyInAnyOrder("alice", "carol");
+        NotificationService blocking = new NotificationService(repository, mock(SimpMessagingTemplate.class),
+                TestAccess.blocking("bob:alice"));
+        // 2 comments from alice are hidden; carol's follow and the system notification (actor alice) remain.
+        assertThat(blocking.unreadCount("bob")).isEqualTo(2);
+        assertThat(service.unreadCount("bob")).isEqualTo(4);
+        assertThat(blocking.unreadCount("dave")).isEqualTo(1);
+        assertThat(blocking.unreadCount("nobody")).isZero();
+    }
 }

@@ -63,6 +63,16 @@ class RelationshipEventAfterCommitTest {
     }
 
     @Test
+    void sendFailureAfterCommitDoesNotFailTheSavedFollow() {
+        when(kafka.send(eq(KafkaTopics.FOLLOW), any())).thenThrow(new IllegalStateException("Kafka unreachable"));
+        new FollowService(follows, blocks, kafka).follow("alice", "bob");
+
+        finish(TransactionSynchronization.STATUS_COMMITTED); // must not throw
+        verify(follows).save(any());
+        verify(kafka).send(eq(KafkaTopics.FOLLOW), any());
+    }
+
+    @Test
     void rolledBackFollowSendsNothing() {
         new FollowService(follows, blocks, kafka).follow("alice", "bob");
 

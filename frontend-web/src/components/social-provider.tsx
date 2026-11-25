@@ -55,13 +55,18 @@ const query = (values: Record<string, string | number>) => new URLSearchParams(O
 const unique = <T extends { id: string }>(items: T[]) => [...new Map(items.map(item => [item.id, item])).values()];
 const mergeMessages = (current: Message[], incoming: Message[]) => [...new Map([...current, ...incoming].map(message => [message.id || message, message])).values()]
   .sort((a, b) => new Date(a.sentAt || 0).getTime() - new Date(b.sentAt || 0).getTime());
+// A permission-filtered page can be empty while later pages still have items, so an empty page only
+// ends the walk when the server sends no paging metadata. The cap guards against a server that never says last.
+const MAX_PAGES = 200;
 async function pages<T extends { id: string }>(path: string): Promise<T[]> {
   const result: T[] = [];
-  for (let page = 0; ; page++) {
+  for (let page = 0; page < MAX_PAGES; page++) {
     const data = await api.request<PageDto<T>>(`${path}${path.includes("?") ? "&" : "?"}page=${page}&size=50`);
     result.push(...data.content);
-    if (data.last || !data.content.length || (data.totalPages !== undefined && page + 1 >= data.totalPages)) return unique(result);
+    const paged = data.last !== undefined || data.totalPages !== undefined;
+    if (data.last || (data.totalPages !== undefined && page + 1 >= data.totalPages) || (!paged && !data.content.length)) break;
   }
+  return unique(result);
 }
 function useSocialState() {
   const session = useSyncExternalStore(subscribeSession, sessionSnapshot, serverSessionSnapshot);

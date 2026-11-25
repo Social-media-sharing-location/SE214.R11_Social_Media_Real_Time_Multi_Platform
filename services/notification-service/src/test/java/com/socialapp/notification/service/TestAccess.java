@@ -15,4 +15,14 @@ public final class TestAccess {
                 (comment, viewer) -> new ContentAccessResponse(true, true, null),
                 (author, viewer) -> new UserRelationshipClient.Relationship(false, false));
     }
+
+    /** Every target is readable; {@code pairs} are "a:b" blocks, applied in either direction. */
+    public static NotificationAccessPolicy blocking(String... pairs) {
+        java.util.Set<String> blocks = java.util.Set.of(pairs);
+        return new NotificationAccessPolicy(
+                (post, viewer) -> new ContentAccessResponse(true, true, null),
+                (comment, viewer) -> new ContentAccessResponse(true, true, null),
+                (author, viewer) -> new UserRelationshipClient.Relationship(
+                        blocks.contains(author + ":" + viewer) || blocks.contains(viewer + ":" + author), false));
+    }
 }

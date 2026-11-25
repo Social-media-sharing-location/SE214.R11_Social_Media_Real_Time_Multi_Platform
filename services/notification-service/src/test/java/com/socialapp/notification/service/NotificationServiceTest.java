@@ -184,7 +184,10 @@ class NotificationServiceTest {
         blocks.add("bob:alice"); // bob blocked alice
 
         assertThat(listFor("bob", fromAlice, fromCarol)).extracting(NotificationResponse::id).containsExactly("n2");
-        when(repository.findByRecipientIdAndReadFalse("bob")).thenReturn(List.of(fromAlice, fromCarol));
+        when(repository.countByRecipientIdAndReadFalse("bob")).thenReturn(2L);
+        when(repository.findUnreadActorIds("bob")).thenReturn(List.of("alice", "carol"));
+        when(repository.countByRecipientIdAndReadFalseAndActorIdInAndTypeNotIn(eq("bob"), eq(List.of("alice")), any()))
+                .thenReturn(1L);
         assertThat(service.unreadCount("bob")).isEqualTo(1);
 
         blocks.clear();

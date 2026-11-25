@@ -23,6 +23,8 @@ Rà soát Notification hiện có cho thấy bốn chỗ hở so với AC: (1) s
 - `PUT /{id}/read` và `DELETE /{id}` với thông báo của người khác trả **404** giống hệt id không tồn tại, không đổi dữ liệu.
 - Id thông báo lấy từ chính event (`comment:{commentId}`, `reaction:{reactionId}`, `message:{messageId}`, `tag:{postId}:{user}`, `follow:…:{occurredAt}`, `friend-request:…:{status}:{occurredAt}`, `place-moderation:{eventId}`, `post-discarded:{eventId}`), lưu bằng `insert` để khóa chính MongoDB chặn bản trùng. Giao lại event không tạo bản ghi mới và giữ nguyên trạng thái đã đọc.
 - Hai loại mới: `PLACE_PROPOSAL` (đề xuất được duyệt/bị từ chối, kèm lý do) và `PENDING_POST` (bài chờ đã được đăng).
+- Kafka retry có back-off tăng dần (1s → 60s, 10 lần, khoảng 5 phút) để chờ service phụ thuộc khởi động lại; hết lượt thì ghi log và bỏ qua bản ghi.
+- `unread-count`: một truy vấn đếm, trừ thông báo của actor bị Block (aggregation lấy actor riêng biệt, mỗi actor một lần kiểm tra).
 - Gọi nội bộ qua Feign (timeout 2s): `post-service /internal/posts/{id}/comment-read-access`, `comment-service /internal/comments/{id}/reaction-read-access`, `user-service /internal/users/relationship`. Trong một trang, mỗi actor/target chỉ được hỏi một lần.
 
 **post-service**
@@ -32,10 +34,11 @@ Rà soát Notification hiện có cho thấy bốn chỗ hở so với AC: (1) s
 
 **user-service**
 
-- Follow và lời mời kết bạn/chấp nhận chỉ gửi event **sau khi commit** (`AfterCommit`); rollback không gửi gì.
+- Follow và lời mời kết bạn/chấp nhận chỉ gửi event **sau khi commit** (`AfterCommit`); rollback không gửi gì. Lỗi gửi Kafka sau commit được ghi log, không biến request đã lưu thành lỗi 500.
 
 **frontend-web**
 
+- Tải danh sách theo `last`/`totalPages`: một trang rỗng do lọc Block không còn làm dừng việc tải các trang cũ hơn.
 - `notificationHref`: thông báo `restricted` hoặc thiếu target chỉ trỏ về `/notifications`; thêm link cho `PLACE` (`/places/{id}`) và `PROPOSAL` (`/proposals`). Không có actor thì hiển thị "Thông báo".
 
 ## Đối chiếu AC
@@ -67,12 +70,14 @@ Rà soát Notification hiện có cho thấy bốn chỗ hở so với AC: (1) s
 
 Môi trường: JDK 17, PostgreSQL 16 thật (`POST_TEST_POSTGRES_URL`), MongoDB 7 thật (`NOTIFICATION_TEST_MONGO_URI`).
 
-- Backend `mvn -o clean install -pl '!services/auth-service'` (auth-service không đổi): BUILD SUCCESS, 893 test, 0 lỗi, 1 bỏ qua (`LegacyPostMediaMigrationMinioTest`, thiếu MinIO). Cùng lệnh trên `main` (`ff31859`): 883 test, 0 lỗi, 1 bỏ qua.
-- notification-service 44 test (gồm 5 test MongoDB thật), user-service 95 test, post-service 379 test (gồm các test PostgreSQL thật).
-- Frontend `npm run typecheck`, `npm run lint`, `npm run test:unit`: 363/363.
+- Backend `mvn -o clean install -pl '!services/auth-service'` (auth-service không đổi): BUILD SUCCESS, 897 test, 0 lỗi, 1 bỏ qua (`LegacyPostMediaMigrationMinioTest`, thiếu MinIO). Cùng lệnh trên `main` (`ff31859`): 883 test, 0 lỗi, 1 bỏ qua.
+- notification-service 47 test (gồm 6 test MongoDB thật), user-service 96 test, post-service 379 test (gồm các test PostgreSQL thật).
+- Frontend `npm run typecheck`, `npm run lint`, `npm run test:unit`: 364/364.
 
 ## Còn lại ngoài ticket
 
 - Chưa chạy smoke trên môi trường staging có Kafka/Eureka đầy đủ; cần chạy lại luồng tag/comment/duyệt đề xuất sau khi deploy.
-- `totalElements` của danh sách là số trước khi lọc Block (cùng đánh đổi với các danh sách lọc quyền khác trong hệ thống); một trang có thể ít hơn `size`.
+- `totalElements` của danh sách là số trước khi lọc Block (cùng đánh đổi với các danh sách lọc quyền khác trong hệ thống); một trang có thể ít hơn `size`, kể cả rỗng. Frontend đã xử lý; client khác cần dựa vào `last`.
+- Mỗi trang và mỗi lần đẩy WebSocket gọi đồng bộ tới post/comment/user-service (mỗi actor/target một lần, timeout 2s). Khi các service này chậm, danh sách và việc xử lý event chậm theo.
+- Sự kiện Follow/kết bạn gửi sau commit nhưng chưa qua outbox: nếu service dừng giữa commit và lúc gửi thì mất thông báo đó.
 - Thông báo đã lưu trước bản này dùng id ngẫu nhiên; chúng vẫn hiển thị và được lọc quyền như thường.

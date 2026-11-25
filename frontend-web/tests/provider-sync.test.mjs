@@ -36,7 +36,7 @@ function harness() {
     disconnect() {}
   }
   const source = readFileSync(new URL('../src/components/social-provider.tsx', import.meta.url), 'utf8')
-    .replace('    session, ready, loading:', '    __test: { receiveMessage, loadConversations, renderNotifications, setReady, chatSocket }, session, ready, loading:')
+    .replace('    session, ready, loading:', '    __test: { receiveMessage, loadConversations, renderNotifications, refreshNotifications, setReady, chatSocket }, session, ready, loading:')
     + '\nexport { useSocialState };';
   const exports = {};
   runInNewContext(ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText, {
@@ -121,6 +121,22 @@ test('comment notification IDs never become post routes', async () => {
   const notifications = h.render().notifications;
   assert.equal(notifications[0].href, '/post/post-id');
   assert.equal(notifications[1].href, '/notifications');
+});
+
+test('an empty permission-filtered page does not stop loading older notifications', async () => {
+  const h = harness();
+  const item = id => ({ id, type: 'FOLLOW', actorId: 'friend', targetType: 'USER', targetId: 'friend', read: false, createdAt: '2026-11-28T01:00:00Z' });
+  h.setRequest((path, options, previous) => {
+    if (!path.startsWith('/api/notifications/me')) return previous(path, options);
+    const page = Number(new URLSearchParams(path.split('?')[1]).get('page'));
+    // Page 1 was emptied by a block filter on the server; page 2 still has an older notification.
+    return [{ content: [item('n1')], totalPages: 3, last: false }, { content: [], totalPages: 3, last: false },
+      { content: [item('n3')], totalPages: 3, last: true }][page];
+  });
+  const state = h.render();
+  await state.__test.refreshNotifications();
+  assert.deepEqual([...h.render().notifications.map(n => n.id)], ['n1', 'n3']);
+  assert.equal(h.calls.filter(([path]) => path.startsWith('/api/notifications/me')).length, 3);
 });
 
 test('restricted notifications show no actor and no link to the withheld post', async () => {
