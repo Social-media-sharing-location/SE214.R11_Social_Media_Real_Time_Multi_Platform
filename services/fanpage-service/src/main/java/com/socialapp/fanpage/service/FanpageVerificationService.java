@@ -155,8 +155,10 @@ public class FanpageVerificationService {
                 throw new ConflictException("Verification request has already been processed: " + currentStatus);
             }
 
-            // SE214-60: re-verify Place status before approving so a closed/relocated/archived Place
+            // SE214-60: re-verify Place via GET /api/places/{id} before approving so a closed/relocated
+            // Place (409 PLACE_CLOSED) or a non-ACTIVE record_status Place (404 from post-service)
             // cannot receive Official Fanpage status from a stale PENDING request.
+            // Intentionally fails closed (400) if post-service is unavailable, matching submitVerification.
             requireVerifiablePlace(verification.getPlaceId());
 
             // AT-32: Không có hơn 1 official Fanpage hợp lệ trên một Place
@@ -237,6 +239,11 @@ public class FanpageVerificationService {
                 .filter(Fanpage::isVerified);
     }
 
+    /**
+     * Verifies via GET /api/places/{id} (which filters record_status = 'ACTIVE', returning 404 for
+     * ARCHIVED/MERGED Places) that the Place exists and its businessStatus is not PERMANENTLY_CLOSED
+     * or RELOCATED. Fails closed with 400 if post-service cannot be reached.
+     */
     private PlaceClient.PlaceDto requireVerifiablePlace(String placeId) {
         try {
             ApiResponse<PlaceClient.PlaceDto> placeResp = placeClient.getPlace(placeId);

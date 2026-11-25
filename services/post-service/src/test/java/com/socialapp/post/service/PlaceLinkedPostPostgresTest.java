@@ -909,6 +909,11 @@ class PlaceLinkedPostPostgresTest {
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("PLACE_CLOSED"))
                 .andExpect(jsonPath("$.details.businessStatus").value("PERMANENTLY_CLOSED"));
+        mvc.perform(patch("/api/shares/" + publicShareId).header("Idempotency-Key", "perm-edit-share")
+                        .contentType("application/json").content("{\"expectedVersion\":1,\"content\":\"Edited share after close\"}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("PLACE_CLOSED"))
+                .andExpect(jsonPath("$.details.businessStatus").value("PERMANENTLY_CLOSED"));
         mvc.perform(put("/api/posts/" + publicShareId)
                         .contentType("application/json").content("{\"content\":\"Edited share after close\"}"))
                 .andExpect(status().isConflict())
