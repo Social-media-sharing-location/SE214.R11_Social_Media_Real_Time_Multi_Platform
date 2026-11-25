@@ -6,7 +6,7 @@ import { normalizePostDto, privacyToApi, toComment, toMessage, toPerson, toPost 
 import { buildProfileUpdatePayload, validateProfileImageFile, type ProfileUpdateInput } from "@/lib/profile-contract";
 import { StompConnection } from "@/lib/realtime";
 import { normalizeAudiencePreference, openComposerDraftForPlace, parseTypedPostCreated, type CreateTypedPostBody, type TypedPostDraft, type TypedPostCreatedResponse } from "@/lib/place-post-contract";
-import type { PlaceDetail } from "@/lib/place-contract";
+import { parsePlaceDetail, parsePlaceRating, type PlaceDetail } from "@/lib/place-contract";
 import type { CommentDto, ConversationDto, FollowStatusDto, FriendshipDto, FriendshipStatusDto, MessageDto, NotificationDto, PageDto, PostDto, ProfileDto } from "@/lib/backend";
 import { NO_RELATION, mapRelationshipError, parseFollowStatus, parseFriendshipStatus, revokedPostIds, type FriendshipRelation } from "@/lib/social-relationship-contract";
 import { DEFAULT_LOCALE, loadStoredLocale, normalizeLocale, saveStoredLocale, type Locale } from "@/lib/i18n";
@@ -27,6 +27,7 @@ function typedDraftOf(draft: ComposerDraft): ComposerDraft & TypedPostDraft {
 }
 
 const emptySelf: Person = { id: "", name: "", avatar: "share_avatar_circle.png", bio: "", location: "" };
+export type ResolvedPlaceSummary = PlaceDetail & { rating?: number | null; reviewCount?: number };
 const subscribeSession = (listener: () => void) => api.subscribe(listener);
 const sessionSnapshot = () => api.getSession();
 const serverSessionSnapshot = () => null;
@@ -58,6 +59,8 @@ function useSocialState() {
   const [friendshipStatuses, setFriendshipStatuses] = useState<Record<string, FriendshipRelation>>({});
   /** AC2: exact ordered post ids of the latest `GET /api/posts/author/{id}` answer per profile. */
   const [profilePostIds, setProfilePostIds] = useState<Record<string, string[]>>({});
+  const [placesById, setPlacesById] = useState<Record<string, ResolvedPlaceSummary>>({});
+  const fetchedPlaceIds = useRef(new Set<string>());
   // Latest committed post cache, read by purges that finish after an await (never a stale closure).
   const postCache = useRef<{ posts: Post[]; feedIds: string[]; profilePostIds: Record<string, string[]> }>({ posts: [], feedIds: [], profilePostIds: {} });
   const [notifications, setNotifications] = useState<NotificationView[]>([]);
@@ -579,9 +582,10 @@ function useSocialState() {
     void Promise.resolve().then(async () => {
       if (!active) return;
       profileCache.current.clear(); profilePending.current.clear(); profileLoadSeqRef.current.clear(); blockedRef.current.clear(); conversationIndex.current.clear(); requestCache.current.clear();
+      fetchedPlaceIds.current.clear();
       knownMessageIds.current.clear();
       uploadedFiles.current = new WeakMap();
-      setPeople([emptySelf]); setPosts([]); setFeedIds([]); setConversations({});
+      setPeople([emptySelf]); setPosts([]); setFeedIds([]); setConversations({}); setPlacesById({});
       setFriends([]); setRequests([]); setFollowing([]); setSaved([]); setNotifications([]); setError(""); setLoading(false);
       // Review Focus #5: Account A's blocks and relations must never survive into Account B.
       setBlocked([]); setFriendshipStatuses({}); setProfilePostIds({});
@@ -652,6 +656,81 @@ function useSocialState() {
     catch { /* A failed draft save must never replace server data. */ }
   }, [draftAccount, session?.accountId, composerDraft.text, composerDraft.audience, messageDrafts, preferences]);
   useEffect(() => { postCache.current = { posts, feedIds, profilePostIds }; }, [posts, feedIds, profilePostIds]);
+  useEffect(() => {
+    if (!ready) return;
+    const missingPlaceIds = [...new Set(
+      posts
+        .map(post => post.placeId)
+        .filter((id): id is string => !!id && !fetchedPlaceIds.current.has(id)),
+    )];
+    if (!missingPlaceIds.length) return;
+    missingPlaceIds.forEach(id => fetchedPlaceIds.current.add(id));
+    const version = api.getVersion();
+    void Promise.all(
+      missingPlaceIds.map(async placeId => {
+        try {
+          const encodedId = encodeURIComponent(placeId);
+          const [detailRes, ratingRes] = await Promise.allSettled([
+            api.request<unknown>(`/api/places/${encodedId}`),
+            api.request<unknown>(`/api/places/${encodedId}/rating`),
+          ]);
+          if (version !== api.getVersion()) return;
+          const rawDetail = detailRes.status === "fulfilled" ? detailRes.value : null;
+          const rawRating = ratingRes.status === "fulfilled" ? ratingRes.value : null;
+          const detailSource =
+            rawDetail && typeof rawDetail === "object" && !Array.isArray(rawDetail) && "place" in rawDetail
+              ? (rawDetail as { place: unknown }).place
+              : rawDetail;
+          const parsedDetail = parsePlaceDetail(detailSource);
+          let resolved: ResolvedPlaceSummary | null = parsedDetail;
+          if (!resolved && detailSource && typeof detailSource === "object" && !Array.isArray(detailSource)) {
+            const rec = detailSource as Record<string, unknown>;
+            if (typeof rec.id === "string" && rec.id.trim() && typeof rec.name === "string" && rec.name.trim()) {
+              const loc =
+                rec.location && typeof rec.location === "object" && !Array.isArray(rec.location)
+                  ? (rec.location as Record<string, unknown>)
+                  : rec;
+              const lat = typeof loc.latitude === "number" && Number.isFinite(loc.latitude) ? loc.latitude : null;
+              const lng = typeof loc.longitude === "number" && Number.isFinite(loc.longitude) ? loc.longitude : null;
+              resolved = {
+                id: rec.id,
+                name: rec.name,
+                primaryCategoryId:
+                  typeof rec.primaryCategoryId === "string" && rec.primaryCategoryId.trim()
+                    ? rec.primaryCategoryId
+                    : "cafe",
+                secondaryCategoryIds: Array.isArray(rec.secondaryCategoryIds)
+                  ? rec.secondaryCategoryIds.filter((item): item is string => typeof item === "string")
+                  : [],
+                businessStatus: "ACTIVE",
+                recordStatus: "ACTIVE",
+                location: {
+                  address: typeof loc.address === "string" ? loc.address : "",
+                  latitude: lat !== null && lng !== null ? lat : null,
+                  longitude: lat !== null && lng !== null ? lng : null,
+                },
+                ...(typeof rec.rating === "number" && Number.isFinite(rec.rating) ? { rating: rec.rating } : {}),
+                ...(typeof rec.reviewCount === "number" && Number.isFinite(rec.reviewCount) ? { reviewCount: rec.reviewCount } : {}),
+              };
+            }
+          }
+          if (!resolved) return;
+          const ratingSource =
+            rawRating ??
+            (rawDetail && typeof rawDetail === "object" && !Array.isArray(rawDetail) && "rating" in rawDetail
+              ? (rawDetail as { rating: unknown }).rating
+              : null);
+          const parsedRating = parsePlaceRating(ratingSource);
+          const summary: ResolvedPlaceSummary = parsedRating
+            ? { ...resolved, rating: parsedRating.rating, reviewCount: parsedRating.nReview }
+            : resolved;
+          setPlacesById(current => ({ ...current, [placeId]: summary }));
+        } catch {
+          // Silently ignore unseeded or inaccessible places so feed rendering never breaks.
+        }
+      }),
+    );
+  }, [ready, posts]);
   useEffect(() => { document.documentElement.dataset.theme = theme; document.documentElement.classList.toggle("dark", theme === "dark"); }, [theme]);
   useEffect(() => { document.documentElement.lang = locale; }, [locale]);
   useEffect(() => { if (!toast) return; const timer = setTimeout(() => writeToast(""), 4200); return () => clearTimeout(timer); }, [toast]);
@@ -662,11 +741,26 @@ function useSocialState() {
   const login = useCallback(async (email: string, password: string) => { await api.login(email, password); }, []);
   const register = useCallback(async (input: { email: string; password: string; fullName: string; phone: string }) => { await api.register(input); }, []);
   const logout = useCallback(async () => { await api.logout(); }, []);
-  const feedPosts = useMemo(() => feedIds.map(id => posts.find(post => post.id === id)).filter((post): post is Post => !!post), [feedIds, posts]);
+  const enrichedPosts = useMemo(
+    () =>
+      posts.map(post => {
+        if (!post.placeId || post.location) return post;
+        const placeName = placesById[post.placeId]?.name;
+        return placeName ? { ...post, location: placeName } : post;
+      }),
+    [posts, placesById],
+  );
+  const feedPosts = useMemo(
+    () =>
+      feedIds
+        .map(id => enrichedPosts.find(post => post.id === id))
+        .filter((post): post is Post => !!post),
+    [feedIds, enrichedPosts],
+  );
   return {
     session, ready, loading: loading || !!session && people[0].id !== session.accountId, error, refreshData, login, register, logout,
     people, self: people.find(person => person.id === session?.accountId) || emptySelf,
-    posts, feedPosts, hasMoreFeed, loadMoreFeed, conversations, friends, requests, following, saved,
+    posts: enrichedPosts, feedPosts, placesById, hasMoreFeed, loadMoreFeed, conversations, friends, requests, following, saved,
     blocked, friendshipStatuses, profilePostIds,
     notifications, preferences, setPreferences, theme, setTheme, locale, setLocale,
     preview, setPreview, previewFocus, composerDraft, setComposerDraft, messageDrafts, setMessageDrafts,
@@ -682,8 +776,9 @@ function useSocialState() {
   };
 }
 type RawSocialState = ReturnType<typeof useSocialState>;
-export type SocialContextValue = Omit<RawSocialState, "clearProfilePosts"> & {
+export type SocialContextValue = Omit<RawSocialState, "clearProfilePosts" | "placesById"> & {
   clearProfilePosts?: RawSocialState["clearProfilePosts"];
+  placesById?: RawSocialState["placesById"];
 };
 const SocialContext = createContext<SocialContextValue | null>(null);
 export function SocialProvider({ children }: { children: ReactNode }) {
