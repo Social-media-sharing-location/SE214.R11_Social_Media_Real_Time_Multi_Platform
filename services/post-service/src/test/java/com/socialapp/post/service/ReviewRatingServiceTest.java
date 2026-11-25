@@ -46,7 +46,7 @@ class ReviewRatingServiceTest {
     private final PlaceFanpageVerifier fanpages = mock(PlaceFanpageVerifier.class);
     private final Instant now = Instant.parse("2026-11-21T00:00:00Z");
     private final ReviewRatingService service = new ReviewRatingService(posts, ratings, scores, idempotency, accounts,
-            new PlaceLinkedPostAccess(relationships), fanpages, new com.fasterxml.jackson.databind.ObjectMapper(), Clock.fixed(now, ZoneOffset.UTC));
+            new PlaceLinkedPostAccess(relationships, fanpages), new com.fasterxml.jackson.databind.ObjectMapper(), Clock.fixed(now, ZoneOffset.UTC));
 
     @BeforeEach
     void setup() {
@@ -169,8 +169,9 @@ class ReviewRatingServiceTest {
         when(posts.find("review")).thenReturn(Optional.of(review("FRIENDS")));
         assertCode(() -> put("{\"score\":3}"), 404, "RESOURCE_NOT_FOUND");
 
+        // AT-06: an outsider reads a FRIENDS REVIEW anonymously but cannot rate it.
         when(relationships.get("author", "rater")).thenReturn(new PostRelationshipClient.Relationship(false, false));
-        assertCode(() -> put("{\"score\":3}"), 404, "RESOURCE_NOT_FOUND");
+        assertCode(() -> put("{\"score\":3}"), 422, "REVIEW_NOT_RATEABLE");
 
         var share = review("PUBLIC");
         share.put("post_type", "SHARE");

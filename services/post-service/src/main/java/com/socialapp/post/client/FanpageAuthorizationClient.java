@@ -9,4 +9,8 @@ public interface FanpageAuthorizationClient {
 
     @GetMapping("/internal/pages/{pageId}/managers/{userId}/can-post")
     boolean canManagePosts(@PathVariable("pageId") String pageId, @PathVariable("userId") String userId);
+
+    /** True when the Fanpage is the verified Official Fanpage of the Place. */
+    @GetMapping("/internal/pages/{pageId}/is-official/{placeId}")
+    boolean isOfficialFanpage(@PathVariable("pageId") String pageId, @PathVariable("placeId") String placeId);
 }
