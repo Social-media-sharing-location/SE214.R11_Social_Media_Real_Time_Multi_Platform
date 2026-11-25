@@ -25,6 +25,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
 import org.springframework.transaction.interceptor.TransactionInterceptor;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -66,10 +67,10 @@ class PlaceLinkedPostPostgresTest {
         Flyway.configure().dataSource(url, user, password).defaultSchema(schema).load().migrate();
         var dataSource = new DriverManagerDataSource(url + (url.contains("?") ? "&" : "?") + "currentSchema=" + schema, user, password);
         jdbc = new JdbcTemplate(dataSource);
-        var target = new PlaceLinkedPostService(new PlaceLinkedPostRepository(jdbc, schema), media, accounts,
-                relationships, mapper, Clock.fixed(now, ZoneOffset.UTC));
-        var proxy = new ProxyFactory(target);
         transactions = new DataSourceTransactionManager(dataSource);
+        var target = new PlaceLinkedPostService(new PlaceLinkedPostRepository(jdbc, schema), media, accounts,
+                relationships, mapper, Clock.fixed(now, ZoneOffset.UTC), new TransactionTemplate(transactions));
+        var proxy = new ProxyFactory(target);
         proxy.addAdvice(new TransactionInterceptor(transactions, new AnnotationTransactionAttributeSource()));
         service = (PlaceLinkedPostService) proxy.getProxy();
         mvc = MockMvcBuilders.standaloneSetup(

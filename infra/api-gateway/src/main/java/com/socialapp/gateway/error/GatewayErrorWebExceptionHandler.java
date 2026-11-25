@@ -17,6 +17,7 @@ import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
 
 import java.nio.charset.StandardCharsets;
+import java.util.UUID;
 
 /**
  * Global reactive error handler for API Gateway.
@@ -58,15 +59,13 @@ public class GatewayErrorWebExceptionHandler implements ErrorWebExceptionHandler
         response.setStatusCode(status);
         response.getHeaders().setContentType(MediaType.APPLICATION_JSON);
 
-        // Ensure X-Trace-Id header is present on error responses
-        if (!response.getHeaders().containsKey("X-Trace-Id")) {
-            String traceId = (String) exchange.getAttributes().get("GATEWAY_TRACE_ID");
-            if (traceId != null && !traceId.isBlank()) {
-                response.getHeaders().set("X-Trace-Id", traceId);
-            }
+        // Ensure X-Trace-Id header is present on error responses (including unmatched routes)
+        String traceId = response.getHeaders().getFirst("X-Trace-Id");
+        if (traceId == null || traceId.isBlank()) {
+            traceId = resolveTraceId(exchange);
+            response.getHeaders().set("X-Trace-Id", traceId);
         }
 
-        String traceId = response.getHeaders().getFirst("X-Trace-Id");
         log.error("[GATEWAY_EXCEPTION] traceId={}, status={}, message={}, error={}",
                 traceId, status.value(), message, ex.getMessage());
 
@@ -80,5 +79,25 @@ public class GatewayErrorWebExceptionHandler implements ErrorWebExceptionHandler
             response.getHeaders().setContentLength(fallback.length);
             return response.writeWith(Mono.just(response.bufferFactory().wrap(fallback)));
         }
+    }
+
+    private String resolveTraceId(ServerWebExchange exchange) {
+        String id = (String) exchange.getAttributes().get("GATEWAY_TRACE_ID");
+        if (id != null && !id.isBlank()) {
+            return id;
+        }
+        String traceparent = exchange.getRequest().getHeaders().getFirst("traceparent");
+        if (traceparent != null && traceparent.startsWith("00-") && traceparent.length() >= 35) {
+            return traceparent.substring(3, 35);
+        }
+        String b3 = exchange.getRequest().getHeaders().getFirst("X-B3-TraceId");
+        if (b3 != null && !b3.isBlank()) {
+            return b3;
+        }
+        String reqTrace = exchange.getRequest().getHeaders().getFirst("X-Trace-Id");
+        if (reqTrace != null && !reqTrace.isBlank()) {
+            return reqTrace;
+        }
+        return UUID.randomUUID().toString().replace("-", "").substring(0, 16);
     }
 }

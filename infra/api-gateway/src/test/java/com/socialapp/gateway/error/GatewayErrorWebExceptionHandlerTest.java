@@ -79,4 +79,64 @@ class GatewayErrorWebExceptionHandlerTest {
         assertThat(json.get("success").asBoolean()).isFalse();
         assertThat(json.get("message").asText()).isEqualTo("Internal Gateway Error");
     }
+
+    @Test
+    void unmatchedRoute404_alwaysHasXTraceIdHeader() throws Exception {
+        MockServerWebExchange exchange = MockServerWebExchange.from(
+                MockServerHttpRequest.get("/api/non-existent-unmatched-route").build());
+
+        ResponseStatusException ex = new ResponseStatusException(HttpStatus.NOT_FOUND, "Resource not found");
+        exceptionHandler.handle(exchange, ex).block();
+
+        assertThat(exchange.getResponse().getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        String traceId = exchange.getResponse().getHeaders().getFirst("X-Trace-Id");
+        assertThat(traceId).isNotNull().isNotBlank();
+        assertThat(traceId.length()).isGreaterThanOrEqualTo(16);
+
+        String body = exchange.getResponse().getBodyAsString().block();
+        JsonNode json = objectMapper.readTree(body);
+        assertThat(json.get("success").asBoolean()).isFalse();
+        assertThat(json.get("message").asText()).isEqualTo("Resource not found");
+    }
+
+    @Test
+    void unmatchedRoute404_usesTraceparentIfPresent() throws Exception {
+        MockServerWebExchange exchange = MockServerWebExchange.from(
+                MockServerHttpRequest.get("/api/unknown")
+                        .header("traceparent", "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
+                        .build());
+
+        ResponseStatusException ex = new ResponseStatusException(HttpStatus.NOT_FOUND, "Resource not found");
+        exceptionHandler.handle(exchange, ex).block();
+
+        String traceId = exchange.getResponse().getHeaders().getFirst("X-Trace-Id");
+        assertThat(traceId).isEqualTo("4bf92f3577b34da6a3ce929d0e0e4736");
+    }
+
+    @Test
+    void unmatchedRoute404_usesB3IfNoTraceparent() throws Exception {
+        MockServerWebExchange exchange = MockServerWebExchange.from(
+                MockServerHttpRequest.get("/api/unknown")
+                        .header("X-B3-TraceId", "b3traceid1234567")
+                        .build());
+
+        ResponseStatusException ex = new ResponseStatusException(HttpStatus.NOT_FOUND, "Resource not found");
+        exceptionHandler.handle(exchange, ex).block();
+
+        String traceId = exchange.getResponse().getHeaders().getFirst("X-Trace-Id");
+        assertThat(traceId).isEqualTo("b3traceid1234567");
+    }
+
+    @Test
+    void unmatchedRoute404_usesGatewayTraceIdAttributeIfPresent() throws Exception {
+        MockServerWebExchange exchange = MockServerWebExchange.from(
+                MockServerHttpRequest.get("/api/unknown").build());
+        exchange.getAttributes().put("GATEWAY_TRACE_ID", "existing-attribute-trace-id");
+
+        ResponseStatusException ex = new ResponseStatusException(HttpStatus.NOT_FOUND, "Resource not found");
+        exceptionHandler.handle(exchange, ex).block();
+
+        String traceId = exchange.getResponse().getHeaders().getFirst("X-Trace-Id");
+        assertThat(traceId).isEqualTo("existing-attribute-trace-id");
+    }
 }

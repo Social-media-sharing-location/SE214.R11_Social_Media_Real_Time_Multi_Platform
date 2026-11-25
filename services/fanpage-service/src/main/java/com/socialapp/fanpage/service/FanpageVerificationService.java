@@ -155,22 +155,35 @@ public class FanpageVerificationService {
             throw new ConflictException("Verification request has already been processed: " + verification.getStatus());
         }
 
+        if (!"APPROVE".equalsIgnoreCase(request.action()) && !"REJECT".equalsIgnoreCase(request.action())) {
+            throw new BadRequestException("Unsupported decision action: " + request.action());
+        }
+        if ("REJECT".equalsIgnoreCase(request.action())) {
+            if (request.rejectionReason() == null || request.rejectionReason().isBlank()) {
+                throw new BadRequestException("Rejection reason is required when rejecting a verification request");
+            }
+        }
+
         Instant now = Instant.now();
-        if ("APPROVE".equalsIgnoreCase(request.action())) {
-            // Advisory lock per placeId to serialize concurrent approvals and prevent race condition
-            jdbcTemplate.query("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", rs -> {}, "fanpage-place:" + verification.getPlaceId());
 
-            // Re-read fresh status from database after acquiring lock
-            VerificationStatus currentStatus = verificationRepository.findStatusById(verificationId)
-                    .orElseThrow(() -> new ResourceNotFoundException("Verification request not found: " + verificationId));
+        // Advisory lock per placeId to serialize concurrent decisions (Approve & Reject) and prevent race condition
+        jdbcTemplate.query("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", rs -> {}, "fanpage-place:" + verification.getPlaceId());
 
-            if (currentStatus == VerificationStatus.APPROVED) {
+        // Re-read fresh status from database after acquiring lock
+        VerificationStatus currentStatus = verificationRepository.findStatusById(verificationId)
+                .orElseThrow(() -> new ResourceNotFoundException("Verification request not found: " + verificationId));
+
+        if (currentStatus == VerificationStatus.APPROVED) {
+            if ("APPROVE".equalsIgnoreCase(request.action())) {
                 return VerificationResponse.from(verificationRepository.findById(verificationId).orElse(verification));
             }
-            if (currentStatus != VerificationStatus.PENDING) {
-                throw new ConflictException("Verification request has already been processed: " + currentStatus);
-            }
+            throw new ConflictException("Verification request has already been processed: " + currentStatus);
+        }
+        if (currentStatus != VerificationStatus.PENDING) {
+            throw new ConflictException("Verification request has already been processed: " + currentStatus);
+        }
 
+        if ("APPROVE".equalsIgnoreCase(request.action())) {
             // AT-32: Không có hơn 1 official Fanpage hợp lệ trên một Place
             // Check if ANOTHER verification was already approved for this place
             boolean alreadyHasOfficial = verificationRepository.existsByPlaceIdAndStatusAndIdNot(
@@ -202,17 +215,12 @@ public class FanpageVerificationService {
             fanpageRepository.save(page);
 
             return VerificationResponse.from(verification);
-        } else if ("REJECT".equalsIgnoreCase(request.action())) {
-            if (request.rejectionReason() == null || request.rejectionReason().isBlank()) {
-                throw new BadRequestException("Rejection reason is required when rejecting a verification request");
-            }
+        } else {
             verification.setStatus(VerificationStatus.REJECTED);
             verification.setRejectionReason(request.rejectionReason());
             verification.setReviewedBy(adminId);
             verification.setReviewedAt(now);
             return VerificationResponse.from(verificationRepository.save(verification));
-        } else {
-            throw new BadRequestException("Unsupported decision action: " + request.action());
         }
     }
 

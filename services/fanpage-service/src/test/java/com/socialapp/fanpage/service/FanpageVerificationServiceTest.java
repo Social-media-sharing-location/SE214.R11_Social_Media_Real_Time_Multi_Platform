@@ -519,6 +519,7 @@ class FanpageVerificationServiceTest {
                 .build();
 
         when(verificationRepository.findById("verif-1")).thenReturn(Optional.of(verification));
+        when(verificationRepository.findStatusById("verif-1")).thenReturn(Optional.of(VerificationStatus.PENDING));
         when(verificationRepository.save(any(FanpagePlaceVerification.class))).thenAnswer(inv -> inv.getArgument(0));
 
         VerificationDecisionRequest request = new VerificationDecisionRequest("REJECT", "Insufficient evidence of physical branch");
@@ -529,6 +530,56 @@ class FanpageVerificationServiceTest {
         assertThat(response.reviewedBy()).isEqualTo("admin-user");
 
         verify(fanpageRepository, never()).save(any());
+    }
+
+    @Test
+    void reviewDecision_rejectAfterApproved_throwsConflict() {
+        CurrentUserContext.setForTests("admin-user", List.of("ADMIN"));
+
+        FanpagePlaceVerification verification = FanpagePlaceVerification.builder()
+                .id("verif-1")
+                .fanpageId("page-1")
+                .placeId("place-1")
+                .applicantId("owner-1")
+                .status(VerificationStatus.PENDING)
+                .build();
+
+        when(verificationRepository.findById("verif-1")).thenReturn(Optional.of(verification));
+        // After lock, status in DB is APPROVED because another admin approved concurrently
+        when(verificationRepository.findStatusById("verif-1")).thenReturn(Optional.of(VerificationStatus.APPROVED));
+
+        VerificationDecisionRequest request = new VerificationDecisionRequest("REJECT", "Late rejection");
+
+        assertThatThrownBy(() -> verificationService.reviewDecision("verif-1", request))
+                .isInstanceOf(ConflictException.class)
+                .hasMessageContaining("already been processed: APPROVED");
+
+        verify(verificationRepository, never()).save(any());
+    }
+
+    @Test
+    void reviewDecision_approveAfterRejected_throwsConflict() {
+        CurrentUserContext.setForTests("admin-user", List.of("ADMIN"));
+
+        FanpagePlaceVerification verification = FanpagePlaceVerification.builder()
+                .id("verif-1")
+                .fanpageId("page-1")
+                .placeId("place-1")
+                .applicantId("owner-1")
+                .status(VerificationStatus.PENDING)
+                .build();
+
+        when(verificationRepository.findById("verif-1")).thenReturn(Optional.of(verification));
+        // After lock, status in DB is REJECTED because another admin rejected concurrently
+        when(verificationRepository.findStatusById("verif-1")).thenReturn(Optional.of(VerificationStatus.REJECTED));
+
+        VerificationDecisionRequest request = new VerificationDecisionRequest("APPROVE", null);
+
+        assertThatThrownBy(() -> verificationService.reviewDecision("verif-1", request))
+                .isInstanceOf(ConflictException.class)
+                .hasMessageContaining("already been processed: REJECTED");
+
+        verify(verificationRepository, never()).save(any());
     }
 
     @Test
