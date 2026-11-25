@@ -81,7 +81,7 @@
 .world-eyebrow { display: flex; align-items: center; gap: 9px; font-size: 10px; font-weight: 650; letter-spacing: 2px; color: #555b76; }
 .world-eyebrow > span { width: 7px; height: 7px; border-radius: 50%; background: #6f789a; box-shadow: 0 0 0 4px #6f789a13; }
 .world-content h2 { margin: 18px 0 14px; font-size: clamp(48px, 4.65vw, 67px); font-weight: 650; line-height: 1.08; letter-spacing: -3.6px; }
-.world-content h2 em { font-family: Georgia, "Times New Roman", serif; font-weight: 400; color: var(--accent, #0d9488); }
+.world-content h2 em { font-family: "Be Vietnam Pro", "Plus Jakarta Sans", "Segoe UI", system-ui, sans-serif; font-style: italic; font-weight: 700; color: var(--accent, #0d9488); }
 .world-intro { color: #656879; font-size: 13px; line-height: 1.7; }
 .vibe-stage { position: relative; width: 100%; max-width: 440px; height: 250px; margin: 22px auto 0; }
 .stage-orbit { position: absolute; width: 340px; height: 235px; border: 1px solid #7782a21f; border-radius: 50%; left: 35px; bottom: 20px; transform: rotate(-22deg); }
@@ -141,7 +141,7 @@
 .stage-star { position: absolute; right: 14px; top: 19px; width: 40px; height: 40px; color: #c7844b; stroke-width: 1.5; transform: rotate(15deg); }
 .hello-bubble { position: absolute; right: 9px; top: -4px; z-index: 4; display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-radius: 15px 15px 15px 3px; background: #fff; box-shadow: 0 5px 16px #39405b08; font-size: 12px; font-weight: 600; transform: rotate(5deg); }
 .hello-bubble svg { width: 15px; height: 15px; color: #ac453e; fill: #f7d6ce; }
-.stage-sticker { position: absolute; left: 12px; bottom: 15px; z-index: 5; display: flex; align-items: center; gap: 7px; background: #fffdf3; padding: 9px 14px; border-radius: 7px; box-shadow: 0 3px 8px #00000008; font-family: Georgia, serif; font-style: italic; font-size: 16px; transform: rotate(-9deg); }
+.stage-sticker { position: absolute; left: 12px; bottom: 15px; z-index: 5; display: flex; align-items: center; gap: 7px; background: #fffdf3; padding: 9px 14px; border-radius: 7px; box-shadow: 0 3px 8px #00000008; font-family: "Be Vietnam Pro", "Plus Jakarta Sans", "Segoe UI", system-ui, sans-serif; font-style: italic; font-weight: 700; font-size: 16px; transform: rotate(-9deg); }
 .stage-sticker svg { width: 17px; color: #8e643a; }
 .stage-flower { position: absolute; right: -7px; bottom: 12px; z-index: 4; width: 46px; height: 46px; color: #ac453e; stroke-width: 1.4; transform: rotate(13deg); }
 .world-caption { min-height: 20px; margin: 8px 0 18px; text-align: center; font-size: 12px; color: #60667c; }
