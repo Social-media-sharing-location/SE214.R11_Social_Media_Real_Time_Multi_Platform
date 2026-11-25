@@ -70,6 +70,43 @@ const ACCEPTED_FILE_TYPES = [
 ];
 const POST_TYPE_LABELS: Record<PostType, string> = { SHARE: "Chia sẻ", REVIEW: "Đánh giá" };
 
+const AVATAR_TONES = ["#0F766E", "#4338CA", "#047857", "#B45309"] as const;
+
+function initialsOf(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return "?";
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+}
+
+function monogramDataUrl(name: string): string {
+  const safeName = name.trim() || "?";
+  const initials = initialsOf(safeName).replace(/[<>&"']/g, "") || "?";
+  let hash = 0;
+  for (let i = 0; i < safeName.length; i++) {
+    hash = (hash * 31 + safeName.charCodeAt(i)) >>> 0;
+  }
+  const bg = AVATAR_TONES[hash % AVATAR_TONES.length];
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80"><rect width="80" height="80" rx="40" fill="${bg}"/><text x="50%" y="52%" dominant-baseline="central" text-anchor="middle" fill="#ffffff" font-family="system-ui,-apple-system,sans-serif" font-size="30" font-weight="700">${initials}</text></svg>`;
+  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+}
+
+function isBlankPlaceholderAvatar(raw?: string | null): boolean {
+  const value = raw?.trim() ?? "";
+  return (
+    !value ||
+    value.includes("share_avatar_circle.png") ||
+    value.startsWith("http://fixture/") ||
+    /\/media\/avatar\.png(?:$|[?#])/i.test(value)
+  );
+}
+
+function resolveAvatarSrc(rawAvatar: string | undefined | null, displayName: string): string {
+  if (isBlankPlaceholderAvatar(rawAvatar)) return monogramDataUrl(displayName);
+  const resolved = typeof assetUrl === "function" ? assetUrl(rawAvatar ?? undefined) : rawAvatar ?? "";
+  return isBlankPlaceholderAvatar(resolved) ? monogramDataUrl(displayName) : resolved;
+}
+
 const emojis = emojiGroups.flatMap(([id, , group, records]) =>
   records.split("|").map((record) => {
     const [emoji, ...words] = record.split(" ");
@@ -487,9 +524,11 @@ export function Composer({ visible }: { visible: boolean }) {
 
   const targetText = targetLabel(target, locale);
   const postTypeLabels: Record<PostType, string> = {
-    SHARE: t("composer.modeShare"),
-    REVIEW: t("composer.modeReview"),
+    SHARE: locale === "en" ? "Share" : "Chia sẻ",
+    REVIEW: locale === "en" ? "Review" : "Đánh giá",
   };
+  const selfDisplayName = self.name?.trim() || "User";
+  const selfAvatarSrc = resolveAvatarSrc(self.avatar, selfDisplayName);
 
   return (
     <motion.div
@@ -530,8 +569,12 @@ export function Composer({ visible }: { visible: boolean }) {
             <img
               className="w-8 h-8 rounded-full object-cover shrink-0 border"
               style={{ borderColor: "var(--border-subtle)" }}
-              src={assetUrl(self.avatar)}
+              src={selfAvatarSrc}
               alt=""
+              onError={(event) => {
+                const fallback = monogramDataUrl(selfDisplayName);
+                if (event.currentTarget.src !== fallback) event.currentTarget.src = fallback;
+              }}
             />
             <span className="text-sm font-medium truncate" style={{ color: "var(--text-sub)" }}>
               {t("composer.placeholderShare")}
@@ -550,52 +593,56 @@ export function Composer({ visible }: { visible: boolean }) {
           {visible && expanded && (
             <>
               <fieldset disabled={publishing} style={{ display: "contents" }} aria-busy={publishing}>
-                <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b" style={{ borderColor: "var(--border-subtle)" }}>
-                  <div className="flex flex-wrap items-center gap-2.5 min-w-0">
-                    <span className="text-sm font-bold" style={{ color: "var(--text-main)" }}>
-                      {t("composer.title")}
-                    </span>
-                    <div
-                      role="tablist"
-                      aria-label={t("composer.title")}
-                      className="inline-flex items-center rounded-full p-0.5 border"
-                      style={{
-                        backgroundColor: "var(--surface-subtle)",
-                        borderColor: "var(--border-subtle)",
-                      }}
-                    >
-                      {(["SHARE", "REVIEW"] as PostType[]).map(value => (
-                        <Button
-                          key={value}
-                          type="button"
-                          role="tab"
-                          id={`postTypeTab${value}`}
-                          aria-selected={postType === value}
-                          variant="ghost"
-                          size="sm"
-                          className="h-7 rounded-full px-3 text-xs font-semibold"
-                          style={{
-                            backgroundColor: postType === value ? "var(--accent)" : "transparent",
-                            color: postType === value ? "var(--accent-fg)" : "var(--text-sub)",
-                          }}
-                          disabled={publishing}
-                          onClick={() => {
-                            setPostType(value);
-                            setFieldErrors(null);
-                            if (value === "SHARE") setAttributes([]);
-                          }}
-                        >
-                          {postTypeLabels[value] ?? POST_TYPE_LABELS[value]}
-                        </Button>
-                      ))}
-                    </div>
+                <div
+                  className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 pb-2.5 border-b"
+                  style={{ borderColor: "var(--border-subtle)" }}
+                >
+                  <span
+                    className="order-1 flex-1 sm:flex-initial text-sm font-bold truncate min-w-0"
+                    style={{ color: "var(--text-main)" }}
+                  >
+                    {t("composer.title")}
+                  </span>
+                  <div
+                    role="tablist"
+                    aria-label={t("composer.title")}
+                    className="order-3 sm:order-2 flex w-full sm:inline-flex sm:w-auto sm:mr-auto items-center rounded-full p-0.5 border shrink-0"
+                    style={{
+                      backgroundColor: "var(--surface-subtle)",
+                      borderColor: "var(--border-subtle)",
+                    }}
+                  >
+                    {(["SHARE", "REVIEW"] as PostType[]).map(value => (
+                      <Button
+                        key={value}
+                        type="button"
+                        role="tab"
+                        id={`postTypeTab${value}`}
+                        aria-selected={postType === value}
+                        variant="ghost"
+                        size="sm"
+                        className="flex-1 sm:flex-initial h-7 rounded-full px-3 text-xs font-semibold whitespace-nowrap"
+                        style={{
+                          backgroundColor: postType === value ? "var(--accent)" : "transparent",
+                          color: postType === value ? "var(--accent-fg)" : "var(--text-sub)",
+                        }}
+                        disabled={publishing}
+                        onClick={() => {
+                          setPostType(value);
+                          setFieldErrors(null);
+                          if (value === "SHARE") setAttributes([]);
+                        }}
+                      >
+                        {postTypeLabels[value] ?? POST_TYPE_LABELS[value]}
+                      </Button>
+                    ))}
                   </div>
                   <Button
                     id="minimizeComposer"
                     type="button"
                     variant="ghost"
                     size="icon"
-                    className="minimize-composer h-8 w-8 rounded-full"
+                    className="order-2 sm:order-3 minimize-composer h-8 w-8 rounded-full shrink-0"
                     aria-label={t("composer.toggleClose")}
                     onClick={() => {
                       rememberSelection();
@@ -616,11 +663,22 @@ export function Composer({ visible }: { visible: boolean }) {
                     borderColor: "var(--border-subtle)",
                   }}
                 >
-                  <img className="share-avatar-mini mt-1 rounded-full shrink-0" src={assetUrl(self.avatar)} alt="" />
+                  <div className="flex items-start pt-1 shrink-0 self-start">
+                    <img
+                      className="share-avatar-mini w-8 h-8 rounded-full object-cover shrink-0 border"
+                      style={{ borderColor: "var(--border-subtle)" }}
+                      src={selfAvatarSrc}
+                      alt=""
+                      onError={(event) => {
+                        const fallback = monogramDataUrl(selfDisplayName);
+                        if (event.currentTarget.src !== fallback) event.currentTarget.src = fallback;
+                      }}
+                    />
+                  </div>
                   <Textarea
                     ref={input}
                     id="shareTextInput"
-                    className="share-text-input flex-1 min-w-0 bg-transparent text-sm"
+                    className="share-text-input flex-1 min-w-0 bg-transparent text-sm resize-none"
                     aria-label={t("composer.title")}
                     placeholder={postType === "REVIEW" ? t("composer.placeholderReview") : t("composer.placeholderShare")}
                     autoComplete="off"
@@ -629,7 +687,7 @@ export function Composer({ visible }: { visible: boolean }) {
                     disabled={publishing}
                     style={{
                       minHeight: 44,
-                      resize: "vertical",
+                      resize: "none",
                       outline: "none",
                       boxShadow: "none",
                       border: 0,
@@ -743,23 +801,25 @@ export function Composer({ visible }: { visible: boolean }) {
                     <span className="text-xs font-semibold mr-1" style={{ color: "var(--text-main)" }}>
                       {t("composer.starScoreLabel")}
                     </span>
-                    {[1, 2, 3, 4, 5].map(score => (
-                      <Button
-                        key={score}
-                        type="button"
-                        variant="ghost"
-                        size="icon"
-                        className="h-7 w-7 rounded-full"
-                        data-author-score={score}
-                        aria-label={t("composer.starAria", { score })}
-                        aria-pressed={authorScore === score}
-                        disabled={publishing}
-                        style={{ color: authorScore !== null && score <= authorScore ? "var(--score-amber)" : "var(--text-sub)" }}
-                        onClick={() => setAuthorScore(authorScore === score ? null : score)}
-                      >
-                        <Star size={16} aria-hidden="true" fill={authorScore !== null && score <= authorScore ? "currentColor" : "none"} />
-                      </Button>
-                    ))}
+                    <div className="inline-flex items-center gap-1 shrink-0">
+                      {[1, 2, 3, 4, 5].map(score => (
+                        <Button
+                          key={score}
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          className="h-7 w-7 rounded-full"
+                          data-author-score={score}
+                          aria-label={t("composer.starAria", { score })}
+                          aria-pressed={authorScore === score}
+                          disabled={publishing}
+                          style={{ color: authorScore !== null && score <= authorScore ? "var(--score-amber)" : "var(--text-sub)" }}
+                          onClick={() => setAuthorScore(authorScore === score ? null : score)}
+                        >
+                          <Star size={16} aria-hidden="true" fill={authorScore !== null && score <= authorScore ? "currentColor" : "none"} />
+                        </Button>
+                      ))}
+                    </div>
                     {authorScore !== null && (
                       <span className="ml-auto text-xs font-bold tabular-nums" style={{ color: "var(--score-amber)" }}>
                         {authorScore}.0 / 5
