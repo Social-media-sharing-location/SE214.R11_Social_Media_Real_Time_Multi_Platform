@@ -52,7 +52,7 @@ Tài liệu này tổng hợp toàn bộ các hạng mục nợ kỹ thuật, c�
 - **Phân hệ / Module:** `docs/SE214-39-nghiem-thu.md`
 - **Nguồn:** Review PR #68 (`SE214-39`) bởi `@Jandz01`.
 - **Thay đổi đã thực hiện:**
-  Cập nhật kết quả gateway sau PR #63 và test trace ID mới: **46/46 tests PASS** trên lần chạy module sau sửa.
+  Cập nhật kết quả gateway sau PR #63, PR #74 và test trace ID mới: **47/47 tests PASS** trên lần chạy module sau sửa.
 
 ---
 
@@ -65,7 +65,7 @@ Tài liệu này tổng hợp toàn bộ các hạng mục nợ kỹ thuật, c�
 - **Nguồn:** Review PR #54 (`SE214-41`) bởi `@NguyenAnhTuM10`.
 - **Thay đổi đã thực hiện:**
   Validate action/rejectionReason fail-fast trước, sau đó lấy PostgreSQL Transaction Advisory Lock (`pg_advisory_xact_lock`) theo `placeId` và đọc lại `currentStatus` tươi từ DB cho **cả hai nhánh** `APPROVE` và `REJECT`. Ngăn chặn race condition khi 2 Admin bấm Approve/Reject đồng thời. Bổ sung 2 unit test `reviewDecision_rejectAfterApproved_throwsConflict` và `reviewDecision_approveAfterRejected_throwsConflict`.
-- **Ghi chú tích hợp:** PR #69 (`SE214-60`) cũng sửa `reviewDecision()`. Khi tích hợp hai nhánh, giữ kiểm tra trạng thái Place của #69 cùng advisory lock và status re-read cho cả Approve/Reject.
+- **Ghi chú tích hợp:** Đã tích hợp cùng PR #69 (`SE214-60`): giữ cả kiểm tra trạng thái Place (`requireVerifiablePlace`) trong nhánh `APPROVE` lẫn advisory lock và status re-read cho cả `APPROVE` và `REJECT`.
 
 ---
 
