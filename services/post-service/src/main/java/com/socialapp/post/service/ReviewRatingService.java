@@ -133,7 +133,7 @@ public class ReviewRatingService {
         return result.put("nReview", score.reviewCount()).put("summaryVersion", scores.summaryVersion(placeId));
     }
 
-    /** Verifies an actingFanpageId read context (no data source yet, see {@link PlaceFanpageVerifier}). */
+    /** Verifies an actingFanpageId read context (checked against fanpage-service by {@link PlaceFanpageVerifier}). */
     void requireFanpageContext(String fanpageId, String placeId, String viewer) {
         requireFanpageCaller(fanpageId, viewer);
         if (!fanpages.isOfficialFanpageManager(fanpageId, placeId, viewer)) {

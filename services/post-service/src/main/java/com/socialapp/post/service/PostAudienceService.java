@@ -34,22 +34,25 @@ public class PostAudienceService {
     private final PlaceLinkedPostService posts;
     private final PlaceLinkedPostAccess access;
     private final PostAccountClient accounts;
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper;
     private final Clock clock;
 
     @org.springframework.beans.factory.annotation.Autowired
     public PostAudienceService(PostAudienceRepository audience, PostIdempotencyRepository idempotency,
-                               PlaceLinkedPostService posts, PlaceLinkedPostAccess access, PostAccountClient accounts) {
-        this(audience, idempotency, posts, access, accounts, Clock.systemUTC());
+                               PlaceLinkedPostService posts, PlaceLinkedPostAccess access, PostAccountClient accounts,
+                               ObjectMapper mapper) {
+        this(audience, idempotency, posts, access, accounts, mapper, Clock.systemUTC());
     }
 
     PostAudienceService(PostAudienceRepository audience, PostIdempotencyRepository idempotency,
-                        PlaceLinkedPostService posts, PlaceLinkedPostAccess access, PostAccountClient accounts, Clock clock) {
+                        PlaceLinkedPostService posts, PlaceLinkedPostAccess access, PostAccountClient accounts,
+                        ObjectMapper mapper, Clock clock) {
         this.audience = audience;
         this.idempotency = idempotency;
         this.posts = posts;
         this.access = access;
         this.accounts = accounts;
+        this.mapper = mapper;
         this.clock = clock;
     }
 
@@ -170,9 +173,10 @@ public class PostAudienceService {
                 throw new PostPayloadFailure(409, "CONCURRENT_MODIFICATION", "Post was modified concurrently",
                         Map.of("currentVersion", version));
             }
+            // Same order as updateReview/updateShare: an archived or merged Place is simply not found.
+            if (!"ACTIVE".equals(row.get("record_status"))) throw new PostPayloadFailure(404, "PLACE_NOT_FOUND", "Place not found");
             String businessStatus = (String) row.get("business_status");
-            if (!"ACTIVE".equals(row.get("record_status"))
-                    || !("ACTIVE".equals(businessStatus) || "TEMPORARILY_CLOSED".equals(businessStatus))) {
+            if (!("ACTIVE".equals(businessStatus) || "TEMPORARILY_CLOSED".equals(businessStatus))) {
                 throw new PostPayloadFailure(409, "PLACE_CLOSED", "Place does not allow this change",
                         businessStatus == null ? Map.of() : Map.of("businessStatus", businessStatus));
             }

@@ -72,7 +72,7 @@ class FriendsReviewAnonymityTest {
         service.setAccess(access);
         ratings = new ReviewRatingService(posts, ratingRows, mock(PlaceScoreRepository.class), idempotency, accounts,
                 access, fanpages, mapper, clock);
-        audienceService = new PostAudienceService(audience, idempotency, service, access, accounts, clock);
+        audienceService = new PostAudienceService(audience, idempotency, service, access, accounts, mapper, clock);
 
         relate("friend", false, true);
         relate("follower", false, false);
@@ -320,6 +320,15 @@ class FriendsReviewAnonymityTest {
                     assertThat(failure.code()).isEqualTo("CONCURRENT_MODIFICATION");
                     assertThat(failure.details()).containsEntry("currentVersion", 4L);
                 });
+    }
+
+    @Test
+    void archivedPlaceIsNotFoundForAnUpgrade() {
+        CurrentUserContext.setForTests("author", List.of("USER"));
+        var row = locked("FRIENDS", "PUBLISHED", 3);
+        row.put("record_status", "ARCHIVED");
+        when(audience.lockTyped("review")).thenReturn(Optional.of(row));
+        assertCode(() -> patch(TO_PUBLIC), 404, "PLACE_NOT_FOUND");
     }
 
     @Test
