@@ -6,6 +6,7 @@ import { ExternalLink, MapPin, Star } from "lucide-react";
 import { api, ApiError, SessionChangedError } from "@/lib/api-client";
 import { useSocial } from "@/components/social-provider";
 import { PlaceMap } from "@/components/place-map";
+import type { MapStatus } from "@/lib/place-map";
 import { SecureImage } from "@/components/secure-media";
 import { Button } from "@/components/ui/button";
 import { DEFAULT_LOCALE, resolveLocaleTools, translate, type CopyKey, type Locale } from "@/lib/i18n";
@@ -36,11 +37,11 @@ type SubSectionState<T> =
   | { key: string; status: "error"; message: string }
   | { key: string; status: "ready"; data: T };
 
-function formatPublishedAt(value?: string): string | null {
+function formatPublishedAt(value?: string, locale: Locale = "vi"): string | null {
   if (!value) return null;
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
-  return date.toLocaleString("vi-VN");
+  return date.toLocaleString(locale === "en" ? "en-US" : "vi-VN");
 }
 
 function isAbortError(error: unknown): boolean {
@@ -74,29 +75,14 @@ function ReviewAuthorAvatar({ label, anonymous }: { label: string; anonymous: bo
   return (
     <span
       aria-hidden="true"
-      className="inline-flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden rounded-full border border-border"
+      className="inline-flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden rounded-full border border-border text-[11px] font-bold text-white select-none"
+      style={{
+        background: anonymous
+          ? "linear-gradient(135deg, #334155 0%, #475569 100%)"
+          : "linear-gradient(135deg, #0f2930 0%, #0d9488 100%)",
+      }}
     >
-      <svg viewBox="0 0 32 32" className="h-full w-full">
-        <defs>
-          <linearGradient id={anonymous ? "anonAv" : "authAv"} x1="0" y1="0" x2="1" y2="1">
-            <stop offset="0%" stopColor={anonymous ? "#334155" : "#0f2930"} />
-            <stop offset="100%" stopColor={anonymous ? "#475569" : "#0d9488"} />
-          </linearGradient>
-        </defs>
-        <rect width="32" height="32" rx="16" fill={`url(#${anonymous ? "anonAv" : "authAv"})`} />
-        <text
-          x="50%"
-          y="54%"
-          dominantBaseline="middle"
-          textAnchor="middle"
-          fill="#ffffff"
-          fontSize="11"
-          fontWeight="700"
-          fontFamily="system-ui, -apple-system, sans-serif"
-        >
-          {initials}
-        </text>
-      </svg>
+      {initials}
     </span>
   );
 }
@@ -127,7 +113,7 @@ function renderPlacePostCard(post: PlacePostRead, authenticated: boolean, locale
   const authorLabel = canViewAuthor
     ? post.author.displayName || post.author.id
     : isEn ? "Anonymous user" : "Người dùng ẩn danh";
-  const publishedLabel = formatPublishedAt(post.publishedAt);
+  const publishedLabel = formatPublishedAt(post.publishedAt, locale);
   const visibleMedia = (post.mediaUrls ?? []).filter(url =>
     url.startsWith("/api/media/") ? authenticated : /^https?:\/\//.test(url),
   );
@@ -234,7 +220,6 @@ export function PlaceDetail({ id }: { id: string }) {
   const [primaryReload, setPrimaryReload] = useState(0);
   const [ratingReload, setRatingReload] = useState(0);
   const [postsReload, setPostsReload] = useState(0);
-  const mapWrapperRef = useRef<HTMLDivElement>(null);
   const [rawMapPhase, setRawMapPhase] = useState<{ id: string; phase: "loading" | "ready" | "unconfigured" | "error" }>({
     id,
     phase: "loading",
@@ -402,36 +387,17 @@ export function PlaceDetail({ id }: { id: string }) {
     mapPlace && mapPlace.location.latitude !== null && mapPlace.location.longitude !== null,
   );
 
-  useEffect(() => {
-    const container = mapWrapperRef.current;
-    if (!hasCoords || !container || typeof MutationObserver !== "function") return;
-    let active = true;
-    const syncMapPhase = () => {
-      if (!active) return;
-      const region = container.querySelector('[role="region"]');
-      const alertEl = container.querySelector('[role="alert"]');
-      if (region && !region.hasAttribute("hidden") && region.getAttribute("aria-busy") === "false") {
-        setRawMapPhase({ id, phase: "ready" });
-        return;
-      }
-      if (alertEl) {
-        const message = alertEl.textContent || "";
-        setRawMapPhase({
-          id,
-          phase: message.includes("chưa được cấu hình") || message.includes("not configured") ? "unconfigured" : "error",
-        });
-        return;
-      }
-      setRawMapPhase({ id, phase: "loading" });
-    };
-    void Promise.resolve().then(syncMapPhase);
-    const observer = new MutationObserver(syncMapPhase);
-    observer.observe(container, { childList: true, subtree: true, attributes: true, characterData: true });
-    return () => {
-      active = false;
-      observer.disconnect();
-    };
-  }, [hasCoords, placeState.status, id]);
+  function handleMapStatusChange(status: MapStatus) {
+    const nextPhase: "loading" | "ready" | "unconfigured" | "error" =
+      status.phase === "ready"
+        ? "ready"
+        : status.phase === "error"
+          ? status.message.includes("chưa được cấu hình") || status.message.includes("not configured")
+            ? "unconfigured"
+            : "error"
+          : "loading";
+    setRawMapPhase(prev => (prev.id === id && prev.phase === nextPhase ? prev : { id, phase: nextPhase }));
+  }
 
   if (placeState.status === "loading") {
     return (
@@ -592,7 +558,6 @@ export function PlaceDetail({ id }: { id: string }) {
           </div>
 
           <div
-            ref={mapWrapperRef}
             data-map-status={hasCoords ? mapPhase : "no-coordinates"}
             className={
               hasCoords && mapPhase !== "ready"
@@ -676,7 +641,7 @@ export function PlaceDetail({ id }: { id: string }) {
                 </div>
               </div>
             )}
-            <PlaceMap key={place.id} point={mapPoint} placeName={place.name} locale={locale} />
+            <PlaceMap key={place.id} point={mapPoint} placeName={place.name} locale={locale} onStatusChange={handleMapStatusChange} />
           </div>
         </div>
       </section>
