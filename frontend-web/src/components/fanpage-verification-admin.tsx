@@ -151,6 +151,11 @@ export function FanpageVerificationQueue({ version }: { version: number }) {
     };
   }, [statusFilter, version, locale]);
 
+  const selectedId = selected?.id ?? "";
+  const selectedFanpageId = selected?.fanpageId ?? "";
+  const selectedPlaceId = selected?.placeId ?? "";
+  const selectedMediaKey = selected?.evidenceMediaIds.join(",") ?? "";
+
   useEffect(() => {
     const seq = ++mediaRequestSeqRef.current;
     let active = true;
@@ -164,13 +169,14 @@ export function FanpageVerificationQueue({ version }: { version: number }) {
       setPlaceInfo(null);
       setMediaItems([]);
       setMediaWarning("");
-      if (!selected) return;
+      if (!selectedId) return;
 
+      const mediaIds = selectedMediaKey ? selectedMediaKey.split(",") : [];
       const [pageRes, placeRes, mediaRes] = await Promise.all([
-        getFanpage(selected.fanpageId).catch(() => null),
-        getOfficialPlace(selected.placeId).catch(() => null),
+        getFanpage(selectedFanpageId).catch(() => null),
+        getOfficialPlace(selectedPlaceId).catch(() => null),
         Promise.allSettled(
-          selected.evidenceMediaIds.map((mediaId) => getMediaMetadata(mediaId)),
+          mediaIds.map((mediaId) => getMediaMetadata(mediaId)),
         ),
       ]);
       if (
@@ -191,14 +197,18 @@ export function FanpageVerificationQueue({ version }: { version: number }) {
       }
       setMediaItems(resolvedMedia);
       if (failedCount > 0) {
-        setMediaWarning(t("fanpage.adminMediaFailed"));
+        setMediaWarning(
+          typeof translate === "function"
+            ? translate(locale, "fanpage.adminMediaFailed")
+            : "Some evidence images could not be loaded.",
+        );
       }
     })();
 
     return () => {
       active = false;
     };
-  }, [selected, version, t]);
+  }, [selectedId, selectedFanpageId, selectedPlaceId, selectedMediaKey, version, locale]);
 
   function syncRecord(updated: VerificationDto) {
     setItems((prev) =>

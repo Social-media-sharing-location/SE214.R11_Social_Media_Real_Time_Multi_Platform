@@ -218,3 +218,42 @@ test('Review Focus #2 & AT-32: FanpageVerificationQueue filters, validates rejec
   assert.equal(harness.states[2].status, 'CONFLICT', 'selected item synced to CONFLICT');
   assert.equal(harness.states[1][0].status, 'CONFLICT', 'list row synced to CONFLICT');
 });
+
+test('FanpageVerificationQueue useEffect dependency lists contain only stable primitive values (never unstable t closure)', () => {
+  const capturedDeps = [];
+  const harness = makeStateHarness(['PENDING', [samplePending], samplePending, null, null, [], '', '', false, false, '', '']);
+  const mod = loadTsx('../src/components/fanpage-verification-admin.tsx', {
+    react: {
+      ...harness.react,
+      useEffect: (_cb, deps) => {
+        if (deps) capturedDeps.push(deps);
+      },
+    },
+    'next/link': { __esModule: true, default: 'a' },
+    'lucide-react': new Proxy({}, { get: (_, k) => String(k) }),
+    './social-provider': { useSocial: () => ({ locale: 'vi', setLocale() {} }) },
+    './system-admin-access': {
+      useSystemAdminAccess: () => ({ version: 1, authorized: true, loading: false, error: '', retry() {} }),
+    },
+    '@/lib/api-client': { api: { getVersion: () => 1 } },
+    '@/lib/i18n': i18n,
+    '@/lib/fanpage-contract': contract,
+    '@/lib/fanpage-api': {
+      listAdminVerifications: async () => ({ content: [], page: 0, size: 20, totalElements: 0, totalPages: 0, last: true }),
+      getVerification: async () => samplePending,
+      decideVerification: async () => samplePending,
+      getMediaMetadata: async () => ({ id: 'm-1', url: '/api/media/m-1/content/a.png' }),
+      getFanpage: async () => ({ id: 'pg-2', name: 'Clone' }),
+      getOfficialPlace: async () => null,
+    },
+    './secure-media': { SecureImage: 'img' },
+    '@/components/ui/button': { Button: 'button' },
+    '@/components/ui/textarea': { Textarea: 'textarea' },
+  });
+  harness.reset();
+  mod.FanpageVerificationQueue({ version: 1 });
+  assert.ok(capturedDeps.length >= 2);
+  for (const depList of capturedDeps) {
+    assert.equal(depList.some(d => typeof d === 'function'), false, 'effect deps must not contain unstable function closures');
+  }
+});
