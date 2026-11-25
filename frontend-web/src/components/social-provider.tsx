@@ -61,7 +61,18 @@ function useSocialState() {
   // Latest committed post cache, read by purges that finish after an await (never a stale closure).
   const postCache = useRef<{ posts: Post[]; feedIds: string[]; profilePostIds: Record<string, string[]> }>({ posts: [], feedIds: [], profilePostIds: {} });
   const [notifications, setNotifications] = useState<NotificationView[]>([]);
-  const [preferences, setPreferences] = useState({ audience: "Public", notifications: true }), [theme, setTheme] = useState("light");
+  const [preferences, setPreferences] = useState({ audience: "Public", notifications: true }), [theme, setThemeState] = useState("light");
+  const setTheme = useCallback((next: string | ((current: string) => string)) => {
+    setThemeState(current => {
+      const resolved = (typeof next === "function" ? next(current) : next) === "dark" ? "dark" : "light";
+      try { localStorage.setItem("vibesocial_theme", resolved); } catch { /* ignore storage errors */ }
+      if (typeof document !== "undefined") {
+        document.documentElement.dataset.theme = resolved;
+        document.documentElement.classList.toggle("dark", resolved === "dark");
+      }
+      return resolved;
+    });
+  }, []);
   const [locale, setLocaleState] = useState<Locale>(DEFAULT_LOCALE);
   const setLocale = useCallback((next: Locale | ((current: Locale) => Locale)) => {
     setLocaleState(current => {
@@ -556,7 +567,7 @@ function useSocialState() {
       if (typeof document !== "undefined") document.documentElement.lang = storedLocale;
       try {
         const storedTheme = localStorage.getItem("vibesocial_theme");
-        if (storedTheme === "dark" || storedTheme === "light") setTheme(storedTheme);
+        if (storedTheme === "dark" || storedTheme === "light") setThemeState(storedTheme);
       } catch { /* ignore private-browsing storage errors */ }
       setReady(true);
     });
@@ -581,7 +592,7 @@ function useSocialState() {
         setComposerDraft({ text: typeof stored.text === "string" ? stored.text : "", attachments: [], audience: typeof stored.audience === "string" ? normalizeAudiencePreference(stored.audience) : null });
         setMessageDrafts(stored.messages && typeof stored.messages === "object" ? Object.fromEntries(Object.entries(stored.messages).filter((entry): entry is [string, string] => typeof entry[1] === "string")) : {});
         if (stored.preferences && typeof stored.preferences.audience === "string") setPreferences({ audience: normalizeAudiencePreference(stored.preferences.audience), notifications: stored.preferences.notifications !== false });
-        setTheme(localStorage.getItem("vibesocial_theme") === "dark" ? "dark" : "light");
+        setThemeState(localStorage.getItem("vibesocial_theme") === "dark" ? "dark" : "light");
       } catch { setStorageError("Không đọc được tùy chọn trình duyệt. Dữ liệu server không bị ảnh hưởng."); }
       setDraftAccount(session.accountId);
       try { await refreshData(); } catch { /* Retry banner displays errors; failed authentication clears the session. */ }
@@ -641,7 +652,7 @@ function useSocialState() {
     catch { /* A failed draft save must never replace server data. */ }
   }, [draftAccount, session?.accountId, composerDraft.text, composerDraft.audience, messageDrafts, preferences]);
   useEffect(() => { postCache.current = { posts, feedIds, profilePostIds }; }, [posts, feedIds, profilePostIds]);
-  useEffect(() => { document.documentElement.dataset.theme = theme; document.documentElement.classList.toggle("dark", theme === "dark"); try { localStorage.setItem("vibesocial_theme", theme); } catch {} }, [theme]);
+  useEffect(() => { document.documentElement.dataset.theme = theme; document.documentElement.classList.toggle("dark", theme === "dark"); }, [theme]);
   useEffect(() => { document.documentElement.lang = locale; }, [locale]);
   useEffect(() => { if (!toast) return; const timer = setTimeout(() => writeToast(""), 4200); return () => clearTimeout(timer); }, [toast]);
   const setPreview = useCallback((value: Preview | null) => { if (value) previewFocus.current = document.activeElement as HTMLElement; writePreview(value); }, []);
@@ -659,7 +670,9 @@ function useSocialState() {
     blocked, friendshipStatuses, profilePostIds,
     notifications, preferences, setPreferences, theme, setTheme, locale, setLocale,
     preview, setPreview, previewFocus, composerDraft, setComposerDraft, messageDrafts, setMessageDrafts,
-    storageStatus: "Bản nháp/tùy chọn lưu theo tài khoản trên trình duyệt; dữ liệu nghiệp vụ lưu ở backend.", storageError,
+    storageStatus: locale === "en"
+      ? "Drafts & preferences stay in this browser; account and social data live on the backend."
+      : "Bản nháp/tùy chọn lưu theo tài khoản trên trình duyệt; dữ liệu nghiệp vụ lưu ở backend.", storageError,
     toast, setToast, shareFlight, clearShareFlight, chatConnected,
     createPost, createTypedPost, upgradePostVisibility, openComposerForPlace, composerSignal,
     editPost, deletePost, addComment, loadComments, editComment, deleteComment, reactToPost, toggleSave, reportPost,

@@ -407,9 +407,13 @@ export function AppShell({ children }: { children: ReactNode }) {
     if (toggle && (!panel || panel.hidden)) {
       toggle.click();
     }
-    const input = document.getElementById("shareTextInput");
-    input?.focus();
-    input?.scrollIntoView({ behavior: "smooth", block: "center" });
+    const dock = document.getElementById("shareDock");
+    dock?.scrollIntoView({ behavior: "smooth", block: "center" });
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(() => document.getElementById("shareTextInput")?.focus());
+    } else {
+      document.getElementById("shareTextInput")?.focus();
+    }
   }
 
   if (pathname === "/login") {
@@ -432,7 +436,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             mainRef.current?.focus();
           }}
         >
-          Skip to content
+          {locale === "en" ? "Skip to content" : "Chuyển đến nội dung chính"}
         </a>
         <div className="mx-auto flex min-h-screen w-full max-w-5xl flex-col px-3 sm:px-5 py-3">
           <header className="pill-dock sticky top-3 z-40 mb-5 flex flex-wrap items-center justify-between gap-2 rounded-full px-3 sm:px-4 py-2">
@@ -531,7 +535,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           mainRef.current?.focus();
         }}
       >
-        Skip to content
+        {locale === "en" ? "Skip to content" : "Chuyển đến nội dung chính"}
       </a>
 
       {/* Floating Dynamic Pill Dock */}
@@ -597,7 +601,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                       <span
                         className="badge tabular-nums rounded-full px-1.5 text-[10.5px] font-bold"
                         id="friendsBadge"
-                        style={{ backgroundColor: "var(--status-open)", color: "#ffffff" }}
+                        style={{ backgroundColor: "var(--status-open)", color: "var(--accent-fg)" }}
                       >
                         {requests.length}
                       </span>
@@ -606,7 +610,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                       <span
                         className="badge tabular-nums rounded-full px-1.5 text-[10.5px] font-bold"
                         id="notificationsBadge"
-                        style={{ backgroundColor: "var(--score-amber)", color: "#ffffff" }}
+                        style={{ backgroundColor: "var(--score-amber)", color: "var(--accent-fg)" }}
                       >
                         {unreadNotifications}
                       </span>
@@ -644,7 +648,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                   }}
                 >
                   <MapPin size={13} aria-hidden="true" />
-                  <span className="hidden xs:inline sm:inline">{mobileShowMap ? t("shell.showFeed") : t("shell.showMap")}</span>
+                  <span className="hidden sm:inline">{mobileShowMap ? t("shell.showFeed") : t("shell.showMap")}</span>
                 </button>
               )}
 
@@ -752,7 +756,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                       returning.current = true;
                     }}
                   >
-                    <ArrowLeft size={14} /> {t("post.backToFeed")}
+                    <ArrowLeft size={14} /> {backHref === "/" ? t("post.backToFeed") : locale === "en" ? "Back" : "Quay lại"}
                   </Link>
                 )}
                 <h1 className="text-xl sm:text-2xl font-bold tracking-tight m-0 break-words" style={{ color: "var(--text-main)" }}>

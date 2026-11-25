@@ -116,15 +116,19 @@ select:focus-visible {
   width: 100%;
   height: auto;
 }
-.post-photo-row { display: flex; gap: 10px; max-width: 100%; margin-top: 8px; padding: 6px 6px 10px; overflow-x: auto; scrollbar-width: thin; }
-.post-photo-row .post-photo-thumbnail { display: flex; align-items: center; justify-content: center; flex: 0 0 200px; width: 200px; height: 160px; margin-top: 0; background: var(--nav-hover); }
-.post-photo-thumbnail img { display: block; width: 100%; height: 100%; object-fit: scale-down; }
+.post-photo-row:not(.bento-media-grid) { display: flex; gap: 10px; max-width: 100%; margin-top: 8px; padding: 6px 6px 10px; overflow-x: auto; scrollbar-width: thin; }
+.post-photo-row:not(.bento-media-grid) .post-photo-thumbnail:not(.bento-media-item) { display: flex; align-items: center; justify-content: center; flex: 0 0 200px; width: 200px; height: 160px; margin-top: 0; background: var(--nav-hover); }
+.post-photo-thumbnail:not(.bento-media-item) img { display: block; width: 100%; height: 100%; object-fit: scale-down; }
+.bento-media-grid.post-photo-row,
 .bento-media-grid {
   display: grid;
   gap: 8px;
   grid-template-columns: minmax(0, 1fr);
   width: 100%;
   min-width: 0;
+  margin-top: 0;
+  padding: 0;
+  overflow: visible;
 }
 .bento-media-grid[data-count="2"] {
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -135,13 +139,17 @@ select:focus-visible {
 .bento-media-grid[data-count="3"] .bento-media-item:first-child {
   grid-column: 1 / -1;
 }
+.bento-media-grid .bento-media-item,
 .bento-media-item {
   width: 100%;
+  height: auto;
+  flex: none;
   aspect-ratio: 16 / 10;
   border-radius: 18px;
   overflow: hidden;
   background: var(--surface-subtle);
 }
+.bento-media-grid .bento-media-item img,
 .bento-media-item img {
   display: block;
   width: 100%;
@@ -224,6 +232,47 @@ select:focus-visible {
 }
 [data-slot="dialog-overlay"] {
   backdrop-filter: blur(5px);
+}
+.platform-dialog.comment-side-sheet[data-slot="dialog-content"] {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: auto;
+  transform: none;
+  margin: 0;
+  width: min(460px, 100vw);
+  max-width: 100vw;
+  height: 100dvh;
+  max-height: 100dvh;
+  border-radius: 24px 0 0 24px;
+  border-left: 1px solid var(--border-subtle);
+  background: var(--surface-card);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 20px;
+  overflow: hidden;
+}
+@media (min-width: 768px) {
+  body:has(.comment-side-sheet) [data-slot="dialog-overlay"] {
+    backdrop-filter: none;
+    background: rgba(15, 23, 42, 0.22);
+  }
+}
+@media (max-width: 767px) {
+  .platform-dialog.comment-side-sheet[data-slot="dialog-content"] {
+    top: auto;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    width: 100vw;
+    height: auto;
+    max-height: 86dvh;
+    border-radius: 24px 24px 0 0;
+    border-left: 0;
+    border-top: 1px solid var(--border-subtle);
+  }
 }
 .story-dialog[data-slot="dialog-content"] {
   padding: 0;
@@ -353,6 +402,36 @@ select:focus-visible {
   .quick-nav .theme-toggle {
     padding: 0;
   }
+}
+
+/* Spatial Bento overrides neutralizing legacy sidebar .quick-nav & 760px screen cap */
+.screen-content {
+  max-width: none;
+  width: 100%;
+}
+.pill-dock .quick-nav {
+  position: static;
+  inset: auto;
+  margin-top: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.pill-dock .quick-nav a {
+  display: inline-flex;
+}
+.pill-dock .quick-nav .theme-toggle {
+  min-height: 32px;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  justify-content: center;
+}
+.pill-dock .quick-nav .sign-in-link {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  justify-content: center;
 }
 
 /* SE214-38 relationship surface — friend vs follow vs pending vs blocked must read
