@@ -22,10 +22,23 @@ def fail(path, method="POST"):
         "status": 500, "message": f"Fixture: {method} {path} failed"})
 
 
+MENU_ACTION_MAP = {
+    "Save Post": "save",
+    "Report": "report",
+    "Edit Post": "edit",
+    "Delete Post": "delete",
+}
+
+
 async def menu(browser, post_id, label):
     await click(browser, f'#post{post_id} .card-more-btn')
     await poll(browser, "document.querySelector('[role=menuitem]')", "post menu opens")
-    await browser.evaluate(f"[...document.querySelectorAll('[role=menuitem]')].find(el => el.textContent.trim() === {json.dumps(label)}).click()")
+    action = MENU_ACTION_MAP.get(label, "")
+    await browser.evaluate(
+        f"([...document.querySelectorAll('[role=menuitem]')].find(el => "
+        f"(el.dataset.menuAction && el.dataset.menuAction === {json.dumps(action)}) || "
+        f"el.textContent.trim() === {json.dumps(label)})).click()"
+    )
 
 
 async def run(browser):
@@ -62,6 +75,14 @@ async def run(browser):
     await poll(browser, "document.querySelector('[data-place-id=\"place-1\"]') !== null", "seeded place is searchable", 15)
     await click(browser, '[data-place-id="place-1"]')
     await poll(browser, "document.querySelector('[aria-label^=\"Đổi địa điểm\"]') !== null", "composer binds the place", 15)
+    await input_text(browser, "#shareTextInput", "Line one")
+    await browser.evaluate("document.querySelector('#shareTextInput').focus()")
+    for event_type in ("keyDown", "keyUp"):
+        await browser.send("Input.dispatchKeyEvent", {
+            "type": event_type, "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13,
+            **({"text": "\r", "unmodifiedText": "\r"} if event_type == "keyDown" else {}),
+        })
+    await poll(browser, "document.querySelector('#shareTextInput').value.includes('\\n')", "plain Enter inserts newline without submitting")
     await input_text(browser, "#shareTextInput", "Fixture post draft")
     fail("/api/posts")
     await click(browser, "#sendPostBtn")
@@ -144,11 +165,12 @@ async def run(browser):
     print("PASS reaction server counts, reaction removal, saved/report requests", flush=True)
 
     await menu(browser, "post-2", "Edit Post")
-    await input_text(browser, '[aria-label="Edit post text"]', "Fixture edited post")
+    edit_selector = '[data-testid="edit-post-textarea"], [aria-label="Chỉnh sửa nội dung bài viết"], [aria-label="Edit post text"]'
+    await input_text(browser, edit_selector, "Fixture edited post")
     fail("/api/posts/post-2", "PUT")
     await click(browser, '[data-testid="save-post-edit"]')
     await poll(browser, "document.querySelector('[role=dialog] [role=alert]')", "edit error is visible")
-    assert await browser.evaluate("document.querySelector('[aria-label=\"Edit post text\"]').value === 'Fixture edited post'")
+    assert await browser.evaluate(f"document.querySelector({json.dumps(edit_selector)}).value === 'Fixture edited post'")
     await click(browser, '[data-testid="save-post-edit"]')
     await poll(browser, "!document.querySelector('[role=dialog]') && document.querySelector('#postpost-2 [data-post-text]').textContent === 'Fixture edited post'", "edit succeeds after retry")
     await menu(browser, "post-2", "Delete Post")

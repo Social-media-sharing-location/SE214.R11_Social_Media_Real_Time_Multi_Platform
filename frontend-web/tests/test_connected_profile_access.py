@@ -147,7 +147,7 @@ async def login(browser, email):
 
 
 async def logout(browser):
-    await hit(browser, '[aria-label="Sign out"]')
+    await hit(browser, '[data-action="sign-out"], [aria-label="Đăng xuất"], [aria-label="Sign out"]')
     await poll(
         browser,
         "!sessionStorage.getItem('vibesocial.session.v1') && (location.pathname === '/login' || document.querySelector('a[href=\"/login\"]') !== null)",
@@ -248,7 +248,7 @@ async def run(browser):
     await submit(browser, '[data-form="settings"]')
     await poll(
         browser,
-        "document.querySelector('[data-settings-status]')?.textContent.includes('Changes saved.')",
+        "/(?:Đã lưu cài đặt|Changes saved\\.)/.test(document.querySelector('[data-settings-status]')?.textContent || '')",
         "Owner profile save confirmed",
         timeout=15,
     )
