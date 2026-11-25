@@ -11,5 +11,9 @@ public enum NotificationType {
     MESSAGE,
     TAG,
     FOLLOW,
-    POST_DISCARDED
+    POST_DISCARDED,
+    /** Admin approved or rejected the recipient's Place proposal. */
+    PLACE_PROPOSAL,
+    /** A Post that waited on the recipient's Place proposal was published. */
+    PENDING_POST
 }

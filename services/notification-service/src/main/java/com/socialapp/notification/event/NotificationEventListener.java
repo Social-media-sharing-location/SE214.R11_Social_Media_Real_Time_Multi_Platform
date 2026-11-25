@@ -5,8 +5,9 @@ import com.socialapp.common.event.FollowEvent;
 import com.socialapp.common.event.FriendRequestEvent;
 import com.socialapp.common.event.KafkaTopics;
 import com.socialapp.common.event.MessageEvent;
-import com.socialapp.common.event.PostTaggedEvent;
+import com.socialapp.common.event.PlaceModerationEvent;
 import com.socialapp.common.event.PostDiscardedEvent;
+import com.socialapp.common.event.PostTaggedEvent;
 import com.socialapp.common.event.ReactionEvent;
 import com.socialapp.notification.document.NotificationType;
 import com.socialapp.notification.service.NotificationService;
@@ -15,6 +16,13 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.stereotype.Component;
 
+import java.time.Instant;
+
+/**
+ * Turns business events into notifications. Every event is only published after its change
+ * committed, and each notification id is derived from the event itself, so a redelivered event
+ * (Kafka is at-least-once) never creates a duplicate.
+ */
 @Slf4j
 @Component
 @RequiredArgsConstructor
@@ -29,14 +37,24 @@ public class NotificationEventListener {
         notificationService.notifyPostDiscarded(event);
     }
 
+    @KafkaListener(topics = KafkaTopics.PLACE_MODERATION, groupId = "${spring.kafka.consumer.group-id}")
+    public void onPlaceModeration(PlaceModerationEvent event) {
+        if (isBlank(event.eventId()) || isBlank(event.recipientId())) {
+            return;
+        }
+        notificationService.notifyPlaceModeration(event);
+    }
+
     @KafkaListener(topics = KafkaTopics.FRIEND_REQUEST, groupId = "${spring.kafka.consumer.group-id}")
     public void onFriendRequest(FriendRequestEvent event) {
+        String id = "friend-request:" + event.requesterId() + ":" + event.targetUserId() + ":" + event.status()
+                + ":" + epoch(event.occurredAt());
         if ("PENDING".equals(event.status())) {
-            notificationService.createAndPush(event.targetUserId(), event.requesterId(), NotificationType.FRIEND_REQUEST,
-                    null, null, "Someone sent you a friend request");
+            notificationService.createAndPushOnce(id, event.targetUserId(), event.requesterId(),
+                    NotificationType.FRIEND_REQUEST, null, null, "Someone sent you a friend request", event.occurredAt());
         } else if ("ACCEPTED".equals(event.status())) {
-            notificationService.createAndPush(event.requesterId(), event.targetUserId(), NotificationType.FRIEND_REQUEST,
-                    null, null, "Your friend request was accepted");
+            notificationService.createAndPushOnce(id, event.requesterId(), event.targetUserId(),
+                    NotificationType.FRIEND_REQUEST, null, null, "Your friend request was accepted", event.occurredAt());
         }
     }
 
@@ -45,9 +63,9 @@ public class NotificationEventListener {
         if (event.authorId().equals(event.targetOwnerId())) {
             return;
         }
-        notificationService.createAndPush(event.targetOwnerId(), event.authorId(), NotificationType.COMMENT,
-                event.targetType(), event.targetId(),
-                "Someone commented on your " + event.targetType().toLowerCase());
+        notificationService.createAndPushOnce("comment:" + event.commentId(), event.targetOwnerId(), event.authorId(),
+                NotificationType.COMMENT, event.targetType(), event.targetId(),
+                "Someone commented on your " + event.targetType().toLowerCase(), event.occurredAt());
     }
 
     @KafkaListener(topics = KafkaTopics.REACTION, groupId = "${spring.kafka.consumer.group-id}")
@@ -55,8 +73,9 @@ public class NotificationEventListener {
         if (event.removed() || event.userId().equals(event.targetOwnerId())) {
             return;
         }
-        notificationService.createAndPush(event.targetOwnerId(), event.userId(), NotificationType.REACTION,
-                event.targetType(), event.targetId(), "Someone reacted to your " + event.targetType().toLowerCase());
+        notificationService.createAndPushOnce("reaction:" + event.reactionId(), event.targetOwnerId(), event.userId(),
+                NotificationType.REACTION, event.targetType(), event.targetId(),
+                "Someone reacted to your " + event.targetType().toLowerCase(), event.occurredAt());
     }
 
     @KafkaListener(topics = KafkaTopics.MESSAGE, groupId = "${spring.kafka.consumer.group-id}")
@@ -68,8 +87,9 @@ public class NotificationEventListener {
         String truncated = (preview != null && preview.length() > MESSAGE_PREVIEW_MAX_LENGTH)
                 ? preview.substring(0, MESSAGE_PREVIEW_MAX_LENGTH) + "..."
                 : preview;
-        notificationService.createAndPush(event.recipientId(), event.senderId(), NotificationType.MESSAGE,
-                "CONVERSATION", event.conversationId(), "New message: " + truncated);
+        notificationService.createAndPushOnce("message:" + event.messageId(), event.recipientId(), event.senderId(),
+                NotificationType.MESSAGE, "CONVERSATION", event.conversationId(), "New message: " + truncated,
+                event.occurredAt());
     }
 
     @KafkaListener(topics = KafkaTopics.POST_TAGGED, groupId = "${spring.kafka.consumer.group-id}")
@@ -77,14 +97,25 @@ public class NotificationEventListener {
         if (event.authorId().equals(event.taggedUserId())) {
             return;
         }
-        notificationService.createAndPush(event.taggedUserId(), event.authorId(), NotificationType.TAG,
-                "POST", event.postId(), "Someone tagged you in a post");
+        notificationService.createAndPushOnce("tag:" + event.postId() + ":" + event.taggedUserId(),
+                event.taggedUserId(), event.authorId(), NotificationType.TAG,
+                "POST", event.postId(), "Someone tagged you in a post", event.occurredAt());
     }
 
     /** Only published on an explicit follow — see FollowService — so there's no unfollow counterpart to filter out here. */
     @KafkaListener(topics = KafkaTopics.FOLLOW, groupId = "${spring.kafka.consumer.group-id}")
     public void onFollow(FollowEvent event) {
-        notificationService.createAndPush(event.followeeId(), event.followerId(), NotificationType.FOLLOW,
-                "USER", event.followerId(), "Someone started following you");
+        notificationService.createAndPushOnce("follow:" + event.followerId() + ":" + event.followeeId() + ":"
+                        + epoch(event.occurredAt()), event.followeeId(), event.followerId(), NotificationType.FOLLOW,
+                "USER", event.followerId(), "Someone started following you", event.occurredAt());
+    }
+
+    private static boolean isBlank(String value) {
+        return value == null || value.isBlank();
+    }
+
+    /** Events without a timestamp are legacy; they still get a stable id for their payload. */
+    private static String epoch(Instant occurredAt) {
+        return occurredAt == null ? "legacy" : Long.toString(occurredAt.toEpochMilli());
     }
 }

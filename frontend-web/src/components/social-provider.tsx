@@ -5,6 +5,7 @@ import { api, ApiError, SessionChangedError } from "@/lib/api-client";
 import { normalizePostDto, privacyToApi, toComment, toMessage, toPerson, toPost } from "@/lib/adapters";
 import { buildProfileUpdatePayload, validateProfileImageFile, type ProfileUpdateInput } from "@/lib/profile-contract";
 import { StompConnection } from "@/lib/realtime";
+import { notificationHref } from "@/lib/notification-link";
 import {
   normalizeAudiencePreference,
   openComposerDraftForPlace,
@@ -336,13 +337,11 @@ function useSocialState() {
     result.content.forEach(profile => profileCache.current.set(profile.id, toPerson(profile))); syncPeople();
   }), [perform, syncPeople]);
   const renderNotifications = useCallback(async (data: NotificationDto[]) => {
-    await ensureProfiles(data.map(item => item.actorId));
+    await ensureProfiles(data.map(item => item.actorId ?? undefined));
     setNotifications(data.map(item => {
       const other = item.targetId ? conversationIndex.current.get(item.targetId) : undefined;
-      const href = item.type === "FRIEND_REQUEST" ? "/friends/requests" : item.type === "MESSAGE" ? other ? `/messages/${encodeURIComponent(other)}` : "/messages"
-        : item.targetType === "POST" ? `/post/${encodeURIComponent(item.targetId || "")}`
-        : item.targetType === "USER" ? `/profile/${encodeURIComponent(item.actorId || item.targetId || "")}` : "/notifications";
-      return { id: item.id, actorId: item.actorId, name: profileCache.current.get(item.actorId || "")?.name || "Thông báo", href, text: item.message || item.type, detail: new Date(item.createdAt).toLocaleString("vi"), unread: !item.read };
+      const href = notificationHref(item, other);
+      return { id: item.id, actorId: item.actorId ?? undefined, name: profileCache.current.get(item.actorId || "")?.name || "Thông báo", href, text: item.message || item.type, detail: new Date(item.createdAt).toLocaleString("vi"), unread: !item.read };
     }));
   }, [ensureProfiles]);
   const refreshNotifications = useCallback(async () => { await renderNotifications(await pages<NotificationDto>("/api/notifications/me")); }, [renderNotifications]);

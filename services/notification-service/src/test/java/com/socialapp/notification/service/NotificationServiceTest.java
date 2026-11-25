@@ -1,24 +1,29 @@
 package com.socialapp.notification.service;
 
-import com.socialapp.common.exception.ForbiddenException;
+import com.socialapp.common.dto.ContentAccessResponse;
+import com.socialapp.common.event.PlaceModerationEvent;
+import com.socialapp.common.event.PostDiscardedEvent;
 import com.socialapp.common.exception.ResourceNotFoundException;
+import com.socialapp.notification.client.UserRelationshipClient;
 import com.socialapp.notification.document.Notification;
 import com.socialapp.notification.document.NotificationType;
+import com.socialapp.notification.dto.NotificationResponse;
 import com.socialapp.notification.repository.NotificationRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
-import org.mockito.Mock;
-import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.data.domain.Page;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 
 import java.time.Instant;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -30,168 +35,254 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * Unit tests for NotificationService — persistence + WebSocket push on
- * creation, and the REST-facing read/mark-read/unread-count operations,
- * including the ownership check on markRead. The repository and
- * SimpMessagingTemplate are mocked.
+ * NotificationService with a mocked repository and WebSocket template, and an access policy whose
+ * post/comment/relationship answers are controlled per test. Covers the recipient-only API, event
+ * deduplication and the read-time privacy rules: owner, stranger, Friend/Follow-only, Block and a
+ * privacy change after the notification was created.
  */
-@ExtendWith(MockitoExtension.class)
 class NotificationServiceTest {
 
-    @Mock
-    private NotificationRepository notificationRepository;
+    private static final Instant NOW = Instant.parse("2026-11-28T00:00:00Z");
 
-    private SimpMessagingTemplate messagingTemplate;
-    private NotificationService notificationService;
+    private NotificationRepository repository;
+    private SimpMessagingTemplate messaging;
+    private NotificationService service;
+
+    /** "postId:viewerId" pairs the post-service would allow; everything else is not readable. */
+    private final Set<String> readablePosts = new HashSet<>();
+    /** "a:b" pairs with a block in either direction. */
+    private final Set<String> blocks = new HashSet<>();
+    private boolean postServiceDown;
+    private boolean userServiceDown;
+    private final AtomicInteger postChecks = new AtomicInteger();
 
     @BeforeEach
     void setUp() {
-        messagingTemplate = mock(SimpMessagingTemplate.class);
-        notificationService = new NotificationService(notificationRepository, messagingTemplate);
+        repository = mock(NotificationRepository.class);
+        messaging = mock(SimpMessagingTemplate.class);
+        NotificationAccessPolicy policy = new NotificationAccessPolicy(
+                (post, viewer) -> {
+                    postChecks.incrementAndGet();
+                    if (postServiceDown) throw new IllegalStateException("post-service unavailable");
+                    boolean readable = readablePosts.contains(post + ":" + viewer);
+                    return new ContentAccessResponse(readable, readable, null);
+                },
+                (comment, viewer) -> new ContentAccessResponse(true, readablePosts.contains(comment + ":" + viewer), null),
+                (author, viewer) -> {
+                    if (userServiceDown) throw new IllegalStateException("user-service unavailable");
+                    boolean blocked = blocks.contains(author + ":" + viewer) || blocks.contains(viewer + ":" + author);
+                    return new UserRelationshipClient.Relationship(blocked, false);
+                });
+        service = new NotificationService(repository, messaging, policy);
+        when(repository.insert(any(Notification.class))).thenAnswer(call -> call.getArgument(0));
+        when(repository.save(any(Notification.class))).thenAnswer(call -> call.getArgument(0));
+    }
+
+    private static Notification tag(String id, String recipient, String actor, String post) {
+        return Notification.builder().id(id).recipientId(recipient).actorId(actor).type(NotificationType.TAG)
+                .targetType("POST").targetId(post).message("Someone tagged you in a post").createdAt(NOW).build();
+    }
+
+    private List<NotificationResponse> listFor(String user, Notification... stored) {
+        Pageable pageable = PageRequest.of(0, 20);
+        when(repository.findByRecipientIdOrderByCreatedAtDesc(user, pageable)).thenReturn(new PageImpl<>(List.of(stored), pageable, stored.length));
+        return service.getMyNotifications(user, pageable).getContent();
+    }
+
+    // ---- AC1: only the recipient's own notifications ----
+
+    @Test
+    void listQueriesOnlyTheCallersNotifications() {
+        readablePosts.add("post-1:bob");
+        List<NotificationResponse> mine = listFor("bob", tag("n1", "bob", "alice", "post-1"));
+
+        assertThat(mine).extracting(NotificationResponse::id).containsExactly("n1");
+        verify(repository).findByRecipientIdOrderByCreatedAtDesc(eq("bob"), any());
+        verify(repository, never()).findByRecipientIdOrderByCreatedAtDesc(eq("alice"), any());
+    }
+
+    @Test
+    void anotherUsersNotificationIsNotFoundForReadAndDeleteAndIsNeverChanged() {
+        Notification bobs = tag("n1", "bob", "alice", "post-1");
+        when(repository.findById("n1")).thenReturn(Optional.of(bobs));
+
+        assertThatThrownBy(() -> service.markRead("n1", "eve")).isInstanceOf(ResourceNotFoundException.class)
+                .hasMessage("Notification not found");
+        assertThatThrownBy(() -> service.delete("n1", "eve")).isInstanceOf(ResourceNotFoundException.class)
+                .hasMessage("Notification not found");
+        when(repository.findById("missing")).thenReturn(Optional.empty());
+        assertThatThrownBy(() -> service.markRead("missing", "eve")).isInstanceOf(ResourceNotFoundException.class)
+                .hasMessage("Notification not found");
+
+        assertThat(bobs.isRead()).isFalse();
+        verify(repository, never()).save(any());
+        verify(repository, never()).delete(any(Notification.class));
+    }
+
+    @Test
+    void ownerMarksReadAndDeletes() {
+        readablePosts.add("post-1:bob");
+        Notification bobs = tag("n1", "bob", "alice", "post-1");
+        when(repository.findById("n1")).thenReturn(Optional.of(bobs));
+
+        NotificationResponse read = service.markRead("n1", "bob");
+        assertThat(read.read()).isTrue();
+        assertThat(read.actorId()).isEqualTo("alice");
+        service.delete("n1", "bob");
+        verify(repository).delete(bobs);
+    }
+
+    @Test
+    void markAllReadTouchesOnlyTheCallersUnreadNotifications() {
+        Notification n1 = tag("n1", "bob", "alice", "post-1");
+        Notification n2 = tag("n2", "bob", "carol", "post-2");
+        when(repository.findByRecipientIdAndReadFalse("bob")).thenReturn(List.of(n1, n2));
+
+        service.markAllRead("bob");
+
+        assertThat(n1.isRead()).isTrue();
+        assertThat(n2.isRead()).isTrue();
+        verify(repository).saveAll(List.of(n1, n2));
+    }
+
+    // ---- AC3/AC4: content and links follow access rights at read time ----
+
+    @Test
+    void friendsPostTagIsRestrictedForAStrangerAndFullForAFriend() {
+        // alice tagged bob (friend) and eve (stranger, maybe Follow-only) in a FRIENDS post
+        readablePosts.add("friends-post:bob");
+
+        NotificationResponse friend = listFor("bob", tag("n1", "bob", "alice", "friends-post")).get(0);
+        NotificationResponse stranger = listFor("eve", tag("n2", "eve", "alice", "friends-post")).get(0);
+
+        assertThat(friend.restricted()).isFalse();
+        assertThat(friend.actorId()).isEqualTo("alice");
+        assertThat(friend.targetId()).isEqualTo("friends-post");
+        assertThat(stranger.restricted()).isTrue();
+        assertThat(stranger.actorId()).as("author of a post eve may not read stays hidden").isNull();
+        assertThat(stranger.targetId()).isNull();
+        assertThat(stranger.targetType()).isNull();
+        assertThat(stranger.message()).isEqualTo(NotificationResponse.RESTRICTED_MESSAGE);
+    }
+
+    @Test
+    void privacyNarrowedAfterCreationRestrictsTheExistingNotification() {
+        readablePosts.add("post-1:bob");
+        Notification stored = tag("n1", "bob", "alice", "post-1");
+        assertThat(listFor("bob", stored).get(0).restricted()).isFalse();
+
+        readablePosts.remove("post-1:bob"); // alice changed the post from PUBLIC to FRIENDS
+        assertThat(listFor("bob", stored).get(0).restricted()).isTrue();
+        assertThat(stored.getActorId()).as("stored document is untouched").isEqualTo("alice");
+    }
+
+    @Test
+    void blockInEitherDirectionHidesTheNotificationFromListBadgeAndPush() {
+        readablePosts.add("post-1:bob");
+        Notification fromAlice = tag("n1", "bob", "alice", "post-1");
+        Notification fromCarol = tag("n2", "bob", "carol", "post-1");
+        blocks.add("bob:alice"); // bob blocked alice
+
+        assertThat(listFor("bob", fromAlice, fromCarol)).extracting(NotificationResponse::id).containsExactly("n2");
+        when(repository.findByRecipientIdAndReadFalse("bob")).thenReturn(List.of(fromAlice, fromCarol));
+        assertThat(service.unreadCount("bob")).isEqualTo(1);
+
+        blocks.clear();
+        blocks.add("alice:bob"); // the other direction
+        assertThat(listFor("bob", fromAlice)).isEmpty();
+        service.createAndPushOnce("tag:post-1:bob", "bob", "alice", NotificationType.TAG, "POST", "post-1",
+                "Someone tagged you in a post", NOW);
+        verify(messaging, never()).convertAndSendToUser(eq("bob"), eq(NotificationService.QUEUE), any());
+    }
+
+    @Test
+    void failedChecksFailClosed() {
+        postServiceDown = true;
+        NotificationResponse view = listFor("bob", tag("n1", "bob", "alice", "post-1")).get(0);
+        assertThat(view.restricted()).isTrue();
+        assertThat(view.actorId()).isNull();
+
+        postServiceDown = false;
+        readablePosts.add("post-1:bob");
+        userServiceDown = true;
+        Notification follow = Notification.builder().id("n2").recipientId("bob").actorId("alice")
+                .type(NotificationType.FOLLOW).targetType("USER").targetId("alice").message("m").createdAt(NOW).build();
+        NotificationResponse followView = listFor("bob", follow).get(0);
+        assertThat(followView.restricted()).isTrue();
+        assertThat(followView.actorId()).isNull();
+    }
+
+    @Test
+    void ownerSeesNotificationsAboutTheirOwnPostAndChecksAreMemoizedPerPage() {
+        readablePosts.add("own-post:bob");
+        Notification c1 = Notification.builder().id("c1").recipientId("bob").actorId("alice").type(NotificationType.COMMENT)
+                .targetType("POST").targetId("own-post").message("Someone commented on your post").createdAt(NOW).build();
+        Notification c2 = Notification.builder().id("c2").recipientId("bob").actorId("carol").type(NotificationType.REACTION)
+                .targetType("POST").targetId("own-post").message("Someone reacted to your post").createdAt(NOW).build();
+
+        assertThat(listFor("bob", c1, c2)).allMatch(view -> !view.restricted());
+        assertThat(postChecks.get()).isEqualTo(1);
+    }
+
+    @Test
+    void systemNotificationsAboutOwnProposalAreShownWithoutContentChecks() {
+        postServiceDown = true;
+        userServiceDown = true;
+        Notification discarded = Notification.builder().id("d").recipientId("bob").actorId("admin")
+                .type(NotificationType.POST_DISCARDED).targetType("POST").targetId("pending").message("m").createdAt(NOW).build();
+
+        NotificationResponse view = listFor("bob", discarded).get(0);
+        assertThat(view.restricted()).isFalse();
+        assertThat(view.targetId()).isEqualTo("pending");
+    }
+
+    // ---- AC2: one notification per business event ----
+
+    @Test
+    void redeliveredEventKeepsOneNotificationAndItsReadFlag() {
+        Notification existing = tag("tag:post-1:bob", "bob", "alice", "post-1");
+        existing.setRead(true);
+        readablePosts.add("post-1:bob");
+        when(repository.insert(any(Notification.class))).thenThrow(new DuplicateKeyException("duplicate"));
+        when(repository.findById("tag:post-1:bob")).thenReturn(Optional.of(existing));
+
+        Notification result = service.createAndPushOnce("tag:post-1:bob", "bob", "alice", NotificationType.TAG,
+                "POST", "post-1", "Someone tagged you in a post", NOW);
+
+        assertThat(result).isSameAs(existing);
+        assertThat(result.isRead()).isTrue();
+        verify(repository, never()).save(any());
     }
 
     @Test
     void discardedPostNotificationUsesEventIdAndIncludesCooldownDate() {
-        var now = Instant.parse("2026-11-21T00:00:00Z");
-        var event = new com.socialapp.common.event.PostDiscardedEvent("event", "post", "proposal", "author", "admin",
-                "REVIEW_COOLDOWN", "Cooldown", now.plusSeconds(86400), 2, now);
-        when(notificationRepository.insert(any(Notification.class))).thenAnswer(call -> call.getArgument(0));
-        var saved = notificationService.notifyPostDiscarded(event);
+        var event = new PostDiscardedEvent("event", "post", "proposal", "author", "admin",
+                "REVIEW_COOLDOWN", "Cooldown", NOW.plusSeconds(86400), 2, NOW);
+        Notification saved = service.notifyPostDiscarded(event);
         assertThat(saved.getId()).isEqualTo("post-discarded:event");
-        assertThat(saved.getRecipientId()).isEqualTo("author");
-        assertThat(saved.getMessage()).contains("2026-11-22T00:00:00Z");
-        verify(messagingTemplate).convertAndSendToUser("author", "/queue/notifications", saved);
+        assertThat(saved.getMessage()).contains("2026-11-29T00:00:00Z");
+        ArgumentCaptor<NotificationResponse> pushed = ArgumentCaptor.forClass(NotificationResponse.class);
+        verify(messaging).convertAndSendToUser(eq("author"), eq(NotificationService.QUEUE), pushed.capture());
+        assertThat(pushed.getValue().id()).isEqualTo("post-discarded:event");
     }
 
     @Test
-    void redeliveryPreservesReadStateAndRetriesPushAfterPersistence() {
-        var now = Instant.parse("2026-11-21T00:00:00Z");
-        var event = new com.socialapp.common.event.PostDiscardedEvent("event", "post", "proposal", "author", "admin",
-                "PROPOSAL_REJECTED", "Rejected", null, 2, now);
-        var existing = Notification.builder().id("post-discarded:event").recipientId("author").read(true).build();
-        when(notificationRepository.insert(any(Notification.class))).thenThrow(new org.springframework.dao.DuplicateKeyException("duplicate"));
-        when(notificationRepository.findById("post-discarded:event")).thenReturn(Optional.of(existing));
-        assertThat(notificationService.notifyPostDiscarded(event)).isSameAs(existing);
-        assertThat(existing.isRead()).isTrue();
-        verify(notificationRepository, never()).save(any());
-        verify(messagingTemplate).convertAndSendToUser("author", "/queue/notifications", existing);
-    }
+    void proposalDecisionAndPublishedPendingPostNotifyTheirRecipient() {
+        Notification approved = service.notifyPlaceModeration(new PlaceModerationEvent("e1", PlaceModerationEvent.PROPOSAL_DECIDED,
+                "proposer", "admin", "PLACE", "place-1", "APPROVED", null, NOW));
+        Notification rejected = service.notifyPlaceModeration(new PlaceModerationEvent("e2", PlaceModerationEvent.PROPOSAL_DECIDED,
+                "proposer", "admin", "PROPOSAL", "proposal-2", "REJECTED", "Trùng địa điểm", NOW));
+        Notification published = service.notifyPlaceModeration(new PlaceModerationEvent("e3", PlaceModerationEvent.PENDING_POST_PUBLISHED,
+                "author", "admin", "POST", "post-3", "APPROVED", null, NOW));
 
-    @Test
-    void createAndPush_savesNotificationAndPushesToRecipientQueue() {
-        when(notificationRepository.save(any(Notification.class))).thenAnswer(inv -> inv.getArgument(0));
-
-        Notification result = notificationService.createAndPush(
-                "bob", "alice", NotificationType.FRIEND_REQUEST, null, null, "Someone sent you a friend request");
-
-        assertThat(result.getRecipientId()).isEqualTo("bob");
-        assertThat(result.getActorId()).isEqualTo("alice");
-        assertThat(result.getType()).isEqualTo(NotificationType.FRIEND_REQUEST);
-        assertThat(result.isRead()).isFalse();
-
-        ArgumentCaptor<Notification> captor = ArgumentCaptor.forClass(Notification.class);
-        verify(messagingTemplate).convertAndSendToUser(eq("bob"), eq("/queue/notifications"), captor.capture());
-        assertThat(captor.getValue()).isSameAs(result);
-    }
-
-    @Test
-    void getMyNotifications_delegatesToRepositoryForCurrentUser() {
-        Pageable pageable = org.springframework.data.domain.PageRequest.of(0, 20);
-        Page<Notification> expected = new PageImpl<>(List.of(mock(Notification.class)));
-        when(notificationRepository.findByRecipientIdOrderByCreatedAtDesc("alice", pageable)).thenReturn(expected);
-
-        Page<Notification> result = notificationService.getMyNotifications("alice", pageable);
-
-        assertThat(result).isSameAs(expected);
-    }
-
-    @Test
-    void markRead_owner_marksReadAndSaves() {
-        Notification notification = Notification.builder()
-                .id("notif-1").recipientId("alice").actorId("bob")
-                .type(NotificationType.MESSAGE).read(false).createdAt(Instant.now()).build();
-        when(notificationRepository.findById("notif-1")).thenReturn(Optional.of(notification));
-        when(notificationRepository.save(any(Notification.class))).thenAnswer(inv -> inv.getArgument(0));
-
-        Notification result = notificationService.markRead("notif-1", "alice");
-
-        assertThat(result.isRead()).isTrue();
-        verify(notificationRepository).save(notification);
-    }
-
-    @Test
-    void markRead_notOwner_throwsForbiddenAndNeverSaves() {
-        Notification notification = Notification.builder()
-                .id("notif-1").recipientId("alice").actorId("bob")
-                .type(NotificationType.MESSAGE).read(false).createdAt(Instant.now()).build();
-        when(notificationRepository.findById("notif-1")).thenReturn(Optional.of(notification));
-
-        assertThatThrownBy(() -> notificationService.markRead("notif-1", "eve"))
-                .isInstanceOf(ForbiddenException.class);
-
-        verify(notificationRepository, never()).save(any());
-    }
-
-    @Test
-    void markRead_notFound_throwsResourceNotFound() {
-        when(notificationRepository.findById("missing")).thenReturn(Optional.empty());
-
-        assertThatThrownBy(() -> notificationService.markRead("missing", "alice"))
-                .isInstanceOf(ResourceNotFoundException.class);
-    }
-
-    @Test
-    void markAllRead_marksEveryUnreadNotificationForUserAndSavesAll() {
-        Notification n1 = Notification.builder().id("n1").recipientId("alice").read(false).createdAt(Instant.now()).build();
-        Notification n2 = Notification.builder().id("n2").recipientId("alice").read(false).createdAt(Instant.now()).build();
-        when(notificationRepository.findByRecipientIdAndReadFalse("alice")).thenReturn(List.of(n1, n2));
-
-        notificationService.markAllRead("alice");
-
-        assertThat(n1.isRead()).isTrue();
-        assertThat(n2.isRead()).isTrue();
-        verify(notificationRepository).saveAll(List.of(n1, n2));
-    }
-
-    @Test
-    void unreadCount_delegatesToRepositoryForCurrentUser() {
-        when(notificationRepository.countByRecipientIdAndReadFalse("alice")).thenReturn(5L);
-
-        long count = notificationService.unreadCount("alice");
-
-        assertThat(count).isEqualTo(5L);
-    }
-
-    @Test
-    void delete_owner_deletes() {
-        Notification notification = Notification.builder()
-                .id("notif-1").recipientId("alice").actorId("bob")
-                .type(NotificationType.MESSAGE).read(false).createdAt(Instant.now()).build();
-        when(notificationRepository.findById("notif-1")).thenReturn(Optional.of(notification));
-
-        notificationService.delete("notif-1", "alice");
-
-        verify(notificationRepository).delete(notification);
-    }
-
-    @Test
-    void delete_notOwner_throwsForbiddenAndNeverDeletes() {
-        Notification notification = Notification.builder()
-                .id("notif-1").recipientId("alice").actorId("bob")
-                .type(NotificationType.MESSAGE).read(false).createdAt(Instant.now()).build();
-        when(notificationRepository.findById("notif-1")).thenReturn(Optional.of(notification));
-
-        assertThatThrownBy(() -> notificationService.delete("notif-1", "eve"))
-                .isInstanceOf(ForbiddenException.class);
-
-        verify(notificationRepository, never()).delete(any(Notification.class));
-    }
-
-    @Test
-    void delete_notFound_throwsResourceNotFound() {
-        when(notificationRepository.findById("missing")).thenReturn(Optional.empty());
-
-        assertThatThrownBy(() -> notificationService.delete("missing", "alice"))
-                .isInstanceOf(ResourceNotFoundException.class);
+        assertThat(approved.getId()).isEqualTo("place-moderation:e1");
+        assertThat(approved.getType()).isEqualTo(NotificationType.PLACE_PROPOSAL);
+        assertThat(approved.getTargetId()).isEqualTo("place-1");
+        assertThat(approved.getMessage()).isEqualTo("Đề xuất địa điểm của bạn đã được duyệt");
+        assertThat(rejected.getMessage()).isEqualTo("Đề xuất địa điểm của bạn bị từ chối: Trùng địa điểm");
+        assertThat(published.getType()).isEqualTo(NotificationType.PENDING_POST);
+        assertThat(published.getRecipientId()).isEqualTo("author");
+        assertThat(published.getTargetType()).isEqualTo("POST");
+        verify(messaging).convertAndSendToUser(eq("author"), eq(NotificationService.QUEUE), any());
     }
 }

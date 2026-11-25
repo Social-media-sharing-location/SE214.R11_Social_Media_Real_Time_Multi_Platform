@@ -38,7 +38,7 @@ class PostDiscardedMongoTest {
         mongo = new MongoTemplate(client, "se214_25_test_" + UUID.randomUUID().toString().replace("-", ""));
         repository = new MongoRepositoryFactory(mongo).getRepository(NotificationRepository.class);
         messaging = mock(SimpMessagingTemplate.class);
-        listener = new NotificationEventListener(new NotificationService(repository, messaging));
+        listener = new NotificationEventListener(new NotificationService(repository, messaging, TestAccess.allowAll()));
     }
 
     @AfterEach
@@ -70,12 +70,12 @@ class PostDiscardedMongoTest {
     @Test
     void pushFailureAfterPersistenceIsRetryableWithoutDuplicateDocument() {
         doThrow(new IllegalStateException("Websocket unavailable")).doNothing()
-                .when(messaging).convertAndSendToUser(eq("author"), eq("/queue/notifications"), any(Notification.class));
+                .when(messaging).convertAndSendToUser(eq("author"), eq("/queue/notifications"), any());
         assertThatThrownBy(() -> listener.onPostDiscarded(event())).isInstanceOf(IllegalStateException.class);
         assertThat(repository.count()).isEqualTo(1);
         listener.onPostDiscarded(event());
         assertThat(repository.count()).isEqualTo(1);
-        verify(messaging, times(2)).convertAndSendToUser(eq("author"), eq("/queue/notifications"), any(Notification.class));
+        verify(messaging, times(2)).convertAndSendToUser(eq("author"), eq("/queue/notifications"), any());
     }
 
     @Test

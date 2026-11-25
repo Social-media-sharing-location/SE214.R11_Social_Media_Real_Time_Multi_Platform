@@ -4,11 +4,13 @@ import com.socialapp.common.event.CommentCreatedEvent;
 import com.socialapp.common.event.FollowEvent;
 import com.socialapp.common.event.FriendRequestEvent;
 import com.socialapp.common.event.MessageEvent;
+import com.socialapp.common.event.PlaceModerationEvent;
 import com.socialapp.common.event.PostDiscardedEvent;
 import com.socialapp.common.event.PostTaggedEvent;
 import com.socialapp.common.event.ReactionEvent;
 import com.socialapp.notification.document.Notification;
 import com.socialapp.notification.document.NotificationType;
+import com.socialapp.notification.dto.NotificationResponse;
 import com.socialapp.notification.repository.NotificationRepository;
 import com.socialapp.notification.service.NotificationService;
 import org.junit.jupiter.api.BeforeEach;
@@ -51,12 +53,13 @@ class NotificationEventListenerTest {
     @BeforeEach
     void setUp() {
         messagingTemplate = mock(SimpMessagingTemplate.class);
-        NotificationService notificationService = new NotificationService(notificationRepository, messagingTemplate);
+        NotificationService notificationService = new NotificationService(notificationRepository, messagingTemplate,
+                com.socialapp.notification.service.TestAccess.allowAll());
         listener = new NotificationEventListener(notificationService);
     }
 
     private void stubSaveEcho() {
-        when(notificationRepository.save(any(Notification.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(notificationRepository.insert(any(Notification.class))).thenAnswer(inv -> inv.getArgument(0));
     }
 
     // ---- FriendRequestEvent ----
@@ -69,7 +72,7 @@ class NotificationEventListenerTest {
         listener.onFriendRequest(event);
 
         ArgumentCaptor<Notification> captor = ArgumentCaptor.forClass(Notification.class);
-        verify(notificationRepository).save(captor.capture());
+        verify(notificationRepository).insert(captor.capture());
         assertThat(captor.getValue().getRecipientId()).isEqualTo("bob");
         assertThat(captor.getValue().getActorId()).isEqualTo("alice");
         assertThat(captor.getValue().getType()).isEqualTo(NotificationType.FRIEND_REQUEST);
@@ -84,7 +87,7 @@ class NotificationEventListenerTest {
         listener.onFriendRequest(event);
 
         ArgumentCaptor<Notification> captor = ArgumentCaptor.forClass(Notification.class);
-        verify(notificationRepository).save(captor.capture());
+        verify(notificationRepository).insert(captor.capture());
         assertThat(captor.getValue().getRecipientId()).isEqualTo("alice");
         assertThat(captor.getValue().getActorId()).isEqualTo("bob");
         assertThat(captor.getValue().getMessage()).isEqualTo("Your friend request was accepted");
@@ -96,7 +99,7 @@ class NotificationEventListenerTest {
 
         listener.onFriendRequest(event);
 
-        verify(notificationRepository, never()).save(any());
+        verify(notificationRepository, never()).insert(any(Notification.class));
     }
 
     // ---- CommentCreatedEvent ----
@@ -109,7 +112,7 @@ class NotificationEventListenerTest {
         listener.onCommentCreated(event);
 
         ArgumentCaptor<Notification> captor = ArgumentCaptor.forClass(Notification.class);
-        verify(notificationRepository).save(captor.capture());
+        verify(notificationRepository).insert(captor.capture());
         assertThat(captor.getValue().getRecipientId()).isEqualTo("bob");
         assertThat(captor.getValue().getActorId()).isEqualTo("alice");
         assertThat(captor.getValue().getType()).isEqualTo(NotificationType.COMMENT);
@@ -123,7 +126,7 @@ class NotificationEventListenerTest {
 
         listener.onCommentCreated(event);
 
-        verify(notificationRepository, never()).save(any());
+        verify(notificationRepository, never()).insert(any(Notification.class));
     }
 
     // ---- ReactionEvent ----
@@ -136,7 +139,7 @@ class NotificationEventListenerTest {
         listener.onReaction(event);
 
         ArgumentCaptor<Notification> captor = ArgumentCaptor.forClass(Notification.class);
-        verify(notificationRepository).save(captor.capture());
+        verify(notificationRepository).insert(captor.capture());
         assertThat(captor.getValue().getRecipientId()).isEqualTo("bob");
         assertThat(captor.getValue().getActorId()).isEqualTo("alice");
         assertThat(captor.getValue().getType()).isEqualTo(NotificationType.REACTION);
@@ -149,7 +152,7 @@ class NotificationEventListenerTest {
 
         listener.onReaction(event);
 
-        verify(notificationRepository, never()).save(any());
+        verify(notificationRepository, never()).insert(any(Notification.class));
     }
 
     @Test
@@ -158,7 +161,7 @@ class NotificationEventListenerTest {
 
         listener.onReaction(event);
 
-        verify(notificationRepository, never()).save(any());
+        verify(notificationRepository, never()).insert(any(Notification.class));
     }
 
     // ---- MessageEvent ----
@@ -171,7 +174,7 @@ class NotificationEventListenerTest {
         listener.onMessage(event);
 
         ArgumentCaptor<Notification> captor = ArgumentCaptor.forClass(Notification.class);
-        verify(notificationRepository).save(captor.capture());
+        verify(notificationRepository).insert(captor.capture());
         assertThat(captor.getValue().getRecipientId()).isEqualTo("bob");
         assertThat(captor.getValue().getActorId()).isEqualTo("alice");
         assertThat(captor.getValue().getType()).isEqualTo(NotificationType.MESSAGE);
@@ -189,7 +192,7 @@ class NotificationEventListenerTest {
         listener.onMessage(event);
 
         ArgumentCaptor<Notification> captor = ArgumentCaptor.forClass(Notification.class);
-        verify(notificationRepository).save(captor.capture());
+        verify(notificationRepository).insert(captor.capture());
         String expectedTruncated = "x".repeat(60) + "...";
         assertThat(captor.getValue().getMessage()).isEqualTo("New message: " + expectedTruncated);
     }
@@ -200,7 +203,7 @@ class NotificationEventListenerTest {
 
         listener.onMessage(event);
 
-        verify(notificationRepository, never()).save(any());
+        verify(notificationRepository, never()).insert(any(Notification.class));
     }
 
     // ---- PostTaggedEvent ----
@@ -213,7 +216,7 @@ class NotificationEventListenerTest {
         listener.onPostTagged(event);
 
         ArgumentCaptor<Notification> captor = ArgumentCaptor.forClass(Notification.class);
-        verify(notificationRepository).save(captor.capture());
+        verify(notificationRepository).insert(captor.capture());
         assertThat(captor.getValue().getRecipientId()).isEqualTo("bob");
         assertThat(captor.getValue().getActorId()).isEqualTo("alice");
         assertThat(captor.getValue().getType()).isEqualTo(NotificationType.TAG);
@@ -227,7 +230,7 @@ class NotificationEventListenerTest {
 
         listener.onPostTagged(event);
 
-        verify(notificationRepository, never()).save(any());
+        verify(notificationRepository, never()).insert(any(Notification.class));
     }
 
     // ---- FollowEvent ----
@@ -240,7 +243,7 @@ class NotificationEventListenerTest {
         listener.onFollow(event);
 
         ArgumentCaptor<Notification> captor = ArgumentCaptor.forClass(Notification.class);
-        verify(notificationRepository).save(captor.capture());
+        verify(notificationRepository).insert(captor.capture());
         assertThat(captor.getValue().getRecipientId()).isEqualTo("bob");
         assertThat(captor.getValue().getActorId()).isEqualTo("alice");
         assertThat(captor.getValue().getType()).isEqualTo(NotificationType.FOLLOW);
@@ -270,7 +273,10 @@ class NotificationEventListenerTest {
         assertThat(saved.getTargetType()).isEqualTo("POST");
         assertThat(saved.getTargetId()).isEqualTo("post-pending-1");
         assertThat(saved.getMessage()).isEqualTo("Không xác minh được địa điểm");
-        verify(messagingTemplate).convertAndSendToUser(eq("author-1"), eq("/queue/notifications"), eq(saved));
+        ArgumentCaptor<NotificationResponse> pushed = ArgumentCaptor.forClass(NotificationResponse.class);
+        verify(messagingTemplate).convertAndSendToUser(eq("author-1"), eq("/queue/notifications"), pushed.capture());
+        assertThat(pushed.getValue().id()).isEqualTo(saved.getId());
+        assertThat(pushed.getValue().restricted()).isFalse();
     }
 
     @Test
@@ -303,10 +309,82 @@ class NotificationEventListenerTest {
         ArgumentCaptor<Notification> captor = ArgumentCaptor.forClass(Notification.class);
         verify(notificationRepository, times(2)).insert(captor.capture());
         assertThat(captor.getAllValues().get(0).getMessage()).contains("2026-12-25T10:00:00Z");
-        ArgumentCaptor<Notification> pushed = ArgumentCaptor.forClass(Notification.class);
+        ArgumentCaptor<NotificationResponse> pushed = ArgumentCaptor.forClass(NotificationResponse.class);
         verify(messagingTemplate, times(2)).convertAndSendToUser(eq("author-1"), eq("/queue/notifications"), pushed.capture());
-        assertThat(pushed.getAllValues().get(0).getId()).isEqualTo("post-discarded:evt-cooldown-1");
-        assertThat(pushed.getAllValues().get(1)).isSameAs(persisted);
+        assertThat(pushed.getAllValues().get(0).id()).isEqualTo("post-discarded:evt-cooldown-1");
+        assertThat(pushed.getAllValues().get(1).message()).isEqualTo(persisted.getMessage());
         verify(notificationRepository, never()).save(any());
+    }
+
+    // ---- Idempotent ids: the same event redelivered maps to the same notification ----
+
+    @Test
+    void everySocialEventGetsAnIdDerivedFromTheEventItself() {
+        stubSaveEcho();
+        Instant at = Instant.parse("2026-11-28T01:02:03Z");
+        listener.onFriendRequest(new FriendRequestEvent("alice", "bob", "PENDING", at));
+        listener.onCommentCreated(new CommentCreatedEvent("c1", "POST", "post-1", "alice", "bob", null, at));
+        listener.onReaction(new ReactionEvent("r1", "POST", "post-1", "bob", "alice", "LIKE", false, at));
+        listener.onMessage(new MessageEvent("m1", "conv-1", "alice", "bob", "hi", at));
+        listener.onPostTagged(new PostTaggedEvent("post-1", "alice", "bob", at));
+        listener.onFollow(new FollowEvent("alice", "bob", at));
+
+        ArgumentCaptor<Notification> captor = ArgumentCaptor.forClass(Notification.class);
+        verify(notificationRepository, times(6)).insert(captor.capture());
+        assertThat(captor.getAllValues()).extracting(Notification::getId).containsExactly(
+                "friend-request:alice:bob:PENDING:" + at.toEpochMilli(),
+                "comment:c1",
+                "reaction:r1",
+                "message:m1",
+                "tag:post-1:bob",
+                "follow:alice:bob:" + at.toEpochMilli());
+        assertThat(captor.getAllValues()).extracting(Notification::getCreatedAt).containsOnly(at);
+    }
+
+    @Test
+    void redeliveredCommentEventDoesNotCreateASecondNotification() {
+        Instant at = Instant.parse("2026-11-28T01:02:03Z");
+        CommentCreatedEvent event = new CommentCreatedEvent("c1", "POST", "post-1", "alice", "bob", null, at);
+        Notification first = Notification.builder().id("comment:c1").recipientId("bob").actorId("alice")
+                .type(NotificationType.COMMENT).targetType("POST").targetId("post-1").read(true).createdAt(at).build();
+        when(notificationRepository.insert(any(Notification.class)))
+                .thenAnswer(inv -> inv.getArgument(0))
+                .thenThrow(new DuplicateKeyException("duplicate"));
+        when(notificationRepository.findById("comment:c1")).thenReturn(Optional.of(first));
+
+        listener.onCommentCreated(event);
+        listener.onCommentCreated(event);
+
+        verify(notificationRepository, times(2)).insert(any(Notification.class));
+        verify(notificationRepository, never()).save(any());
+        assertThat(first.isRead()).isTrue();
+    }
+
+    // ---- PlaceModerationEvent ----
+
+    @Test
+    void onPlaceModeration_notifiesProposerOnceByEventId() {
+        stubSaveEcho();
+        Instant at = Instant.parse("2026-11-28T01:02:03Z");
+        listener.onPlaceModeration(new PlaceModerationEvent("evt-1", PlaceModerationEvent.PROPOSAL_DECIDED,
+                "proposer", "admin", "PROPOSAL", "proposal-1", "REJECTED", "Không tồn tại", at));
+
+        ArgumentCaptor<Notification> captor = ArgumentCaptor.forClass(Notification.class);
+        verify(notificationRepository).insert(captor.capture());
+        assertThat(captor.getValue().getId()).isEqualTo("place-moderation:evt-1");
+        assertThat(captor.getValue().getRecipientId()).isEqualTo("proposer");
+        assertThat(captor.getValue().getType()).isEqualTo(NotificationType.PLACE_PROPOSAL);
+        assertThat(captor.getValue().getMessage()).contains("Không tồn tại");
+    }
+
+    @Test
+    void onPlaceModeration_withoutEventIdOrRecipient_isIgnored() {
+        Instant at = Instant.now();
+        listener.onPlaceModeration(new PlaceModerationEvent(null, PlaceModerationEvent.PROPOSAL_DECIDED,
+                "proposer", "admin", "PLACE", "p", "APPROVED", null, at));
+        listener.onPlaceModeration(new PlaceModerationEvent("e", PlaceModerationEvent.PENDING_POST_PUBLISHED,
+                " ", "admin", "POST", "p", "APPROVED", null, at));
+
+        verify(notificationRepository, never()).insert(any(Notification.class));
     }
 }

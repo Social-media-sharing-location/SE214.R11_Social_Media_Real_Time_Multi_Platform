@@ -8,6 +8,7 @@ import * as placeContract from '../src/lib/place-contract.ts';
 import * as postContract from '../src/lib/place-post-contract.ts';
 import * as profileContract from '../src/lib/profile-contract.ts';
 import * as socialContract from '../src/lib/social-relationship-contract.ts';
+import * as notificationLink from '../src/lib/notification-link.ts';
 import { ApiError, SessionChangedError } from '../src/lib/api-client.ts';
 
 // Execute the actual hook with controlled HTTP/socket scheduling. Only expose
@@ -39,7 +40,7 @@ function harness() {
     + '\nexport { useSocialState };';
   const exports = {};
   runInNewContext(ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText, {
-    exports, require: name => name === 'react' ? hooks : name.includes('api-client') ? { api, ApiError, SessionChangedError } : name.includes('adapters') ? adapters : name.includes('place-contract') ? placeContract : name.includes('place-post-contract') ? postContract : name.includes('profile-contract') ? profileContract : name.includes('social-relationship-contract') ? socialContract : name.includes('realtime') ? { StompConnection: Socket } : {},
+    exports, require: name => name === 'react' ? hooks : name.includes('api-client') ? { api, ApiError, SessionChangedError } : name.includes('adapters') ? adapters : name.includes('place-contract') ? placeContract : name.includes('place-post-contract') ? postContract : name.includes('profile-contract') ? profileContract : name.includes('social-relationship-contract') ? socialContract : name.includes('realtime') ? { StompConnection: Socket } : name.includes('notification-link') ? notificationLink : {},
     window: { location: { pathname: '/messages/friend', origin: 'http://localhost' } }, process: { env: {} }, URL, URLSearchParams,
     setTimeout: (...args) => { const timer = setTimeout(...args); timer.unref(); return timer; }, clearTimeout,
     setInterval: () => 1, clearInterval, FormData, Blob, File,
@@ -120,6 +121,18 @@ test('comment notification IDs never become post routes', async () => {
   const notifications = h.render().notifications;
   assert.equal(notifications[0].href, '/post/post-id');
   assert.equal(notifications[1].href, '/notifications');
+});
+
+test('restricted notifications show no actor and no link to the withheld post', async () => {
+  const h = harness(), state = h.render();
+  await state.__test.renderNotifications([{ id: 'n1', type: 'TAG', actorId: null, targetType: null, targetId: null,
+    message: 'Nội dung liên quan không còn khả dụng với bạn', restricted: true, read: false, createdAt: '2026-11-28T01:00:00Z' }]);
+  const [item] = h.render().notifications;
+  assert.equal(item.href, '/notifications');
+  assert.equal(item.actorId, undefined);
+  assert.equal(item.name, 'Thông báo');
+  assert.equal(item.text, 'Nội dung liên quan không còn khả dụng với bạn');
+  assert.equal(item.unread, true);
 });
 
 // --- SE214-27 deep review fixes -------------------------------------------------

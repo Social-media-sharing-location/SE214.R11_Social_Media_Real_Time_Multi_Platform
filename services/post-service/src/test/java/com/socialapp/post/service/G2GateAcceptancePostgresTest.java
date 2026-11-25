@@ -329,7 +329,10 @@ class G2GateAcceptancePostgresTest {
         assertThat(postState(shareId)).isEqualTo("PUBLISHED");
         assertThat(postState(reviewId)).isEqualTo("PUBLISHED");
         assertThat(count("review_creation_ledger")).isEqualTo(1);
-        assertThat(count("post_outbox")).isEqualTo(2);
+        assertThat(jdbc.queryForObject("select count(*) from post_outbox where event_type='POST_CREATED'", Long.class)).isEqualTo(2);
+        // Notifications: one for the decision (replays add none), one per published pending Post.
+        assertThat(jdbc.queryForObject("select count(*) from post_outbox where event_type='PROPOSAL_DECIDED'", Long.class)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("select count(*) from post_outbox where event_type='PENDING_POST_PUBLISHED'", Long.class)).isEqualTo(2);
 
         KafkaTemplate<String, Object> kafka = mock(KafkaTemplate.class);
         when(kafka.send(anyString(), anyString(), any())).thenReturn(CompletableFuture.completedFuture(null));
@@ -340,6 +343,7 @@ class G2GateAcceptancePostgresTest {
         ArgumentCaptor<Object> events = ArgumentCaptor.forClass(Object.class);
         verify(kafka, times(2)).send(org.mockito.ArgumentMatchers.eq(KafkaTopics.POST_CREATED), anyString(), events.capture());
         assertThat(events.getAllValues()).allSatisfy(event -> assertThat(event).isInstanceOf(PostCreatedEvent.class));
+        verify(kafka, times(3)).send(org.mockito.ArgumentMatchers.eq(KafkaTopics.PLACE_MODERATION), anyString(), any());
 
         // AT-42 + SE214-37 integration: Guest reads approved Place coordinates & published Place posts without auth
         CurrentUserContext.clearForTests();
