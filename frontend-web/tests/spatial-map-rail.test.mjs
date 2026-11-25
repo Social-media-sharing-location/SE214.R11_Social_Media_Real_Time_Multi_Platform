@@ -5,17 +5,19 @@ import { test } from 'node:test';
 import ts from 'typescript';
 import * as i18n from '../src/lib/i18n.ts';
 import * as placeContract from '../src/lib/place-contract.ts';
+import * as placePostContract from '../src/lib/place-post-contract.ts';
 
 const jsx = (type, props) => ({ type, props });
 const flatten = tree => Array.isArray(tree) ? tree.flatMap(flatten) : tree && typeof tree === 'object' ? [tree, ...flatten(tree.props?.children)] : [];
 
-function loadSpatialMapRail({ posts = [], people = [], following = [], blocked = [], locale = 'vi', activePlaceId = null } = {}) {
+function loadSpatialMapRail({ posts = [], placesById = {}, people = [], following = [], blocked = [], locale = 'vi', activePlaceId = null } = {}) {
   let geoCalled = 0;
   let openedPlace = null;
   let selectedPlace = null;
   const social = {
     self: { id: 'u1', name: 'Nguyễn Minh Quân', avatar: 'share_avatar_circle.png' },
     feedPosts: posts,
+    placesById,
     people,
     following,
     blocked,
@@ -45,6 +47,7 @@ function loadSpatialMapRail({ posts = [], people = [], following = [], blocked =
         if (name === './social-provider') return { useSocial: () => social };
         if (name === '@/lib/i18n') return i18n;
         if (name === '@/lib/place-contract') return placeContract;
+        if (name === '@/lib/place-post-contract') return placePostContract;
         if (name === '@/lib/adapters') return { assetUrl: v => v };
         if (name === '@/lib/social-relationship-contract') return { mapRelationshipError: () => 'err' };
         if (name === './ui/button') return { Button: 'button' };
@@ -106,4 +109,37 @@ test('SpatialMapRail omits 404 /places link for synthetic landmarks and links re
   });
   assert.ok(withRealPlace.nodes.some(n => n.props?.href === '/places/place-1'), 'links real feed place to /places/place-1');
   assert.ok(!withRealPlace.nodes.some(n => n.props?.['data-testid'] === 'spatial-directions-link'), 'omits fabricated directions when feed DTO has no coordinates');
+});
+
+test('SpatialMapRail respects hydrated PlaceDetail businessStatus and posting guard', () => {
+  const closedPlace = {
+    id: 'place-closed',
+    name: 'Quán Đã Đóng',
+    primaryCategoryId: 'restaurant-food',
+    secondaryCategoryIds: [],
+    businessStatus: 'PERMANENTLY_CLOSED',
+    recordStatus: 'ACTIVE',
+    location: { address: '12 Lê Lợi', latitude: 10.77, longitude: 106.70 },
+  };
+  const closedRail = loadSpatialMapRail({
+    posts: [{ id: 'p1', placeId: 'place-closed', author: 'A', text: 'Từng ngon', theme: 'blue', time: 'now', likes: 1, comments: [] }],
+    placesById: { 'place-closed': closedPlace },
+  });
+  const closedBtn = closedRail.nodes.find(n => n.props?.['data-testid'] === 'spatial-write-review-btn');
+  assert.equal(closedBtn?.props?.disabled, true, 'disables CTA for PERMANENTLY_CLOSED place');
+  closedBtn.props.onClick();
+  assert.equal(closedRail.getOpenedPlace(), null, 'never opens composer for closed place');
+  assert.ok(JSON.stringify(closedRail.nodes).includes('Đóng cửa vĩnh viễn'), 'displays real closed businessStatus');
+
+  const tempPlace = { ...closedPlace, id: 'place-temp', name: 'Quán Tạm Nghỉ', businessStatus: 'TEMPORARILY_CLOSED' };
+  const tempRail = loadSpatialMapRail({
+    posts: [{ id: 'p2', placeId: 'place-temp', author: 'A', text: 'Check', theme: 'blue', time: 'now', likes: 1, comments: [] }],
+    placesById: { 'place-temp': tempPlace },
+    locale: 'en',
+  });
+  const tempBtn = tempRail.nodes.find(n => n.props?.['data-testid'] === 'spatial-write-review-btn');
+  assert.equal(tempBtn?.props?.disabled, false);
+  tempBtn.props.onClick();
+  assert.deepEqual(tempRail.getOpenedPlace(), tempPlace, 'passes real hydrated PlaceDetail to openComposerForPlace');
+  assert.ok(JSON.stringify(tempRail.nodes).includes('Temporarily closed'));
 });
