@@ -8,6 +8,7 @@ import * as adapters from '../src/lib/adapters.ts';
 import * as i18n from '../src/lib/i18n.ts';
 import * as placeContract from '../src/lib/place-contract.ts';
 import * as postContract from '../src/lib/place-post-contract.ts';
+import * as savedContract from '../src/lib/saved-contract.ts';
 
 function postCardHarness({ post, upgrade = async () => {} }) {
   const slots = [], effects = [], toasts = [], upgrades = [];
@@ -65,6 +66,7 @@ function postCardHarness({ post, upgrade = async () => {} }) {
       : name.includes('lib/i18n') ? i18n
       : name.includes('place-contract') ? placeContract
       : name.includes('place-post-contract') ? postContract
+      : name.includes('saved-contract') ? savedContract
       : fallback,
   });
   function flatten(tree) { return Array.isArray(tree) ? tree.flatMap(flatten) : tree && typeof tree === 'object' ? [tree, ...flatten(tree.props?.children)] : []; }

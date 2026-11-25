@@ -8,6 +8,7 @@ import * as adapters from '../src/lib/adapters.ts';
 import * as i18n from '../src/lib/i18n.ts';
 import * as placeContract from '../src/lib/place-contract.ts';
 import * as postContract from '../src/lib/place-post-contract.ts';
+import * as savedContract from '../src/lib/saved-contract.ts';
 import * as socialContract from '../src/lib/social-relationship-contract.ts';
 
 function typedEditHarness({
@@ -147,6 +148,7 @@ function typedEditHarness({
         if (name.includes('lib/i18n')) return i18n;
         if (name.includes('place-contract')) return placeContract;
         if (name.includes('place-post-contract')) return { ...postContract, createIdempotencyKey: () => `edit-key-${++keySeq}` };
+        if (name.includes('saved-contract')) return savedContract;
         if (name.includes('social-relationship-contract')) return socialContract;
         return fallback;
       },
