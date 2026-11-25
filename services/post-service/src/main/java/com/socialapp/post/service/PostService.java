@@ -133,15 +133,29 @@ public class PostService {
 
     /**
      * Private Feign endpoint for new interactions (comment create/edit, reactions).
-     * Denied when the viewer cannot read the post, the linked Place no longer accepts
-     * interactions, or a block exists between the viewer and the post author.
+     * Returns exists=false when the viewer cannot read the post (no authorId or existence leak),
+     * returns denialCode=PLACE_CLOSED when the linked Place (or repost ancestor) is closed,
+     * and returns accessible=false without denialCode when blocked on a legacy post.
      */
     public ContentAccessResponse commentAccess(String id, String viewerId) {
         String viewer = blankToNull(viewerId);
         return postRepository.findById(id)
-                .map(post -> new ContentAccessResponse(true, canView(post, viewer)
-                        && !postRepository.isInteractionClosed(id)
-                        && !blockedWithAuthor(post, viewer), post.getAuthorId()))
+                .map(post -> {
+                    boolean checkBlockInCanView = viewer != null
+                            && !post.getAuthorId().equals(viewer)
+                            && postRepository.isPlaceLinked(id);
+                    if (!canView(post, viewer, checkBlockInCanView)) {
+                        return new ContentAccessResponse(false, false, null);
+                    }
+                    if (!checkBlockInCanView && blockedWithAuthor(post, viewer)) {
+                        return new ContentAccessResponse(true, false, post.getAuthorId());
+                    }
+                    if (postRepository.isInteractionClosed(id)) {
+                        return new ContentAccessResponse(true, false, post.getAuthorId(),
+                                ContentAccessResponse.DENIAL_PLACE_CLOSED);
+                    }
+                    return new ContentAccessResponse(true, true, post.getAuthorId());
+                })
                 .orElseGet(() -> new ContentAccessResponse(false, false, null));
     }
 
@@ -288,12 +302,20 @@ public class PostService {
     public Post sharePost(String id, ShareRequest request) {
         Post original = getPost(id);
         String currentUserId = CurrentUserContext.getUserId();
-        if (!canView(original, currentUserId)) {
+        boolean checkBlockInCanView = currentUserId != null
+                && !original.getAuthorId().equals(currentUserId)
+                && postRepository.isPlaceLinked(original.getId());
+        if (!canView(original, currentUserId, checkBlockInCanView)) {
             throw new ForbiddenException("You do not have permission to share this post");
         }
         // SE214-64: sharing is a new interaction, so a block either way rejects it.
-        if (blockedWithAuthor(original, currentUserId)) {
+        if (!checkBlockInCanView && blockedWithAuthor(original, currentUserId)) {
             throw new ForbiddenException("You cannot share this post because a block exists with its author");
+        }
+        // SE214-60: a permanently closed, relocated, or non-active Place rejects new interactions,
+        // including reposting an intermediate share whose ancestor is linked to that Place.
+        if (postRepository.isInteractionClosed(original.getId())) {
+            throw new PostPayloadFailure(409, "PLACE_CLOSED", "Place no longer accepts interactions");
         }
         if (request.content() != null) {
             rejectIfProfane(request.content());
@@ -411,8 +433,15 @@ public class PostService {
 
     /** Author always sees their own post regardless of privacy. */
     private boolean canView(Post post, String viewerId) {
+        boolean checkPlaceBlock = viewerId != null
+                && !post.getAuthorId().equals(viewerId)
+                && postRepository.isPlaceLinked(post.getId());
+        return canView(post, viewerId, checkPlaceBlock);
+    }
+
+    private boolean canView(Post post, String viewerId, boolean checkPlaceBlock) {
         if (postRepository.isUnpublished(post.getId())) return false;
-        if (viewerId != null && !post.getAuthorId().equals(viewerId) && postRepository.isPlaceLinked(post.getId())) {
+        if (checkPlaceBlock) {
             var relationship = typedRelationships.get(post.getAuthorId(), viewerId);
             if (relationship == null || relationship.blocked()) return false;
         }

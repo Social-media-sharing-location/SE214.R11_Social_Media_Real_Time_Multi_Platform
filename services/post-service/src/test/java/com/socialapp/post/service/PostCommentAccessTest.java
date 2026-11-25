@@ -119,8 +119,21 @@ class PostCommentAccessTest {
         assertThat(canRead("closed", AUTHOR)).isTrue();
         assertThat(canRead("closed", FRIEND)).isTrue();
         assertThat(canRead("closed", STRANGER)).isFalse();
-        assertThat(canComment("closed", AUTHOR)).isFalse();
-        assertThat(canComment("closed", FRIEND)).isFalse();
+
+        ContentAccessResponse authorAccess = service.commentAccess("closed", AUTHOR);
+        assertThat(authorAccess.accessible()).isFalse();
+        assertThat(authorAccess.denialCode()).isEqualTo(ContentAccessResponse.DENIAL_PLACE_CLOSED);
+
+        ContentAccessResponse friendAccess = service.commentAccess("closed", FRIEND);
+        assertThat(friendAccess.accessible()).isFalse();
+        assertThat(friendAccess.denialCode()).isEqualTo(ContentAccessResponse.DENIAL_PLACE_CLOSED);
+
+        // Unauthorized viewers receive exists=false with null ownerId/denialCode (no existence leak, single-RPC 404).
+        ContentAccessResponse strangerAccess = service.commentAccess("closed", STRANGER);
+        assertThat(strangerAccess.exists()).isFalse();
+        assertThat(strangerAccess.accessible()).isFalse();
+        assertThat(strangerAccess.ownerId()).isNull();
+        assertThat(strangerAccess.denialCode()).isNull();
     }
 
     @Test

@@ -1,6 +1,7 @@
 package com.socialapp.fanpage.service;
 
 import com.socialapp.common.dto.ApiResponse;
+import com.socialapp.common.dto.ContentAccessResponse;
 import com.socialapp.common.exception.BadRequestException;
 import com.socialapp.common.exception.ConflictException;
 import com.socialapp.common.exception.ForbiddenException;
@@ -60,25 +61,8 @@ public class FanpageVerificationService {
             throw new ForbiddenException("Only page owner may apply for place verification");
         }
 
-        // 3. Verify Place exists and is active
-        PlaceClient.PlaceDto place;
-        try {
-            ApiResponse<PlaceClient.PlaceDto> placeResp = placeClient.getPlace(request.placeId());
-            if (placeResp == null || placeResp.data() == null) {
-                throw new ResourceNotFoundException("Place not found: " + request.placeId());
-            }
-            place = placeResp.data();
-            if ("PERMANENTLY_CLOSED".equalsIgnoreCase(place.businessStatus())) {
-                throw new ConflictException("Cannot verify permanently closed place");
-            }
-        } catch (FeignException.NotFound ex) {
-            throw new ResourceNotFoundException("Place not found: " + request.placeId());
-        } catch (ResourceNotFoundException | ConflictException ex) {
-            throw ex;
-        } catch (Exception ex) {
-            log.error("Place lookup error for place {}: {}", request.placeId(), ex.getMessage(), ex);
-            throw new BadRequestException("Cannot verify place: Place service is unavailable or encountered an error");
-        }
+        // 3. Verify Place exists and is open for verification
+        PlaceClient.PlaceDto place = requireVerifiablePlace(request.placeId());
 
         // 4. Evidence check per BR-15 based on Place's category
         String placeCategory = place.primaryCategoryId();
@@ -171,6 +155,12 @@ public class FanpageVerificationService {
                 throw new ConflictException("Verification request has already been processed: " + currentStatus);
             }
 
+            // SE214-60: re-verify Place via GET /api/places/{id} before approving so a closed/relocated
+            // Place (409 PLACE_CLOSED) or a non-ACTIVE record_status Place (404 from post-service)
+            // cannot receive Official Fanpage status from a stale PENDING request.
+            // Intentionally fails closed (400) if post-service is unavailable, matching submitVerification.
+            requireVerifiablePlace(verification.getPlaceId());
+
             // AT-32: Không có hơn 1 official Fanpage hợp lệ trên một Place
             // Check if ANOTHER verification was already approved for this place
             boolean alreadyHasOfficial = verificationRepository.existsByPlaceIdAndStatusAndIdNot(
@@ -247,6 +237,34 @@ public class FanpageVerificationService {
         return verificationRepository.findByPlaceIdAndStatus(placeId, VerificationStatus.APPROVED)
                 .flatMap(v -> fanpageRepository.findById(v.getFanpageId()))
                 .filter(Fanpage::isVerified);
+    }
+
+    /**
+     * Verifies via GET /api/places/{id} (which filters record_status = 'ACTIVE', returning 404 for
+     * ARCHIVED/MERGED Places) that the Place exists and its businessStatus is not PERMANENTLY_CLOSED
+     * or RELOCATED. Fails closed with 400 if post-service cannot be reached.
+     */
+    private PlaceClient.PlaceDto requireVerifiablePlace(String placeId) {
+        try {
+            ApiResponse<PlaceClient.PlaceDto> placeResp = placeClient.getPlace(placeId);
+            if (placeResp == null || placeResp.data() == null) {
+                throw new ResourceNotFoundException("Place not found: " + placeId);
+            }
+            PlaceClient.PlaceDto place = placeResp.data();
+            if ("PERMANENTLY_CLOSED".equalsIgnoreCase(place.businessStatus())
+                    || "RELOCATED".equalsIgnoreCase(place.businessStatus())) {
+                throw new ConflictException(ContentAccessResponse.DENIAL_PLACE_CLOSED,
+                        "Cannot verify a closed or relocated place");
+            }
+            return place;
+        } catch (FeignException.NotFound ex) {
+            throw new ResourceNotFoundException("Place not found: " + placeId);
+        } catch (ResourceNotFoundException | ConflictException ex) {
+            throw ex;
+        } catch (Exception ex) {
+            log.error("Place lookup error for place {}: {}", placeId, ex.getMessage(), ex);
+            throw new BadRequestException("Cannot verify place: Place service is unavailable or encountered an error");
+        }
     }
 
     private boolean isFood(String category) {

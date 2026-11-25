@@ -4,6 +4,7 @@ import com.socialapp.comment.client.PostAccessClient;
 import com.socialapp.common.dto.ContentAccessResponse;
 import com.socialapp.common.enums.TargetType;
 import com.socialapp.common.exception.BadRequestException;
+import com.socialapp.common.exception.ConflictException;
 import com.socialapp.common.exception.ForbiddenException;
 import com.socialapp.common.exception.ResourceNotFoundException;
 import lombok.RequiredArgsConstructor;
@@ -29,16 +30,20 @@ public class CommentTargetAccessService {
     }
 
     /**
-     * Access for a new interaction (create or edit). The target must be readable first;
-     * a readable target that refuses interactions (closed Place, block) is forbidden.
+     * Access for a new interaction (create or edit) via a single RPC.
+     * PostService.commentAccess returns exists=false when unreadable (404, no existence leak),
+     * denialCode=PLACE_CLOSED when the Place is closed (409), and accessible=false otherwise (403 block).
      */
     public ContentAccessResponse requireInteractive(TargetType type, String targetId, String viewerId) {
-        requireReadable(type, targetId, viewerId);
         ContentAccessResponse result = check(type, targetId, viewerId);
         if (!result.exists()) {
             throw new ResourceNotFoundException("Comment target not found");
         }
         if (!result.accessible()) {
+            if (ContentAccessResponse.DENIAL_PLACE_CLOSED.equals(result.denialCode())) {
+                throw new ConflictException(ContentAccessResponse.DENIAL_PLACE_CLOSED,
+                        "Place is closed and no longer accepts new comments");
+            }
             throw new ForbiddenException("This content no longer accepts new comments from you");
         }
         return result;
@@ -55,7 +60,7 @@ public class CommentTargetAccessService {
         };
     }
 
-    private ContentAccessResponse checkRead(TargetType type, String targetId, String viewerId) {
+    ContentAccessResponse checkRead(TargetType type, String targetId, String viewerId) {
         return switch (type) {
             case POST -> postAccessClient.checkRead(targetId, normalizedViewer(viewerId));
             case REEL, STORY -> MISSING;

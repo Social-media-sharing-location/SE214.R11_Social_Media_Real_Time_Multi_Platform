@@ -22,8 +22,17 @@ public interface PostRepository extends JpaRepository<Post, String> {
     @Query(value = "select exists(select 1 from {h-schema}posts where id = :id and post_type is not null and publish_status <> 'PUBLISHED')", nativeQuery = true)
     boolean isUnpublished(@Param("id") String id);
 
-    @Query(value = "select exists(select 1 from {h-schema}posts p join {h-schema}places l on l.id=p.place_id "
-            + "where p.id = :id and (l.business_status in ('PERMANENTLY_CLOSED','RELOCATED') or l.record_status <> 'ACTIVE'))", nativeQuery = true)
+    @Query(value = "with recursive chain(id, place_id, shared_post_id, depth, visited) as ("
+            + "select p.id, p.place_id, p.shared_post_id, 0, array[cast(p.id as text)] "
+            + "from {h-schema}posts p where p.id = :id "
+            + "union all "
+            + "select parent.id, parent.place_id, parent.shared_post_id, c.depth + 1, c.visited || cast(parent.id as text) "
+            + "from chain c join {h-schema}posts parent on parent.id = c.shared_post_id "
+            + "where c.shared_post_id is not null and c.depth < 32 and not (cast(parent.id as text) = any(c.visited))"
+            + ") "
+            + "select exists(select 1 from chain c join {h-schema}places l on l.id = c.place_id "
+            + "where l.business_status in ('PERMANENTLY_CLOSED','RELOCATED') or l.record_status <> 'ACTIVE')",
+            nativeQuery = true)
     boolean isInteractionClosed(@Param("id") String id);
 
     // Sort is supplied by the caller (pinned-first for author feeds) rather than
