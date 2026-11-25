@@ -64,6 +64,7 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
       requests: [], wsEvents: [], profiles: [profile(own, 'Thiên Sơn'), profile('user-2', 'Bạn Kiểm Thử'), profile('user-3', 'Người gửi lời mời'), profile('user-4', 'Người Lạ Kiểm Thử'), profile('admin-1', 'Fixture Admin')],
       posts: [post('post-1', 'user-2', 'Bài viết từ backend'), post('post-2', own, 'Bài viết của Thiên Sơn')],
       comments: [], reactions: [], saved: [], reports: [], uploads: [], placeProposals: [], places: [], placePosts: [], pendingPlacePosts: [], placeRatings: Object.create(null), reviewRatings: [], reviewRatingVersions: Object.create(null), placeRatingVersions: Object.create(null), proposalIdempotency: Object.create(null), postIdempotency: Object.create(null),
+      fanpages: [], pageAdmins: [], pageFollowers: [], fanpageVerifications: [],
       friendships: [{ id: 'friendship-1', requesterId: 'user-3', addresseeId: own, status: 'PENDING', createdAt: now, respondedAt: null }, { id: 'friendship-2', requesterId: 'user-2', addresseeId: own, status: 'ACCEPTED', createdAt: now, respondedAt: now }],
       follows: [{ followerId: own, followeeId: 'user-2' }, { followerId: 'user-2', followeeId: own }], blocks: [], dismissed: [],
       conversations: [{ id: 'conversation-1', type: 'PRIVATE', participantIds: [own, 'user-2'], lastMessagePreview: 'Tin nhắn từ backend', lastMessageAt: now, createdAt: now }],
@@ -389,7 +390,13 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
     if (path === '/api/posts/batch' && method === 'GET') return state.posts.filter(p => (query.get('ids') || '').split(',').includes(p.id)).map(withPostPermissions);
     if (path === '/api/posts/search' && method === 'GET') return page(state.posts.filter(p => p.privacy === 'PUBLIC' && p.content.toLowerCase().includes((query.get('q') || '').toLowerCase())).map(withPostPermissions), query);
     if ((match = path.match(/^\/api\/posts\/(author|page)\/([^/]+)$/)) && method === 'GET') return page(state.posts.filter(p => p[`${match[1]}Id`] === match[2] && visibleTo(p, actor)).map(withPostPermissions), query);
-    if (path === '/api/posts' && method === 'POST' && body && typeof body === 'object' && body.postType !== undefined) return createTypedPost(body, actor, headers);
+    if (
+      path === '/api/posts' &&
+      method === 'POST' &&
+      body &&
+      typeof body === 'object' &&
+      ['postType', 'placeId', 'placeProposalId', 'visibility', 'review', 'mediaIds'].some(field => body[field] !== undefined)
+    ) return createTypedPost(body, actor, headers);
     if ((match = path.match(/^\/api\/reviews\/([^/]+)\/community-rating$/)) && method === 'PUT') {
       const key = requireIdempotencyKey(headers.idempotencyKey);
       valid(body && typeof body === 'object' && !Array.isArray(body) && Object.keys(body).length === 1 && Number.isInteger(body.score) && body.score >= 1 && body.score <= 5, 'score must be integer 1..5', 422, 'INVALID_REVIEW_SCORE');
@@ -609,6 +616,13 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
       valid(!body.privacy || ['PUBLIC', 'FRIENDS', 'PRIVATE', 'CUSTOM'].includes(body.privacy), 'Invalid privacy');
       valid(body.privacy !== 'CUSTOM' || body.customAudienceUserIds?.length, 'CUSTOM requires audience');
       valid(body.groupId == null, 'Group posts are no longer supported');
+      if (body.pageId !== undefined && body.pageId !== null) {
+        valid(typeof body.pageId === 'string' && body.pageId.trim().length > 0, 'pageId must not be blank', 400);
+        const pageRow = state.fanpages.find(item => item.id === body.pageId);
+        valid(pageRow, 'Fanpage not found', 404);
+        const canManage = state.pageAdmins.some(item => item.pageId === body.pageId && item.userId === actor);
+        valid(canManage, 'Only page managers may post on this fanpage', 403);
+      }
       const post = { id: id('post'), authorId: actor, content: body.content || '', mediaUrls: body.mediaUrls || [], privacy: body.privacy || 'PUBLIC', customAudienceUserIds: body.customAudienceUserIds || [], taggedUserIds: body.taggedUserIds || [], groupId: null, pageId: body.pageId || null, sharedPostId: sharedPostId || null, sharedReelId: null, pinned: false, commentCount: 0, reactionCount: 0, shareCount: 0, createdAt: stamp(), updatedAt: stamp() };
       if (sharedPostId) find('posts', sharedPostId).shareCount++;
       state.posts.unshift(post); return post;
@@ -990,6 +1004,196 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
       }
       if (method === 'DELETE') { valid(upload.ownerId === actor, 'Owner required', 403); state.uploads = state.uploads.filter(u => u !== upload); return null; }
     }
+    const profanityRe = /\b(fuck|shit|bitch|asshole|bastard|cunt|dick|vcl|dcm|đcm|địt|đụ|lồn|cặc|đéo)\b/i;
+    const isFoodCat = value => /(caf|food|quán|nhà hàng|ẩm thực)/i.test(String(value || ''));
+    const isFashionCat = value => /(fashion|thời trang|quần áo)/i.test(String(value || ''));
+    const validEvidenceTypes = new Set(['SPACE', 'MENU', 'CATALOG', 'LICENSE', 'LEASE', 'OTHER']);
+    const submitVerification = (fanpageId, payload) => {
+      valid(typeof payload.fanpageId === 'string' && payload.fanpageId.trim().length > 0, 'fanpageId is required', 400);
+      valid(typeof payload.placeId === 'string' && payload.placeId.trim().length > 0, 'placeId is required', 400);
+      const fanpage = find('fanpages', fanpageId);
+      valid(fanpage.ownerId === actor, 'Only page owner may submit verification', 403);
+      const place = state.places.find(item => item.id === payload.placeId);
+      valid(place, 'Place not found', 404);
+      valid(place.businessStatus !== 'PERMANENTLY_CLOSED' && place.businessStatus !== 'RELOCATED', 'Cannot verify a closed or relocated place', 409, 'PLACE_CLOSED');
+      valid(Array.isArray(payload.evidence) && payload.evidence.length >= 1 && payload.evidence.length <= 10, 'Evidence must contain 1 to 10 items', 400);
+      const evidenceTypes = new Set();
+      const evidenceMediaIds = [];
+      for (const item of payload.evidence) {
+        valid(item && typeof item.mediaId === 'string' && item.mediaId.trim().length > 0 && validEvidenceTypes.has(item.type), 'Invalid evidence item', 400);
+        evidenceTypes.add(item.type);
+        evidenceMediaIds.push(item.mediaId.trim());
+      }
+      if (isFoodCat(place.primaryCategoryId) || isFoodCat(payload.businessCategory)) {
+        valid(evidenceTypes.has('SPACE') && evidenceTypes.has('MENU'), 'BR-15 requires SPACE and MENU evidence for food/cafe', 400);
+      }
+      if (isFashionCat(place.primaryCategoryId) || isFashionCat(payload.businessCategory)) {
+        valid(evidenceTypes.has('SPACE') && evidenceTypes.has('CATALOG'), 'BR-15 requires SPACE and CATALOG evidence for fashion', 400);
+      }
+      valid(!(fanpage.verified && fanpage.officialPlaceId === place.id), 'Fanpage is already verified for this place', 409);
+      valid(!state.fanpageVerifications.some(v => v.fanpageId === fanpage.id && v.placeId === place.id && v.status === 'PENDING'), 'Duplicate pending verification', 409);
+      const now = stamp();
+      const record = {
+        id: id('verif'),
+        fanpageId: fanpage.id,
+        placeId: place.id,
+        applicantId: actor,
+        status: 'PENDING',
+        evidenceMediaIds,
+        businessCategory: payload.businessCategory?.trim() || null,
+        businessRegistration: payload.businessRegistration?.trim() || null,
+        contactPhone: payload.contactPhone?.trim() || null,
+        contactEmail: payload.contactEmail?.trim() || null,
+        note: payload.note?.trim() || null,
+        rejectionReason: null,
+        reviewedBy: null,
+        reviewedAt: null,
+        createdAt: now,
+        updatedAt: now,
+      };
+      state.fanpageVerifications.unshift(record);
+      return record;
+    };
+    if (path === '/api/pages' && method === 'POST') {
+      valid(typeof body.name === 'string' && body.name.trim().length > 0, 'name is required', 400);
+      valid(!profanityRe.test(body.name) && !profanityRe.test(body.description || ''), 'Content contains prohibited language', 400);
+      const now = stamp();
+      const fanpage = {
+        id: id('page'),
+        name: body.name.trim(),
+        category: body.category?.trim() || null,
+        description: body.description?.trim() || null,
+        avatarUrl: null,
+        coverUrl: null,
+        ownerId: actor,
+        followerCount: 0,
+        verified: false,
+        officialPlaceId: null,
+        verifiedAt: null,
+        createdAt: now,
+      };
+      state.fanpages.unshift(fanpage);
+      state.pageAdmins.push({ id: id('padmin'), pageId: fanpage.id, userId: actor, role: 'OWNER', addedAt: now });
+      return fanpage;
+    }
+    if (path === '/api/pages' && method === 'GET') {
+      const nameFilter = (query.get('name') || '').trim().toLowerCase();
+      const matches = nameFilter
+        ? state.fanpages.filter(item => item.name.toLowerCase().includes(nameFilter))
+        : state.fanpages;
+      return page(matches, query);
+    }
+    if (path === '/api/pages/me/managed' && method === 'GET') {
+      const managedIds = new Set(state.pageAdmins.filter(item => item.userId === actor).map(item => item.pageId));
+      return page(state.fanpages.filter(item => managedIds.has(item.id)), query);
+    }
+    if (path === '/api/pages/me/followed' && method === 'GET') {
+      const followedIds = new Set(state.pageFollowers.filter(item => item.userId === actor).map(item => item.pageId));
+      return page(state.fanpages.filter(item => followedIds.has(item.id)), query);
+    }
+    if ((match = path.match(/^\/api\/pages\/([^/]+)\/follow$/))) {
+      const fanpage = find('fanpages', decodeURIComponent(match[1]));
+      const existing = state.pageFollowers.find(item => item.pageId === fanpage.id && item.userId === actor);
+      if (method === 'POST') {
+        valid(!existing, 'Already following this fanpage', 409);
+        const row = { id: id('pfollow'), pageId: fanpage.id, userId: actor, createdAt: stamp() };
+        state.pageFollowers.unshift(row);
+        fanpage.followerCount += 1;
+        return row;
+      }
+      if (method === 'DELETE') {
+        valid(existing, 'Not following this fanpage', 404);
+        state.pageFollowers = state.pageFollowers.filter(item => item !== existing);
+        fanpage.followerCount = Math.max(0, fanpage.followerCount - 1);
+        return null;
+      }
+    }
+    if ((match = path.match(/^\/api\/pages\/([^/]+)\/followers$/)) && method === 'GET') {
+      const fanpage = find('fanpages', decodeURIComponent(match[1]));
+      return page(state.pageFollowers.filter(item => item.pageId === fanpage.id), query);
+    }
+    if ((match = path.match(/^\/api\/pages\/([^/]+)\/admins$/)) && method === 'POST') {
+      const fanpage = find('fanpages', decodeURIComponent(match[1]));
+      valid(fanpage.ownerId === actor, 'Only page owner may manage admins', 403);
+      valid(body.role !== 'OWNER', 'Cannot assign OWNER role', 403);
+      valid(typeof body.userId === 'string' && body.userId.trim().length > 0, 'userId is required', 400);
+      valid(body.role === 'ADMIN' || body.role === 'EDITOR', 'Role must be ADMIN or EDITOR', 400);
+      const targetUserId = body.userId.trim();
+      const existing = state.pageAdmins.find(item => item.pageId === fanpage.id && item.userId === targetUserId);
+      if (existing) {
+        valid(existing.role !== 'OWNER', 'Cannot change OWNER role', 403);
+        existing.role = body.role;
+        return existing;
+      }
+      const created = { id: id('padmin'), pageId: fanpage.id, userId: targetUserId, role: body.role, addedAt: stamp() };
+      state.pageAdmins.push(created);
+      return created;
+    }
+    if ((match = path.match(/^\/api\/pages\/([^/]+)\/admins\/([^/]+)$/)) && method === 'DELETE') {
+      const fanpage = find('fanpages', decodeURIComponent(match[1]));
+      const targetUserId = decodeURIComponent(match[2]);
+      valid(fanpage.ownerId === actor, 'Only page owner may remove admins', 403);
+      const existing = state.pageAdmins.find(item => item.pageId === fanpage.id && item.userId === targetUserId);
+      valid(existing, 'Admin not found', 404);
+      valid(existing.role !== 'OWNER', 'Cannot remove page OWNER', 400);
+      state.pageAdmins = state.pageAdmins.filter(item => item !== existing);
+      return null;
+    }
+    if ((match = path.match(/^\/api\/pages\/([^/]+)\/verifications$/)) && method === 'POST') {
+      return submitVerification(decodeURIComponent(match[1]), body);
+    }
+    if ((match = path.match(/^\/api\/pages\/([^/]+)$/)) && method === 'GET') {
+      return find('fanpages', decodeURIComponent(match[1]));
+    }
+    if (path === '/api/fanpage-verifications' && method === 'POST') {
+      return submitVerification(body.fanpageId, body);
+    }
+    if (path === '/api/fanpage-verifications/me' && method === 'GET') {
+      return page(state.fanpageVerifications.filter(item => item.applicantId === actor), query);
+    }
+    if (path === '/api/fanpage-verifications' && method === 'GET') {
+      valid(isAdmin(actor), 'System ADMIN required', 403);
+      const status = query.get('status');
+      const items = status
+        ? state.fanpageVerifications.filter(item => item.status === status)
+        : state.fanpageVerifications;
+      return page(items, query);
+    }
+    if ((match = path.match(/^\/api\/fanpage-verifications\/([^/]+)\/decision$/)) && method === 'POST') {
+      valid(isAdmin(actor), 'System ADMIN required', 403);
+      const verif = find('fanpageVerifications', decodeURIComponent(match[1]));
+      valid(verif.status === 'PENDING', 'Verification is not pending', 409);
+      valid(body.action === 'APPROVE' || body.action === 'REJECT', 'Invalid decision action', 400);
+      const now = stamp();
+      if (body.action === 'REJECT') {
+        valid(typeof body.rejectionReason === 'string' && body.rejectionReason.trim().length > 0, 'rejectionReason is required', 400);
+        Object.assign(verif, { status: 'REJECTED', rejectionReason: body.rejectionReason.trim(), reviewedBy: actor, reviewedAt: now, updatedAt: now });
+        return verif;
+      }
+      const place = state.places.find(item => item.id === verif.placeId);
+      valid(place, 'Place not found', 404);
+      valid(place.businessStatus !== 'PERMANENTLY_CLOSED' && place.businessStatus !== 'RELOCATED', 'Place is closed or relocated', 409, 'PLACE_CLOSED');
+      const existingOfficial = state.fanpages.find(item => item.verified && item.officialPlaceId === verif.placeId && item.id !== verif.fanpageId);
+      if (existingOfficial) {
+        Object.assign(verif, {
+          status: 'CONFLICT',
+          rejectionReason: 'FANPAGE_PLACE_CONFLICT: Place already has an active official fanpage',
+          reviewedBy: actor,
+          reviewedAt: now,
+          updatedAt: now,
+        });
+        throw Object.assign(new Error('FANPAGE_PLACE_CONFLICT: Place already has an active official fanpage'), { status: 409 });
+      }
+      const fanpage = find('fanpages', verif.fanpageId);
+      Object.assign(fanpage, { verified: true, officialPlaceId: verif.placeId, verifiedAt: now });
+      Object.assign(verif, { status: 'APPROVED', reviewedBy: actor, reviewedAt: now, updatedAt: now });
+      return verif;
+    }
+    if ((match = path.match(/^\/api\/fanpage-verifications\/([^/]+)$/)) && method === 'GET') {
+      const verif = find('fanpageVerifications', decodeURIComponent(match[1]));
+      valid(isAdmin(actor) || verif.applicantId === actor, 'Forbidden', 403);
+      return verif;
+    }
     throw Object.assign(new Error(`Unexpected fixture endpoint: ${method} ${path}`), { status: 404 });
   }
   const server = createServer(async (req, res) => {
@@ -1171,7 +1375,10 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
         if (failure.response === 'invalid-json') { entry.status = 200; res.writeHead(200, { 'Content-Type': 'application/json' }); res.end('invalid JSON'); return; }
         entry.status = failure.status || 502; reply(entry.status, failure.message || 'Write committed; response failed', false); return;
       }
-      entry.status = method === 'POST' && ['/api/posts', '/api/comments', '/api/chat/conversations', '/api/moderation/reports', '/api/place-proposals'].includes(path) ? 201 : 200;
+      entry.status = method === 'POST' && (
+        ['/api/posts', '/api/comments', '/api/chat/conversations', '/api/moderation/reports', '/api/place-proposals', '/api/pages', '/api/fanpage-verifications'].includes(path) ||
+        /^\/api\/pages\/[^/]+\/(follow|verifications)$/.test(path)
+      ) ? 201 : 200;
       if (/^\/api\/users\/[^/]+\/friend-ids$/.test(path)) { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(data)); } else reply(entry.status, data);
     } catch (error) { if (entry) entry.status = error.status || 500; reply(error.status || 500, error.message, false, error.code, error.details); }
   });
