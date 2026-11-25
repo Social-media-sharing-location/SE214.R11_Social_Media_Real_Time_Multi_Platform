@@ -3,14 +3,18 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { createPlaceMap, type GeoPoint, type MapStatus } from "@/lib/place-map";
+import type { Locale } from "@/lib/i18n";
 
 export function PlaceMap({
   point,
   placeName,
+  locale = "vi",
 }: {
   point: GeoPoint | null;
   placeName: string;
+  locale?: Locale;
 }) {
+  const isEn = locale === "en";
   const mapElement = useRef<HTMLDivElement>(null);
   const statusElement = useRef<HTMLParagraphElement>(null);
   const mapSession = useRef<ReturnType<typeof createPlaceMap> | null>(null);
@@ -53,11 +57,11 @@ export function PlaceMap({
   if (!point) {
     return (
       <section
-        className="space-y-2 rounded-lg border border-border bg-secondary/20 p-3"
-        aria-label="Bản đồ địa điểm"
+        className="space-y-2 rounded-2xl border border-border bg-secondary/20 p-3.5"
+        aria-label={isEn ? "Place map" : "Bản đồ địa điểm"}
       >
-        <p role="status" className="text-sm text-muted-foreground">
-          Địa điểm chưa có tọa độ ghim trên bản đồ.
+        <p role="status" className="text-sm text-muted-foreground m-0">
+          {isEn ? "This place has no pinned coordinates yet." : "Địa điểm chưa có tọa độ ghim trên bản đồ."}
         </p>
       </section>
     );
@@ -65,8 +69,8 @@ export function PlaceMap({
 
   return (
     <section
-      className="space-y-3 rounded-lg border border-border bg-secondary/20 p-3"
-      aria-label="Bản đồ địa điểm"
+      className="space-y-3 rounded-2xl border border-border bg-secondary/20 p-3.5"
+      aria-label={isEn ? "Place map" : "Bản đồ địa điểm"}
     >
       <p
         ref={statusElement}

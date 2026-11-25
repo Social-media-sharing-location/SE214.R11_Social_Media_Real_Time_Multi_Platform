@@ -4,6 +4,7 @@ import { runInNewContext } from 'node:vm';
 import { test } from 'node:test';
 import ts from 'typescript';
 import * as adapters from '../src/lib/adapters.ts';
+import * as i18n from '../src/lib/i18n.ts';
 import * as profileContract from '../src/lib/profile-contract.ts';
 import * as socialContract from '../src/lib/social-relationship-contract.ts';
 
@@ -19,9 +20,9 @@ const SELF = {
  * Renders the real SettingsScreen against a controlled `useSocial`. The synthetic `FormData` is
  * built from the rendered fields, so a broken hydration default fails the submit assertions too.
  */
-function settingsHarness({ self = SELF, updateProfile, updateAvatar, updateCover } = {}) {
-  const slots = [], effects = [], calls = [];
-  let cursor = 0, nodes = [], values = null, saved = { ...self };
+function settingsHarness({ self = SELF, updateProfile, updateAvatar, updateCover, locale = 'vi' } = {}) {
+  const slots = [], effects = [], calls = [], localeCalls = [];
+  let cursor = 0, nodes = [], values = null, saved = { ...self }, currentLocale = locale;
   const hook = {
     useRef: initial => { const i = cursor++; return slots[i] ??= { current: initial }; },
     useState: initial => {
@@ -49,6 +50,8 @@ function settingsHarness({ self = SELF, updateProfile, updateAvatar, updateCover
     preferences: { audience: 'Public', notifications: true },
     setPreferences() {},
     theme: 'light', setTheme() {},
+    get locale() { return currentLocale; },
+    setLocale(next) { currentLocale = next; localeCalls.push(next); },
     storageStatus: 'Bản nháp lưu trên trình duyệt.', storageError: '',
     async updateProfile(input) {
       calls.push(['updateProfile', { ...input }]);
@@ -76,6 +79,7 @@ function settingsHarness({ self = SELF, updateProfile, updateAvatar, updateCover
       : name.includes('post-card') ? { PostCard: 'post-card' }
       : name.includes('viewers') ? { MediaGrid: 'media-grid' }
       : name.includes('lib/adapters') ? adapters
+      : name.includes('lib/i18n') ? i18n
       : name.includes('social-relationship-contract') ? socialContract
       : name.includes('profile-contract') ? profileContract
       : any,
@@ -100,6 +104,7 @@ function settingsHarness({ self = SELF, updateProfile, updateAvatar, updateCover
   };
   const h = {
     calls,
+    localeCalls,
     get nodes() { return nodes; },
     get self() { return saved; },
     render() {
@@ -190,7 +195,7 @@ test('AC1 / Review Focus #1: submit sends every field and omits a blank dob and 
     name: 'Thiên Sơn', bio: 'Hồ sơ từ backend', location: 'TP. Hồ Chí Minh',
     workplace: 'Đại học UIT', dob: '2002-05-14', gender: 'FEMALE', readReceiptsEnabled: true,
   }]);
-  assert.ok(h.statuses().some(text => text.includes('Changes saved')), 'a saved profile is announced with role="status"');
+  assert.ok(h.statuses().some(text => /Đã lưu cài đặt|Changes saved|Settings saved/.test(text)), 'a saved profile is announced with role="status"');
 
   await h.submit({ dob: '', gender: '', workplace: '' });
   assert.deepEqual(h.calls[1], ['updateProfile', {
@@ -257,4 +262,13 @@ test('AC1 / Review Focus #3: a failed save shows role="alert" and leaves the dra
   assert.ok(h.alerts().some(text => text.includes('Profile save failed')), 'the failure is announced');
   assert.equal(h.byName('name').props.defaultValue, 'Thiên Sơn', 'the uncontrolled field keeps its DOM value, so the draft survives');
   assert.equal(h.self.name, 'Thiên Sơn', 'nothing was persisted optimistically');
+});
+
+test('SettingsScreen exposes language selector (vi/en) and updates locale on submit', async () => {
+  const h = settingsHarness({ locale: 'vi' });
+  const select = h.byName('locale');
+  assert.ok(select, 'SettingsScreen renders a locale select');
+  assert.equal(select.props.defaultValue, 'vi');
+  await h.submit({ locale: 'en' });
+  assert.ok(h.localeCalls.includes('en'), 'submitting settings updates locale');
 });

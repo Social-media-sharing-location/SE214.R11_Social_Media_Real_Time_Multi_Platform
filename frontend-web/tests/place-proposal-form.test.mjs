@@ -4,6 +4,7 @@ import { runInNewContext } from 'node:vm';
 import { test } from 'node:test';
 import ts from 'typescript';
 import { ApiError, SessionChangedError } from '../src/lib/api-client.ts';
+import * as i18n from '../src/lib/i18n.ts';
 import * as proposalContract from '../src/lib/proposal-contract.ts';
 import * as placePostContract from '../src/lib/place-post-contract.ts';
 
@@ -36,7 +37,7 @@ function memoryStorage() {
 function formHarness(
   respond,
   decode = async () => ({ width: 1, height: 1, close() {} }),
-  { accountId = 'user-1', sessionStorage = memoryStorage(), nextUuid } = {},
+  { accountId = 'user-1', sessionStorage = memoryStorage(), nextUuid, locale = 'en' } = {},
 ) {
   const slots = [], effects = [], calls = [], inputs = new Map(), createdUrls = [];
   let cursor = 0, nodes = [], uuidSeq = 0, version = 1;
@@ -69,6 +70,8 @@ function formHarness(
     require: name => name === 'react' ? hooks
       : name === 'react/jsx-runtime' ? { jsx, jsxs: jsx }
       : name.includes('api-client') ? { api, ApiError, SessionChangedError }
+      : name.includes('social-provider') ? { useSocial: () => ({ locale, setLocale() {} }) }
+      : name.includes('lib/i18n') ? i18n
       : name.includes('proposal-contract') ? proposalContract
       : name.includes('place-post-contract') ? placePostContract
       : name.includes('ui/button') ? { Button: 'button' }
@@ -672,4 +675,10 @@ test('Remove pin clears selected coordinates in both open and hidden map states 
   assert.equal(sentBody.address, '42 Sample Road');
   assert.equal('latitude' in sentBody, false);
   assert.equal('longitude' in sentBody, false);
+});
+
+test('PlaceProposalForm renders Vietnamese labels when locale is vi while preserving en defaults', () => {
+  const vi = formHarness(undefined, undefined, { locale: 'vi' });
+  const submitBtn = vi.node(n => n.props?.['data-action'] === 'submit-proposal');
+  assert.equal(submitBtn?.props?.children, 'Gửi đề xuất');
 });

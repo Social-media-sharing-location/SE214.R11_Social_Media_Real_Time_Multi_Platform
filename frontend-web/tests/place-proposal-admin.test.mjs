@@ -4,6 +4,7 @@ import { runInNewContext } from 'node:vm';
 import { test } from 'node:test';
 import ts from 'typescript';
 import { ApiError } from '../src/lib/api-client.ts';
+import * as i18n from '../src/lib/i18n.ts';
 import * as proposalContract from '../src/lib/proposal-contract.ts';
 
 const copy = value => JSON.parse(JSON.stringify(value));
@@ -27,7 +28,7 @@ const proposal = (extra = {}) => {
 const tick = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); };
 function deferred() { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; }
 
-function harness(file, exported, respond, props = {}) {
+function harness(file, exported, respond, props = {}, { locale = 'en' } = {}) {
   const slots = [], effects = [], calls = [], listeners = new Set();
   let cursor = 0, tree, nodes = [], version = 1, account = 'admin-1', uuidSeq = 0;
   const hooks = {
@@ -74,6 +75,8 @@ function harness(file, exported, respond, props = {}) {
       require: name => name === 'react' ? hooks
         : name === 'react/jsx-runtime' ? { jsx, jsxs: jsx }
         : name.includes('api-client') ? { api, ApiError }
+        : name.includes('social-provider') ? { useSocial: () => ({ locale, setLocale() {} }) }
+        : name.includes('lib/i18n') ? i18n
         : name.includes('proposal-contract') ? proposalContract
         : name.includes('secure-media') ? { SecureImage: 'secure-image' }
         : name.includes('ui/button') ? { Button: 'button' }
@@ -545,4 +548,12 @@ test('Admin accepts valid scientific-notation coordinates prefilled by String(nu
     await bad.submit('proposal-decision');
     assert.equal(bad.calls.filter(call => call.method === 'POST').length, 0);
   }
+});
+
+test('AdminProposalReview renders Vietnamese heading when locale is vi', async () => {
+  const h = harness('../src/components/place-proposal-admin.tsx', 'AdminProposalReview', undefined, { version: 1 }, { locale: 'vi' });
+  await tick();
+  h.render();
+  const heading = h.node(n => n.props?.id === 'admin-proposal-heading');
+  assert.equal(heading?.props?.children, 'Duyệt đề xuất địa điểm');
 });

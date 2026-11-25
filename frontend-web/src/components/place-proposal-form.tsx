@@ -4,6 +4,8 @@ import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "r
 import { ApiError, SessionChangedError, api } from "@/lib/api-client";
 import { Button } from "@/components/ui/button";
 import { ProposalLocationPicker, type ProposalPoint } from "@/components/proposal-location-picker";
+import { useSocial } from "@/components/social-provider";
+import { DEFAULT_LOCALE, resolveLocaleTools, translate, type CopyKey, type Locale } from "@/lib/i18n";
 import {
   PROPOSAL_CATEGORIES,
   isValidCoordinatePair,
@@ -100,7 +102,24 @@ async function isActualImage(file: File) {
   finally { bitmap.close(); }
 }
 
+function safeLocale(social: unknown): {
+  locale: Locale;
+  t: (key: CopyKey, params?: Record<string, string | number>) => string;
+} {
+  if (typeof resolveLocaleTools === "function") {
+    const tools = resolveLocaleTools(social as { locale?: unknown; setLocale?: (next: Locale) => void });
+    return { locale: tools.locale, t: tools.t };
+  }
+  return {
+    locale: DEFAULT_LOCALE,
+    t: (key, params) => (typeof translate === "function" ? translate(DEFAULT_LOCALE, key, params) : String(key)),
+  };
+}
+
 export function PlaceProposalForm() {
+  const social = useSocial();
+  const { locale, t } = safeLocale(social);
+  const isEn = locale === "en";
   const [name, setName] = useState("");
   const [primaryCategoryId, setPrimaryCategoryId] = useState("");
   const [address, setAddress] = useState("");
@@ -323,59 +342,93 @@ export function PlaceProposalForm() {
   }
 
   return (
-    <section className="mx-auto w-full max-w-3xl space-y-5 p-4" aria-labelledby="proposal-heading">
-      <header className="space-y-2">
-        <h2 id="proposal-heading" className="sr-only">Suggest a place</h2>
-        <p className="page-intro !mb-1">Share a place with a photo and either a map pin or a street address.</p>
-        <p className="text-sm text-muted-foreground">Proposal form submits to the SE214-22 Place Proposal API with Idempotency-Key protection.</p>
-      </header>
-      <form data-form="place-proposal" className="space-y-5" onSubmit={submit}>
-        <div className="flex flex-col gap-1.5">
-          <label htmlFor="proposal-image" className="!my-0 !block !font-medium">Place image *</label>
-          <input ref={imageInput} id="proposal-image" name="image" type="file" accept="image/jpeg,image/png,image/gif,image/webp" aria-label="Proposal image" aria-invalid={error ? true : undefined} aria-describedby={error ? "proposal-form-error" : undefined} onChange={event => void selectImage(event)} disabled={busy || uncertain} />
-          {previewUrl && <img src={previewUrl} alt="Selected place" className="max-h-64 max-w-full self-start rounded-md object-cover" />}
-          {!previewUrl && uploadedMedia && (
-            <p data-preserved-media={uploadedMedia.id} className="text-sm text-muted-foreground">Uploaded image preserved ({uploadedMedia.id}).</p>
-          )}
-        </div>
-        <div className="flex flex-col gap-1.5">
-          <label htmlFor="proposal-name" className="!my-0 !block !font-medium">Place name *</label>
-          <input id="proposal-name" name="name" aria-label="Place name" aria-invalid={error ? true : undefined} aria-describedby={error ? "proposal-form-error" : undefined} className="w-full rounded-md border bg-background px-3 py-2" value={name} onChange={event => { if (!submitting.current && !pendingRequest.current) setName(event.target.value); }} disabled={busy || uncertain} />
-        </div>
-        <div className="flex flex-col gap-1.5">
-          <label htmlFor="proposal-category" className="!my-0 !block !font-medium">Category *</label>
-          <select id="proposal-category" name="primaryCategoryId" aria-label="Category" aria-invalid={error ? true : undefined} aria-describedby={error ? "proposal-form-error" : undefined} className="w-full rounded-md border bg-background px-3 py-2" value={primaryCategoryId} onChange={event => { if (!submitting.current && !pendingRequest.current) setPrimaryCategoryId(event.target.value); }} disabled={busy || uncertain}>
-            <option value="">Select a category</option>
-            {PROPOSAL_CATEGORIES.map(item => (
-              <option key={item.id} value={item.id}>{item.label}</option>
-            ))}
-          </select>
-        </div>
-        <div className="flex flex-col gap-1.5">
-          <label htmlFor="proposal-address" className="!my-0 !block !font-medium">Address (required if no map pin is selected)</label>
-          <input id="proposal-address" name="address" aria-label="Address" aria-invalid={error ? true : undefined} aria-describedby={error ? "proposal-form-error" : undefined} className="w-full rounded-md border bg-background px-3 py-2" value={address} onChange={event => { if (!submitting.current && !pendingRequest.current) setAddress(event.target.value); }} disabled={busy || uncertain} />
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <Button type="button" variant="outline" data-action="toggle-proposal-map" aria-expanded={pickerOpen} aria-controls="proposal-location" onClick={() => setPickerOpen(open => !open)} disabled={busy || uncertain}>
-            {pickerOpen ? "Hide map" : "Show map"}
-          </Button>
-          {coordinates && (
-            <Button type="button" variant="outline" data-action="remove-proposal-pin" onClick={() => selectPoint(null)} disabled={busy || uncertain}>
-              Remove pin
+    <section className="bento-shell mx-auto w-full max-w-3xl" aria-labelledby="proposal-heading">
+      <div className="bento-core space-y-5 p-5 sm:p-6">
+        <header className="space-y-1.5">
+          <h2 id="proposal-heading" className="sr-only">
+            {isEn ? "Suggest a place" : t("proposals.pageTitle")}
+          </h2>
+          <p className="page-intro !mb-1">
+            {isEn
+              ? "Share a place with a photo and either a map pin or a street address."
+              : "Chia sẻ một địa điểm với hình ảnh cùng ghim bản đồ hoặc địa chỉ đường."}
+          </p>
+          <p className="text-xs text-muted-foreground m-0">
+            {isEn
+              ? "Proposal form submits to the SE214-22 Place Proposal API with Idempotency-Key protection."
+              : "Biểu mẫu gửi đến API Đề xuất địa điểm SE214-22 với cơ chế bảo vệ Idempotency-Key."}
+          </p>
+        </header>
+        <form data-form="place-proposal" className="space-y-5" onSubmit={submit}>
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor="proposal-image" className="!my-0 !block !font-medium">
+              {isEn ? "Place image *" : "Ảnh địa điểm *"}
+            </label>
+            <input ref={imageInput} id="proposal-image" name="image" type="file" accept="image/jpeg,image/png,image/gif,image/webp" aria-label={t("proposals.imageLabel")} aria-invalid={error ? true : undefined} aria-describedby={error ? "proposal-form-error" : undefined} onChange={event => void selectImage(event)} disabled={busy || uncertain} />
+            {previewUrl && <img src={previewUrl} alt={t("proposals.imageAlt")} className="max-h-64 max-w-full self-start rounded-2xl object-cover border border-border" />}
+            {!previewUrl && uploadedMedia && (
+              <p data-preserved-media={uploadedMedia.id} className="text-sm text-muted-foreground">
+                {isEn ? `Uploaded image preserved (${uploadedMedia.id}).` : `Đã giữ ảnh tải lên (${uploadedMedia.id}).`}
+              </p>
+            )}
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor="proposal-name" className="!my-0 !block !font-medium">
+              {isEn ? "Place name *" : `${t("proposals.nameLabel")} *`}
+            </label>
+            <input id="proposal-name" name="name" aria-label={t("proposals.nameLabel")} aria-invalid={error ? true : undefined} aria-describedby={error ? "proposal-form-error" : undefined} className="w-full rounded-xl border bg-background px-3 py-2" value={name} onChange={event => { if (!submitting.current && !pendingRequest.current) setName(event.target.value); }} disabled={busy || uncertain} />
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor="proposal-category" className="!my-0 !block !font-medium">
+              {isEn ? "Category *" : `${t("proposals.categoryLabel")} *`}
+            </label>
+            <select id="proposal-category" name="primaryCategoryId" aria-label={t("proposals.categoryLabel")} aria-invalid={error ? true : undefined} aria-describedby={error ? "proposal-form-error" : undefined} className="w-full rounded-xl border bg-background px-3 py-2" value={primaryCategoryId} onChange={event => { if (!submitting.current && !pendingRequest.current) setPrimaryCategoryId(event.target.value); }} disabled={busy || uncertain}>
+              <option value="">{isEn ? "Select a category" : "Chọn danh mục"}</option>
+              {PROPOSAL_CATEGORIES.map(item => (
+                <option key={item.id} value={item.id}>{item.label}</option>
+              ))}
+            </select>
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor="proposal-address" className="!my-0 !block !font-medium">
+              {isEn ? "Address (required if no map pin is selected)" : "Địa chỉ (bắt buộc nếu chưa chọn ghim bản đồ)"}
+            </label>
+            <input id="proposal-address" name="address" aria-label={t("proposals.addressLabel")} aria-invalid={error ? true : undefined} aria-describedby={error ? "proposal-form-error" : undefined} className="w-full rounded-xl border bg-background px-3 py-2" value={address} onChange={event => { if (!submitting.current && !pendingRequest.current) setAddress(event.target.value); }} disabled={busy || uncertain} />
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Button type="button" variant="outline" className="rounded-full" data-action="toggle-proposal-map" aria-expanded={pickerOpen} aria-controls="proposal-location" onClick={() => setPickerOpen(open => !open)} disabled={busy || uncertain}>
+              {pickerOpen ? (isEn ? "Hide map" : "Ẩn bản đồ") : (isEn ? "Show map" : "Hiện bản đồ")}
             </Button>
+            {coordinates && (
+              <Button type="button" variant="outline" className="rounded-full" data-action="remove-proposal-pin" onClick={() => selectPoint(null)} disabled={busy || uncertain}>
+                {isEn ? "Remove pin" : "Bỏ ghim"}
+              </Button>
+            )}
+          </div>
+          <div id="proposal-location" data-selected-location={coordinates ? "true" : "false"}>
+            {pickerOpen && <ProposalLocationPicker value={coordinates} onChange={selectPoint} disabled={busy || uncertain} locale={locale} />}
+            {!pickerOpen && coordinates && (
+              <p className="rounded-xl border border-border bg-background px-3 py-2 text-sm font-medium tabular-nums">
+                {isEn ? "Selected pin:" : "Ghim đã chọn:"} {coordinates.latitude}, {coordinates.longitude}
+              </p>
+            )}
+          </div>
+          {error && <p id="proposal-form-error" role="alert" className="text-sm text-destructive">{error}</p>}
+          {uncertain && (
+            <p role="status" className="text-sm text-muted-foreground">
+              {isEn ? "Draft is temporarily locked to replay the same request key." : "Bản nháp đang tạm khóa để gửi lại cùng khóa yêu cầu."}
+            </p>
           )}
-        </div>
-        <div id="proposal-location" data-selected-location={coordinates ? "true" : "false"}>
-          {pickerOpen && <ProposalLocationPicker value={coordinates} onChange={selectPoint} disabled={busy || uncertain} />}
-          {!pickerOpen && coordinates && <p className="rounded-md border border-border bg-background px-3 py-2 text-sm font-medium">Selected pin: {coordinates.latitude}, {coordinates.longitude}</p>}
-        </div>
-        {error && <p id="proposal-form-error" role="alert" className="text-sm text-destructive">{error}</p>}
-        {uncertain && <p role="status" className="text-sm text-muted-foreground">Draft is temporarily locked to replay the same request key.</p>}
-        {notice && <p role="status" className="text-sm font-medium">{notice}</p>}
-        <Button type="submit" data-action="submit-proposal" disabled={busy}>
-          {busy ? "Sending…" : uncertain ? "Retry with same request key" : "Submit proposal"}
-        </Button>
-      </form>
+          {notice && <p role="status" className="text-sm font-medium">{notice}</p>}
+          <Button type="submit" className="rounded-full px-5" data-action="submit-proposal" disabled={busy}>
+            {busy
+              ? (isEn ? "Sending…" : t("proposals.submitting"))
+              : uncertain
+                ? (isEn ? "Retry with same request key" : "Thử lại với cùng khóa yêu cầu")
+                : (isEn ? "Submit proposal" : t("proposals.submit"))}
+          </Button>
+        </form>
+      </div>
     </section>
   );
 }

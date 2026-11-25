@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { test } from 'node:test';
 import ts from 'typescript';
+import * as i18n from '../src/lib/i18n.ts';
 import * as contract from '../src/lib/social-relationship-contract.ts';
 
 /**
@@ -46,6 +47,7 @@ function relationshipHarness({ friendshipStatuses = {}, friends = [], following 
     require: name => name === 'react' ? hooks
       : name === 'react/jsx-runtime' ? { jsx, jsxs: jsx, Fragment: 'fragment' }
       : name.includes('social-relationship-contract') ? contract
+      : name.includes('lib/i18n') ? i18n
       : name.includes('social-provider') ? { useSocial: () => social }
       : name.includes('ui/button') ? { Button: 'button' }
       : name.includes('ui/dialog') ? { Dialog: 'dialog', DialogContent: 'dialog-content', DialogHeader: 'dialog-header', DialogTitle: 'dialog-title', DialogDescription: 'dialog-description' }
