@@ -60,6 +60,8 @@ class SavedItemServiceTest {
                 .thenReturn(new ContentAccessResponse(true, true, null));
         lenient().when(targetAccessService.requireInteractive(any(), anyString(), any()))
                 .thenReturn(new ContentAccessResponse(true, true, "post-owner-1"));
+        lenient().when(targetAccessService.isVisibleForSaved(any(), anyString(), any()))
+                .thenReturn(true);
     }
 
     @AfterEach
@@ -235,5 +237,96 @@ class SavedItemServiceTest {
         assertThat(result).contains(existing);
         verify(targetAccessService).requireReadable(TargetType.POST, "closed-post-1", "user-1");
         verify(targetAccessService, never()).requireInteractive(any(), anyString(), any());
+    }
+
+    @Test
+    void listMine_filtersOutUnauthorizedBlockedAndLegacyItemsWithoutLeakingCount() {
+        CurrentUserContext.setForTests("user-1", List.of("USER"));
+        SavedItem validPost = SavedItem.builder()
+                .id("s-1").targetType(TargetType.POST).targetId("post-valid").targetOwnerId("owner-valid").userId("user-1").build();
+        SavedItem unfriendedReview = SavedItem.builder()
+                .id("s-2").targetType(TargetType.POST).targetId("friends-review-secret").targetOwnerId("secret-author").userId("user-1").build();
+        SavedItem blockedPost = SavedItem.builder()
+                .id("s-3").targetType(TargetType.POST).targetId("blocked-post").targetOwnerId("blocked-author").userId("user-1").build();
+        SavedItem closedPlacePost = SavedItem.builder()
+                .id("s-4").targetType(TargetType.POST).targetId("closed-place-post").targetOwnerId("owner-closed").userId("user-1").build();
+        SavedItem legacyReel = SavedItem.builder()
+                .id("s-5").targetType(TargetType.REEL).targetId("reel-1").targetOwnerId("owner-reel").userId("user-1").build();
+
+        when(savedItemRepository.findByUserIdOrderByCreatedAtDesc(anyString(), any(Pageable.class)))
+                .thenReturn(new PageImpl<>(List.of(validPost, unfriendedReview, blockedPost, closedPlacePost, legacyReel),
+                        PageRequest.of(0, 50), 5));
+        when(targetAccessService.isVisibleForSaved(TargetType.POST, "post-valid", "user-1")).thenReturn(true);
+        when(targetAccessService.isVisibleForSaved(TargetType.POST, "friends-review-secret", "user-1")).thenReturn(false);
+        when(targetAccessService.isVisibleForSaved(TargetType.POST, "blocked-post", "user-1")).thenReturn(false);
+        when(targetAccessService.isVisibleForSaved(TargetType.POST, "closed-place-post", "user-1")).thenReturn(true);
+        when(targetAccessService.isVisibleForSaved(TargetType.REEL, "reel-1", "user-1")).thenReturn(false);
+
+        Page<SavedItem> result = savedItemService.listMine(PageRequest.of(0, 20));
+
+        assertThat(result.getContent()).containsExactly(validPost, closedPlacePost);
+        assertThat(result.getTotalElements()).isEqualTo(2);
+    }
+
+    @Test
+    void listMine_scansNextChunkToFillRequestedPageSizeAndSupportsSecondPage() {
+        CurrentUserContext.setForTests("user-1", List.of("USER"));
+        SavedItem v1 = SavedItem.builder().id("s-1").targetType(TargetType.POST).targetId("p-1").targetOwnerId("o-1").userId("user-1").build();
+        SavedItem hidden = SavedItem.builder().id("s-2").targetType(TargetType.POST).targetId("p-hidden").targetOwnerId("o-h").userId("user-1").build();
+        SavedItem v2 = SavedItem.builder().id("s-3").targetType(TargetType.POST).targetId("p-2").targetOwnerId("o-2").userId("user-1").build();
+        SavedItem v3 = SavedItem.builder().id("s-4").targetType(TargetType.POST).targetId("p-3").targetOwnerId("o-3").userId("user-1").build();
+
+        when(savedItemRepository.findByUserIdOrderByCreatedAtDesc(anyString(), any(Pageable.class)))
+                .thenAnswer(inv -> {
+                    Pageable req = inv.getArgument(1);
+                    if (req.getPageNumber() == 0) {
+                        return new PageImpl<>(List.of(v1, hidden), PageRequest.of(0, req.getPageSize()), 4 + req.getPageSize());
+                    }
+                    return new PageImpl<>(List.of(v2, v3), PageRequest.of(1, req.getPageSize()), 4);
+                });
+        when(targetAccessService.isVisibleForSaved(TargetType.POST, "p-1", "user-1")).thenReturn(true);
+        when(targetAccessService.isVisibleForSaved(TargetType.POST, "p-hidden", "user-1")).thenReturn(false);
+        when(targetAccessService.isVisibleForSaved(TargetType.POST, "p-2", "user-1")).thenReturn(true);
+        when(targetAccessService.isVisibleForSaved(TargetType.POST, "p-3", "user-1")).thenReturn(true);
+
+        Page<SavedItem> firstPage = savedItemService.listMine(PageRequest.of(0, 2));
+        Page<SavedItem> secondPage = savedItemService.listMine(PageRequest.of(1, 2));
+
+        assertThat(firstPage.getContent()).containsExactly(v1, v2);
+        assertThat(firstPage.hasNext()).isTrue();
+        assertThat(secondPage.getContent()).containsExactly(v3);
+        assertThat(secondPage.hasNext()).isFalse();
+    }
+
+    @Test
+    void listMine_downstreamAccessFailure_failsClosed() {
+        CurrentUserContext.setForTests("user-1", List.of("USER"));
+        SavedItem v1 = existingSavedItem("s-1", "user-1");
+        when(savedItemRepository.findByUserIdOrderByCreatedAtDesc(anyString(), any(Pageable.class)))
+                .thenReturn(new PageImpl<>(List.of(v1)));
+        when(targetAccessService.isVisibleForSaved(TargetType.POST, "post-1", "user-1"))
+                .thenThrow(new IllegalStateException("post-service unavailable"));
+
+        assertThatThrownBy(() -> savedItemService.listMine(PageRequest.of(0, 20)))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("post-service unavailable");
+    }
+
+    @Test
+    void saveUnsaveAndGetMine_rejectNullOrBlankTargetId() {
+        CurrentUserContext.setForTests("user-1", List.of("USER"));
+
+        assertThatThrownBy(() -> savedItemService.save(null))
+                .isInstanceOf(BadRequestException.class);
+        assertThatThrownBy(() -> savedItemService.save(new SaveItemRequest(TargetType.POST, "   ", null)))
+                .isInstanceOf(BadRequestException.class);
+        assertThatThrownBy(() -> savedItemService.unsave(null, "post-1"))
+                .isInstanceOf(BadRequestException.class);
+        assertThatThrownBy(() -> savedItemService.unsave(TargetType.POST, "  "))
+                .isInstanceOf(BadRequestException.class);
+        assertThatThrownBy(() -> savedItemService.getMine(null, "post-1"))
+                .isInstanceOf(BadRequestException.class);
+        assertThatThrownBy(() -> savedItemService.getMine(TargetType.POST, ""))
+                .isInstanceOf(BadRequestException.class);
     }
 }
