@@ -348,14 +348,21 @@ export function Composer({ visible }: { visible: boolean }) {
     focusTarget.current = null;
   }, [expanded, visible]);
 
-  // `/places/[id]` opens the dock with that Place already bound.
+  // `/places/[id]` and `SpatialMapRail` open the inline studio dock with scroll & focus.
   useEffect(() => {
     if (!visible || !composerSignal || composerSignal === lastHandledSignal.current) return;
     const timer = setTimeout(() => {
       lastHandledSignal.current = composerSignal;
-      setExpanded(true);
       setNotice("");
-      input.current?.focus({ preventScroll: true });
+      if (input.current) {
+        input.current.focus({ preventScroll: true });
+      } else {
+        focusTarget.current = "input";
+      }
+      setExpanded(true);
+      if (typeof document !== "undefined") {
+        document.getElementById("shareDock")?.scrollIntoView?.({ behavior: "smooth", block: "center" });
+      }
     }, 0);
     return () => clearTimeout(timer);
   }, [visible, composerSignal]);
