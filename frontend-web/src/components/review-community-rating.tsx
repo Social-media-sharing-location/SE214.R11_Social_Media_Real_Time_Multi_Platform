@@ -55,11 +55,14 @@ export function ReviewCommunityRating({
   const [savedNotice, setSavedNotice] = useState("");
 
   const onSummaryChangeRef = useRef(onSummaryChange);
-  onSummaryChangeRef.current = onSummaryChange;
   const onRatedRef = useRef(onRated);
-  onRatedRef.current = onRated;
   const pendingKeyRef = useRef<{ score: number; key: string } | null>(null);
   const fetchSeqRef = useRef(0);
+
+  useEffect(() => {
+    onSummaryChangeRef.current = onSummaryChange;
+    onRatedRef.current = onRated;
+  }, [onSummaryChange, onRated]);
 
   useEffect(() => {
     if (!reviewId || typeof api?.request !== "function") return;
