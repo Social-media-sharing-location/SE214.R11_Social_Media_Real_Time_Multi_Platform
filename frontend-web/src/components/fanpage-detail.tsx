@@ -34,6 +34,7 @@ import {
   mapFanpageError,
   validateFanpageImageFile,
   type FanpageDto,
+  type FanpageErrorContext,
   type PageFollowerDto,
 } from "@/lib/fanpage-contract";
 import {
@@ -51,6 +52,7 @@ import { SecureImage } from "./secure-media";
 import { useSocial } from "./social-provider";
 
 type DetailTab = "posts" | "info" | "verification" | "admins" | "followers";
+type DetailError = { cause: unknown; context: FanpageErrorContext };
 
 function safeLocale(social: unknown): {
   locale: Locale;
@@ -83,7 +85,7 @@ export function FanpageDetail({ id }: { id: string }) {
   const [followers, setFollowers] = useState<PageFollowerDto[]>([]);
   const [activeTab, setActiveTab] = useState<DetailTab>("posts");
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
+  const [errorCause, setErrorCause] = useState<DetailError | null>(null);
   const [followPending, setFollowPending] = useState(false);
   const [postContent, setPostContent] = useState("");
   const [postPrivacy, setPostPrivacy] = useState<"PUBLIC" | "FRIENDS">("PUBLIC");
@@ -97,7 +99,7 @@ export function FanpageDetail({ id }: { id: string }) {
       await Promise.resolve();
       if (!alive) return;
       setLoading(true);
-      setError("");
+      setErrorCause(null);
       try {
         const loadedPage = await getFanpage(id);
         if (!alive) return;
@@ -123,7 +125,7 @@ export function FanpageDetail({ id }: { id: string }) {
         }
         if (placeRes.status === "fulfilled") setOfficialPlace(placeRes.value);
       } catch (cause) {
-        if (alive) setError(mapFanpageError(cause, "general", locale));
+        if (alive) setErrorCause({ cause, context: "general" });
       } finally {
         if (alive) setLoading(false);
       }
@@ -131,7 +133,11 @@ export function FanpageDetail({ id }: { id: string }) {
     return () => {
       alive = false;
     };
-  }, [id, locale]);
+  }, [id]);
+
+  const error = errorCause
+    ? mapFanpageError(errorCause.cause, errorCause.context, locale)
+    : "";
 
   if (loading) {
     return (
@@ -162,7 +168,7 @@ export function FanpageDetail({ id }: { id: string }) {
   async function handleToggleFollow() {
     if (!page || followPending) return;
     setFollowPending(true);
-    setError("");
+    setErrorCause(null);
     try {
       if (following) {
         await unfollowFanpage(page.id);
@@ -185,13 +191,10 @@ export function FanpageDetail({ id }: { id: string }) {
         ]);
       }
     } catch (cause) {
-      setError(
-        mapFanpageError(
-          cause,
-          following ? "unfollow_fanpage" : "follow_fanpage",
-          locale,
-        ),
-      );
+      setErrorCause({
+        cause,
+        context: following ? "unfollow_fanpage" : "follow_fanpage",
+      });
     } finally {
       setFollowPending(false);
     }

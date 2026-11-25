@@ -12,5 +12,6 @@ export default async function FanpageDetailRoute({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
-  return <FanpageDetail id={decodeRoute(id)} />;
+  const decodedId = decodeRoute(id);
+  return <FanpageDetail key={decodedId} id={decodedId} />;
 }

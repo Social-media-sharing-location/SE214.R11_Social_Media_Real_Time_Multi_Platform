@@ -7,7 +7,7 @@ import * as i18n from '../src/lib/i18n.ts';
 import * as contract from '../src/lib/fanpage-contract.ts';
 import * as placeContract from '../src/lib/place-contract.ts';
 
-const jsx = (type, props) => ({ type, props });
+const jsx = (type, props, key) => ({ type, props, key });
 const flatten = tree =>
   Array.isArray(tree)
     ? tree.flatMap(flatten)
@@ -221,4 +221,182 @@ test('Review Focus #3 & #4: FanpageDetail renders verified badge, follow toggle,
   const viewer = renderDetail({ selfId: 'u-viewer', isManager: false, following: false, locale: 'en' });
   assert.equal(viewer.nodes.some(n => n.props?.['data-form'] === 'fanpage-post'), false, 'Viewer cannot see post composer');
   assert.match(textOf(viewer.tree), /Follow/);
+});
+
+function makeEffectHarness(initialStates = []) {
+  let stateIdx = 0;
+  let effectIdx = 0;
+  const states = [...initialStates];
+  const prevDeps = [];
+  const cleanups = [];
+  const pendingEffects = [];
+  const capturedDeps = [];
+
+  const useState = init => {
+    const i = stateIdx++;
+    if (!(i in states)) states[i] = typeof init === 'function' ? init() : init;
+    const setter = next => {
+      states[i] = typeof next === 'function' ? next(states[i]) : next;
+    };
+    return [states[i], setter];
+  };
+
+  const useEffect = (cb, deps) => {
+    const i = effectIdx++;
+    if (deps) capturedDeps[i] = deps;
+    const prev = prevDeps[i];
+    const changed =
+      !prev ||
+      !deps ||
+      prev.length !== deps.length ||
+      deps.some((d, j) => !Object.is(d, prev[j]));
+    if (changed) {
+      prevDeps[i] = deps ? [...deps] : undefined;
+      pendingEffects.push({ i, cb });
+    }
+  };
+
+  return {
+    reset() {
+      stateIdx = 0;
+      effectIdx = 0;
+    },
+    states,
+    capturedDeps,
+    async flushEffects() {
+      while (pendingEffects.length > 0) {
+        const { i, cb } = pendingEffects.shift();
+        if (typeof cleanups[i] === 'function') cleanups[i]();
+        cleanups[i] = cb();
+      }
+      await new Promise(resolve => setTimeout(resolve, 15));
+    },
+    react: {
+      useState,
+      useEffect,
+      useRef: v => ({ current: v }),
+      useCallback: fn => fn,
+      useMemo: fn => fn(),
+    },
+  };
+}
+
+test('Finding #1: FanpageDetail does not refetch or unmount tabs on VI->EN toggle, translates errors on render, and /pages/[id] keys by decodedId', async () => {
+  let locale = 'vi';
+  let getFanpageCalls = 0;
+  const harness = makeEffectHarness();
+
+  const mod = loadTsx('../src/components/fanpage-detail.tsx', {
+    react: harness.react,
+    'next/link': { __esModule: true, default: 'a' },
+    'lucide-react': new Proxy({}, { get: (_, k) => String(k) }),
+    './social-provider': { useSocial: () => ({ self: { id: 'u-owner' }, locale, setLocale() {} }) },
+    '@/lib/i18n': i18n,
+    '@/lib/fanpage-contract': contract,
+    '@/lib/place-contract': placeContract,
+    '@/lib/fanpage-api': {
+      getFanpage: async () => {
+        getFanpageCalls++;
+        return samplePage;
+      },
+      isFollowingFanpage: async () => false,
+      isManagedFanpage: async () => true,
+      followFanpage: async () => ({ id: 'f1', pageId: 'pg-1', userId: 'u-owner', createdAt: null }),
+      unfollowFanpage: async () => {},
+      listFanpageFollowers: async () => ({ content: [], page: 0, size: 20, totalElements: 0, totalPages: 0, last: true }),
+      listPagePosts: async () => ({ content: [] }),
+      createPagePost: async () => ({ id: 'p1' }),
+      uploadFanpageMedia: async () => ({ id: 'm1', url: '/api/media/m1/content/a.png' }),
+      getOfficialPlace: async () => null,
+    },
+    './fanpage-info-panel': { FanpageInfoPanel: 'fanpage-info-panel' },
+    './fanpage-verification-panel': { FanpageVerificationPanel: 'fanpage-verification-panel' },
+    './fanpage-admins-panel': { FanpageAdminsPanel: 'fanpage-admins-panel' },
+    './secure-media': { SecureImage: 'img' },
+    '@/components/ui/button': { Button: 'button' },
+    '@/components/ui/textarea': { Textarea: 'textarea' },
+  });
+
+  // Initial mount in VI
+  harness.reset();
+  mod.FanpageDetail({ id: 'pg-1' });
+  await harness.flushEffects();
+  assert.equal(getFanpageCalls, 1);
+
+  // Switch to verification tab and render
+  harness.states[6] = 'verification';
+  harness.reset();
+  const viTree = mod.FanpageDetail({ id: 'pg-1' });
+  await harness.flushEffects();
+  assert.ok(flatten(viTree).some(n => n.type === 'fanpage-verification-panel'), 'verification tab mounted');
+
+  // Toggle locale VI -> EN: must NOT refetch, must NOT enter loading, must keep verification tab mounted
+  locale = 'en';
+  harness.reset();
+  const enTree = mod.FanpageDetail({ id: 'pg-1' });
+  await harness.flushEffects();
+  assert.equal(getFanpageCalls, 1, 'locale toggle must not trigger redundant getFanpage refetch');
+  assert.equal(harness.states[7], false, 'loading must remain false on locale toggle');
+  assert.ok(flatten(enTree).some(n => n.type === 'fanpage-verification-panel'), 'verification tab must stay mounted');
+  for (const deps of harness.capturedDeps) {
+    assert.equal(deps.includes('vi') || deps.includes('en'), false, 'fetch useEffect deps must not include locale');
+  }
+
+  // Error path: toggling VI -> EN dynamically translates visible fetch error without refetching
+  let errLocale = 'vi';
+  let errCalls = 0;
+  const errHarness = makeEffectHarness();
+  const errMod = loadTsx('../src/components/fanpage-detail.tsx', {
+    react: errHarness.react,
+    'next/link': { __esModule: true, default: 'a' },
+    'lucide-react': new Proxy({}, { get: (_, k) => String(k) }),
+    './social-provider': { useSocial: () => ({ self: { id: 'u-owner' }, locale: errLocale, setLocale() {} }) },
+    '@/lib/i18n': i18n,
+    '@/lib/fanpage-contract': contract,
+    '@/lib/place-contract': placeContract,
+    '@/lib/fanpage-api': {
+      getFanpage: async () => {
+        errCalls++;
+        throw { status: 404 };
+      },
+      isFollowingFanpage: async () => false,
+      isManagedFanpage: async () => false,
+      followFanpage: async () => ({ id: 'f1', pageId: 'pg-1', userId: 'u-owner', createdAt: null }),
+      unfollowFanpage: async () => {},
+      listFanpageFollowers: async () => ({ content: [], page: 0, size: 20, totalElements: 0, totalPages: 0, last: true }),
+      listPagePosts: async () => ({ content: [] }),
+      createPagePost: async () => ({ id: 'p1' }),
+      uploadFanpageMedia: async () => ({ id: 'm1', url: '/api/media/m1/content/a.png' }),
+      getOfficialPlace: async () => null,
+    },
+    './fanpage-info-panel': { FanpageInfoPanel: 'fanpage-info-panel' },
+    './fanpage-verification-panel': { FanpageVerificationPanel: 'fanpage-verification-panel' },
+    './fanpage-admins-panel': { FanpageAdminsPanel: 'fanpage-admins-panel' },
+    './secure-media': { SecureImage: 'img' },
+    '@/components/ui/button': { Button: 'button' },
+    '@/components/ui/textarea': { Textarea: 'textarea' },
+  });
+
+  errHarness.reset();
+  errMod.FanpageDetail({ id: 'missing-id' });
+  await errHarness.flushEffects();
+  errHarness.reset();
+  const viErrTree = errMod.FanpageDetail({ id: 'missing-id' });
+  assert.match(textOf(viErrTree), /Không tìm thấy/);
+
+  errLocale = 'en';
+  errHarness.reset();
+  const enErrTree = errMod.FanpageDetail({ id: 'missing-id' });
+  await errHarness.flushEffects();
+  assert.equal(errCalls, 1, 'error locale toggle must not refetch');
+  assert.match(textOf(enErrTree), /not found/i);
+
+  // /pages/[id]/page.tsx passes key={decodedId} to FanpageDetail
+  const routeMod = loadTsx('../src/app/pages/[id]/page.tsx', {
+    '@/components/fanpage-detail': { FanpageDetail: 'FanpageDetail' },
+    '@/lib/route': { decodeRoute: v => decodeURIComponent(v) },
+  });
+  const routeEl = await routeMod.default({ params: Promise.resolve({ id: 'pg%2042' }) });
+  assert.equal(routeEl.key, 'pg 42', 'FanpageDetail must be keyed by decodedId');
+  assert.equal(routeEl.props.id, 'pg 42');
 });

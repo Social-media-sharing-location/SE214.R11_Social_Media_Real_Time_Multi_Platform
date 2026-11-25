@@ -44,6 +44,9 @@ import { useSocial } from "./social-provider";
 import { useSystemAdminAccess } from "./system-admin-access";
 
 type QueueFilter = VerificationStatus | "ALL";
+type QueueError =
+  | { kind: "api"; cause: unknown }
+  | { kind: "validation"; action: "REJECT" };
 
 const QUEUE_FILTERS: readonly QueueFilter[] = [
   "PENDING",
@@ -99,11 +102,11 @@ export function FanpageVerificationQueue({ version }: { version: number }) {
   const [fanpageInfo, setFanpageInfo] = useState<FanpageDto | null>(null);
   const [placeInfo, setPlaceInfo] = useState<PlaceDetail | null>(null);
   const [mediaItems, setMediaItems] = useState<FanpageMediaMetadata[]>([]);
-  const [mediaWarning, setMediaWarning] = useState("");
+  const [mediaFailed, setMediaFailed] = useState(false);
   const [rejectionReason, setRejectionReason] = useState("");
   const [loading, setLoading] = useState(false);
   const [deciding, setDeciding] = useState(false);
-  const [error, setError] = useState("");
+  const [errorState, setErrorState] = useState<QueueError | null>(null);
   const [notice, setNotice] = useState("");
 
   const aliveRef = useRef(true);
@@ -123,7 +126,7 @@ export function FanpageVerificationQueue({ version }: { version: number }) {
       await Promise.resolve();
       if (!active || api.getVersion() !== version) return;
       setLoading(true);
-      setError("");
+      setErrorState(null);
       try {
         const res = await listAdminVerifications({
           status: statusFilter === "ALL" ? undefined : statusFilter,
@@ -141,7 +144,7 @@ export function FanpageVerificationQueue({ version }: { version: number }) {
         });
       } catch (cause) {
         if (!active || api.getVersion() !== version) return;
-        setError(mapFanpageError(cause, "decide_verification", locale));
+        setErrorState({ kind: "api", cause });
       } finally {
         if (active && api.getVersion() === version) setLoading(false);
       }
@@ -149,7 +152,7 @@ export function FanpageVerificationQueue({ version }: { version: number }) {
     return () => {
       active = false;
     };
-  }, [statusFilter, version, locale]);
+  }, [statusFilter, version]);
 
   const selectedId = selected?.id ?? "";
   const selectedFanpageId = selected?.fanpageId ?? "";
@@ -168,7 +171,7 @@ export function FanpageVerificationQueue({ version }: { version: number }) {
       setFanpageInfo(null);
       setPlaceInfo(null);
       setMediaItems([]);
-      setMediaWarning("");
+      setMediaFailed(false);
       if (!selectedId) return;
 
       const mediaIds = selectedMediaKey ? selectedMediaKey.split(",") : [];
@@ -196,19 +199,21 @@ export function FanpageVerificationQueue({ version }: { version: number }) {
         else failedCount++;
       }
       setMediaItems(resolvedMedia);
-      if (failedCount > 0) {
-        setMediaWarning(
-          typeof translate === "function"
-            ? translate(locale, "fanpage.adminMediaFailed")
-            : "Some evidence images could not be loaded.",
-        );
-      }
+      setMediaFailed(failedCount > 0);
     })();
 
     return () => {
       active = false;
     };
-  }, [selectedId, selectedFanpageId, selectedPlaceId, selectedMediaKey, version, locale]);
+  }, [selectedId, selectedFanpageId, selectedPlaceId, selectedMediaKey, version]);
+
+  const error =
+    errorState && typeof errorState === "object"
+      ? errorState.kind === "api"
+        ? mapFanpageError(errorState.cause, "decide_verification", locale)
+        : (validateDecisionInput(errorState.action, "", locale) ?? "")
+      : "";
+  const mediaWarning = mediaFailed ? t("fanpage.adminMediaFailed") : "";
 
   function syncRecord(updated: VerificationDto) {
     setItems((prev) =>
@@ -221,7 +226,7 @@ export function FanpageVerificationQueue({ version }: { version: number }) {
     if (!selected || pendingRef.current) return;
     pendingRef.current = true;
     setDeciding(true);
-    setError("");
+    setErrorState(null);
     setNotice("");
     try {
       const updated = await decideVerification(selected.id, {
@@ -232,7 +237,7 @@ export function FanpageVerificationQueue({ version }: { version: number }) {
       setNotice(t("fanpage.adminApprovedOk"));
     } catch (cause) {
       if (!aliveRef.current || api.getVersion() !== version) return;
-      setError(mapFanpageError(cause, "decide_verification", locale));
+      setErrorState({ kind: "api", cause });
       if (isFanpagePlaceConflictError(cause)) {
         try {
           const synced = await getVerification(selected.id);
@@ -254,11 +259,11 @@ export function FanpageVerificationQueue({ version }: { version: number }) {
   async function handleReject(event: FormEvent) {
     event.preventDefault();
     if (!selected || pendingRef.current) return;
-    setError("");
+    setErrorState(null);
     setNotice("");
     const validation = validateDecisionInput("REJECT", rejectionReason, locale);
     if (validation) {
-      setError(validation);
+      setErrorState({ kind: "validation", action: "REJECT" });
       return;
     }
     pendingRef.current = true;
@@ -274,7 +279,7 @@ export function FanpageVerificationQueue({ version }: { version: number }) {
       setNotice(t("fanpage.adminRejectedOk"));
     } catch (cause) {
       if (!aliveRef.current || api.getVersion() !== version) return;
-      setError(mapFanpageError(cause, "decide_verification", locale));
+      setErrorState({ kind: "api", cause });
     } finally {
       pendingRef.current = false;
       if (aliveRef.current && api.getVersion() === version) {
@@ -303,7 +308,7 @@ export function FanpageVerificationQueue({ version }: { version: number }) {
                 onClick={() => {
                   setStatusFilter(filter);
                   setNotice("");
-                  setError("");
+                  setErrorState(null);
                 }}
               >
                 {statusLabel(filter, t)}
@@ -366,7 +371,7 @@ export function FanpageVerificationQueue({ version }: { version: number }) {
                     data-testid={`admin-verification-item-${item.id}`}
                     onClick={() => {
                       setSelected(item);
-                      setError("");
+                      setErrorState(null);
                       setNotice("");
                     }}
                     className="bento-core w-full text-left p-3.5 flex flex-col gap-1.5 cursor-pointer border-0"
@@ -663,5 +668,5 @@ export function FanpageVerificationAdmin() {
     );
   }
 
-  return <FanpageVerificationQueue version={access.version} />;
+  return <FanpageVerificationQueue key={access.version} version={access.version} />;
 }

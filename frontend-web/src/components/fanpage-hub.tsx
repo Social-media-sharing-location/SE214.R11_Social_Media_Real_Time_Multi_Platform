@@ -86,7 +86,7 @@ export function FanpageHub() {
   const [followedItems, setFollowedItems] = useState<FanpageDto[]>([]);
   const [verifications, setVerifications] = useState<VerificationDto[]>([]);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
+  const [errorCause, setErrorCause] = useState<{ cause: unknown } | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
 
   useEffect(() => {
@@ -95,7 +95,7 @@ export function FanpageHub() {
       await Promise.resolve();
       if (!alive) return;
       setLoading(true);
-      setError("");
+      setErrorCause(null);
       try {
         if (activeTab === "discover") {
           const res = await listFanpages({ name: searchQuery || undefined, page: 0, size: 20 });
@@ -111,7 +111,7 @@ export function FanpageHub() {
           if (alive) setVerifications(res.content);
         }
       } catch (cause) {
-        if (alive) setError(mapFanpageError(cause, "general", locale));
+        if (alive) setErrorCause({ cause });
       } finally {
         if (alive) setLoading(false);
       }
@@ -120,7 +120,11 @@ export function FanpageHub() {
     return () => {
       alive = false;
     };
-  }, [activeTab, searchQuery, locale]);
+  }, [activeTab, searchQuery]);
+
+  const error = errorCause
+    ? mapFanpageError(errorCause.cause, "general", locale)
+    : "";
 
   function handleSearchSubmit(event: FormEvent) {
     event.preventDefault();

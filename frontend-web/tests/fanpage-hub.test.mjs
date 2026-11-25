@@ -217,3 +217,109 @@ test('FanpageCreateDialog validates blank name locally, surfaces server 400 erro
   const treeVi = modVi.FanpageCreateDialog({ open: true, onOpenChange() {} });
   assert.match(textOf(treeVi), /Tạo Fanpage mới/);
 });
+
+function makeEffectHarness(initialStates = []) {
+  let stateIdx = 0;
+  let effectIdx = 0;
+  const states = [...initialStates];
+  const prevDeps = [];
+  const cleanups = [];
+  const pendingEffects = [];
+  const capturedDeps = [];
+
+  const useState = init => {
+    const i = stateIdx++;
+    if (!(i in states)) states[i] = typeof init === 'function' ? init() : init;
+    const setter = next => {
+      states[i] = typeof next === 'function' ? next(states[i]) : next;
+    };
+    return [states[i], setter];
+  };
+
+  const useEffect = (cb, deps) => {
+    const i = effectIdx++;
+    if (deps) capturedDeps[i] = deps;
+    const prev = prevDeps[i];
+    const changed =
+      !prev ||
+      !deps ||
+      prev.length !== deps.length ||
+      deps.some((d, j) => !Object.is(d, prev[j]));
+    if (changed) {
+      prevDeps[i] = deps ? [...deps] : undefined;
+      pendingEffects.push({ i, cb });
+    }
+  };
+
+  return {
+    reset() {
+      stateIdx = 0;
+      effectIdx = 0;
+    },
+    states,
+    capturedDeps,
+    async flushEffects() {
+      while (pendingEffects.length > 0) {
+        const { i, cb } = pendingEffects.shift();
+        if (typeof cleanups[i] === 'function') cleanups[i]();
+        cleanups[i] = cb();
+      }
+      await new Promise(resolve => setTimeout(resolve, 15));
+    },
+    react: {
+      useState,
+      useEffect,
+      useRef: v => ({ current: v }),
+      useCallback: fn => fn,
+      useMemo: fn => fn(),
+    },
+  };
+}
+
+test('Finding #1: FanpageHub does not refetch on VI->EN toggle and dynamically translates visible fetch errors', async () => {
+  let locale = 'vi';
+  let listCalls = 0;
+  const harness = makeEffectHarness();
+  const mod = loadTsx('../src/components/fanpage-hub.tsx', {
+    react: harness.react,
+    'next/link': { __esModule: true, default: 'a' },
+    'lucide-react': new Proxy({}, { get: (_, k) => String(k) }),
+    './social-provider': { useSocial: () => ({ locale, setLocale() {}, self: { id: 'u1' } }) },
+    '@/lib/i18n': i18n,
+    '@/lib/fanpage-contract': contract,
+    '@/lib/fanpage-api': {
+      listFanpages: async () => {
+        listCalls++;
+        throw { status: 404 };
+      },
+      listMyManagedFanpages: async () => ({ content: [], page: 0, size: 20, totalElements: 0, totalPages: 0, last: true }),
+      listMyFollowedFanpages: async () => ({ content: [], page: 0, size: 20, totalElements: 0, totalPages: 0, last: true }),
+      listMyVerifications: async () => ({ content: [], page: 0, size: 20, totalElements: 0, totalPages: 0, last: true }),
+    },
+    '@/lib/place-contract': { categoryLabel: c => c },
+    './system-admin-access': { useSystemAdminAccess: () => ({ authorized: false }) },
+    './fanpage-create-dialog': { FanpageCreateDialog: 'fanpage-create-dialog' },
+    '@/components/ui/button': { Button: 'button' },
+    '@/components/ui/input': { Input: 'input' },
+  });
+
+  harness.reset();
+  mod.FanpageHub();
+  await harness.flushEffects();
+  assert.equal(listCalls, 1);
+
+  harness.reset();
+  const viTree = mod.FanpageHub();
+  assert.match(textOf(viTree), /Không tìm thấy/);
+
+  locale = 'en';
+  harness.reset();
+  const enTree = mod.FanpageHub();
+  await harness.flushEffects();
+  assert.equal(listCalls, 1, 'locale toggle must not trigger redundant listFanpages refetch');
+  assert.equal(harness.states[7], false, 'loading must remain false on locale toggle');
+  assert.match(textOf(enTree), /not found/i);
+  for (const deps of harness.capturedDeps) {
+    assert.equal(deps.includes('vi') || deps.includes('en'), false, 'fetch useEffect deps must not include locale');
+  }
+});
