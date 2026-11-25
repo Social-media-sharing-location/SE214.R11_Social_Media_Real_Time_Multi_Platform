@@ -112,7 +112,7 @@ class G2GateAcceptancePostgresTest {
                 new ProposalService(jdbc, proposalMedia, mapper, transactions), transactions);
         var postRepo = new PlaceLinkedPostRepository(jdbc, schema);
         var placeLinkedPosts = transactionalProxy(
-                new PlaceLinkedPostService(postRepo, postMedia, accounts, relationships, mapper, clock), transactions);
+                new PlaceLinkedPostService(postRepo, postMedia, accounts, relationships, mapper, clock, tx), transactions);
         var decisionRepo = new ProposalDecisionRepository(jdbc, schema);
         var decisionService = new ProposalDecisionService(decisionRepo, postRepo, accounts, mapper, transactions, clock);
         processor = new ProposalPostProcessor(decisionRepo, postRepo, mapper, transactions, clock);
