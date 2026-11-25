@@ -9,9 +9,13 @@ import { monogramAvatarDataUrl, resolveAvatarSrc } from "@/lib/avatar";
 import { DEFAULT_LOCALE, resolveLocaleTools, translate, type CopyKey, type Locale } from "@/lib/i18n";
 import {
   buildGoogleMapsDirectionsUrl,
+  businessStatusLabel,
   formatCoordinate,
+  type PlaceBusinessStatus,
   type PlaceDetail,
+  type PlaceRecordStatus,
 } from "@/lib/place-contract";
+import { canPostToTarget } from "@/lib/place-post-contract";
 import { mapRelationshipError } from "@/lib/social-relationship-contract";
 import type { Post } from "@/lib/types";
 
@@ -24,6 +28,7 @@ export interface SpatialSpot {
   longitude: number | null;
   score: number | null;
   reviewCount: number;
+  businessStatus?: PlaceBusinessStatus;
   statusLabel?: string;
   isLandmark: boolean;
 }
@@ -126,6 +131,9 @@ export type PlaceMetadataRecord = {
   id?: string;
   name?: string;
   primaryCategoryId?: string;
+  secondaryCategoryIds?: string[];
+  businessStatus?: PlaceBusinessStatus;
+  recordStatus?: PlaceRecordStatus;
   address?: string;
   latitude?: number | null;
   longitude?: number | null;
@@ -137,6 +145,16 @@ export type PlaceMetadataRecord = {
   rating?: number | null;
   reviewCount?: number;
 };
+
+function localizeBusinessStatus(status: PlaceBusinessStatus | undefined, locale: Locale, openLabel: string): string {
+  if (!status || status === "ACTIVE") return openLabel;
+  if (locale === "en") {
+    if (status === "TEMPORARILY_CLOSED") return "Temporarily closed";
+    if (status === "PERMANENTLY_CLOSED") return "Permanently closed";
+    if (status === "RELOCATED") return "Relocated";
+  }
+  return typeof businessStatusLabel === "function" ? businessStatusLabel(status) : status;
+}
 
 function formatSpotDisplayName(spot: SpatialSpot, locale: Locale): string {
   const trimmed = spot.name.trim();
@@ -218,6 +236,8 @@ export function deriveSpatialSpots(
         ? Math.max(0, Math.trunc(resolved.reviewCount))
         : 0;
 
+    const resolvedStatus = resolved?.businessStatus;
+
     return {
       id: entry.id,
       name: resolvedName || entry.name,
@@ -227,12 +247,14 @@ export function deriveSpatialSpots(
       longitude: hasCoords ? rawLng : null,
       score: avg ?? fallbackScore,
       reviewCount: Math.max(entry.count, fallbackReviews),
-      statusLabel: openLabel,
+      businessStatus: resolvedStatus,
+      statusLabel: localizeBusinessStatus(resolvedStatus, safeLoc, openLabel),
       isLandmark: false,
     };
   });
 
   if (derived.length < 3) {
+    const sampleLabel = safeLoc === "en" ? "Featured sample" : "Gợi ý nổi bật";
     for (const seed of SAIGON_LANDMARKS) {
       if (derived.some(spot => spot.id === seed.id)) continue;
       derived.push({
@@ -244,7 +266,7 @@ export function deriveSpatialSpots(
         longitude: seed.longitude,
         score: seed.score,
         reviewCount: seed.reviewCount,
-        statusLabel: openLabel,
+        statusLabel: sampleLabel,
         isLandmark: true,
       });
       if (derived.length >= 4) break;
@@ -260,7 +282,7 @@ function toPlaceDetail(spot: SpatialSpot, locale: Locale): PlaceDetail {
     name: formatSpotDisplayName(spot, locale),
     primaryCategoryId: spot.categoryId || "cafe",
     secondaryCategoryIds: [],
-    businessStatus: "ACTIVE",
+    businessStatus: spot.businessStatus ?? "ACTIVE",
     recordStatus: "ACTIVE",
     location: {
       address: spot.address,
@@ -297,6 +319,19 @@ export function SpatialMapRail({
 
   const spots = deriveSpatialSpots(feedPosts, locale, placesById);
   const activeSpot = spots.find(spot => spot.id === activePlaceId) ?? spots[0] ?? null;
+  const resolvedActivePlace: PlaceDetail | null =
+    activeSpot && !activeSpot.isLandmark
+      ? (placesById[activeSpot.id] ?? toPlaceDetail(activeSpot, locale))
+      : null;
+  const sharePermission =
+    resolvedActivePlace && typeof canPostToTarget === "function"
+      ? canPostToTarget({ kind: "place", place: resolvedActivePlace }, "SHARE")
+      : { allowed: true as const };
+  const reviewPermission =
+    resolvedActivePlace && typeof canPostToTarget === "function"
+      ? canPostToTarget({ kind: "place", place: resolvedActivePlace }, "REVIEW")
+      : { allowed: true as const };
+  const isClosedSpot = Boolean(activeSpot?.businessStatus && activeSpot.businessStatus !== "ACTIVE");
 
   const suggestions = people
     .filter(person => person.id && person.id !== self.id && !blocked.includes(person.id))
@@ -549,10 +584,13 @@ export function SpatialMapRail({
                     <div className="flex items-center gap-1.5 flex-wrap">
                       <span
                         className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-semibold"
-                        style={{
-                          backgroundColor: "var(--status-open-soft)",
-                          color: "var(--status-open)",
-                        }}
+                        style={
+                          isClosedSpot
+                            ? { backgroundColor: "rgba(204, 61, 83, 0.14)", color: "var(--danger)" }
+                            : activeSpot.isLandmark
+                              ? { backgroundColor: "var(--accent-soft)", color: "var(--accent-ink)" }
+                              : { backgroundColor: "var(--status-open-soft)", color: "var(--status-open)" }
+                        }
                       >
                         <Compass size={11} aria-hidden="true" />
                         {activeSpot.statusLabel || t("map.openNow")}
@@ -622,9 +660,12 @@ export function SpatialMapRail({
                   <button
                     type="button"
                     data-testid="spatial-write-review-btn"
+                    disabled={!activeSpot.isLandmark && !sharePermission.allowed}
+                    title={!activeSpot.isLandmark && !sharePermission.allowed ? sharePermission.reason : undefined}
                     onClick={() => {
                       if (!activeSpot.isLandmark) {
-                        openComposerForPlace(toPlaceDetail(activeSpot, locale));
+                        if (!sharePermission.allowed || !resolvedActivePlace) return;
+                        openComposerForPlace(resolvedActivePlace);
                       } else if (typeof document !== "undefined") {
                         const toggle = document.getElementById("composerToggle");
                         const panel = document.getElementById("composerPanel");
@@ -632,14 +673,20 @@ export function SpatialMapRail({
                         document.getElementById("shareDock")?.scrollIntoView({ behavior: "smooth", block: "center" });
                       }
                     }}
-                    className="inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-semibold border-0 cursor-pointer ml-auto"
+                    className={`inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-semibold border-0 ml-auto ${!activeSpot.isLandmark && !sharePermission.allowed ? "opacity-50 cursor-not-allowed" : "cursor-pointer"}`}
                     style={{
                       backgroundColor: "var(--accent)",
                       color: "var(--accent-fg)",
                     }}
                   >
                     <PenSquare size={12} aria-hidden="true" />
-                    <span>{t("map.writeReviewHere")}</span>
+                    <span>
+                      {!activeSpot.isLandmark && !sharePermission.allowed
+                        ? (locale === "en" ? "Closed for posts" : "Không nhận bài mới")
+                        : !activeSpot.isLandmark && !reviewPermission.allowed
+                          ? (locale === "en" ? "Share here" : "Chia sẻ tại đây")
+                          : t("map.writeReviewHere")}
+                    </span>
                   </button>
                 </div>
               </div>
