@@ -1,0 +1,219 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
+import { test } from 'node:test';
+import ts from 'typescript';
+import * as i18n from '../src/lib/i18n.ts';
+import * as contract from '../src/lib/fanpage-contract.ts';
+import * as proposalContract from '../src/lib/proposal-contract.ts';
+
+const jsx = (type, props) => ({ type, props });
+const flatten = tree =>
+  Array.isArray(tree)
+    ? tree.flatMap(flatten)
+    : tree && typeof tree === 'object'
+      ? [tree, ...flatten(tree.props?.children)]
+      : [];
+
+const textOf = node =>
+  flatten(node)
+    .flatMap(n => {
+      const c = n.props?.children;
+      if (typeof c === 'string' || typeof c === 'number') return [String(c)];
+      if (Array.isArray(c)) return c.filter(x => typeof x === 'string' || typeof x === 'number').map(String);
+      return [];
+    })
+    .join(' ');
+
+function loadTsx(relativePath, mocks = {}) {
+  const exports = {};
+  runInNewContext(
+    ts.transpileModule(readFileSync(new URL(relativePath, import.meta.url), 'utf8'), {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true },
+    }).outputText,
+    {
+      exports,
+      process: { env: {} },
+      require: name => {
+        if (name === 'react/jsx-runtime') return { jsx, jsxs: jsx, Fragment: 'fragment' };
+        if (name.endsWith('.css')) return {};
+        if (name in mocks) return mocks[name];
+        return new Proxy({}, { get: (_, key) => key });
+      },
+    },
+  );
+  return exports;
+}
+
+function makeStateHarness(initialStates = []) {
+  let idx = 0;
+  const states = [...initialStates];
+  const setters = [];
+  const useState = init => {
+    const i = idx++;
+    if (!(i in states)) states[i] = typeof init === 'function' ? init() : init;
+    const setter = next => {
+      states[i] = typeof next === 'function' ? next(states[i]) : next;
+    };
+    setters[i] = setter;
+    return [states[i], setter];
+  };
+  return {
+    reset() {
+      idx = 0;
+    },
+    states,
+    setters,
+    react: {
+      useState,
+      useEffect() {},
+      useRef: v => ({ current: v }),
+      useCallback: fn => fn,
+      useMemo: fn => fn(),
+    },
+  };
+}
+
+test('fanpage.css enforces wrapping and contains zero forbidden hexes or transition: all', () => {
+  const css = readFileSync(new URL('../src/app/pages/fanpage.css', import.meta.url), 'utf8');
+  assert.match(css, /overflow-wrap:\s*anywhere/i);
+  assert.doesNotMatch(css, /#cc3d53/i);
+  assert.doesNotMatch(css, /#ddecff/i);
+  assert.doesNotMatch(css, /#fff5e3/i);
+  assert.doesNotMatch(css, /transition\s*:\s*all/i);
+  assert.match(css, /\[data-theme="dark"\]/);
+});
+
+test('FanpageHub renders semantic tablist, search form, verified badge, and admin shortcut ONLY for authorized admin', () => {
+  const renderHub = ({ authorized = false, locale = 'vi', pages = [] }) => {
+    const harness = makeStateHarness([
+      'discover', // activeTab
+      '', // searchInput
+      '', // searchQuery
+      pages, // discoverItems
+      [], // managedItems
+      [], // followedItems
+      [], // verifications
+      false, // loading
+      '', // error
+      false, // createOpen
+    ]);
+    const mod = loadTsx('../src/components/fanpage-hub.tsx', {
+      react: harness.react,
+      'next/link': { __esModule: true, default: 'a' },
+      'lucide-react': new Proxy({}, { get: (_, k) => String(k) }),
+      './social-provider': { useSocial: () => ({ locale, setLocale() {}, self: { id: 'u1' } }) },
+      '@/lib/i18n': i18n,
+      '@/lib/fanpage-contract': contract,
+      '@/lib/fanpage-api': {
+        listFanpages: async () => ({ content: pages, page: 0, size: 20, totalElements: pages.length, totalPages: 1, last: true }),
+        listMyManagedFanpages: async () => ({ content: [], page: 0, size: 20, totalElements: 0, totalPages: 0, last: true }),
+        listMyFollowedFanpages: async () => ({ content: [], page: 0, size: 20, totalElements: 0, totalPages: 0, last: true }),
+        listMyVerifications: async () => ({ content: [], page: 0, size: 20, totalElements: 0, totalPages: 0, last: true }),
+      },
+      '@/lib/place-contract': { categoryLabel: c => c },
+      './system-admin-access': { useSystemAdminAccess: () => ({ authorized }) },
+      './fanpage-create-dialog': { FanpageCreateDialog: 'fanpage-create-dialog' },
+      '@/components/ui/button': { Button: 'button' },
+      '@/components/ui/input': { Input: 'input' },
+    });
+    harness.reset();
+    return flatten(mod.FanpageHub());
+  };
+
+  const samplePage = {
+    id: 'pg-1',
+    name: 'Sài Gòn Roastery',
+    category: 'cafe',
+    description: 'Cà phê đặc sản',
+    avatarUrl: null,
+    coverUrl: null,
+    ownerId: 'u1',
+    followerCount: 12,
+    verified: true,
+    officialPlaceId: 'pl-1',
+    verifiedAt: '2026-11-25T00:00:00Z',
+    createdAt: '2026-11-25T00:00:00Z',
+  };
+
+  const userNodes = renderHub({ authorized: false, locale: 'vi', pages: [samplePage] });
+  assert.ok(userNodes.some(n => n.props?.role === 'tablist'));
+  const tabs = userNodes.filter(n => n.props?.role === 'tab');
+  assert.equal(tabs.length, 4);
+  assert.equal(tabs.filter(n => n.props?.['aria-selected'] === true).length, 1);
+  assert.ok(userNodes.some(n => n.props?.['data-form'] === 'fanpage-search'));
+  assert.ok(userNodes.some(n => n.props?.['data-testid'] === 'fanpage-verified-badge'));
+  assert.equal(userNodes.some(n => n.props?.href === '/pages/verifications/admin'), false, 'non-admin does not see admin shortcut');
+
+  const adminNodes = renderHub({ authorized: true, locale: 'en', pages: [samplePage] });
+  assert.ok(adminNodes.some(n => n.props?.href === '/pages/verifications/admin'), 'admin sees shortcut');
+  assert.match(textOf(adminNodes), /Discover/);
+});
+
+test('FanpageCreateDialog validates blank name locally, surfaces server 400 error as alert, and supports VI/EN', async () => {
+  let createdCalled = false;
+  const pushed = [];
+  const harness = makeStateHarness([
+    '   ', // name
+    'cafe', // category
+    '', // description
+    false, // submitting
+    '', // error
+  ]);
+
+  const loadDialog = (locale, createImpl) =>
+    loadTsx('../src/components/fanpage-create-dialog.tsx', {
+      react: harness.react,
+      'next/navigation': { useRouter: () => ({ push: p => pushed.push(p) }) },
+      './social-provider': { useSocial: () => ({ locale, setLocale() {} }) },
+      '@/lib/i18n': i18n,
+      '@/lib/fanpage-contract': contract,
+      '@/lib/fanpage-api': { createFanpage: createImpl },
+      '@/lib/proposal-contract': proposalContract,
+      '@/components/ui/dialog': {
+        Dialog: ({ open, children }) => (open ? jsx('dialog-root', { children }) : null),
+        DialogContent: ({ children }) => jsx('dialog-content', { children }),
+        DialogHeader: ({ children }) => jsx('dialog-header', { children }),
+        DialogTitle: ({ children }) => jsx('h2', { children }),
+        DialogDescription: ({ children }) => jsx('p', { children }),
+        DialogFooter: ({ children }) => jsx('footer', { children }),
+      },
+      '@/components/ui/button': { Button: 'button' },
+      '@/components/ui/input': { Input: 'input' },
+      '@/components/ui/textarea': { Textarea: 'textarea' },
+    });
+
+  const modEn = loadDialog('en', async () => {
+    createdCalled = true;
+    throw { status: 400, message: 'Profanity detected' };
+  });
+  harness.reset();
+  const treeEn = modEn.FanpageCreateDialog({ open: true, onOpenChange() {} });
+  assert.match(textOf(treeEn), /Create a new Fanpage/);
+  const form = flatten(treeEn).find(n => n.type === 'form');
+  assert.ok(form);
+  await form.props.onSubmit({ preventDefault() {} });
+  assert.equal(createdCalled, false, 'blank name blocked before API call');
+  assert.match(String(harness.states[4]), /required/i);
+
+  // Now set a valid name and simulate server 400 profanity rejection
+  harness.states[0] = 'Bad Word Page';
+  harness.states[4] = '';
+  harness.reset();
+  const tree2 = modEn.FanpageCreateDialog({ open: true, onOpenChange() {} });
+  const form2 = flatten(tree2).find(n => n.type === 'form');
+  await form2.props.onSubmit({ preventDefault() {} });
+  assert.equal(createdCalled, true);
+  assert.match(String(harness.states[4]), /Profanity detected/);
+
+  // Re-render with error populated and verify role="alert"
+  harness.reset();
+  const treeErr = modEn.FanpageCreateDialog({ open: true, onOpenChange() {} });
+  assert.ok(flatten(treeErr).some(n => n.props?.role === 'alert'));
+
+  // Verify VI label rendering
+  const modVi = loadDialog('vi', async () => ({ id: 'pg-2' }));
+  harness.reset();
+  const treeVi = modVi.FanpageCreateDialog({ open: true, onOpenChange() {} });
+  assert.match(textOf(treeVi), /Tạo Fanpage mới/);
+});
