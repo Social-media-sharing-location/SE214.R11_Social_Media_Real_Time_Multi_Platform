@@ -45,3 +45,8 @@ replay_pid*
 Thumbs.db
 **/__pycache__/
 *.pyc
+
+# Local AI agent and superpowers artifacts
+.claude/
+docs/superpowers/
+opencode.json

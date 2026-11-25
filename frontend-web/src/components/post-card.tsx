@@ -2,7 +2,7 @@
 import Link from "next/link";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { Heart, MapPin, MessageCircle, MoreHorizontal, Send, Share2 } from "lucide-react";
+import { Heart, ImagePlus, Lock, MapPin, MessageCircle, MoreHorizontal, Send, Share2, Star, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -30,13 +30,33 @@ import type { ApiError } from "@/lib/api-client";
 import { assetUrl } from "@/lib/adapters";
 import { DEFAULT_LOCALE, resolveLocaleTools, translate, type CopyKey, type Locale } from "@/lib/i18n";
 import { SecureImage, SecureVideo } from "./secure-media";
+import { ReviewCommunityRating } from "./review-community-rating";
+import { DeepReviewSection } from "./deep-review-section";
+import { isPlaceInteractionClosed, type ReviewRatingSummary } from "@/lib/place-contract";
 import {
+  MAX_POST_MEDIA,
+  MAX_TYPED_POST_EDITS,
+  buildReviewPatchBody,
+  buildSharePatchBody,
   canLegacyEditPost,
   canUpgradeVisibility,
   createIdempotencyKey,
+  extractMediaIdFromUrl,
+  getTypedEditEligibility,
   mapTypedPostError,
+  type DeepReviewDraftRow,
+  type ReviewAttributeAnswer,
 } from "@/lib/place-post-contract";
 import { mapRelationshipError, type RelationshipActionContext } from "@/lib/social-relationship-contract";
+
+type EditableMediaItem = {
+  id: string;
+  url: string;
+  name: string;
+  type: "image" | "video" | "document";
+  mediaId: string | null;
+  file?: File;
+};
 
 const reactions = [
   ["like", "👍", "Like"],
@@ -220,11 +240,16 @@ export function PostCard({
   const own = !!self.id && post.authorId === self.id;
   const person = own ? self : people.find((p) => p.id === post.authorId);
   const isReview = post.postType === "REVIEW";
+  const isTypedPost = post.postType === "SHARE" || post.postType === "REVIEW";
   const variant = isReview ? "REVIEW" : "SHARE";
+  const place = post.placeId ? social.placesById?.[post.placeId] : undefined;
+  const placeInteractionClosed = isPlaceInteractionClosed(place);
   // AC2: Backend `permissions` are authoritative — a denied capability is never offered.
   const canViewAuthor = post.permissions?.canViewAuthor !== false;
-  const canReact = post.permissions?.canReact !== false;
-  const canComment = post.permissions?.canComment !== false;
+  const canReact = !placeInteractionClosed && post.permissions?.canReact !== false;
+  const canComment = !placeInteractionClosed && post.permissions?.canComment !== false;
+  const canRate = !placeInteractionClosed && post.permissions?.canRate !== false;
+  const [liveRatingSummary, setLiveRatingSummary] = useState<ReviewRatingSummary | null>(null);
   const [pending, setPending] = useState("");
   const pendingRef = useRef(false);
   const [actionError, setActionError] = useState("");
@@ -241,6 +266,15 @@ export function PostCard({
     try {
       return (await action()) !== false;
     } catch (cause) {
+      if ((cause as ApiError)?.code === "PLACE_CLOSED") {
+        const closedMsg = mapTypedPostError(cause, context === "interact" ? "interact" : "edit", locale);
+        if (post.placeId && typeof social.refreshPlaceSummary === "function") {
+          void social.refreshPlaceSummary(post.placeId).catch(() => null);
+        }
+        setActionError(closedMsg);
+        setToast(closedMsg, true);
+        return false;
+      }
       const message = context
         ? mapRelationshipError(cause, context)
         : cause instanceof Error && cause.message.trim()
@@ -256,8 +290,14 @@ export function PostCard({
   }
 
   const upgradeKey = useRef<{ scope: string; key: string } | null>(null);
-  const canUpgrade = own && canUpgradeVisibility(post);
+  const canUpgrade = own && !placeInteractionClosed && canUpgradeVisibility(post, place?.businessStatus ?? null);
   const canEdit = own && canLegacyEditPost(post);
+  const typedEditEligibility = isTypedPost
+    ? getTypedEditEligibility(post, place?.businessStatus ?? null, place?.recordStatus ?? null)
+    : null;
+  const showTypedEdit = Boolean(
+    own && isTypedPost && (!post.publishStatus || post.publishStatus === "PUBLISHED"),
+  );
 
   async function upgradeVisibility() {
     if (pendingRef.current) return;
@@ -277,7 +317,10 @@ export function PostCard({
       );
     } catch (cause) {
       if ((cause as ApiError).code === "IDEMPOTENCY_KEY_REUSED") upgradeKey.current = null;
-      setToast(mapTypedPostError(cause, "visibility"), true);
+      if ((cause as ApiError).code === "PLACE_CLOSED" && post.placeId && typeof social.refreshPlaceSummary === "function") {
+        void social.refreshPlaceSummary(post.placeId).catch(() => null);
+      }
+      setToast(mapTypedPostError(cause, "visibility", locale), true);
     } finally {
       pendingRef.current = false;
       setPending("");
@@ -294,6 +337,176 @@ export function PostCard({
   const [editingComment, setEditingComment] = useState<string | null>(null);
   const [deletingComment, setDeletingComment] = useState<string | null>(null);
   const [editText, setEditText] = useState("");
+  const [editHydrating, setEditHydrating] = useState(false);
+  const [editInitialText, setEditInitialText] = useState("");
+  const [editInitialMediaIds, setEditInitialMediaIds] = useState<string[]>([]);
+  const [editInitialExternalUrls, setEditInitialExternalUrls] = useState<string[]>([]);
+  const [editMedia, setEditMedia] = useState<EditableMediaItem[]>([]);
+  const [editInitialScore, setEditInitialScore] = useState(5);
+  const [editScore, setEditScore] = useState<number | null>(5);
+  const [editInitialAttributes, setEditInitialAttributes] = useState<ReviewAttributeAnswer[]>([]);
+  const [editAttributes, setEditAttributes] = useState<DeepReviewDraftRow[]>([]);
+  const [editCategoryId, setEditCategoryId] = useState<string | null>(null);
+  const [editExpectedVersion, setEditExpectedVersion] = useState(1);
+  const [editCountSnapshot, setEditCountSnapshot] = useState(0);
+  const [editError, setEditError] = useState("");
+  const editIdemRef = useRef<{ signature: string; key: string } | null>(null);
+  const editMediaSeqRef = useRef(0);
+  const editMediaInputRef = useRef<HTMLInputElement>(null);
+
+  function seedEditDraft(source: Post, categoryId: string | null) {
+    setEditText(source.text || "");
+    setEditInitialText(source.text || "");
+    setEditExpectedVersion(typeof source.version === "number" && source.version >= 1 ? source.version : 1);
+    setEditCountSnapshot(typeof source.editCount === "number" && source.editCount >= 0 ? source.editCount : 0);
+    setEditCategoryId(categoryId);
+    const items: EditableMediaItem[] = (source.media ?? []).map((media, idx) => ({
+      id: `existing-${idx}-${media.url}`,
+      url: media.url,
+      name: media.name,
+      type: media.type,
+      mediaId: media.mediaId ?? extractMediaIdFromUrl(media.url),
+    }));
+    setEditMedia(items);
+    setEditInitialMediaIds(items.map(item => item.mediaId).filter((id): id is string => Boolean(id)));
+    setEditInitialExternalUrls(items.filter(item => !item.mediaId).map(item => item.url));
+    const score = typeof source.authorScore === "number" ? source.authorScore : 5;
+    setEditInitialScore(score);
+    setEditScore(score);
+    const attrs = Array.isArray(source.reviewAttributes)
+      ? source.reviewAttributes.map(item => ({ attributeId: item.attributeId, score: item.score }))
+      : [];
+    setEditInitialAttributes(attrs);
+    setEditAttributes(attrs.map(item => ({ attributeId: item.attributeId, score: item.score })));
+  }
+
+  async function openEditDialog() {
+    setActionError("");
+    setEditError("");
+    editIdemRef.current = null;
+    if (!isTypedPost) {
+      setEditText(post.text);
+      setDialog("edit");
+      return;
+    }
+    seedEditDraft(post, place?.primaryCategoryId ?? null);
+    setDialog("edit");
+    const needsPostHydration =
+      post.editCount === undefined ||
+      post.version === undefined ||
+      (isReview && post.reviewAttributes === undefined);
+    const needsPlaceHydration = Boolean(isReview && post.placeId && !place?.primaryCategoryId);
+    const canHydratePost = needsPostHydration && typeof social.loadPost === "function";
+    const canHydratePlace = needsPlaceHydration && typeof social.refreshPlaceSummary === "function";
+    if (!canHydratePost && !canHydratePlace) return;
+    setEditHydrating(true);
+    try {
+      const [hydratedPost, hydratedPlace] = await Promise.all([
+        canHydratePost ? social.loadPost(post.id).catch(() => null) : Promise.resolve(null),
+        canHydratePlace && post.placeId ? social.refreshPlaceSummary!(post.placeId).catch(() => null) : Promise.resolve(null),
+      ]);
+      seedEditDraft(hydratedPost ?? post, hydratedPlace?.primaryCategoryId ?? place?.primaryCategoryId ?? null);
+    } finally {
+      setEditHydrating(false);
+    }
+  }
+
+  async function submitTypedEdit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (pendingRef.current || editHydrating) return;
+    setEditError("");
+    pendingRef.current = true;
+    setPending("edit");
+    try {
+      if (post.postType === "SHARE") {
+        const resolvedMedia: EditableMediaItem[] = [];
+        for (const item of editMedia) {
+          if (item.file && !item.mediaId && typeof social.uploadMedia === "function") {
+            const uploaded = await social.uploadMedia(item.file, "POST");
+            resolvedMedia.push({
+              ...item,
+              url: uploaded.url,
+              mediaId: uploaded.mediaId ?? extractMediaIdFromUrl(uploaded.url),
+              file: undefined,
+            });
+          } else {
+            resolvedMedia.push(item);
+          }
+        }
+        setEditMedia(resolvedMedia);
+        const nextMediaIds = resolvedMedia.map(item => item.mediaId).filter((id): id is string => Boolean(id));
+        const nextExternalUrls = resolvedMedia.filter(item => !item.mediaId).map(item => item.url);
+        const built = buildSharePatchBody({
+          expectedVersion: editExpectedVersion,
+          initialContent: editInitialText,
+          nextContent: editText,
+          initialMediaIds: editInitialMediaIds,
+          nextMediaIds,
+          initialExternalUrls: editInitialExternalUrls,
+          nextExternalUrls,
+        });
+        if (built.error) {
+          setEditError(built.error);
+          return;
+        }
+        if (!built.body) {
+          setDialog(null);
+          setToast(t("post.editNoChanges"));
+          return;
+        }
+        const signature = JSON.stringify(built.body);
+        if (editIdemRef.current?.signature !== signature) {
+          editIdemRef.current = { signature, key: createIdempotencyKey() };
+        }
+        await social.editSharePost?.(post.id, built.body, editIdemRef.current.key);
+        editIdemRef.current = null;
+        setDialog(null);
+        setToast(t("post.editUpdatedToast"));
+        return;
+      }
+
+      const built = buildReviewPatchBody({
+        expectedVersion: editExpectedVersion,
+        initialContent: editInitialText,
+        nextContent: editText,
+        initialAuthorScore: editInitialScore,
+        nextAuthorScore: editScore,
+        initialAttributes: editInitialAttributes,
+        nextAttributes: editAttributes,
+        categoryId: editCategoryId,
+      });
+      if (built.error) {
+        setEditError(built.error);
+        return;
+      }
+      if (!built.body) {
+        setDialog(null);
+        setToast(t("post.editNoChanges"));
+        return;
+      }
+      const signature = JSON.stringify(built.body);
+      if (editIdemRef.current?.signature !== signature) {
+        editIdemRef.current = { signature, key: createIdempotencyKey() };
+      }
+      await social.editReviewPost?.(post.id, built.body, editIdemRef.current.key);
+      editIdemRef.current = null;
+      setDialog(null);
+      setToast(t("post.editUpdatedToast"));
+    } catch (cause) {
+      const apiErr = cause as ApiError;
+      if (apiErr?.code === "IDEMPOTENCY_KEY_REUSED") editIdemRef.current = null;
+      if (typeof apiErr?.details?.currentVersion === "number") {
+        setEditExpectedVersion(apiErr.details.currentVersion);
+      }
+      if (typeof apiErr?.details?.editCount === "number") {
+        setEditCountSnapshot(apiErr.details.editCount);
+      }
+      setEditError(mapTypedPostError(cause, "edit", locale));
+    } finally {
+      pendingRef.current = false;
+      setPending("");
+    }
+  }
   const commentInputRef = useRef<HTMLInputElement>(null);
   const commentDeleteTrigger = useRef<HTMLButtonElement>(null);
   const replyTarget = post.comments.find((item) => item.id === replyTo);
@@ -628,7 +841,8 @@ export function PostCard({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            {isReview && typeof post.authorScore === "number" && renderReviewScoreRing(post.authorScore)}
+            {isReview && typeof (liveRatingSummary?.reviewScore ?? post.authorScore) === "number" &&
+              renderReviewScoreRing((liveRatingSummary?.reviewScore ?? post.authorScore) as number)}
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button
@@ -679,12 +893,24 @@ export function PostCard({
                     {canEdit && (
                       <DropdownMenuItem
                         data-menu-action="edit"
-                        onSelect={() => {
-                          setEditText(post.text);
-                          setDialog("edit");
-                        }}
+                        onSelect={() => void openEditDialog()}
                       >
                         {t("post.edit")}
+                      </DropdownMenuItem>
+                    )}
+                    {showTypedEdit && typedEditEligibility && (
+                      <DropdownMenuItem
+                        data-menu-action="edit"
+                        disabled={!typedEditEligibility.allowed || !!pending}
+                        onSelect={() => {
+                          if (typedEditEligibility.allowed) void openEditDialog();
+                        }}
+                      >
+                        {typedEditEligibility.allowed
+                          ? `${t("post.edit")} (${t("post.editRemaining", { remaining: typedEditEligibility.remainingEdits })})`
+                          : typedEditEligibility.reasonCode === "EDIT_LIMIT_REACHED"
+                            ? `${t("post.edit")} (${t("post.editLimitReached")})`
+                            : `${t("post.edit")} (${t("post.editClosedDisabled")})`}
                       </DropdownMenuItem>
                     )}
                     <DropdownMenuItem data-menu-action="delete" onSelect={() => setDialog("delete")}>
@@ -696,6 +922,28 @@ export function PostCard({
             </DropdownMenu>
           </div>
         </div>
+
+        {/* Read-Only Closure Archive Banner */}
+        {placeInteractionClosed && (
+          <div
+            role="status"
+            data-testid="post-closure-banner"
+            data-closure-status={place?.businessStatus ?? place?.recordStatus ?? "CLOSED"}
+            className="flex items-start gap-2 rounded-2xl border px-3 py-2 text-xs font-medium"
+            style={{
+              backgroundColor: "color-mix(in srgb, var(--danger) 10%, var(--surface-subtle))",
+              borderColor: "color-mix(in srgb, var(--danger) 35%, var(--border-subtle))",
+              color: "var(--text-main)",
+            }}
+          >
+            <Lock size={14} className="mt-0.5 shrink-0" style={{ color: "var(--danger)" }} aria-hidden="true" />
+            <span>
+              {place?.businessStatus === "RELOCATED"
+                ? t("post.closureRelocatedBanner")
+                : t("post.closurePermBanner")}
+            </span>
+          </div>
+        )}
 
         {/* Bound Place Pill */}
         {post.placeId && (
@@ -798,6 +1046,23 @@ export function PostCard({
           <p className="post-location text-xs m-0" style={{ color: "var(--text-sub)" }}>
             📍 {post.location.trim()}
           </p>
+        )}
+
+        {/* Community Rating Summary & Interactive Star Widget (published REVIEW only) */}
+        {isReview && (!post.publishStatus || post.publishStatus === "PUBLISHED") && (
+          <ReviewCommunityRating
+            reviewId={post.id}
+            authorScore={post.authorScore}
+            placeId={post.placeId}
+            own={own}
+            authenticated={Boolean(social.session || social.self?.id)}
+            canRate={canRate}
+            placeClosed={placeInteractionClosed}
+            locale={locale}
+            refreshRevision={social.reviewRatingRevisions?.[post.id] ?? 0}
+            onSummaryChange={setLiveRatingSummary}
+            submitRating={social.submitCommunityRating}
+          />
         )}
 
         {/* Footer Actions */}
@@ -1242,6 +1507,172 @@ export function PostCard({
                   </Button>
                 </div>
               </form>
+            ) : showTypedEdit ? (
+              <div className="grid gap-3" data-testid="typed-edit-dialog">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span
+                    data-testid="edit-remaining-badge"
+                    className="inline-flex items-center rounded-full px-2.5 py-0.5 font-semibold tabular-nums"
+                    style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent-ink)" }}
+                  >
+                    {Math.max(0, MAX_TYPED_POST_EDITS - editCountSnapshot) > 0
+                      ? t("post.editRemaining", {
+                          remaining: Math.max(0, MAX_TYPED_POST_EDITS - editCountSnapshot),
+                        })
+                      : t("post.editLimitReached")}
+                  </span>
+                  <span className="text-[var(--text-sub)] tabular-nums">v{editExpectedVersion}</span>
+                </div>
+
+                {editHydrating && (
+                  <p role="status" className="m-0 text-xs text-[var(--text-sub)]">
+                    {t("post.editLoading")}
+                  </p>
+                )}
+
+                {editError && (
+                  <p role="alert" className="m-0 rounded-xl border border-[var(--danger)] px-3 py-2 text-xs font-medium text-[var(--danger)]">
+                    {editError}
+                  </p>
+                )}
+
+                <form
+                  className="grid gap-3"
+                  data-testid="typed-edit-form"
+                  onSubmit={(event) => void submitTypedEdit(event)}
+                >
+                  <Textarea
+                    disabled={!!pending || editHydrating}
+                    data-testid="edit-post-textarea"
+                    aria-label={t("post.editTextareaLabel")}
+                    value={editText}
+                    maxLength={10000}
+                    onChange={(event) => setEditText(event.target.value)}
+                    autoFocus
+                  />
+
+                  {post.postType === "SHARE" ? (
+                    <div className="grid gap-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-[var(--text-main)]">
+                          {t("post.editMediaLabel")} ({editMedia.length}/{MAX_POST_MEDIA})
+                        </span>
+                        <input
+                          ref={editMediaInputRef}
+                          type="file"
+                          accept="image/*,video/*"
+                          multiple
+                          className="sr-only"
+                          data-testid="edit-media-input"
+                          aria-label={t("post.editAddMedia")}
+                          disabled={!!pending || editHydrating || editMedia.length >= MAX_POST_MEDIA}
+                          onChange={(event) => {
+                            const files = Array.from(event.target.files ?? []);
+                            if (!files.length) return;
+                            setEditMedia((current) => {
+                              const room = Math.max(0, MAX_POST_MEDIA - current.length);
+                              const added: EditableMediaItem[] = files.slice(0, room).map((file) => ({
+                                id: `new-${++editMediaSeqRef.current}-${file.name}`,
+                                url: "",
+                                name: file.name,
+                                type: file.type.startsWith("video/") ? "video" : "image",
+                                mediaId: null,
+                                file,
+                              }));
+                              return [...current, ...added];
+                            });
+                            event.target.value = "";
+                          }}
+                        />
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={!!pending || editHydrating || editMedia.length >= MAX_POST_MEDIA}
+                          onClick={() => editMediaInputRef.current?.click()}
+                        >
+                          <ImagePlus size={14} aria-hidden="true" />
+                          <span>{t("post.editAddMedia")}</span>
+                        </Button>
+                      </div>
+                      {editMedia.length > 0 && (
+                        <ul className="m-0 grid list-none gap-1.5 p-0">
+                          {editMedia.map((item, idx) => (
+                            <li
+                              key={item.id}
+                              className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2.5 py-1.5 text-xs"
+                            >
+                              <span className="truncate">{item.name}</span>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                data-remove-edit-media={idx}
+                                aria-label={t("composer.removeAttachment")}
+                                disabled={!!pending || editHydrating}
+                                onClick={() => setEditMedia((current) => current.filter((_, i) => i !== idx))}
+                              >
+                                <X size={14} aria-hidden="true" />
+                              </Button>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="grid gap-3">
+                      <div className="grid gap-1.5">
+                        <span className="text-xs font-semibold text-[var(--text-main)]">
+                          {t("post.editScoreLabel")}
+                        </span>
+                        <div className="flex flex-wrap items-center gap-1" role="group" aria-label={t("post.editScoreLabel")}>
+                          {[1, 2, 3, 4, 5].map((star) => (
+                            <Button
+                              key={star}
+                              type="button"
+                              size="sm"
+                              variant={editScore === star ? "default" : "outline"}
+                              data-edit-author-score={star}
+                              aria-pressed={editScore === star}
+                              disabled={!!pending || editHydrating}
+                              className="h-8 rounded-full px-2.5 text-xs tabular-nums"
+                              onClick={() => setEditScore(star)}
+                            >
+                              <Star size={12} aria-hidden="true" className={editScore !== null && star <= editScore ? "fill-current" : ""} />
+                              {star}
+                            </Button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <DeepReviewSection
+                        categoryId={editCategoryId}
+                        rows={editAttributes}
+                        onChange={setEditAttributes}
+                        disabled={!!pending || editHydrating}
+                        locale={locale}
+                      />
+
+                      <p className="m-0 text-xs text-[var(--text-sub)]" data-testid="edit-review-media-locked">
+                        {t("post.editReviewMediaLocked")}
+                      </p>
+                    </div>
+                  )}
+
+                  <div className="flex justify-end gap-2">
+                    <Button disabled={!!pending} type="button" variant="outline" onClick={() => setDialog(null)}>
+                      {t("post.cancel")}
+                    </Button>
+                    <Button
+                      type="submit"
+                      data-testid="save-post-edit"
+                      disabled={!!pending || editHydrating}
+                    >
+                      {t("post.editSave")}
+                    </Button>
+                  </div>
+                </form>
+              </div>
             ) : null
           ) : dialog === "delete" ? (
             <div className="grid gap-4">

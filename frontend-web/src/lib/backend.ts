@@ -25,6 +25,7 @@ export type PostDto = {
   placeProposalId?: string;
   publishStatus?: string;
   version?: number;
+  editCount?: number;
   accessMode?: "FULL" | "ANONYMOUS_READ_ONLY";
   authorDisplay?: string;
   permissions?: PostPermissionsDto;

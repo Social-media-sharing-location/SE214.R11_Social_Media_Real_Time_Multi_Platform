@@ -1,4 +1,5 @@
 import { PROPOSAL_CATEGORIES, isValidCoordinatePair } from "./proposal-contract.ts";
+import type { Locale } from "./i18n.ts";
 
 export type PlaceBusinessStatus =
   | "ACTIVE"
@@ -28,6 +29,17 @@ export type PlaceRating = {
   placeId: string;
   rating: number | null;
   nReview: number;
+  summaryVersion: number;
+};
+
+export type ReviewRatingSummary = {
+  reviewId: string;
+  authorScore: number;
+  communityCount: number;
+  communityAverage: number | null;
+  reviewScore: number;
+  weight: number;
+  myScore?: number | null;
   summaryVersion: number;
 };
 
@@ -66,6 +78,8 @@ export type PlacePostFull = {
   publishedAt?: string;
   mediaUrls?: string[];
   review?: PlaceReviewDetail;
+  editCount?: number;
+  version?: number;
 };
 
 export type PlaceAnonymousReview = {
@@ -102,6 +116,13 @@ const BUSINESS_STATUS_LABELS: Record<PlaceBusinessStatus, string> = {
   TEMPORARILY_CLOSED: "Tạm đóng cửa",
   PERMANENTLY_CLOSED: "Đóng cửa vĩnh viễn",
   RELOCATED: "Đã chuyển địa điểm",
+};
+
+const BUSINESS_STATUS_LABELS_EN: Record<PlaceBusinessStatus, string> = {
+  ACTIVE: "Active",
+  TEMPORARILY_CLOSED: "Temporarily closed",
+  PERMANENTLY_CLOSED: "Permanently closed",
+  RELOCATED: "Relocated",
 };
 
 const RECORD_STATUSES = new Set<PlaceRecordStatus>(["ACTIVE", "MERGED", "ARCHIVED"]);
@@ -169,8 +190,48 @@ export function categoryLabel(categoryId: string): string {
   return PROPOSAL_CATEGORIES.find(item => item.id === categoryId)?.label ?? categoryId;
 }
 
-export function businessStatusLabel(status: PlaceBusinessStatus): string {
-  return BUSINESS_STATUS_LABELS[status];
+export function businessStatusLabel(status: PlaceBusinessStatus, locale: Locale = "vi"): string {
+  return locale === "en" ? BUSINESS_STATUS_LABELS_EN[status] : BUSINESS_STATUS_LABELS[status];
+}
+
+export function isPlaceInteractionClosed(
+  place: { businessStatus?: string; recordStatus?: string } | null | undefined,
+): boolean {
+  if (!place) return false;
+  if (place.recordStatus && place.recordStatus !== "ACTIVE") return true;
+  return place.businessStatus === "PERMANENTLY_CLOSED" || place.businessStatus === "RELOCATED";
+}
+
+export function parseReviewRatingSummary(value: unknown): ReviewRatingSummary | null {
+  if (!isPlainObject(value)) return null;
+  const { reviewId, authorScore, communityCount, communityAverage, reviewScore, weight, myScore, summaryVersion } = value;
+  if (!isNonBlankString(reviewId)) return null;
+  if (typeof authorScore !== "number" || !Number.isSafeInteger(authorScore) || authorScore < 1 || authorScore > 5) return null;
+  if (!isNonNegativeInt(communityCount)) return null;
+  if (communityCount === 0) {
+    if (communityAverage !== null) return null;
+  } else if (typeof communityAverage !== "number" || !Number.isFinite(communityAverage) || communityAverage < 1 || communityAverage > 5) {
+    return null;
+  }
+  if (typeof reviewScore !== "number" || !Number.isFinite(reviewScore) || reviewScore < 1 || reviewScore > 5) return null;
+  if (typeof weight !== "number" || !Number.isFinite(weight) || weight < 1) return null;
+  if (!isNonNegativeInt(summaryVersion) || summaryVersion < 1) return null;
+  const parsed: ReviewRatingSummary = {
+    reviewId,
+    authorScore,
+    communityCount,
+    communityAverage: communityCount === 0 ? null : (communityAverage as number),
+    reviewScore,
+    weight,
+    summaryVersion,
+  };
+  if (myScore !== undefined) {
+    if (myScore !== null && (typeof myScore !== "number" || !Number.isSafeInteger(myScore) || myScore < 1 || myScore > 5)) {
+      return null;
+    }
+    parsed.myScore = myScore;
+  }
+  return parsed;
 }
 
 export function parsePlaceDetail(value: unknown): PlaceDetail | null {
@@ -317,13 +378,15 @@ export function parsePlacePostRead(value: unknown): PlacePostRead | null {
   if (accessMode === "FULL") {
     if (postType !== "SHARE" && postType !== "REVIEW") return null;
     if (visibility !== "PUBLIC" && visibility !== "FRIENDS") return null;
-    const { author, publishedAt, mediaUrls, review } = value;
+    const { author, publishedAt, mediaUrls, review, editCount, version } = value;
     if (!isPlainObject(author) || !isNonBlankString(author.id)) return null;
     if (author.displayName !== undefined && !isNonBlankString(author.displayName)) return null;
     if (publishedAt !== undefined && !isNonBlankString(publishedAt)) return null;
     if (mediaUrls !== undefined) {
       if (!Array.isArray(mediaUrls) || !mediaUrls.every(isNonBlankString)) return null;
     }
+    if (editCount !== undefined && (!isNonNegativeInt(editCount) || editCount > 2)) return null;
+    if (version !== undefined && (!isNonNegativeInt(version) || version < 1)) return null;
     let parsedReview: PlaceReviewDetail | undefined;
     if (postType === "REVIEW") {
       const r = parseReviewDetail(review);
@@ -348,6 +411,8 @@ export function parsePlacePostRead(value: unknown): PlacePostRead | null {
     if (publishedAt !== undefined) parsed.publishedAt = publishedAt;
     if (mediaUrls !== undefined) parsed.mediaUrls = [...mediaUrls];
     if (parsedReview !== undefined) parsed.review = parsedReview;
+    if (editCount !== undefined) parsed.editCount = editCount;
+    if (version !== undefined) parsed.version = version;
     return parsed;
   }
 
