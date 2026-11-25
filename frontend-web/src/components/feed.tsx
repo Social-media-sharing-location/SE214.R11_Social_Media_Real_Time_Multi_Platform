@@ -107,10 +107,10 @@ export function Feed() {
     filter === "popular"
       ? [...byCategory].sort((a, b) => b.likes - a.likes)
       : filter === "friends"
-        ? byCategory.filter((post) => post.audience === "Friends" || byCategory.length === 0)
+        ? byCategory.filter((post) => post.audience === "Friends")
         : byCategory;
 
-  const displayList = filter === "friends" && list.length === 0 ? byCategory : list;
+  const displayList = list;
   const spans = computeBentoSpans(displayList);
 
   const filterTabs: readonly (readonly ["recents" | "friends" | "popular", CopyKey])[] = [
@@ -215,12 +215,15 @@ export function Feed() {
                 <h2 className="text-base font-bold m-0" style={{ color: "var(--text-main)" }}>
                   {loading ? t("feed.loading") : t("feed.empty")}
                 </h2>
-                {category !== "all" && (
+                {(category !== "all" || filter !== "recents") && (
                   <Button
                     type="button"
                     variant="outline"
                     className="rounded-full mt-2"
-                    onClick={() => setCategory("all")}
+                    onClick={() => {
+                      setCategory("all");
+                      setFilter("recents");
+                    }}
                   >
                     {t("feed.catAll")}
                   </Button>

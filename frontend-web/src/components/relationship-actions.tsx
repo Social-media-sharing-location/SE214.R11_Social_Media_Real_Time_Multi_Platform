@@ -99,7 +99,7 @@ export function RelationshipActions({ person }: { person: Person }) {
             disabled={!!pending}
             onClick={() => void run("unblock", "block", () => unblockUser(person.id))}
           >
-            Bỏ chặn
+            {isEn ? "Unblock" : "Bỏ chặn"}
           </Button>
         ) : (
           <>
@@ -205,13 +205,19 @@ export function RelationshipActions({ person }: { person: Person }) {
           >
             <DialogHeader className="dialog-heading">
               <DialogTitle>
-                {confirmUnfriend ? `Hủy kết bạn với ${person.name}?` : `Chặn ${person.name}?`}
+                {confirmUnfriend
+                  ? (isEn ? `Unfriend ${person.name}?` : `Hủy kết bạn với ${person.name}?`)
+                  : (isEn ? `Block ${person.name}?` : `Chặn ${person.name}?`)}
               </DialogTitle>
             </DialogHeader>
             <DialogDescription>
               {confirmUnfriend
-                ? "Bài viết ở chế độ Bạn bè của người này sẽ biến mất khỏi trang cá nhân ngay khi backend xác nhận. Bạn vẫn gửi lại lời mời kết bạn được sau đó."
-                : "Chặn sẽ dừng lời mời kết bạn, theo dõi, bình luận, cảm xúc và tin nhắn mới giữa hai bạn. Lịch sử trước đó vẫn được giữ lại: tin nhắn cũ vẫn đọc được, bình luận và cảm xúc đã có không bị xoá."}
+                ? (isEn
+                    ? "Friends-only posts from this person will disappear from their profile as soon as the backend confirms. You can still send a friend request again later."
+                    : "Bài viết ở chế độ Bạn bè của người này sẽ biến mất khỏi trang cá nhân ngay khi backend xác nhận. Bạn vẫn gửi lại lời mời kết bạn được sau đó.")
+                : (isEn
+                    ? "Blocking stops new friend requests, follows, comments, reactions, and messages between you two. Earlier history is preserved: previous messages remain readable and existing comments/reactions are not deleted."
+                    : "Chặn sẽ dừng lời mời kết bạn, theo dõi, bình luận, cảm xúc và tin nhắn mới giữa hai bạn. Lịch sử trước đó vẫn được giữ lại: tin nhắn cũ vẫn đọc được, bình luận và cảm xúc đã có không bị xoá.")}
             </DialogDescription>
             {error && <p className="relationship-error" role="alert">{error}</p>}
             <div className="dialog-actions">
@@ -221,7 +227,7 @@ export function RelationshipActions({ person }: { person: Person }) {
                 disabled={!!pending}
                 onClick={() => setConfirmation(null)}
               >
-                Giữ nguyên
+                {isEn ? "Cancel" : "Giữ nguyên"}
               </Button>
               <Button
                 type="button"
@@ -231,7 +237,7 @@ export function RelationshipActions({ person }: { person: Person }) {
                 onClick={() => void run(confirmUnfriend ? "unfriend" : "block", confirmUnfriend ? "friend" : "block",
                   () => confirmUnfriend ? removeFriend(person.id) : blockUser(person.id))}
               >
-                {confirmUnfriend ? "Hủy kết bạn" : "Chặn người dùng"}
+                {confirmUnfriend ? (isEn ? "Unfriend" : "Hủy kết bạn") : (isEn ? "Block user" : "Chặn người dùng")}
               </Button>
             </div>
           </DialogContent>

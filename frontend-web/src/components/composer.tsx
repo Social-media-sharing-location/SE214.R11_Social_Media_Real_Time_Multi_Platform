@@ -87,6 +87,8 @@ function EmojiPicker({
   restoreSelection: () => void;
 }) {
   const [open, setOpen] = useState(false);
+  const social = useSocial();
+  const isEn = social.locale === "en";
   const [group, setGroup] = useState("faces");
   const [search, setSearch] = useState("");
   const inserted = useRef(false);
@@ -113,7 +115,7 @@ function EmojiPicker({
           variant="ghost"
           size="icon"
           className="emoji-picker-btn h-7 w-7 shrink-0"
-          aria-label="Add Emoji"
+          aria-label={isEn ? "Add Emoji" : "Thêm biểu tượng cảm xúc"}
           aria-controls="emojiMenu"
           aria-expanded={open}
         >
@@ -148,15 +150,15 @@ function EmojiPicker({
         }}
       >
         <div className="emoji-heading">
-          <strong>Emoji</strong>
-          <span>{emojis.length} to choose from</span>
+          <strong>{isEn ? "Emoji" : "Biểu tượng"}</strong>
+          <span>{isEn ? `${emojis.length} to choose from` : `${emojis.length} lựa chọn`}</span>
         </div>
         <Input
           ref={searchInput}
           type="search"
           className="emoji-search"
-          aria-label="Search emoji"
-          placeholder="Search emoji…"
+          aria-label={isEn ? "Search emoji" : "Tìm biểu tượng"}
+          placeholder={isEn ? "Search emoji…" : "Tìm biểu tượng…"}
           value={search}
           onChange={(event) => setSearch(event.target.value)}
           autoComplete="off"

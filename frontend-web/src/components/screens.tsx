@@ -99,12 +99,12 @@ function Avatar({ person }: { person: Person }) {
  * AC1: the public profile details as one scannable definition list. Empty fields are omitted
  * rather than rendered as blank rows, and a profile with nothing to show renders no list at all.
  */
-function ProfileMeta({ person }: { person: Person }) {
+function ProfileMeta({ person, isEn = false }: { person: Person; isEn?: boolean }) {
   const entries = [
-    ["Nơi làm việc", person.workplace?.trim() || ""],
-    ["Vị trí", person.location.trim()],
-    ["Giới tính", genderLabel(person.gender)],
-    ["Ngày sinh", formatProfileDob(person.dob)],
+    [isEn ? "Workplace" : "Nơi làm việc", person.workplace?.trim() || ""],
+    [isEn ? "Location" : "Vị trí", person.location.trim()],
+    [isEn ? "Gender" : "Giới tính", genderLabel(person.gender)],
+    [isEn ? "Birthday" : "Ngày sinh", formatProfileDob(person.dob)],
   ].filter(([, value]) => value !== "");
   if (!entries.length) return null;
   return (
@@ -131,10 +131,12 @@ function Empty({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
-function NoMatches() {
+function NoMatches({ isEn = false }: { isEn?: boolean }) {
   return (
     <div data-no-results role="status">
-      <Empty title="No matches found">Try another name or keyword.</Empty>
+      <Empty title={isEn ? "No matches found" : "Không tìm thấy kết quả"}>
+        {isEn ? "Try another name or keyword." : "Hãy thử tên hoặc từ khóa khác."}
+      </Empty>
     </div>
   );
 }
@@ -432,7 +434,7 @@ export function MessagesScreen({ name = "" }: { name?: string }) {
                     name="message"
                     disabled={!!action.pending || isBlocked}
                     aria-label={t("messages.title")}
-                    placeholder={isBlocked ? "Đang chặn người dùng này" : t("messages.placeholder")}
+                    placeholder={isBlocked ? (isEn ? "This user is blocked" : "Đang chặn người dùng này") : t("messages.placeholder")}
                     required
                     maxLength={2000}
                     autoComplete="off"
@@ -484,13 +486,13 @@ export function MessagesScreen({ name = "" }: { name?: string }) {
           }}
         >
           <DialogHeader className="dialog-heading">
-            <DialogTitle>New message</DialogTitle>
+            <DialogTitle>{isEn ? "New message" : "Tin nhắn mới"}</DialogTitle>
           </DialogHeader>
           <DialogDescription>
-            Choose someone to start a conversation.
+            {isEn ? "Choose someone to start a conversation." : "Chọn người bạn muốn bắt đầu trò chuyện."}
           </DialogDescription>
           <Search
-            label="Search people"
+            label={isEn ? "Search people" : "Tìm người dùng"}
             value={pickerQuery}
             onChange={setPickerQuery}
           />
@@ -512,7 +514,7 @@ export function MessagesScreen({ name = "" }: { name?: string }) {
                 {person.name}
               </Link>
             ))}
-            {!choices.length && <NoMatches />}
+            {!choices.length && <NoMatches isEn={isEn} />}
           </div>
         </DialogContent>
       </Dialog>
@@ -911,7 +913,7 @@ export function ProfileScreen({ name = "" }: { name?: string }) {
                 ) : (
                   <>
                     {person.bio.trim() && <p className="break-words">{person.bio}</p>}
-                    <ProfileMeta person={person} />
+                    <ProfileMeta person={person} isEn={isEn} />
                     <div className="profile-stats tabular-nums">
                       {isSelf ? (
                         <>
@@ -1058,11 +1060,10 @@ export function SettingsScreen() {
   } = social;
   const action = useAsyncAction();
   const { run } = action;
-  const [status, setStatus] = useState(
-    isEn
-      ? "Profile is saved to your account; preferences stay on this browser."
-      : "Hồ sơ lưu trên tài khoản; tùy chọn giao diện lưu trên trình duyệt này.",
-  );
+  const [status, setStatus] = useState("");
+  const displayStatus = status || (isEn
+    ? "Profile is saved to your account; preferences stay on this browser."
+    : "Hồ sơ lưu trên tài khoản; tùy chọn giao diện lưu trên trình duyệt này.");
   const [formError, setFormError] = useState("");
   const [media, setMedia] = useState<{ tone: "status" | "alert"; text: string } | null>(null);
   const [uploading, setUploading] = useState<"AVATAR" | "COVER" | "">("");
@@ -1148,12 +1149,12 @@ export function SettingsScreen() {
                 <img src={assetUrl(self.avatar)} alt={`Ảnh đại diện của ${self.name || "bạn"}`} />
               </span>
               <div className="profile-media-copy">
-                <p className="profile-media-title">Ảnh đại diện</p>
-                <p className="profile-media-hint">JPG, PNG, GIF hoặc WebP · Tối đa 10 MB</p>
+                <p className="profile-media-title">{isEn ? "Avatar" : "Ảnh đại diện"}</p>
+                <p className="profile-media-hint">{isEn ? "JPG, PNG, GIF or WebP · Max 10 MB" : "JPG, PNG, GIF hoặc WebP · Tối đa 10 MB"}</p>
               </div>
               <div className="profile-media-field">
                 <label className="profile-media-pick" htmlFor="profile-avatar-input" data-action="upload-avatar">
-                  {uploading === "AVATAR" ? "Đang tải…" : "Chọn ảnh"}
+                  {uploading === "AVATAR" ? (isEn ? "Uploading…" : "Đang tải…") : (isEn ? "Choose image" : "Chọn ảnh")}
                 </label>
                 <input
                   id="profile-avatar-input"
@@ -1172,12 +1173,12 @@ export function SettingsScreen() {
                 <img src={assetUrl(self.cover || "/assets/post1_photo3.png")} alt={`Ảnh bìa của ${self.name || "bạn"}`} />
               </span>
               <div className="profile-media-copy">
-                <p className="profile-media-title">Ảnh bìa</p>
-                <p className="profile-media-hint">JPG, PNG, GIF hoặc WebP · Tối đa 10 MB</p>
+                <p className="profile-media-title">{isEn ? "Cover photo" : "Ảnh bìa"}</p>
+                <p className="profile-media-hint">{isEn ? "JPG, PNG, GIF or WebP · Max 10 MB" : "JPG, PNG, GIF hoặc WebP · Tối đa 10 MB"}</p>
               </div>
               <div className="profile-media-field">
                 <label className="profile-media-pick" htmlFor="profile-cover-input" data-action="upload-cover">
-                  {uploading === "COVER" ? "Đang tải…" : "Chọn ảnh"}
+                  {uploading === "COVER" ? (isEn ? "Uploading…" : "Đang tải…") : (isEn ? "Choose image" : "Chọn ảnh")}
                 </label>
                 <input
                   id="profile-cover-input"
@@ -1199,7 +1200,7 @@ export function SettingsScreen() {
           )}
           <div className="settings-grid">
             <label>
-              Display name
+              {isEn ? "Display name" : "Tên hiển thị"}
               <Input
                 name="name"
                 disabled={!!action.pending}
@@ -1212,22 +1213,22 @@ export function SettingsScreen() {
               />
             </label>
             <label>
-              Nơi làm việc
+              {isEn ? "Workplace" : "Nơi làm việc"}
               <Input
                 name="workplace"
                 disabled={!!action.pending}
                 defaultValue={self.workplace || ""}
                 maxLength={120}
                 autoComplete="organization"
-                placeholder="Ví dụ: Đại học UIT"
+                placeholder={isEn ? "e.g. UIT University" : "Ví dụ: Đại học UIT"}
               />
             </label>
             <label className="settings-field-wide">
-              Bio
+              {isEn ? "Bio" : "Tiểu sử"}
               <Textarea disabled={!!action.pending} name="bio" defaultValue={self.bio} maxLength={240} />
             </label>
             <label>
-              Location
+              {isEn ? "Location" : "Địa chỉ"}
               <Input
                 name="location"
                 disabled={!!action.pending}
@@ -1237,7 +1238,7 @@ export function SettingsScreen() {
               />
             </label>
             <label>
-              Ngày sinh
+              {isEn ? "Birthday" : "Ngày sinh"}
               <Input
                 name="dob"
                 type="date"
@@ -1247,9 +1248,9 @@ export function SettingsScreen() {
               />
             </label>
             <label>
-              Giới tính
+              {isEn ? "Gender" : "Giới tính"}
               <select name="gender" disabled={!!action.pending} defaultValue={self.gender || ""}>
-                <option value="">Chưa chọn</option>
+                <option value="">{isEn ? "Not specified" : "Chưa chọn"}</option>
                 {PROFILE_GENDERS.map((gender) => (
                   <option key={gender} value={gender}>
                     {genderLabel(gender)}
@@ -1260,8 +1261,10 @@ export function SettingsScreen() {
           </div>
           <label className="switch-row">
             <span>
-              Biên nhận đã đọc
-              <span className="settings-switch-hint">Người trò chuyện thấy khi bạn đã xem tin nhắn.</span>
+              {isEn ? "Read receipts" : "Biên nhận đã đọc"}
+              <span className="settings-switch-hint">
+                {isEn ? "Let conversation partners know when you have seen messages." : "Người trò chuyện thấy khi bạn đã xem tin nhắn."}
+              </span>
             </span>
             <Input
               className="h-5 w-5 shadow-none"
@@ -1330,7 +1333,7 @@ export function SettingsScreen() {
         </section>
         <div className="settings-footer">
           <p data-settings-status role="status">
-            {status} · {storageStatus}
+            {displayStatus} · {storageStatus}
           </p>
           {storageError && <p role="alert">{storageError}</p>}
           {formError && <p role="alert">{formError}</p>}

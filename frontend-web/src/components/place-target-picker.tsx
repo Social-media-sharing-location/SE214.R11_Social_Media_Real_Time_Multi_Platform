@@ -292,13 +292,15 @@ export function PlaceTargetPicker({
         ) : (
           <div className="space-y-3">
             <div className="space-y-2">
-              <p className="text-sm font-medium">Đề xuất gần đây</p>
+              <p className="text-sm font-medium">{isEn ? "Recent proposals" : "Đề xuất gần đây"}</p>
               {recent.length ? (
                 <ul id="proposalTargetRecent" className="space-y-1">
                   {recent.map(renderProposalOption)}
                 </ul>
               ) : (
-                <p className="text-sm text-muted-foreground">Chưa có đề xuất nào đang chờ duyệt trong phiên này.</p>
+                <p className="text-sm text-muted-foreground">
+                  {isEn ? "No pending proposals in this session yet." : "Chưa có đề xuất nào đang chờ duyệt trong phiên này."}
+                </p>
               )}
             </div>
             <form
@@ -310,14 +312,14 @@ export function PlaceTargetPicker({
             >
               <Input
                 id="proposalTargetInput"
-                aria-label="Mã đề xuất"
-                placeholder="Nhập mã đề xuất đang chờ duyệt"
+                aria-label={isEn ? "Proposal ID" : "Mã đề xuất"}
+                placeholder={isEn ? "Enter a pending proposal ID" : "Nhập mã đề xuất đang chờ duyệt"}
                 autoComplete="off"
                 value={proposalId}
                 onChange={event => setProposalId(event.target.value)}
               />
               <Button type="submit" id="proposalTargetVerify" disabled={verifying || !proposalId.trim()}>
-                {verifying ? "Đang kiểm tra…" : "Kiểm tra đề xuất"}
+                {verifying ? (isEn ? "Checking…" : "Đang kiểm tra…") : (isEn ? "Verify proposal" : "Kiểm tra đề xuất")}
               </Button>
               {proposalError && (
                 <p role="alert" className="text-sm text-destructive">

@@ -24,6 +24,7 @@ export interface SpatialSpot {
   score: number | null;
   reviewCount: number;
   statusLabel?: string;
+  isLandmark: boolean;
 }
 
 type LandmarkSeed = {
@@ -151,8 +152,7 @@ export function deriveSpatialSpots(posts: readonly Post[], locale: Locale): Spat
     }
   }
 
-  const derived: SpatialSpot[] = [...bucket.values()].map((entry, idx) => {
-    const seed = SAIGON_LANDMARKS[idx % SAIGON_LANDMARKS.length];
+  const derived: SpatialSpot[] = [...bucket.values()].map(entry => {
     const avg = entry.scores.length
       ? Math.round((entry.scores.reduce((sum, s) => sum + s, 0) / entry.scores.length) * 10) / 10
       : null;
@@ -161,11 +161,12 @@ export function deriveSpatialSpots(posts: readonly Post[], locale: Locale): Spat
       name: entry.name,
       categoryId: "cafe",
       address: entry.address,
-      latitude: seed.latitude,
-      longitude: seed.longitude,
+      latitude: null,
+      longitude: null,
       score: avg,
       reviewCount: entry.count,
       statusLabel: openLabel,
+      isLandmark: false,
     };
   });
 
@@ -182,6 +183,7 @@ export function deriveSpatialSpots(posts: readonly Post[], locale: Locale): Spat
         score: seed.score,
         reviewCount: seed.reviewCount,
         statusLabel: openLabel,
+        isLandmark: true,
       });
       if (derived.length >= 4) break;
     }
@@ -523,17 +525,19 @@ export function SpatialMapRail({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                  <Link
-                    href={`/places/${encodeURIComponent(activeSpot.id)}`}
-                    className="inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-semibold border no-underline"
-                    style={{
-                      backgroundColor: "var(--surface-card)",
-                      borderColor: "var(--border-subtle)",
-                      color: "var(--text-main)",
-                    }}
-                  >
-                    {t("map.viewPlace")}
-                  </Link>
+                  {!activeSpot.isLandmark && (
+                    <Link
+                      href={`/places/${encodeURIComponent(activeSpot.id)}`}
+                      className="inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-semibold border no-underline"
+                      style={{
+                        backgroundColor: "var(--surface-card)",
+                        borderColor: "var(--border-subtle)",
+                        color: "var(--text-main)",
+                      }}
+                    >
+                      {t("map.viewPlace")}
+                    </Link>
+                  )}
                   {directionsUrl && (
                     <a
                       href={directionsUrl}
@@ -554,7 +558,16 @@ export function SpatialMapRail({
                   <button
                     type="button"
                     data-testid="spatial-write-review-btn"
-                    onClick={() => openComposerForPlace(toPlaceDetail(activeSpot))}
+                    onClick={() => {
+                      if (!activeSpot.isLandmark) {
+                        openComposerForPlace(toPlaceDetail(activeSpot));
+                      } else if (typeof document !== "undefined") {
+                        const toggle = document.getElementById("composerToggle");
+                        const panel = document.getElementById("composerPanel");
+                        if (toggle && (!panel || panel.hidden)) toggle.click();
+                        document.getElementById("shareDock")?.scrollIntoView({ behavior: "smooth", block: "center" });
+                      }
+                    }}
                     className="inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-semibold border-0 cursor-pointer ml-auto"
                     style={{
                       backgroundColor: "var(--accent)",
