@@ -198,10 +198,10 @@ async def run(browser):
     friends_id = friends_post["id"]
     assert friends_post["privacy"] == "FRIENDS", friends_post
     menu = await open_post_menu(browser, friends_id)
-    assert any(lbl in menu for lbl in ("Chuyển sang Công khai", "Switch to Public")), menu
+    assert any(lbl in menu for lbl in ("Chuyển sang Công khai", "Make Public")), menu
     assert not any(lbl in menu for lbl in ("Edit Post", "Chỉnh sửa bài viết")), menu
     assert any(lbl in menu for lbl in ("Delete Post", "Xóa bài viết")), menu
-    await browser.evaluate("[...document.querySelectorAll('[role=menuitem]')].find(el => el.dataset.menuAction === 'upgrade-public' || ['Chuyển sang Công khai', 'Switch to Public'].includes(el.textContent.trim())).click()")
+    await browser.evaluate("[...document.querySelectorAll('[role=menuitem]')].find(el => el.dataset.menuAction === 'upgrade' || ['Chuyển sang Công khai', 'Make Public'].includes(el.textContent.trim())).click()")
     await poll(browser, "!document.querySelector('[role=menu]') && !document.querySelector('" + f"#post{friends_id}" + " .card-more-btn').disabled", "upgrade settles")
     for _ in range(100):
         upgraded = next(post for post in state()["posts"] if post["id"] == friends_id)

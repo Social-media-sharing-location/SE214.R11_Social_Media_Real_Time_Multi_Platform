@@ -59,6 +59,14 @@ async def run(browser):
     await click(browser, '[data-testid="locale-vi"]')
     await poll(browser, 'document.documentElement.lang === "vi" && localStorage.getItem("vibesocial.locale") === "vi"', "live switch back to Vietnamese works")
 
+    # Verify Dark theme toggle persists across full reload (no mount useEffect clobber)
+    await click(browser, '.pill-dock .theme-toggle')
+    await poll(browser, 'document.documentElement.dataset.theme === "dark" && localStorage.getItem("vibesocial_theme") === "dark"', "dark theme activates via dock toggle")
+    await browser.send("Page.reload")
+    await poll(browser, 'document.readyState === "complete" && document.documentElement.dataset.theme === "dark" && document.documentElement.classList.contains("dark")', "dark theme persists across full page reload", timeout=30)
+    await click(browser, '.pill-dock .theme-toggle')
+    await poll(browser, 'document.documentElement.dataset.theme === "light"', "light theme restores cleanly")
+
     try:
         for theme_name in ("light", "dark"):
             await browser.evaluate(f"document.documentElement.setAttribute('data-theme', {json.dumps(theme_name)})")
@@ -68,8 +76,8 @@ async def run(browser):
                 })
                 await check(
                     browser,
-                    f"window.innerWidth === {width} && document.documentElement.scrollWidth <= window.innerWidth",
-                    f"zero horizontal overflow at {width}x{height} in {theme_name} theme",
+                    f"window.innerWidth === {width} && document.documentElement.scrollWidth <= window.innerWidth && (document.querySelector('.pill-dock a[href=\"/profile\"]')?.getBoundingClientRect().width || 0) > 0 && getComputedStyle(document.querySelector('.pill-dock .quick-nav')).position !== 'absolute'",
+                    f"zero horizontal overflow and visible mobile profile dock at {width}x{height} in {theme_name} theme",
                 )
     finally:
         await browser.evaluate("document.documentElement.setAttribute('data-theme', 'light')")

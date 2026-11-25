@@ -52,3 +52,30 @@ test('global styles enforce overflow-x: clip, Be Vietnam Pro font stack, and no 
   assert.doesNotMatch(globals, /transition:\s*all\b/);
   assert.doesNotMatch(tokensCss, /transition:\s*all\b/);
 });
+
+test('Spatial Bento cascade neutralizes legacy quick-nav, 200px thumbnail override, dialog override, screen-content cap, and login accents', () => {
+  const globals = read('../src/app/globals.css');
+  const loginCss = read('../src/app/login/login.css');
+
+  // C1: .pill-dock .quick-nav neutralizes legacy mobile absolute positioning & hidden links
+  assert.match(globals, /\.pill-dock\s+\.quick-nav\s*\{[^}]*position:\s*static/s);
+  assert.match(globals, /\.pill-dock\s+\.quick-nav\s+a\s*\{[^}]*display:\s*inline-flex/s);
+
+  // C2: legacy .post-photo-row / .post-photo-thumbnail rules do not clobber .bento-media-grid / .bento-media-item
+  assert.match(globals, /\.post-photo-row:not\(\.bento-media-grid\)/);
+  assert.match(globals, /\.post-photo-thumbnail:not\(\.bento-media-item\)/);
+
+  // C3: .platform-dialog.comment-side-sheet overrides .platform-dialog later in globals.css
+  const platformIdx = globals.indexOf('.platform-dialog[data-slot="dialog-content"]');
+  const sheetIdx = globals.indexOf('.platform-dialog.comment-side-sheet[data-slot="dialog-content"]');
+  assert.ok(platformIdx !== -1 && sheetIdx > platformIdx, 'comment-side-sheet rule must follow .platform-dialog');
+
+  // I6: .screen-content max-width cap overridden
+  assert.match(globals, /\.screen-content\s*\{[^}]*max-width:\s*none/s);
+
+  // I2: login.css uses Spatial Bento tokens instead of legacy #282a32 / #b8463b / #ac453e
+  assert.doesNotMatch(loginCss, /\.login-submit\s*\{[^}]*background:\s*#282a32/s);
+  assert.doesNotMatch(loginCss, /\.brand-period\s*\{[^}]*color:\s*#b8463b/s);
+  assert.doesNotMatch(loginCss, /\.world-content\s+h2\s+em\s*\{[^}]*color:\s*#ac453e/s);
+  assert.doesNotMatch(loginCss, /\.login-form-content\s+h1\s*>\s*span\s*\{[^}]*color:\s*#ac453e/s);
+});

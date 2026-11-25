@@ -77,21 +77,33 @@ test('deriveSpatialSpots extracts place-linked posts and pads with Saigon landma
   assert.equal(merged[0].name, 'Cà phê Góc Sân');
   assert.equal(merged[0].reviewCount, 2);
   assert.equal(merged[0].score, 4.5);
+  assert.equal(merged[0].isLandmark, false, 'feed-derived spot is a real backend place');
+  assert.equal(merged[0].latitude, null, 'feed-derived spot never fabricates unrelated landmark coordinates');
+  assert.equal(merged[0].longitude, null);
+  assert.equal(merged[1].isLandmark, true, 'fallback Saigon landmark is flagged synthetic');
   assert.ok(merged.length >= 3);
 });
 
-test('SpatialMapRail renders directions link, place detail link, and single-line suggestion names without vertical stacks', () => {
-  const { nodes, getGeoCalled } = loadSpatialMapRail({
+test('SpatialMapRail omits 404 /places link for synthetic landmarks and links real backend places cleanly', () => {
+  const landmarkOnly = loadSpatialMapRail({
     people: [
       { id: 'u1', name: 'Nguyễn Minh Quân', avatar: 'a.png', bio: '', location: '' },
       { id: 'u2', name: 'Trần Nguyễn Phương Anh', avatar: 'b.png', bio: '', location: '' },
     ],
   });
-  assert.equal(getGeoCalled(), 0);
-  assert.ok(nodes.some(n => n.props?.['data-testid'] === 'spatial-directions-link'), 'renders Google Maps directions link');
-  assert.ok(nodes.some(n => typeof n.props?.href === 'string' && n.props.href.startsWith('/places/')), 'links to place detail page');
-  const stackedSpans = nodes.filter(n => typeof n.props?.className === 'string' && n.props.className.includes('name-line'));
+  assert.equal(landmarkOnly.getGeoCalled(), 0);
+  assert.ok(landmarkOnly.nodes.some(n => n.props?.['data-testid'] === 'spatial-directions-link'), 'renders Google Maps directions link for Saigon landmark');
+  assert.ok(!landmarkOnly.nodes.some(n => typeof n.props?.href === 'string' && n.props.href.startsWith('/places/saigon-')), 'never links synthetic landmark to 404 /places/saigon-*');
+  const stackedSpans = landmarkOnly.nodes.filter(n => typeof n.props?.className === 'string' && n.props.className.includes('name-line'));
   assert.equal(stackedSpans.length, 0, 'never splits Vietnamese person names into vertical name-line spans');
-  const suggestionName = nodes.find(n => n.props?.children === 'Trần Nguyễn Phương Anh');
+  const suggestionName = landmarkOnly.nodes.find(n => n.props?.children === 'Trần Nguyễn Phương Anh');
   assert.ok(suggestionName, 'renders full multi-word Vietnamese name on a single element');
+
+  const withRealPlace = loadSpatialMapRail({
+    posts: [
+      { id: 'p1', placeId: 'place-1', location: 'Cà phê Góc Sân', authorScore: 5, postType: 'REVIEW', author: 'A', text: 'Ngon', theme: 'blue', time: 'now', likes: 2, comments: [] },
+    ],
+  });
+  assert.ok(withRealPlace.nodes.some(n => n.props?.href === '/places/place-1'), 'links real feed place to /places/place-1');
+  assert.ok(!withRealPlace.nodes.some(n => n.props?.['data-testid'] === 'spatial-directions-link'), 'omits fabricated directions when feed DTO has no coordinates');
 });
