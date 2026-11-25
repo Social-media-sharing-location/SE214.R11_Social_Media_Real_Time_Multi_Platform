@@ -442,8 +442,7 @@ export function MessagesScreen({ name = "" }: { name?: string }) {
                     chat.messages.map((messageItem, index) => (
                       <div
                         key={messageItem.id || index}
-                        className={`message-bubble border border-[var(--border-subtle)]${messageItem.own ? " outgoing" : ""}${messageItem.sharedPost ? " shared-post-message" : ""}`}
-                        style={messageItem.own ? { backgroundColor: "var(--accent-soft)", borderColor: "var(--border-accent)" } : undefined}
+                        className={`message-bubble border border-[var(--border-subtle)]${messageItem.own ? " outgoing border-transparent" : ""}${messageItem.sharedPost ? " shared-post-message" : ""}`}
                         data-testid={messageItem.sharedPost ? "shared-post-message" : undefined}
                       >
                         <MessageText text={messageItem.text} />
