@@ -93,3 +93,26 @@ test('Strict runtime parsers validate live backend DTO shapes and safe media URL
   assert.equal(parseFanpageMediaMetadata({ id: 'm1', url: 'https://cdn.example.test/a.png' })?.id, 'm1');
   assert.equal(parseFanpageMediaMetadata({ id: 'm1', url: 'javascript:alert(1)' }), null);
 });
+
+test('parseFanpageMediaMetadata accepts ownerId: null for MediaFileResponse.withoutOwner', () => {
+  const withoutOwner = parseFanpageMediaMetadata({
+    id: 'm2',
+    ownerId: null,
+    url: '/api/media/m2/content/evidence.png',
+    contentType: 'image/png',
+    purpose: 'PAGE',
+    sizeBytes: 1024,
+    createdAt: '2026-11-25T00:00:00Z',
+  });
+  assert.deepEqual(withoutOwner, {
+    id: 'm2',
+    ownerId: null,
+    url: '/api/media/m2/content/evidence.png',
+    contentType: 'image/png',
+    purpose: 'PAGE',
+    sizeBytes: 1024,
+    createdAt: '2026-11-25T00:00:00Z',
+  });
+  assert.equal(parseFanpageMediaMetadata({ id: 'm3', ownerId: 'u1', url: 'https://cdn.example.test/b.png' })?.ownerId, 'u1');
+  assert.equal(parseFanpageMediaMetadata({ id: 'm4', ownerId: 123, url: 'https://cdn.example.test/c.png' }), null);
+});
