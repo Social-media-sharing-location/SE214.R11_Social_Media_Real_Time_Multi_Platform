@@ -40,6 +40,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -71,13 +72,15 @@ class FriendsReviewAnonymityTest {
         service.setAccess(access);
         ratings = new ReviewRatingService(posts, ratingRows, mock(PlaceScoreRepository.class), idempotency, accounts,
                 access, fanpages, mapper, clock);
-        audienceService = new PostAudienceService(audience, idempotency, service, access, accounts, clock);
+        audienceService = new PostAudienceService(audience, idempotency, service, access, accounts, mapper, clock);
 
         relate("friend", false, true);
         relate("follower", false, false);
         relate("stranger", false, false);
         relate("blocked", true, false);
         relate("page-admin", false, false);
+        relate("blocked-admin", true, false);
+        when(fanpages.isOfficialFanpageManager("page", "place", "blocked-admin")).thenReturn(true);
         when(fanpages.isOfficialFanpageManager("page", "place", "page-admin")).thenReturn(true);
         when(accounts.get(anyString())).thenAnswer(call -> ApiResponse.success(new PostAccountClient.Account(call.getArgument(0), "ACTIVE")));
         when(posts.find("review")).thenReturn(Optional.of(PlaceLinkedPostReadTest.row("FRIENDS")));
@@ -85,10 +88,9 @@ class FriendsReviewAnonymityTest {
         when(posts.mediaUrls("review")).thenReturn(List.of("/api/media/m1/content/photo.jpg"));
         when(posts.attributes("review")).thenReturn(List.of());
         when(idempotency.replay(anyString(), anyString(), anyString())).thenReturn(Optional.empty());
-        when(ratingRows.summary("review")).thenReturn(ReviewRatingRepository.Summary.NONE);
+        when(ratingRows.summary("review")).thenReturn(Optional.of(new ReviewRatingRepository.Summary(2, 0, null, 1)));
         when(audience.placeVisible("place")).thenReturn(true);
-        when(audience.published("place", 20, 0)).thenReturn(List.of(PlaceLinkedPostReadTest.row("FRIENDS")));
-        when(audience.countPublished("place")).thenReturn(1L);
+        when(audience.published("place")).thenReturn(List.of(PlaceLinkedPostReadTest.row("FRIENDS")));
     }
 
     @AfterEach
@@ -170,11 +172,51 @@ class FriendsReviewAnonymityTest {
     }
 
     @Test
+    void pagesAndTotalCountOnlyWhatTheViewerMaySeeWithOneRelationshipLookupPerAuthor() {
+        var rows = new java.util.ArrayList<java.util.Map<String, Object>>();
+        for (int i = 0; i < 20; i++) { // the 20 newest Posts are FRIENDS SHAREs a stranger may not see
+            var share = PlaceLinkedPostReadTest.row("FRIENDS");
+            share.put("id", "hidden-" + i);
+            share.put("post_type", "SHARE");
+            rows.add(share);
+        }
+        for (int i = 0; i < 5; i++) { // older FRIENDS REVIEWs are readable anonymously
+            var review = PlaceLinkedPostReadTest.row("FRIENDS");
+            review.put("id", "visible-" + i);
+            rows.add(review);
+        }
+        when(audience.published("place")).thenReturn(rows);
+        var first = audienceService.listPlacePosts("place", "stranger", null, 0, 20);
+        assertThat(first.content()).hasSize(5);
+        assertThat(first.totalElements()).isEqualTo(5);
+        assertThat(first.last()).isTrue();
+        assertThat(audienceService.listPlacePosts("place", "stranger", null, 1, 20).content()).isEmpty();
+        verify(relationships, times(2)).get("author", "stranger"); // once per call, never once per Post
+    }
+
+    @Test
+    void blockedFanpageManagerStillSeesNothingOfAFriendsReview() {
+        assertThat(list("blocked-admin", "page")).isEmpty();
+        assertCode(() -> service.read("review", "blocked-admin", "page"), 404, "RESOURCE_NOT_FOUND");
+        assertCode(() -> ratings.reviewRating("review", "blocked-admin", "page"), 404, "RESOURCE_NOT_FOUND");
+    }
+
+    @Test
+    void fanpageContextDoesNotRevealAFriendsShareOfANonFriend() {
+        var share = PlaceLinkedPostReadTest.row("FRIENDS");
+        share.put("post_type", "SHARE");
+        when(posts.find("review")).thenReturn(Optional.of(share));
+        when(audience.published("place")).thenReturn(List.of(share));
+        assertThat(list("page-admin", "page")).isEmpty();
+        assertCode(() -> service.read("review", "page-admin", "page"), 404, "RESOURCE_NOT_FOUND");
+    }
+
+    @Test
     void friendsShareStaysHiddenFromOutsiders() {
         var share = PlaceLinkedPostReadTest.row("FRIENDS");
         share.put("post_type", "SHARE");
         when(posts.find("review")).thenReturn(Optional.of(share));
-        when(audience.published("place", 20, 0)).thenReturn(List.of(share));
+        when(audience.published("place")).thenReturn(List.of(share));
         assertThat(list("stranger")).isEmpty();
         assertThat(list(null)).isEmpty();
         assertCode(() -> read("stranger"), 404, "RESOURCE_NOT_FOUND");
@@ -278,6 +320,15 @@ class FriendsReviewAnonymityTest {
                     assertThat(failure.code()).isEqualTo("CONCURRENT_MODIFICATION");
                     assertThat(failure.details()).containsEntry("currentVersion", 4L);
                 });
+    }
+
+    @Test
+    void archivedPlaceIsNotFoundForAnUpgrade() {
+        CurrentUserContext.setForTests("author", List.of("USER"));
+        var row = locked("FRIENDS", "PUBLISHED", 3);
+        row.put("record_status", "ARCHIVED");
+        when(audience.lockTyped("review")).thenReturn(Optional.of(row));
+        assertCode(() -> patch(TO_PUBLIC), 404, "PLACE_NOT_FOUND");
     }
 
     @Test

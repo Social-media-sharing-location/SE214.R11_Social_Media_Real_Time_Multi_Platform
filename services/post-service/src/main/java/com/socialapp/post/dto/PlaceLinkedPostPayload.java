@@ -15,6 +15,8 @@ public final class PlaceLinkedPostPayload {
     private static final Set<String> REVIEW_PATCH_FIELDS = Set.of(
             "expectedVersion", "content", "authorScore", "attributes", "review",
             "postType", "placeId", "placeProposalId", "visibility");
+    private static final Set<String> SHARE_PATCH_FIELDS = Set.of(
+            "expectedVersion", "content", "mediaIds");
 
     private PlaceLinkedPostPayload() {}
 
@@ -46,6 +48,23 @@ public final class PlaceLinkedPostPayload {
         }
         if (!validScore(review.path("authorScore"))) return Optional.of("INVALID_REVIEW_SCORE");
         if (review.has("attributes") && !validAttributes(review.path("attributes"))) return Optional.of("INVALID_ATTRIBUTE");
+        return Optional.empty();
+    }
+
+    /**
+     * PB-02 {@code SharePatch}: {@code expectedVersion} (integer >= 1) is required, at least one of {@code content}
+     * (non-blank) or {@code mediaIds} (<= 20 unique ids) is present, and no other property is allowed — place, type
+     * and visibility are not part of the edit surface, so sending them at all is a schema violation.
+     */
+    public static Optional<String> validationSharePatchError(JsonNode body) {
+        if (body == null || !body.isObject() || !onlyFields(body, SHARE_PATCH_FIELDS)) return Optional.of("INVALID_POST_PAYLOAD");
+        JsonNode ver = body.path("expectedVersion");
+        if (!ver.isNumber() || !ver.canConvertToExactIntegral() || !ver.canConvertToLong() || ver.longValue() < 1) {
+            return Optional.of("INVALID_POST_PAYLOAD");
+        }
+        if (body.has("content") && !nonblank(body.path("content"))) return Optional.of("INVALID_POST_PAYLOAD");
+        if (body.has("mediaIds") && !validMedia(body.path("mediaIds"))) return Optional.of("INVALID_POST_PAYLOAD");
+        if (!body.has("content") && !body.has("mediaIds")) return Optional.of("INVALID_POST_PAYLOAD");
         return Optional.empty();
     }
 

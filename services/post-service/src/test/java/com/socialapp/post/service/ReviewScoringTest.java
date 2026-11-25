@@ -68,4 +68,23 @@ class ReviewScoringTest {
         assertThat(ReviewScoring.placeScore(List.of())).isEqualTo(ReviewScoring.PlaceScore.NONE);
         assertThat(ReviewScoring.placeScore(List.of(review("x", "alice", 0, "DELETED", 5, 0, null))).rating()).isNull();
     }
+
+    /** SRS fixture F-2 (AT-11, AT-12): A=4, votes [5,3] -> C=4, P=4, w=1+log2(3); changing 5 to 3 keeps n=2, C=3, P=3.5. */
+    @Test
+    void fixtureF2ChangingAVoteKeepsNAndMovesTheScore() {
+        assertThat(ReviewScoring.reviewScore(4, 2, (5 + 3) / 2.0)).isEqualTo(4.0);
+        assertThat(ReviewScoring.weight(2)).isCloseTo(2.585, within(1e-3));
+        assertThat(ReviewScoring.reviewScore(4, 2, (3 + 3) / 2.0)).isEqualTo(3.5);
+    }
+
+    /** SRS fixtures F-3 and F-4 (AT-14, AT-24): R=4.25 with only X's newest REVIEW; removing it falls back to R1 and gives R=3.5. */
+    @Test
+    void fixtureF3AndF4PlaceScoreAndFallbackMatchTheSrs() {
+        var y = review("y", "Y", 10, "PUBLISHED", 3, 3, 5.0);                  // C=5, P=4, w=3
+        var r1 = review("x-r1", "X", 0, "PUBLISHED", 2, 0, null);               // old REVIEW, A=2
+        var r2 = review("x-r2", "X", 40, "PUBLISHED", 5, 0, null);              // newest, A=5
+        assertThat(ReviewScoring.placeScore(List.of(r1, r2, y))).isEqualTo(new ReviewScoring.PlaceScore(4.25, 2));
+        var r2Removed = review("x-r2", "X", 40, "REMOVED", 5, 0, null);
+        assertThat(ReviewScoring.placeScore(List.of(r1, r2Removed, y))).isEqualTo(new ReviewScoring.PlaceScore(3.5, 2));
+    }
 }

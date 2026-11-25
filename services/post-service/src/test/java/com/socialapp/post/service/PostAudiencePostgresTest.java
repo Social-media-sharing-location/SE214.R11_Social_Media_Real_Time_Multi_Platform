@@ -62,8 +62,6 @@ class PostAudiencePostgresTest {
                 .containsEntry("privacy", "PUBLIC").containsEntry("version", 2L).containsEntry("edit_count", 0).containsEntry("rv", 2L);
         assertThat(audience.lockTyped("new")).hasValueSatisfying(row -> assertThat(row).containsEntry("effective_version", 2L));
         assertThat(audience.placeVisible("place")).isTrue();
-        assertThat(audience.countPublished("place")).isEqualTo(2);
-        assertThat(audience.published("place", 1, 0)).extracting(row -> row.get("id")).containsExactly("new");
-        assertThat(audience.published("place", 10, 1)).extracting(row -> row.get("id")).containsExactly("old");
+        assertThat(audience.published("place")).extracting(row -> row.get("id")).containsExactly("new", "old");
     }
 }

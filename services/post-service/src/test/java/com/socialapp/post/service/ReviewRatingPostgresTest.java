@@ -1,6 +1,7 @@
 package com.socialapp.post.service;
 
 import com.socialapp.post.repository.PlaceScoreRepository;
+import com.socialapp.post.repository.PostIdempotencyRepository;
 import com.socialapp.post.repository.ReviewRatingRepository;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.AfterEach;
@@ -53,16 +54,23 @@ class ReviewRatingPostgresTest {
         jdbc.update("insert into review_data(post_id,author_score) values (?,?)", id, score);
     }
 
+    /** Mirrors ReviewRatingService: the summary version moves only when the upsert really changed a row. */
+    private boolean rate(String reviewId, String rater, int score) {
+        boolean changed = ratings.upsert(reviewId, rater, score, now);
+        if (changed) ratings.bumpSummaryVersion(reviewId);
+        return changed;
+    }
+
     @Test
     void upsertKeepsOneRatingPerRaterAndVersionsOnlyRealChanges() {
         review("old", "alice", 0, "PUBLISHED", 3);
         review("new", "alice", 40, "PUBLISHED", 5);
-        assertThat(ratings.summary("new")).isEqualTo(new ReviewRatingRepository.Summary(0, null, 1));
+        assertThat(ratings.summary("new")).contains(new ReviewRatingRepository.Summary(5, 0, null, 1));
         assertThat(scores.summaryVersion("place")).isEqualTo(3);
-        assertThat(ratings.upsert("new", "rater", 1, now)).isTrue();
-        assertThat(ratings.upsert("new", "rater", 3, now)).isTrue();
-        assertThat(ratings.upsert("new", "rater", 3, now)).isFalse();
-        assertThat(ratings.summary("new")).isEqualTo(new ReviewRatingRepository.Summary(1, 3.0, 3));
+        assertThat(rate("new", "rater", 1)).isTrue();
+        assertThat(rate("new", "rater", 3)).isTrue();
+        assertThat(rate("new", "rater", 3)).isFalse();
+        assertThat(ratings.summary("new")).contains(new ReviewRatingRepository.Summary(5, 1, 3.0, 3));
         assertThat(ratings.ratingOf("new", "rater")).contains(3);
         assertThat(scores.summaryVersion("place")).isEqualTo(5);
 
@@ -75,5 +83,19 @@ class ReviewRatingPostgresTest {
         assertThat(scores.summaryVersion("place")).isEqualTo(6);
         assertThat(scores.placeVisible("place")).isTrue();
         assertThat(scores.placeVisible("missing")).isFalse();
+    }
+
+    @Test
+    void idempotencyKeyStoresAndReplaysTheSameResponseOnRealPostgres() {
+        var idempotency = new PostIdempotencyRepository(jdbc, schema);
+        assertThat(idempotency.replay("rater", "PUT_COMMUNITY_RATING", "key-1")).isEmpty();
+        idempotency.lock("community-rating:rater:key-1");
+        idempotency.remember("rater", "PUT_COMMUNITY_RATING", "key-1", "hash-1", "{\"reviewId\":\"new\",\"myScore\":3}");
+        var replay = idempotency.replay("rater", "PUT_COMMUNITY_RATING", "key-1");
+        assertThat(replay).isPresent();
+        assertThat(replay.get().get("request_hash")).isEqualTo("hash-1");
+        assertThat((String) replay.get().get("body")).contains("\"reviewId\"").contains("\"myScore\"");
+        assertThat(idempotency.replay("other", "PUT_COMMUNITY_RATING", "key-1")).isEmpty();
+        assertThat(idempotency.replay("rater", "PUT_COMMUNITY_RATING", "key-2")).isEmpty();
     }
 }

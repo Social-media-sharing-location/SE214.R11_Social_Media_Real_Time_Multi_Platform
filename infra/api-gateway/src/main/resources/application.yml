@@ -78,6 +78,16 @@ spring:
                 redis-rate-limiter.replenishRate: ${RATE_LIMIT_REPLENISH:50}
                 redis-rate-limiter.burstCapacity: ${RATE_LIMIT_BURST:100}
                 key-resolver: "#{@userOrIpKeyResolver}"
+        - id: share-edit
+          uri: lb://POST-SERVICE
+          predicates:
+            - Path=/api/shares/**
+          filters:
+            - name: RequestRateLimiter
+              args:
+                redis-rate-limiter.replenishRate: ${RATE_LIMIT_REPLENISH:50}
+                redis-rate-limiter.burstCapacity: ${RATE_LIMIT_BURST:100}
+                key-resolver: "#{@userOrIpKeyResolver}"
         - id: comment-service
           uri: lb://COMMENT-SERVICE
           predicates:

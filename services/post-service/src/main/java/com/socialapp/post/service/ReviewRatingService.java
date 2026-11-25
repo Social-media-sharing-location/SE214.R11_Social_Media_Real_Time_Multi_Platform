@@ -10,6 +10,7 @@ import com.socialapp.post.repository.PlaceScoreRepository;
 import com.socialapp.post.repository.PostIdempotencyRepository;
 import com.socialapp.post.repository.ReviewRatingRepository;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.nio.charset.StandardCharsets;
@@ -85,7 +86,11 @@ public class ReviewRatingService {
         var row = publishedReview(reviewId);
         switch (access.classify(row, actor)) {
             case OWNER -> throw new PostPayloadFailure(403, "SELF_RATING_NOT_ALLOWED", "Authors cannot rate their own REVIEW");
-            case BLOCKED -> throw new PostPayloadFailure(403, "PERMISSION_DENIED", "You cannot rate this REVIEW");
+            case BLOCKED -> {
+                // A public REVIEW is readable, so the refusal is explicit; a FRIENDS REVIEW must not be revealed.
+                if (!"PUBLIC".equals(row.get("privacy"))) throw PlaceLinkedPostAccess.notFound();
+                throw new PostPayloadFailure(403, "PERMISSION_DENIED", "You cannot rate this REVIEW");
+            }
             case FULL -> { }
             // AT-06: an outsider who may only read a FRIENDS REVIEW anonymously cannot rate it.
             case ANONYMOUS -> throw new PostPayloadFailure(422, "REVIEW_NOT_RATEABLE", "REVIEW không thể nhận điểm");
@@ -94,26 +99,31 @@ public class ReviewRatingService {
         if (!posts.interactive((String) row.get("place_id"))) {
             throw new PostPayloadFailure(422, "REVIEW_NOT_RATEABLE", "The REVIEW's Place no longer accepts ratings");
         }
-        ratings.upsert(reviewId, actor, score, clock.instant());
-        var result = describe(reviewId, authorScore(row), actor, true);
+        // Only a real change (new rater or a different score) moves the summary version; a repeat does not.
+        if (ratings.upsert(reviewId, actor, score, clock.instant())) ratings.bumpSummaryVersion(reviewId);
+        var result = describe(reviewId, actor, true);
         idempotency.remember(actor, OPERATION, key, hash, result.toString());
         return result;
     }
 
     /** GET /api/reviews/{id}/rating-summary for a viewer who may read the REVIEW directly. */
     public ObjectNode reviewRating(String reviewId, String viewer, String actingFanpageId) {
-        var row = publishedReview(reviewId);
         boolean personal = actingFanpageId == null;
+        // Refuse a guest before any lookup, so the answer never tells apart a real REVIEW id from an unknown one.
+        if (!personal) requireFanpageCaller(actingFanpageId, viewer);
+        var row = publishedReview(reviewId);
         if (personal) {
             access.resolve(row, viewer);
         } else {
             requireFanpageContext(actingFanpageId, (String) row.get("place_id"), viewer);
             if (access.classify(row, viewer) == PlaceLinkedPostAccess.Mode.BLOCKED) throw PlaceLinkedPostAccess.notFound();
         }
-        return describe(reviewId, authorScore(row), viewer, personal && viewer != null && !viewer.isBlank());
+        return describe(reviewId, viewer, personal && viewer != null && !viewer.isBlank());
     }
 
     /** GET /api/places/{id}/rating: weighted score of each author's latest valid REVIEW. */
+    // One snapshot for the Place check, the REVIEW rows and summaryVersion, so a concurrent rating cannot split them.
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public ObjectNode placeRating(String placeId) {
         if (!scores.placeVisible(placeId)) throw new PostPayloadFailure(404, "PLACE_NOT_FOUND", "Place not found");
         var score = ReviewScoring.placeScore(scores.publishedReviews(List.of(placeId)).getOrDefault(placeId, List.of()));
@@ -123,16 +133,24 @@ public class ReviewRatingService {
         return result.put("nReview", score.reviewCount()).put("summaryVersion", scores.summaryVersion(placeId));
     }
 
-    /** Verifies an actingFanpageId read context (no data source yet, see {@link PlaceFanpageVerifier}). */
+    /** Verifies an actingFanpageId read context (checked against fanpage-service by {@link PlaceFanpageVerifier}). */
     void requireFanpageContext(String fanpageId, String placeId, String viewer) {
-        if (viewer == null || viewer.isBlank()) throw new PostPayloadFailure(401, "UNAUTHENTICATED", "Authentication required");
-        if (fanpageId.isBlank() || !fanpages.isOfficialFanpageManager(fanpageId, placeId, viewer)) {
+        requireFanpageCaller(fanpageId, viewer);
+        if (!fanpages.isOfficialFanpageManager(fanpageId, placeId, viewer)) {
             throw new PostPayloadFailure(403, "PERMISSION_DENIED", "Not a manager of this Place's Official Fanpage");
         }
     }
 
-    private ObjectNode describe(String reviewId, int authorScore, String viewer, boolean withMyScore) {
-        var summary = ratings.summary(reviewId);
+    /** The checks that need no data: a signed-in caller and a non-blank Fanpage id. */
+    private void requireFanpageCaller(String fanpageId, String viewer) {
+        if (viewer == null || viewer.isBlank()) throw new PostPayloadFailure(401, "UNAUTHENTICATED", "Authentication required");
+        if (fanpageId.isBlank()) throw new PostPayloadFailure(403, "PERMISSION_DENIED", "Not a manager of this Place's Official Fanpage");
+    }
+
+    private ObjectNode describe(String reviewId, String viewer, boolean withMyScore) {
+        // author score, ratings and version come from one statement, so a concurrent REVIEW edit cannot split them.
+        var summary = ratings.summary(reviewId).orElseThrow(PlaceLinkedPostAccess::notFound);
+        int authorScore = summary.authorScore();
         var result = mapper.createObjectNode().put("reviewId", reviewId).put("authorScore", authorScore)
                 .put("communityCount", summary.count());
         if (summary.count() == 0 || summary.average() == null) result.putNull("communityAverage");
@@ -155,9 +173,6 @@ public class ReviewRatingService {
         return row;
     }
 
-    private static int authorScore(Map<String, Object> row) {
-        return ((Number) row.get("author_score")).intValue();
-    }
 
     /** CommunityRatingPut: exactly { "score": integer 1..5 }. */
     static int validScore(JsonNode body) {

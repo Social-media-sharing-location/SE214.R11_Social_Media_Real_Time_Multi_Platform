@@ -24,6 +24,11 @@ public class PlaceLinkedPostRepository {
         jdbc.query("select pg_advisory_xact_lock(hashtextextended(?, 0))", rs -> {}, key);
     }
 
+    /** Plain read of a Place: no row lock, for checks made while a slow call (media-service) is still to come. */
+    public Optional<Map<String, Object>> placeSnapshot(String id) {
+        return jdbc.queryForList("select * from " + schema + "places where id = ?", id).stream().findFirst();
+    }
+
     public Optional<Map<String, Object>> place(String id) {
         return jdbc.queryForList("select * from " + schema + "places where id = ? for update", id).stream().findFirst();
     }
@@ -160,8 +165,23 @@ public class PlaceLinkedPostRepository {
         }
     }
 
+    /**
+     * Consumes one SHARE edit atomically. The predicate re-checks type, state, the two-edit limit and the version the
+     * caller read, so concurrent or replayed requests can never push edit_count past 2 or count one change twice.
+     */
+    public int updateShare(String id, String content, long expectedVersion, Instant now) {
+        return jdbc.update("update " + schema + "posts set content = ?, updated_at = ?, edit_count = edit_count + 1, "
+                + "version = version + 1 where id = ? and post_type = 'SHARE' and publish_status = 'PUBLISHED' "
+                + "and edit_count < 2 and version = ?", content, java.sql.Timestamp.from(now), id, expectedVersion);
+    }
+
+    public Optional<Map<String, Object>> shareEditState(String id) {
+        return jdbc.queryForList("select edit_count, version from " + schema + "posts where id = ? and post_type = 'SHARE'", id)
+                .stream().findFirst();
+    }
+
     public List<String> mediaUrls(String id) {
-        return jdbc.queryForList("select media_url from " + schema + "post_media_urls where post_id=?", String.class, id);
+        return jdbc.queryForList("select media_url from " + schema + "post_media_urls where post_id=? order by media_url", String.class, id);
     }
 
     public List<Map<String, Object>> attributes(String id) {

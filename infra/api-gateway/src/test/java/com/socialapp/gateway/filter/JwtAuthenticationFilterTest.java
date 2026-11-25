@@ -256,4 +256,18 @@ class JwtAuthenticationFilterTest {
         assertThat(json.get("timestamp").isTextual()).isTrue();
         assertThat(json.get("timestamp").asText()).contains("T");
     }
+
+    @Test
+    void corsPreflightAllowsSharePatchWithIdempotencyKey() {
+        var exchange = MockServerWebExchange.from(MockServerHttpRequest.options("http://localhost/api/shares/share-10")
+                .header("Origin", "http://localhost:3000")
+                .header("Access-Control-Request-Method", "PATCH")
+                .header("Access-Control-Request-Headers", "authorization,content-type,idempotency-key").build());
+        new com.socialapp.gateway.config.GatewayConfig().corsWebFilter("http://localhost:3000")
+                .filter(exchange, ignored -> Mono.empty()).block();
+        assertThat(exchange.getResponse().getHeaders().getAccessControlAllowMethods()).contains(org.springframework.http.HttpMethod.PATCH);
+        assertThat(exchange.getResponse().getHeaders().getAccessControlAllowHeaders())
+                .anyMatch(value -> value.equalsIgnoreCase("idempotency-key"));
+        assertThat(exchange.getResponse().getStatusCode()).isNotEqualTo(HttpStatus.FORBIDDEN);
+    }
 }

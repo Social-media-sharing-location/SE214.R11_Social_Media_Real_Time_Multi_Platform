@@ -42,16 +42,14 @@ public class PostAudienceRepository {
                 + "places where id = ? and record_status = 'ACTIVE')", Boolean.class, placeId));
     }
 
-    public long countPublished(String placeId) {
-        Long count = jdbc.queryForObject("select count(*) from " + schema
-                + "posts where place_id = ? and post_type is not null and publish_status = 'PUBLISHED'", Long.class, placeId);
-        return count == null ? 0 : count;
-    }
-
-    /** Published SHARE and REVIEW Posts at the Place, newest first. */
-    public List<Map<String, Object>> published(String placeId, int limit, long offset) {
+    /**
+     * Every published SHARE and REVIEW at the Place, newest first, with only the columns needed to decide who may see
+     * it. Paging happens after the visibility check, so a viewer never gets a page count that includes Posts they
+     * cannot see.
+     */
+    public List<Map<String, Object>> published(String placeId) {
         return jdbc.queryForList("select id, author_id, privacy, post_type, place_id, content from " + schema
                 + "posts where place_id = ? and post_type is not null and publish_status = 'PUBLISHED' "
-                + "order by published_at desc, id desc limit ? offset ?", placeId, limit, offset);
+                + "order by published_at desc, id desc", placeId);
     }
 }
