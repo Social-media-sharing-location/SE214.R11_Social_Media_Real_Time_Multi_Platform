@@ -77,20 +77,84 @@ function useAsyncAction(context?: RelationshipActionContext) {
   return { pending, error, run };
 }
 
-function ActionFeedback({ pending, error }: { pending: string; error: string }) {
-  return error ? <p role="alert">{error}</p> : pending ? <p role="status">Working…</p> : null;
+function ActionFeedback({ pending, error, isEn = false }: { pending: string; error: string; isEn?: boolean }) {
+  if (error) {
+    return (
+      <p
+        role="alert"
+        className="mt-2 rounded-xl border border-destructive/25 bg-destructive/10 px-3 py-1.5 text-xs font-medium text-destructive"
+      >
+        {error}
+      </p>
+    );
+  }
+  if (pending) {
+    return (
+      <p
+        role="status"
+        className="mt-2 inline-flex items-center gap-2 rounded-full border border-border bg-secondary/70 px-3 py-1.5 text-xs font-medium text-muted-foreground"
+      >
+        <span
+          aria-hidden="true"
+          className="h-1.5 w-1.5 rounded-full bg-[var(--accent)] animate-pulse"
+        />
+        {isEn ? "Syncing…" : "Đang đồng bộ…"}
+      </p>
+    );
+  }
+  return null;
 }
 
 function Screen({ children }: { children: ReactNode }) {
   return <div className="screen-content min-w-0">{children}</div>;
 }
 
+function monogramInitials(name?: string): string {
+  const parts = (name || "").trim().split(/\s+/).filter(Boolean);
+  if (!parts.length) return "VS";
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+}
+
+function monogramDataUrl(name?: string): string {
+  const initials = monogramInitials(name).replace(/[<>&"']/g, "");
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#0f2930"/><stop offset="55%" stop-color="#0d9488"/><stop offset="100%" stop-color="#19242f"/></linearGradient></defs><rect width="96" height="96" rx="48" fill="url(#g)"/><text x="50%" y="53%" dominant-baseline="middle" text-anchor="middle" fill="#ffffff" font-family="system-ui,-apple-system,sans-serif" font-size="34" font-weight="700" letter-spacing="1">${initials}</text></svg>`;
+  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+}
+
+function isPlaceholderMedia(url?: string): boolean {
+  const value = url?.trim();
+  return (
+    !value ||
+    value.includes("share_avatar_circle.png") ||
+    value.startsWith("http://fixture/") ||
+    /\/media\/(?:avatar|cover)\.png(?:$|[?#])/i.test(value)
+  );
+}
+
+function isFallbackAvatarUrl(url?: string): boolean {
+  const value = url?.trim();
+  return (
+    !value ||
+    value.includes("share_avatar_circle.png") ||
+    value.startsWith("http://fixture/") ||
+    /\/media\/avatar\.png(?:$|[?#])/i.test(value)
+  );
+}
+
 function Avatar({ person }: { person: Person }) {
+  const fallback = monogramDataUrl(person.name);
+  const src = isFallbackAvatarUrl(person.avatar) ? fallback : assetUrl(person.avatar);
   return (
     <img
       className="person-avatar"
-      src={assetUrl(person.avatar)}
+      src={src}
       alt={person.name}
+      onError={(event) => {
+        if (event.currentTarget.src !== fallback) {
+          event.currentTarget.src = fallback;
+        }
+      }}
     />
   );
 }
@@ -282,8 +346,8 @@ export function MessagesScreen({ name = "" }: { name?: string }) {
       <p className="page-intro">
         {isEn ? "A little closer, wherever you are." : "Trò chuyện thời gian thực cùng bạn bè."}
       </p>
-      <div className={`bento-shell`}>
-        <div className={`bento-core p-3 sm:p-4 messenger${person ? " chat-open" : ""}`}>
+      <div className="bento-shell">
+        <div className={`bento-core overflow-hidden !border-0 messenger${person ? " chat-open" : ""}`}>
           <section className="conversation-list" aria-label={t("messages.conversations")}>
             <Search
               label={isEn ? "Search conversations" : "Tìm cuộc trò chuyện"}
@@ -292,12 +356,14 @@ export function MessagesScreen({ name = "" }: { name?: string }) {
             />
             {visible.map(([id, conversation]) => {
               const contact = people.find((item) => item.id === id);
+              const isSelected = id === person?.id;
               return (
                 <Link
                   key={id}
                   data-search-item
-                  className={`conversation rounded-2xl${id === person?.id ? " selected" : ""}`}
-                  aria-current={id === person?.id ? "page" : undefined}
+                  className={`conversation rounded-2xl border border-transparent transition-colors hover:bg-[var(--surface-subtle)]${isSelected ? " selected" : ""}`}
+                  style={isSelected ? { backgroundColor: "var(--accent-soft)", borderColor: "var(--border-accent)" } : undefined}
+                  aria-current={isSelected ? "page" : undefined}
                   href={path("messages", id)}
                 >
                   {contact && <Avatar person={contact} />}
@@ -323,7 +389,7 @@ export function MessagesScreen({ name = "" }: { name?: string }) {
                 </Link>
               );
             })}
-            {!visible.length && <NoMatches />}
+            {!visible.length && <NoMatches isEn={isEn} />}
             <Button
               type="button"
               data-action="new-chat"
@@ -376,7 +442,8 @@ export function MessagesScreen({ name = "" }: { name?: string }) {
                     chat.messages.map((messageItem, index) => (
                       <div
                         key={messageItem.id || index}
-                        className={`message-bubble${messageItem.own ? " outgoing" : ""}${messageItem.sharedPost ? " shared-post-message" : ""}`}
+                        className={`message-bubble border border-[var(--border-subtle)]${messageItem.own ? " outgoing" : ""}${messageItem.sharedPost ? " shared-post-message" : ""}`}
+                        style={messageItem.own ? { backgroundColor: "var(--accent-soft)", borderColor: "var(--border-accent)" } : undefined}
                         data-testid={messageItem.sharedPost ? "shared-post-message" : undefined}
                       >
                         <MessageText text={messageItem.text} />
@@ -408,8 +475,17 @@ export function MessagesScreen({ name = "" }: { name?: string }) {
                 {isBlocked && (
                   <div className="chat-blocked" role="status">
                     <p>
-                      <strong>Bạn đã chặn {person.name}.</strong> Tin nhắn cũ vẫn được giữ lại và vẫn đọc được;
-                      hãy bỏ chặn để nhắn tiếp.
+                      {isEn ? (
+                        <>
+                          <strong>You blocked {person.name}.</strong> Previous messages remain preserved and readable;
+                          unblock to resume messaging.
+                        </>
+                      ) : (
+                        <>
+                          <strong>Bạn đã chặn {person.name}.</strong> Tin nhắn cũ vẫn được giữ lại và vẫn đọc được;
+                          hãy bỏ chặn để nhắn tiếp.
+                        </>
+                      )}
                     </p>
                     <Button
                       type="button"
@@ -473,7 +549,7 @@ export function MessagesScreen({ name = "" }: { name?: string }) {
             )}
           </section>
         </div>
-        <ActionFeedback {...action} />
+        <ActionFeedback {...action} isEn={isEn} />
       </div>
       <Dialog open={pickerOpen} onOpenChange={setPickerOpen}>
         <DialogContent
@@ -511,7 +587,8 @@ export function MessagesScreen({ name = "" }: { name?: string }) {
                   });
                 }}
               >
-                {person.name}
+                <Avatar person={person} />
+                <span className="min-w-0 truncate font-medium">{person.name}</span>
               </Link>
             ))}
             {!choices.length && <NoMatches isEn={isEn} />}
@@ -594,7 +671,7 @@ export function FriendsScreen({ filter = "all" }: { filter?: string }) {
             ]}
           />
           <Search label={t("friends.searchPlaceholder")} value={query} onChange={setQuery} />
-          <ActionFeedback {...action} />
+          <ActionFeedback {...action} isEn={isEn} />
           {selected === "following" && (
             <p className="muted">
               {isEn ? "Following among loaded profiles." : "Đang theo dõi trong danh sách đã tải."}
@@ -693,7 +770,7 @@ export function FriendsScreen({ filter = "all" }: { filter?: string }) {
             ))}
             {!visible.length &&
               (list.length || query.trim() ? (
-                <NoMatches />
+                <NoMatches isEn={isEn} />
               ) : (
                 <Empty
                   title={
@@ -751,7 +828,7 @@ export function NotificationsScreen() {
               {t("notifications.markAllRead")}
             </Button>
           </div>
-          <ActionFeedback {...action} />
+          <ActionFeedback {...action} isEn={isEn} />
           <nav className="screen-tabs" aria-label="Notification filters">
             {([false, true] as const).map((value) => (
               <Button
@@ -877,10 +954,60 @@ export function ProfileScreen({ name = "" }: { name?: string }) {
         <div className="space-y-4">
           <div className="bento-shell">
             <div className="bento-core overflow-hidden">
-              <section className="profile-cover">
+              <section
+                className="profile-cover"
+                style={{
+                  position: "relative",
+                  background: "linear-gradient(135deg, #0f2930 0%, #0d9488 55%, #19242f 100%)",
+                }}
+              >
+                <svg
+                  aria-hidden="true"
+                  viewBox="0 0 800 180"
+                  preserveAspectRatio="none"
+                  style={{
+                    position: "absolute",
+                    inset: 0,
+                    width: "100%",
+                    height: "100%",
+                    opacity: 0.28,
+                    pointerEvents: "none",
+                  }}
+                >
+                  <path
+                    d="M0 132 C 160 90, 320 156, 480 108 S 680 68, 800 96"
+                    fill="none"
+                    stroke="#5eead4"
+                    strokeWidth="2.5"
+                  />
+                  <path
+                    d="M0 60 H800 M0 120 H800 M160 0 V180 M360 0 V180 M580 0 V180"
+                    stroke="rgba(255,255,255,0.18)"
+                    strokeWidth="1"
+                  />
+                  <circle cx="580" cy="88" r="7" fill="#5eead4" />
+                  <circle cx="580" cy="88" r="18" fill="#5eead4" opacity="0.22" />
+                </svg>
                 <img
+                  key={person.cover || "default"}
                   src={assetUrl(person.cover || "/assets/post1_photo3.png")}
                   alt="Profile cover"
+                  style={{
+                    position: "relative",
+                    zIndex: 1,
+                    width: "100%",
+                    height: "100%",
+                    objectFit: "cover",
+                    opacity: !person.cover || isPlaceholderMedia(person.cover) ? 0 : 1,
+                    transition: "opacity 0.25s ease",
+                  }}
+                  onError={(event) => {
+                    event.currentTarget.style.opacity = "0";
+                  }}
+                  onLoad={(event) => {
+                    if (!person.cover || isPlaceholderMedia(person.cover)) return;
+                    event.currentTarget.style.opacity = "1";
+                  }}
                 />
               </section>
               <section className="profile-summary px-4 sm:px-6 pb-5">
@@ -943,7 +1070,7 @@ export function ProfileScreen({ name = "" }: { name?: string }) {
               </section>
             </div>
           </div>
-          <ActionFeedback {...action} />
+          <ActionFeedback {...action} isEn={isEn} />
           {isBlocked ? (
             <div id="profilePosts" className="profile-posts-locked bento-shell">
               <div className="bento-core p-6">
@@ -1029,8 +1156,16 @@ export function ProfileScreen({ name = "" }: { name?: string }) {
         </div>
       ) : (
         <>
-          <ActionFeedback {...action} />
-          <Empty title={action.pending ? "Loading profile…" : "Profile not found"}>Find more people in Friends.</Empty>
+          <ActionFeedback {...action} isEn={isEn} />
+          <Empty
+            title={
+              action.pending
+                ? (isEn ? "Loading profile…" : "Đang tải hồ sơ…")
+                : (isEn ? "Profile not found" : "Không tìm thấy hồ sơ")
+            }
+          >
+            {isEn ? "Find more people in Friends." : "Khám phá thêm mọi người trong mục Bạn bè."}
+          </Empty>
           {action.error && profileId && (
             <Button
               type="button"
@@ -1038,11 +1173,11 @@ export function ProfileScreen({ name = "" }: { name?: string }) {
               data-action="retry-profile"
               onClick={() => void run("profile", () => loadProfile(profileId))}
             >
-              Thử tải lại
+              {t("shell.retry")}
             </Button>
           )}
           <Link className="text-link" href="/friends">
-            Discover people →
+            {isEn ? "Discover people →" : "Khám phá thêm mọi người →"}
           </Link>
         </>
       )}
@@ -1145,8 +1280,48 @@ export function SettingsScreen() {
               </p>
           <div className="profile-media-editor">
             <div className="profile-media-slot">
-              <span className="profile-media-frame" data-kind="avatar">
-                <img src={assetUrl(self.avatar)} alt={`Ảnh đại diện của ${self.name || "bạn"}`} />
+              <span
+                className="profile-media-frame"
+                data-kind="avatar"
+                style={{
+                  position: "relative",
+                  background: "linear-gradient(135deg, #0f2930 0%, #0d9488 55%, #19242f 100%)",
+                }}
+              >
+                <span
+                  aria-hidden="true"
+                  style={{
+                    position: "absolute",
+                    inset: 0,
+                    display: "grid",
+                    placeItems: "center",
+                    color: "#ffffff",
+                    fontSize: "15px",
+                    fontWeight: 700,
+                    letterSpacing: "0.04em",
+                    pointerEvents: "none",
+                  }}
+                >
+                  {monogramInitials(self.name)}
+                </span>
+                <img
+                  key={self.avatar || "default"}
+                  src={assetUrl(self.avatar)}
+                  alt={`Ảnh đại diện của ${self.name || "bạn"}`}
+                  style={{
+                    position: "relative",
+                    zIndex: 1,
+                    opacity: isPlaceholderMedia(self.avatar) ? 0 : 1,
+                    transition: "opacity 0.25s ease",
+                  }}
+                  onError={(event) => {
+                    event.currentTarget.style.opacity = "0";
+                  }}
+                  onLoad={(event) => {
+                    if (isPlaceholderMedia(self.avatar)) return;
+                    event.currentTarget.style.opacity = "1";
+                  }}
+                />
               </span>
               <div className="profile-media-copy">
                 <p className="profile-media-title">{isEn ? "Avatar" : "Ảnh đại diện"}</p>
@@ -1169,8 +1344,47 @@ export function SettingsScreen() {
               </div>
             </div>
             <div className="profile-media-slot">
-              <span className="profile-media-frame" data-kind="cover">
-                <img src={assetUrl(self.cover || "/assets/post1_photo3.png")} alt={`Ảnh bìa của ${self.name || "bạn"}`} />
+              <span
+                className="profile-media-frame"
+                data-kind="cover"
+                style={{
+                  position: "relative",
+                  background: "linear-gradient(135deg, #0f2930 0%, #0d9488 55%, #19242f 100%)",
+                }}
+              >
+                <svg
+                  aria-hidden="true"
+                  viewBox="0 0 88 56"
+                  style={{
+                    position: "absolute",
+                    inset: 0,
+                    width: "100%",
+                    height: "100%",
+                    opacity: 0.35,
+                    pointerEvents: "none",
+                  }}
+                >
+                  <path d="M0 44 Q 24 28, 46 38 T 88 24" fill="none" stroke="#5eead4" strokeWidth="1.5" />
+                  <circle cx="64" cy="20" r="4" fill="#5eead4" />
+                </svg>
+                <img
+                  key={self.cover || "default"}
+                  src={assetUrl(self.cover || "/assets/post1_photo3.png")}
+                  alt={`Ảnh bìa của ${self.name || "bạn"}`}
+                  style={{
+                    position: "relative",
+                    zIndex: 1,
+                    opacity: !self.cover || isPlaceholderMedia(self.cover) ? 0 : 1,
+                    transition: "opacity 0.25s ease",
+                  }}
+                  onError={(event) => {
+                    event.currentTarget.style.opacity = "0";
+                  }}
+                  onLoad={(event) => {
+                    if (!self.cover || isPlaceholderMedia(self.cover)) return;
+                    event.currentTarget.style.opacity = "1";
+                  }}
+                />
               </span>
               <div className="profile-media-copy">
                 <p className="profile-media-title">{isEn ? "Cover photo" : "Ảnh bìa"}</p>
@@ -1337,7 +1551,7 @@ export function SettingsScreen() {
           </p>
           {storageError && <p role="alert">{storageError}</p>}
           {formError && <p role="alert">{formError}</p>}
-          <ActionFeedback {...action} />
+          <ActionFeedback {...action} isEn={isEn} />
           <Button type="submit" className="primary-btn h-auto rounded-full" disabled={!!action.pending}>
             {t("settings.save")}
           </Button>
