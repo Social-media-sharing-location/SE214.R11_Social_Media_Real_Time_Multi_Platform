@@ -93,10 +93,13 @@ export function FanpageDetail({ id }: { id: string }) {
 
   useEffect(() => {
     let alive = true;
-    setLoading(true);
-    setError("");
-    void getFanpage(id)
-      .then(async (loadedPage) => {
+    void (async () => {
+      await Promise.resolve();
+      if (!alive) return;
+      setLoading(true);
+      setError("");
+      try {
+        const loadedPage = await getFanpage(id);
         if (!alive) return;
         setPage(loadedPage);
 
@@ -119,13 +122,12 @@ export function FanpageDetail({ id }: { id: string }) {
           setFollowers(followersRes.value.content ?? []);
         }
         if (placeRes.status === "fulfilled") setOfficialPlace(placeRes.value);
-      })
-      .catch((cause) => {
+      } catch (cause) {
         if (alive) setError(mapFanpageError(cause, "general", locale));
-      })
-      .finally(() => {
+      } finally {
         if (alive) setLoading(false);
-      });
+      }
+    })();
     return () => {
       alive = false;
     };

@@ -119,14 +119,17 @@ export function FanpageVerificationQueue({ version }: { version: number }) {
 
   useEffect(() => {
     let active = true;
-    setLoading(true);
-    setError("");
-    void listAdminVerifications({
-      status: statusFilter === "ALL" ? undefined : statusFilter,
-      page: 0,
-      size: 30,
-    })
-      .then((res) => {
+    void (async () => {
+      await Promise.resolve();
+      if (!active || api.getVersion() !== version) return;
+      setLoading(true);
+      setError("");
+      try {
+        const res = await listAdminVerifications({
+          status: statusFilter === "ALL" ? undefined : statusFilter,
+          page: 0,
+          size: 30,
+        });
         if (!active || api.getVersion() !== version) return;
         setItems(res.content);
         setSelected((current) => {
@@ -136,35 +139,33 @@ export function FanpageVerificationQueue({ version }: { version: number }) {
           }
           return res.content[0] ?? null;
         });
-      })
-      .catch((cause) => {
+      } catch (cause) {
         if (!active || api.getVersion() !== version) return;
         setError(mapFanpageError(cause, "decide_verification", locale));
-      })
-      .finally(() => {
+      } finally {
         if (active && api.getVersion() === version) setLoading(false);
-      });
+      }
+    })();
     return () => {
       active = false;
     };
   }, [statusFilter, version, locale]);
 
   useEffect(() => {
-    if (!selected) {
+    const seq = ++mediaRequestSeqRef.current;
+    let active = true;
+
+    void (async () => {
+      await Promise.resolve();
+      if (!active || !aliveRef.current || seq !== mediaRequestSeqRef.current) {
+        return;
+      }
       setFanpageInfo(null);
       setPlaceInfo(null);
       setMediaItems([]);
       setMediaWarning("");
-      return;
-    }
-    const seq = ++mediaRequestSeqRef.current;
-    let active = true;
-    setFanpageInfo(null);
-    setPlaceInfo(null);
-    setMediaItems([]);
-    setMediaWarning("");
+      if (!selected) return;
 
-    void (async () => {
       const [pageRes, placeRes, mediaRes] = await Promise.all([
         getFanpage(selected.fanpageId).catch(() => null),
         getOfficialPlace(selected.placeId).catch(() => null),

@@ -91,30 +91,32 @@ export function FanpageHub() {
 
   useEffect(() => {
     let alive = true;
-    setLoading(true);
-    setError("");
     const load = async () => {
-      if (activeTab === "discover") {
-        const res = await listFanpages({ name: searchQuery || undefined, page: 0, size: 20 });
-        if (alive) setDiscoverItems(res.content);
-      } else if (activeTab === "managed") {
-        const res = await listMyManagedFanpages(0, 20);
-        if (alive) setManagedItems(res.content);
-      } else if (activeTab === "followed") {
-        const res = await listMyFollowedFanpages(0, 20);
-        if (alive) setFollowedItems(res.content);
-      } else {
-        const res = await listMyVerifications(0, 20);
-        if (alive) setVerifications(res.content);
+      await Promise.resolve();
+      if (!alive) return;
+      setLoading(true);
+      setError("");
+      try {
+        if (activeTab === "discover") {
+          const res = await listFanpages({ name: searchQuery || undefined, page: 0, size: 20 });
+          if (alive) setDiscoverItems(res.content);
+        } else if (activeTab === "managed") {
+          const res = await listMyManagedFanpages(0, 20);
+          if (alive) setManagedItems(res.content);
+        } else if (activeTab === "followed") {
+          const res = await listMyFollowedFanpages(0, 20);
+          if (alive) setFollowedItems(res.content);
+        } else {
+          const res = await listMyVerifications(0, 20);
+          if (alive) setVerifications(res.content);
+        }
+      } catch (cause) {
+        if (alive) setError(mapFanpageError(cause, "general", locale));
+      } finally {
+        if (alive) setLoading(false);
       }
     };
-    void load()
-      .catch((cause) => {
-        if (alive) setError(mapFanpageError(cause, "general", locale));
-      })
-      .finally(() => {
-        if (alive) setLoading(false);
-      });
+    void load();
     return () => {
       alive = false;
     };

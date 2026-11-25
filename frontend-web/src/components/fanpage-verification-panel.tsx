@@ -156,6 +156,7 @@ export function FanpageVerificationPanel({
   const [notice, setNotice] = useState("");
 
   const previewUrlsRef = useRef<string[]>([]);
+  const evidenceSeqRef = useRef(0);
 
   useEffect(() => {
     let alive = true;
@@ -238,7 +239,7 @@ export function FanpageVerificationPanel({
         : "";
     if (previewUrl) previewUrlsRef.current.push(previewUrl);
     const item: DraftEvidenceItem = {
-      localId: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      localId: `ev-${++evidenceSeqRef.current}`,
       type: evidenceType,
       file,
       previewUrl,
