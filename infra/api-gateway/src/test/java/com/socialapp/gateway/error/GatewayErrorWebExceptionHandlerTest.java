@@ -117,14 +117,14 @@ class GatewayErrorWebExceptionHandlerTest {
     void unmatchedRoute404_usesB3IfNoTraceparent() throws Exception {
         MockServerWebExchange exchange = MockServerWebExchange.from(
                 MockServerHttpRequest.get("/api/unknown")
-                        .header("X-B3-TraceId", "b3traceid1234567")
+                        .header("X-B3-TraceId", "4bf92f3577b34da6")
                         .build());
 
         ResponseStatusException ex = new ResponseStatusException(HttpStatus.NOT_FOUND, "Resource not found");
         exceptionHandler.handle(exchange, ex).block();
 
         String traceId = exchange.getResponse().getHeaders().getFirst("X-Trace-Id");
-        assertThat(traceId).isEqualTo("b3traceid1234567");
+        assertThat(traceId).isEqualTo("4bf92f3577b34da6");
     }
 
     @Test
@@ -138,5 +138,21 @@ class GatewayErrorWebExceptionHandlerTest {
 
         String traceId = exchange.getResponse().getHeaders().getFirst("X-Trace-Id");
         assertThat(traceId).isEqualTo("existing-attribute-trace-id");
+    }
+
+    @Test
+    void unmatchedRoute404_replacesMalformedAndOversizedTraceIds() {
+        MockServerWebExchange exchange = MockServerWebExchange.from(
+                MockServerHttpRequest.get("/api/unknown")
+                        .header("traceparent", "00-not-a-valid-traceparent")
+                        .header("X-B3-TraceId", "a".repeat(256))
+                        .header("X-Trace-Id", "x".repeat(256))
+                        .build());
+        exchange.getResponse().getHeaders().set("X-Trace-Id", "y".repeat(256));
+
+        exceptionHandler.handle(exchange, new ResponseStatusException(HttpStatus.NOT_FOUND, "Resource not found")).block();
+
+        String traceId = exchange.getResponse().getHeaders().getFirst("X-Trace-Id");
+        assertThat(traceId).matches("^[0-9a-f]{16}$");
     }
 }

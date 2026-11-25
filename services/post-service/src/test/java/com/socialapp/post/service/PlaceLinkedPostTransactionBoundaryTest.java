@@ -96,9 +96,11 @@ class PlaceLinkedPostTransactionBoundaryTest {
 
         InOrder order = inOrder(accounts, media, txTemplate, posts);
         order.verify(accounts).get("user-1");
+        order.verify(posts).replay("user-1", "idem-1");
         order.verify(media).get("media-1");
         order.verify(txTemplate).execute(any());
         order.verify(posts).lock("create-post:user-1:idem-1");
+        order.verify(posts).replay("user-1", "idem-1");
         order.verify(posts).insert(anyString(), anyString(), any(), any(), any());
     }
 

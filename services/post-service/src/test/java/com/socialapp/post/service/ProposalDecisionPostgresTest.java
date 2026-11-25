@@ -299,7 +299,7 @@ class ProposalDecisionPostgresTest {
         var approval = approve();
         var request = mapper.readTree("{\"postType\":\"SHARE\",\"visibility\":\"PUBLIC\",\"placeProposalId\":\"proposal\",\"content\":\"Hi\"}");
         var target = new PlaceLinkedPostService(posts, mock(com.socialapp.post.client.PostMediaClient.class), accounts,
-                mock(com.socialapp.post.client.PostRelationshipClient.class), mapper);
+                mock(com.socialapp.post.client.PostRelationshipClient.class), mapper, Clock.fixed(now, ZoneOffset.UTC), tx);
         race(() -> { service.decide("proposal", approval, "approve"); return 1; }, () -> {
             CurrentUserContext.setForTests("author", List.of("USER"));
             try { tx.execute(s -> target.create(request, "create")); }
@@ -317,7 +317,7 @@ class ProposalDecisionPostgresTest {
         String place = decide();
         var request = mapper.readTree("{\"postType\":\"REVIEW\",\"visibility\":\"PUBLIC\",\"content\":\"Cafe review\",\"placeId\":\"" + place + "\",\"review\":{\"authorScore\":5}}");
         var target = new PlaceLinkedPostService(posts, mock(com.socialapp.post.client.PostMediaClient.class), accounts,
-                mock(com.socialapp.post.client.PostRelationshipClient.class), mapper);
+                mock(com.socialapp.post.client.PostRelationshipClient.class), mapper, Clock.fixed(now, ZoneOffset.UTC), tx);
         race(() -> { processor.drain(); return 1; }, () -> {
             CurrentUserContext.setForTests("author", List.of("USER"));
             try { tx.execute(s -> target.create(request, "direct")); }
@@ -345,7 +345,8 @@ class ProposalDecisionPostgresTest {
     void creationAfterDecisionIsRejectedInsteadOfLeavingUnprocessedPost() throws Exception {
         decide();
         var media = mock(com.socialapp.post.client.PostMediaClient.class);
-        var target = new PlaceLinkedPostService(posts, media, accounts, mock(com.socialapp.post.client.PostRelationshipClient.class), mapper);
+        var target = new PlaceLinkedPostService(posts, media, accounts, mock(com.socialapp.post.client.PostRelationshipClient.class),
+                mapper, Clock.fixed(now, ZoneOffset.UTC), tx);
         CurrentUserContext.setForTests("author", List.of("USER"));
         var request = mapper.readTree("{\"postType\":\"SHARE\",\"visibility\":\"PUBLIC\",\"placeProposalId\":\"proposal\",\"content\":\"Hi\"}");
         assertCode(() -> tx.execute(s -> target.create(request, "late")), "PROPOSAL_ALREADY_DECIDED");
@@ -423,7 +424,8 @@ class ProposalDecisionPostgresTest {
         PostRelationshipClient relationships = mock(PostRelationshipClient.class);
         when(postMedia.get("img-post")).thenReturn(ApiResponse.success(new PostMediaClient.Media("img-post", "proposer-1", "/url/post.jpg", "image/jpeg")));
         when(accounts.get("proposer-1")).thenReturn(ApiResponse.success(new PostAccountClient.Account("proposer-1", "ACTIVE", List.of("USER"))));
-        PlaceLinkedPostService placeLinkedPostService = new PlaceLinkedPostService(posts, postMedia, accounts, relationships, mapper, Clock.fixed(now, ZoneOffset.UTC));
+        PlaceLinkedPostService placeLinkedPostService = new PlaceLinkedPostService(posts, postMedia, accounts, relationships,
+                mapper, Clock.fixed(now, ZoneOffset.UTC), tx);
 
         var postPayload = mapper.readTree("{" +
                 "\"postType\":\"SHARE\"," +
@@ -481,7 +483,8 @@ class ProposalDecisionPostgresTest {
         PostRelationshipClient relationships = mock(PostRelationshipClient.class);
         when(postMedia.get("img-post")).thenReturn(ApiResponse.success(new PostMediaClient.Media("img-post", "proposer-1", "/url/p.jpg", "image/jpeg")));
         when(accounts.get("proposer-1")).thenReturn(ApiResponse.success(new PostAccountClient.Account("proposer-1", "ACTIVE", List.of("USER"))));
-        PlaceLinkedPostService placeLinkedPostService = new PlaceLinkedPostService(posts, postMedia, accounts, relationships, mapper, Clock.fixed(now, ZoneOffset.UTC));
+        PlaceLinkedPostService placeLinkedPostService = new PlaceLinkedPostService(posts, postMedia, accounts, relationships,
+                mapper, Clock.fixed(now, ZoneOffset.UTC), tx);
 
         var postPayload = mapper.readTree("{" +
                 "\"postType\":\"SHARE\"," +

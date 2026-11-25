@@ -82,6 +82,23 @@ class GatewaySafeLoggingFilterTest {
     }
 
     @Test
+    void ignoresMalformedAndOversizedClientTraceIds() {
+        when(tracer.currentSpan()).thenReturn(null);
+        MockServerWebExchange exchange = MockServerWebExchange.from(
+                MockServerHttpRequest.get("/api/places")
+                        .header("traceparent", "00-zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz-00f067aa0ba902b7-01")
+                        .header("X-B3-TraceId", "b".repeat(256))
+                        .header("X-Trace-Id", "trace-" + "c".repeat(256))
+                        .build());
+
+        filter.filter(exchange, chain).block();
+
+        String traceId = exchange.getResponse().getHeaders().getFirst("X-Trace-Id");
+        assertThat(traceId).matches("^[0-9a-f]{16}$");
+        assertThat((String) exchange.getAttribute("GATEWAY_TRACE_ID")).isEqualTo(traceId);
+    }
+
+    @Test
     void logsSafelyOnRateLimitAndErrorStatusesWithoutThrowing() {
         MockServerWebExchange rateLimitExchange = MockServerWebExchange.from(
                 MockServerHttpRequest.post("/api/auth/login")

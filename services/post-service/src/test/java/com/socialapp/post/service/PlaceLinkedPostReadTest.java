@@ -8,6 +8,7 @@ import com.socialapp.post.client.PostRelationshipClient;
 import com.socialapp.post.repository.PlaceLinkedPostRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.sql.Timestamp;
 import java.time.Clock;
@@ -31,7 +32,7 @@ class PlaceLinkedPostReadTest {
     @BeforeEach
     void setup() {
         service = new PlaceLinkedPostService(posts, mock(PostMediaClient.class), mock(PostAccountClient.class), relationships,
-                new ObjectMapper(), Clock.fixed(Instant.parse("2026-11-21T00:00:00Z"), ZoneOffset.UTC));
+                new ObjectMapper(), Clock.fixed(Instant.parse("2026-11-21T00:00:00Z"), ZoneOffset.UTC), mock(TransactionTemplate.class));
         when(relationships.get(anyString(), anyString())).thenReturn(new PostRelationshipClient.Relationship(false, false));
         when(posts.find("review")).thenReturn(Optional.of(row("PUBLIC")));
         when(posts.interactive("place")).thenReturn(true);

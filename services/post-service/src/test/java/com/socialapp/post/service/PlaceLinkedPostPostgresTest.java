@@ -127,6 +127,26 @@ class PlaceLinkedPostPostgresTest {
     }
 
     @Test
+    void replayAfterMediaBecomesUnavailableReturnsStoredResponseWithoutCallingMediaService() throws Exception {
+        var request = (com.fasterxml.jackson.databind.node.ObjectNode) body("SHARE", false);
+        request.putArray("mediaIds").add("image");
+        when(media.get("image")).thenReturn(ApiResponse.success(
+                new PostMediaClient.Media("image", "actor", "https://media/image.jpg", "image/jpeg")));
+
+        JsonNode first = service.create(request, "media-replay");
+        when(media.get("image")).thenThrow(new IllegalStateException("media service unavailable"));
+
+        JsonNode replay = service.create(request, "media-replay");
+
+        assertThat(replay).isEqualTo(first);
+        var changedPayload = request.deepCopy();
+        changedPayload.put("content", "Different payload");
+        assertCode(() -> service.create(changedPayload, "media-replay"), "IDEMPOTENCY_KEY_REUSED");
+        assertThat(count("posts")).isEqualTo(1);
+        verify(media, times(1)).get("image");
+    }
+
+    @Test
     void proposalPostIsOwnerStateOnlyAndDoesNotPublishAnyEvent() throws Exception {
         String id = service.create(body("REVIEW", true), "pending").path("postId").asText();
         mvc.perform(get("/api/posts/" + id)).andExpect(status().isOk())

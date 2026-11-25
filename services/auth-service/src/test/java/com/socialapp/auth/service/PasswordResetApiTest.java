@@ -95,14 +95,14 @@ class PasswordResetApiTest {
     @Test void wrongOtpCommitsFailureBudgetAndNeverChangesPassword() {
         reset.request("alice@example.test"); String otp=code();
         for(int i=1;i<=5;i++) {
-            int status=400;
+            int status=i==5?429:400;
             assertThatThrownBy(()->reset.reset("alice@example.test",wrong(otp),"new-password"))
                 .isInstanceOfSatisfying(ApiException.class,e->assertThat(e.getStatus().value()).isEqualTo(status));
             assertThat(otps.findById(id).orElseThrow().getFailedAttempts()).isEqualTo(i);
         }
         reset.request("alice@example.test"); awaitRequests(); assertThat(messages).hasSize(1);
         assertThatThrownBy(()->reset.reset("alice@example.test",otp,"new-password"))
-            .isInstanceOfSatisfying(ApiException.class,e->assertThat(e.getStatus().value()).isEqualTo(400));
+            .isInstanceOfSatisfying(ApiException.class,e->assertThat(e.getStatus().value()).isEqualTo(429));
         assertThat(auth.login(new LoginRequest("alice@example.test","old-password")).accountId()).isEqualTo(id);
     }
     @Test void expiredAndConsumedOtpCannotBeReused() {
@@ -224,7 +224,7 @@ class PasswordResetApiTest {
             assertThat(otps.findById(id).orElseThrow().getExpiresAt()).isEqualTo(now.get().plusSeconds(60));
             assertThatThrownBy(()->reset.reset("alice@example.test",wrong(otp),"new-password")).isInstanceOf(ApiException.class);
             assertThatThrownBy(()->reset.reset("alice@example.test",wrong(otp),"new-password"))
-                .isInstanceOfSatisfying(ApiException.class,e->assertThat(e.getStatus().value()).isEqualTo(400));
+                .isInstanceOfSatisfying(ApiException.class,e->assertThat(e.getStatus().value()).isEqualTo(429));
         } finally {policy.setOtpTtl(ttl);policy.setMaxAttempts(max);}
     }
 

@@ -1,6 +1,6 @@
 # Kế hoạch và Danh mục nợ kỹ thuật (Technical Debt Backlog)
 
-Tài liệu này tổng hợp toàn bộ các hạng mục nợ kỹ thuật, các điểm tối ưu hóa hiệu năng, và các góp ý non-blocking từ các đợt code review của toàn bộ các Pull Request (từ PR #14 đến PR #68).
+Tài liệu này tổng hợp toàn bộ các hạng mục nợ kỹ thuật, các điểm tối ưu hóa hiệu năng, và các góp ý non-blocking từ các đợt code review của toàn bộ các Pull Request (từ PR #14 đến PR #73).
 
 ---
 
@@ -9,15 +9,15 @@ Tài liệu này tổng hợp toàn bộ các hạng mục nợ kỹ thuật, c�
 | Mã ID | Phân hệ / Module | Nguồn / PR gốc | Reviewer | Mức độ | Trạng thái | Tóm tắt hạng mục |
 | :--- | :--- | :--- | :--- | :---: | :--- | :--- |
 | **`TD-GW-01`** | `infra/no-docker` | PR #68 (SE214-39) | `@Jandz01` | Thấp | **Đã xử lý** | Đồng bộ hạn mức Rate Limit trong `env.example.ps1` khớp với `application.yml` |
-| **`TD-GW-02`** | `infra/api-gateway` | PR #68 (SE214-39) | `@Jandz01` | Thấp | **Đã xử lý** | Bổ sung fallback gán `X-Trace-Id` cho phản hồi 404 Unmatched Route |
-| **`TD-GW-03`** | `docs` | PR #68 (SE214-39) | `@Jandz01` | Thấp | **Đã xử lý** | Cập nhật số đếm test thực tế (40/40) trong `docs/SE214-39-nghiem-thu.md` |
+| **`TD-GW-02`** | `infra/api-gateway` | PR #68 (SE214-39) | `@Jandz01` | Thấp | **Đã xử lý** | Fallback `X-Trace-Id` an toàn cho response lỗi và 404 Unmatched Route |
+| **`TD-GW-03`** | `docs` | PR #68 (SE214-39) | `@Jandz01` | Thấp | **Đã xử lý** | Cập nhật số đếm gateway theo CI mới nhất trong `docs/SE214-39-nghiem-thu.md` |
 | **`TD-FP-01`** | `fanpage-service` | PR #54 (SE214-41) | `@NguyenAnhTuM10` | Trung bình | **Đã xử lý** | Bổ sung khóa cạnh tranh (Advisory Lock) cho nhánh Reject hồ sơ Fanpage |
 | **`TD-POST-01`** | `services/post-service` | PR #27 (SE214-26) | `@NguyenAnhTuM10` | Trung bình | **Đã xử lý** | Tách gọi Feign client (`accounts`, `media`) ra ngoài transaction khi tạo bài |
-| **`TD-POST-02`** | `services/post-service` | PR #19, #58 | `@NguyenAnhTuM10` | Thấp | Hoãn (sau PR #63) | Đo p95 trên seed lớn và thiết kế index khớp query folded của `PlaceReadRepository` |
+| **`TD-POST-02`** | `services/post-service` | PR #19, #58 | `@NguyenAnhTuM10` | Thấp | Hoãn (chờ đo p95) | Đo p95 trên seed lớn và thiết kế index khớp query folded của `PlaceReadRepository` |
 | **`TD-POST-03`** | `services/post-service` | PR #22 (SE214-22) | `@NguyenAnhTuM10` | Thấp | **Đã xử lý trước đó** | `ProposalService.details()` đã dùng batch query `WHERE proposal_id IN (:ids)` từ PR #22 |
-| **`TD-POST-04`** | `services/post-service` | PR #63 (SE214-31) | `@Jandz01` | Thấp | Chờ PR #63 merge | Đảm bảo tính đơn điệu của `summaryVersion` khi xóa cứng bài viết |
+| **`TD-POST-04`** | `services/post-service` | PR #63 (SE214-31) | `@Jandz01` | Thấp | Còn nợ sau PR #63 | Xử lý việc `summaryVersion` giảm khi xóa cứng REVIEW |
 | **`TD-POST-05`** | `services/post-service` | PR #60 (SE214-27) | `@Jandz01` | Thấp | Để lại cho owner | Trả đủ các trường typed (`postType`, `version`, `placeId`,...) trong API danh sách bài |
-| **`TD-AUTH-01`** | `services/auth-service` | PR #23 (SE214-20) | `@NguyenAnhTuM10` | Thấp | **Đã xử lý** | Chuẩn hóa mã lỗi `/confirm` OTP về HTTP 400 để ngăn chặn dò tài khoản tồn tại |
+| **`TD-AUTH-01`** | `services/auth-service` | PR #23 (SE214-20) | `@NguyenAnhTuM10` | Thấp | Hoãn (chờ duyệt contract) | Chống dò tài khoản ở `/confirm` OTP mà vẫn khớp status/message và UI đã chốt |
 | **`TD-AUTH-02`** | `services/auth-service` | PR #14 | `@NguyenAnhTuM10` | Thấp | **Đã xử lý** | Tham số hóa unit test refresh token cho toàn bộ trạng thái tài khoản non-ACTIVE |
 | **`TD-FE-01`** | `frontend-web` | PR #14 | `@NguyenAnhTuM10` | Thấp | Để lại cho owner | Không tự đăng xuất khi gặp 403 tạm thời và bổ sung exponential backoff khi refresh |
 | **`TD-FE-02`** | `services/user-service` | PR #64 (SE214-38) | `@NguyenAnhTuM10` | Thấp | Để lại cho owner | Bổ sung tự động hủy quan hệ Follow hai chiều khi thực hiện Block ở Backend |
@@ -40,19 +40,19 @@ Tài liệu này tổng hợp toàn bộ các hạng mục nợ kỹ thuật, c�
   RATE_LIMIT_WS_BURST = "20"
   ```
 
-#### 2. `TD-GW-02`: Bổ sung `X-Trace-Id` cho Unmatched Route 404 — **Đã xử lý**
+#### 2. `TD-GW-02`: Bổ sung `X-Trace-Id` an toàn cho Unmatched Route 404 — **Đã xử lý**
 - **Phân hệ / Module:** `infra/api-gateway`
   - Code: `com.socialapp.gateway.error.GatewayErrorWebExceptionHandler`
   - Test: `com.socialapp.gateway.error.GatewayErrorWebExceptionHandlerTest`
 - **Nguồn:** Review PR #68 (`SE214-39`) bởi `@Jandz01`.
 - **Thay đổi đã thực hiện:**
-  Bổ sung `resolveTraceId(ServerWebExchange)` đọc fallback theo thứ tự `GATEWAY_TRACE_ID` → `traceparent` → `X-B3-TraceId` → `X-Trace-Id` → sinh `UUID` mới và luôn gắn vào header `X-Trace-Id` của response lỗi (gồm cả 404 unmatched route không đi qua `GlobalFilter`). Bổ sung 4 unit test kiểm chứng.
+  Dùng chung `TraceIdResolver` để chỉ chấp nhận trace ID đúng định dạng/giới hạn độ dài từ `traceparent`, B3, custom header hoặc attribute nội bộ; nếu không hợp lệ thì sinh UUID mới. Áp dụng cho cả GlobalFilter và error handler; bổ sung test header sai định dạng, quá dài và header response không đáng tin cậy.
 
 #### 3. `TD-GW-03`: Cập nhật số đếm test CI trong `docs/SE214-39-nghiem-thu.md` — **Đã xử lý**
 - **Phân hệ / Module:** `docs/SE214-39-nghiem-thu.md`
 - **Nguồn:** Review PR #68 (`SE214-39`) bởi `@Jandz01`.
 - **Thay đổi đã thực hiện:**
-  Cập nhật bảng kết quả kiểm thử `infra/api-gateway` từ `32/32` lên **`40/40 tests PASS`** (bao gồm 36 tests tại thời điểm PR #68 và 4 tests mới từ `TD-GW-02`).
+  Cập nhật kết quả gateway sau PR #63 và test trace ID mới: **46/46 tests PASS** trên lần chạy module sau sửa.
 
 ---
 
@@ -65,6 +65,7 @@ Tài liệu này tổng hợp toàn bộ các hạng mục nợ kỹ thuật, c�
 - **Nguồn:** Review PR #54 (`SE214-41`) bởi `@NguyenAnhTuM10`.
 - **Thay đổi đã thực hiện:**
   Validate action/rejectionReason fail-fast trước, sau đó lấy PostgreSQL Transaction Advisory Lock (`pg_advisory_xact_lock`) theo `placeId` và đọc lại `currentStatus` tươi từ DB cho **cả hai nhánh** `APPROVE` và `REJECT`. Ngăn chặn race condition khi 2 Admin bấm Approve/Reject đồng thời. Bổ sung 2 unit test `reviewDecision_rejectAfterApproved_throwsConflict` và `reviewDecision_approveAfterRejected_throwsConflict`.
+- **Ghi chú tích hợp:** PR #69 (`SE214-60`) cũng sửa `reviewDecision()`. Khi tích hợp hai nhánh, giữ kiểm tra trạng thái Place của #69 cùng advisory lock và status re-read cho cả Approve/Reject.
 
 ---
 
@@ -76,24 +77,25 @@ Tài liệu này tổng hợp toàn bộ các hạng mục nợ kỹ thuật, c�
   - Test: `com.socialapp.post.service.PlaceLinkedPostTransactionBoundaryTest`
 - **Nguồn:** Review PR #27 (`SE214-26`) bởi `@NguyenAnhTuM10`.
 - **Thay đổi đã thực hiện:**
-  Bỏ `@Transactional` khỏi `PlaceLinkedPostService.create()`. Tách các lời gọi Feign (`accounts.get`, `media.get`) và kiểm tra profanity thực hiện **trước** khi mở transaction; chỉ phần khóa idempotency/review, kiểm tra Place/Proposal và ghi DB mới chạy trong `TransactionTemplate.execute(...)`. Bổ sung `PlaceLinkedPostTransactionBoundaryTest` chứng minh thứ tự thực thi và không mở DB transaction khi Feign thất bại.
+  Bỏ `@Transactional` khỏi `PlaceLinkedPostService.create()`. Kiểm tra replay/hash trước khi gọi Feign media để retry không phụ thuộc dịch vụ media; vẫn giữ khóa và lần kiểm tra replay thứ hai cùng validate Place/Proposal và ghi DB trong `TransactionTemplate.execute(...)`. `TransactionTemplate` bắt buộc phải dùng transaction manager thật; PostgreSQL test callers truyền transaction thật. Bổ sung kiểm tra replay khi media-service lỗi.
+- **Phạm vi còn lại:** `updateReview()` và `updateShare()` vẫn gọi Feign khi đang trong `@Transactional`; theo dõi cho một đợt hardening riêng.
 
 #### 6. `TD-POST-02`: Tối ưu truy vấn tìm kiếm Place theo tên / địa chỉ — **Hoãn (sau PR #63)**
 - **Phân hệ / Module:** `services/post-service` (`PlaceReadRepository`)
 - **Nguồn:** Review PR #19 và PR #58 bởi `@NguyenAnhTuM10`.
 - **Lý do hoãn & hướng xử lý tiếp theo:**
-  - PR #58 đã đổi truy vấn sang `strpos(translate(lower(normalize(p.name, NFC)), ...), ...) > 0`. Index `pg_trgm` đơn thuần trên `lower(name)` không được `strpos` sử dụng, đồng thời `V6` hiện đang được dùng bởi PR #63 (`V6__review_rating_summary_version.sql`).
-  - Cần đợi PR #63 merge, đo p95 thực tế trên tập dữ liệu seed lớn, sau đó bật `pg_trgm` ở mức DB (`public`/`extensions`) kết hợp expression index trên chuỗi đã fold và chuyển toán tử tìm kiếm sang `LIKE` có escape.
+  - PR #58 đã đổi truy vấn sang `strpos(translate(lower(normalize(p.name, NFC)), ...), ...) > 0`. Index `pg_trgm` đơn thuần trên `lower(name)` không được `strpos` sử dụng.
+  - PR #63 đã merge `V6__review_rating_summary_version.sql`; không còn chờ giải phóng migration version. Vẫn cần đo p95 trên seed lớn trước khi chọn expression index/toán tử tìm kiếm phù hợp.
 
 #### 7. `TD-POST-03`: Khắc phục N+1 query trong `ProposalService.pending()` — **Đã xử lý trước đó (PR #22)**
 - **Phân hệ / Module:** `services/post-service` (`com.socialapp.post.proposal.ProposalService`)
 - **Nguồn:** Review PR #22 (`SE214-22`) bởi `@NguyenAnhTuM10`.
 - **Trạng thái thực tế:** Đã kiểm tra trên `main`: `ProposalService.details()` đã dùng batch query (`WHERE proposal_id IN (:ids)`) cho cả `place_proposal_secondary_categories` và `proposal_images`.
 
-#### 8. `TD-POST-04`: Đảm bảo tính đơn điệu của `summaryVersion` khi xóa cứng bài viết — **Chờ PR #63 merge**
+#### 8. `TD-POST-04`: Đảm bảo tính đơn điệu của `summaryVersion` khi xóa cứng bài viết — **Còn nợ sau PR #63**
 - **Phân hệ / Module:** `services/post-service` (`PostService.deletePost`)
 - **Nguồn:** Review PR #63 (`SE214-31`) bởi `@Jandz01`.
-- **Trạng thái thực tế:** PR #63 hiện vẫn đang `OPEN` nên `summaryVersion` chưa có trên `main`. Sẽ xử lý cùng đợt tích hợp `SE214-31` / `SE214-37`.
+- **Trạng thái thực tế:** PR #63 đã merge và bổ sung `rating_summary_version`, nhưng `PlaceScoreRepository.summaryVersion()` vẫn tính từ các REVIEW đang tồn tại; hard-delete REVIEW làm mất đóng góp khỏi tổng và có thể khiến token giảm. Cần follow-up riêng; không còn phụ thuộc trạng thái merge của PR #63.
 
 #### 9. `TD-POST-05`: Trả đủ các trường typed (`postType`, `version`,...) cho các API danh sách bài viết — **Để lại cho owner**
 - **Phân hệ / Module:** `services/post-service` (`/api/feed/me`, `/api/posts/author/{id}`, `/api/posts/batch`)
@@ -104,13 +106,12 @@ Tài liệu này tổng hợp toàn bộ các hạng mục nợ kỹ thuật, c�
 
 ### Nhóm D: Xác thực & Tài khoản (`auth-service`)
 
-#### 10. `TD-AUTH-01`: Chuẩn hóa mã lỗi `/confirm` OTP để ngăn chặn dò tài khoản tồn tại — **Đã xử lý**
+#### 10. `TD-AUTH-01`: Chuẩn hóa mã lỗi `/confirm` OTP để ngăn chặn dò tài khoản tồn tại — **Hoãn chờ duyệt contract**
 - **Phân hệ / Module:** `services/auth-service`
   - Code: `com.socialapp.auth.reset.PasswordResetService`
   - Test: `com.socialapp.auth.service.PasswordResetApiTest`
 - **Nguồn:** Review PR #23 (`SE214-20`) bởi `@NguyenAnhTuM10`.
-- **Thay đổi đã thực hiện:**
-  Chuyển `PasswordResetService.limited()` trả `HttpStatus.BAD_REQUEST` (400) thay vì `HttpStatus.TOO_MANY_REQUESTS` (429), dùng chung message `"OTP không hợp lệ, đã hết hạn hoặc đã dùng"` với trường hợp `invalid()` để phản hồi không phân biệt email có tồn tại/đã sai 5 lần hay không. Đã đối chiếu `frontend-web/src/components/password-reset-dialog.tsx`: UI hiển thị `cause.message` an toàn khi không phải 429.
+- **Trạng thái:** Hoãn đổi mã lỗi. `docs/SE214-20-nghiem-thu.md` ghi baseline PM đã chốt là HTTP 429 khi hết lượt; frontend có thông báo riêng cho 429. Chỉ đổi sang 400 sau khi PO/PM duyệt contract mới và đồng bộ backend, frontend, fixture, OpenAPI/tài liệu.
 
 #### 11. `TD-AUTH-02`: Tham số hóa test refresh token cho toàn bộ trạng thái tài khoản — **Đã xử lý**
 - **Phân hệ / Module:** `services/auth-service`

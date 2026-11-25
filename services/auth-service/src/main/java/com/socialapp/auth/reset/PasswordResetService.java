@@ -99,5 +99,5 @@ public class PasswordResetService {
         if (!policy.ready() || !mail.ready()) throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE,"Chức năng đặt lại mật khẩu chưa được cấu hình đầy đủ");
     }
     private OtpRejectedException invalid() { return new OtpRejectedException(HttpStatus.BAD_REQUEST); }
-    private OtpRejectedException limited() { return new OtpRejectedException(HttpStatus.BAD_REQUEST); }
+    private OtpRejectedException limited() { return new OtpRejectedException(HttpStatus.TOO_MANY_REQUESTS); }
 }

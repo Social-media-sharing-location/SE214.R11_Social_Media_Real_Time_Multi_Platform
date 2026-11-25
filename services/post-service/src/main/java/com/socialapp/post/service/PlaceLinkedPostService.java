@@ -14,8 +14,6 @@ import com.socialapp.post.repository.PlaceLinkedPostRepository;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.transaction.support.AbstractPlatformTransactionManager;
-import org.springframework.transaction.support.DefaultTransactionStatus;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.nio.charset.StandardCharsets;
@@ -29,6 +27,7 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -47,17 +46,7 @@ public class PlaceLinkedPostService {
                                   PostRelationshipClient relationships, ObjectMapper mapper,
                                   PlatformTransactionManager transactionManager) {
         this(posts, media, accounts, relationships, mapper, Clock.systemUTC(),
-                transactionManager != null ? new TransactionTemplate(transactionManager) : defaultTransactionTemplate());
-    }
-
-    public PlaceLinkedPostService(PlaceLinkedPostRepository posts, PostMediaClient media, PostAccountClient accounts,
-                                  PostRelationshipClient relationships, ObjectMapper mapper) {
-        this(posts, media, accounts, relationships, mapper, Clock.systemUTC(), defaultTransactionTemplate());
-    }
-
-    public PlaceLinkedPostService(PlaceLinkedPostRepository posts, PostMediaClient media, PostAccountClient accounts,
-                                  PostRelationshipClient relationships, ObjectMapper mapper, Clock clock) {
-        this(posts, media, accounts, relationships, mapper, clock, defaultTransactionTemplate());
+                new TransactionTemplate(Objects.requireNonNull(transactionManager, "transactionManager is required")));
     }
 
     public PlaceLinkedPostService(PlaceLinkedPostRepository posts, PostMediaClient media, PostAccountClient accounts,
@@ -70,7 +59,7 @@ public class PlaceLinkedPostService {
         this.mapper = mapper;
         this.clock = clock;
         this.access = new PlaceLinkedPostAccess(relationships);
-        this.transactionTemplate = transactionTemplate != null ? transactionTemplate : defaultTransactionTemplate();
+        this.transactionTemplate = Objects.requireNonNull(transactionTemplate, "transactionTemplate is required");
     }
 
     // Setter injection keeps the existing constructors (and their callers) unchanged.
@@ -78,19 +67,6 @@ public class PlaceLinkedPostService {
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     void setAccess(PlaceLinkedPostAccess access) { this.access = access; }
-
-    private static TransactionTemplate defaultTransactionTemplate() {
-        return new TransactionTemplate(new AbstractPlatformTransactionManager() {
-            @Override
-            protected Object doGetTransaction() { return new Object(); }
-            @Override
-            protected void doBegin(Object transaction, org.springframework.transaction.TransactionDefinition definition) {}
-            @Override
-            protected void doCommit(DefaultTransactionStatus status) {}
-            @Override
-            protected void doRollback(DefaultTransactionStatus status) {}
-        });
-    }
 
     public JsonNode create(JsonNode body, String key) {
         String actor = CurrentUserContext.getUserId();
@@ -104,10 +80,16 @@ public class PlaceLinkedPostService {
                 || !actor.equals(account.data().id()) || !"ACTIVE".equals(account.data().status())) {
             fail(403, "PERMISSION_DENIED", "Account is not active");
         }
+        String hash = hash(canonical(body));
+        var prior = posts.replay(actor, key);
+        if (prior.isPresent()) {
+            if (!hash.equals(prior.get().get("request_hash"))) fail(409, "IDEMPOTENCY_KEY_REUSED", "Key already used with another payload");
+            return parse((String) prior.get().get("body"));
+        }
+
         String content = body.path("content").asText(null);
         if (ProfanityFilter.containsProfanity(content)) fail(422, "INVALID_POST_PAYLOAD", "Content violates community guidelines");
         List<String> urls = mediaUrls(actor, body.path("mediaIds"));
-        String hash = hash(canonical(body));
 
         // 2. Database persistence & lock INSIDE scoped transaction
         return transactionTemplate.execute(txStatus -> {

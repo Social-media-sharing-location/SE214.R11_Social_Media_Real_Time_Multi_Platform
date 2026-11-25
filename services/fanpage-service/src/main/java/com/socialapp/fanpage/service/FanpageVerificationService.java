@@ -22,6 +22,7 @@ import com.socialapp.fanpage.repository.FanpagePlaceVerificationRepository;
 import com.socialapp.fanpage.repository.FanpageRepository;
 import com.socialapp.fanpage.repository.PageAdminRepository;
 import feign.FeignException;
+import jakarta.persistence.EntityManager;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
@@ -44,6 +45,7 @@ public class FanpageVerificationService {
     private final FanpagePlaceVerificationRepository verificationRepository;
     private final PlaceClient placeClient;
     private final JdbcTemplate jdbcTemplate;
+    private final EntityManager entityManager;
 
     @Transactional
     public VerificationResponse submitVerification(SubmitVerificationRequest request) {
@@ -175,7 +177,9 @@ public class FanpageVerificationService {
 
         if (currentStatus == VerificationStatus.APPROVED) {
             if ("APPROVE".equalsIgnoreCase(request.action())) {
-                return VerificationResponse.from(verificationRepository.findById(verificationId).orElse(verification));
+                // The entity was loaded before the advisory lock and may be stale in the L1 cache.
+                entityManager.refresh(verification);
+                return VerificationResponse.from(verification);
             }
             throw new ConflictException("Verification request has already been processed: " + currentStatus);
         }

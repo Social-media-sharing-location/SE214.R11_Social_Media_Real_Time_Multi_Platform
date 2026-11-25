@@ -1,6 +1,7 @@
 package com.socialapp.gateway.filter;
 
 import com.socialapp.gateway.config.TrustedProxyClientIpResolver;
+import com.socialapp.gateway.util.TraceIdResolver;
 import io.micrometer.tracing.Tracer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -13,8 +14,6 @@ import org.springframework.http.server.reactive.ServerHttpRequest;
 import org.springframework.stereotype.Component;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
-
-import java.util.UUID;
 
 /**
  * Access and error logging filter for API Gateway.
@@ -88,21 +87,11 @@ public class GatewaySafeLoggingFilter implements GlobalFilter, Ordered {
     }
 
     private String resolveTraceId(ServerHttpRequest request) {
+        String spanTraceId = null;
         if (tracer != null && tracer.currentSpan() != null && tracer.currentSpan().context() != null) {
-            String id = tracer.currentSpan().context().traceId();
-            if (id != null && !id.isBlank()) {
-                return id;
-            }
+            spanTraceId = tracer.currentSpan().context().traceId();
         }
-        String traceparent = request.getHeaders().getFirst("traceparent");
-        if (traceparent != null && traceparent.startsWith("00-") && traceparent.length() >= 35) {
-            return traceparent.substring(3, 35);
-        }
-        String b3 = request.getHeaders().getFirst("X-B3-TraceId");
-        if (b3 != null && !b3.isBlank()) {
-            return b3;
-        }
-        return UUID.randomUUID().toString().replace("-", "").substring(0, 16);
+        return TraceIdResolver.resolve(spanTraceId, request.getHeaders());
     }
 
     @Override
