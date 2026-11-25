@@ -1,5 +1,6 @@
 @import "tailwindcss";
 @import "tw-animate-css";
+@import "./tokens.css";
 @import "./legacy-layout.css";
 @import "./assets.css";
 @custom-variant dark (&:is(.dark *));
@@ -34,29 +35,30 @@
   background: var(--text-main);
 }
 @theme inline {
-  --color-background: var(--bg-window);
+  --color-background: var(--surface-canvas);
   --color-foreground: var(--text-main);
-  --color-card: var(--bg-window);
+  --color-card: var(--surface-card);
   --color-card-foreground: var(--text-main);
-  --color-popover: var(--bg-window);
+  --color-popover: var(--surface-card);
   --color-popover-foreground: var(--text-main);
-  --color-primary: var(--text-main);
-  --color-primary-foreground: var(--bg-window);
-  --color-secondary: var(--nav-hover);
+  --color-primary: var(--accent);
+  --color-primary-foreground: var(--accent-fg);
+  --color-secondary: var(--surface-subtle);
   --color-secondary-foreground: var(--text-main);
-  --color-muted: var(--nav-hover);
+  --color-muted: var(--surface-subtle);
   --color-muted-foreground: var(--text-sub);
-  --color-accent: var(--nav-hover);
-  --color-accent-foreground: var(--text-main);
+  --color-accent: var(--accent-soft);
+  --color-accent-foreground: var(--accent-ink);
   --color-destructive: var(--danger);
   --color-border: var(--border-subtle);
   --color-input: var(--border-subtle);
-  --color-ring: #7555b5;
-  --radius-sm: 6px;
-  --radius-md: 10px;
-  --radius-lg: 16px;
-  --radius-xl: 24px;
-  --font-sans: "Segoe UI", Arial, sans-serif;
+  --color-ring: var(--accent);
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 20px;
+  --radius-xl: 28px;
+  --font-sans: var(--font-bento-sans);
+  --font-mono: var(--font-bento-mono);
 }
 button,
 a,
@@ -70,7 +72,7 @@ a:focus-visible,
 input:focus-visible,
 textarea:focus-visible,
 select:focus-visible {
-  outline: 2px solid #7555b5;
+  outline: 2px solid var(--accent);
   outline-offset: 3px;
 }
 .nav-item,
@@ -285,8 +287,9 @@ select:focus-visible {
 .story-author-tag {
   white-space: normal;
 }
-.share-input-capsule:has(input:focus-visible) {
-  outline: 2px solid #7555b5;
+.share-input-capsule:has(input:focus-visible),
+.share-input-capsule:has(textarea:focus-visible) {
+  outline: 2px solid var(--accent);
   outline-offset: 3px;
 }
 .share-text-input:focus-visible {

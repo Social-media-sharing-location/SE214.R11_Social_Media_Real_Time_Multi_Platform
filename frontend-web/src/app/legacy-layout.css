@@ -1,30 +1,30 @@
 /* Theme tokens */
 :root,
 [data-theme="light"] {
-  --font-primary: "Segoe UI", Arial, sans-serif;
-  --bg-window: #ffffff;
-  --bg-sidebar: #ffffff;
-  --bg-feed: #ffffff;
-  --text-main: #111111;
-  --text-sub: #707780;
-  --border-subtle: rgba(0, 0, 0, 0.08);
-  --card-blue: #ddecff;
-  --card-yellow: #fff5e3;
-  --card-text: #171717;
-  --nav-hover: #f8f8fb;
-  --share-dock-bg: #f3f1f2;
-  --share-capsule-bg: #ffffff;
-  --share-input-color: #333333;
-  --share-input-placeholder: #aaaaaa;
-  --share-emoji-color: #b7b7b7;
-  --share-tools-color: #333333;
-  --share-tools-hover: #000000;
-  --share-send-btn-bg: #000000;
-  --share-send-btn-color: #ffffff;
-  --share-send-btn-hover: #222222;
+  --font-primary: var(--font-bento-sans, "Be Vietnam Pro", "Plus Jakarta Sans", "Segoe UI Variable Display", system-ui, -apple-system, sans-serif);
+  --bg-window: var(--surface-canvas, #edf2f1);
+  --bg-sidebar: var(--surface-card, #ffffff);
+  --bg-feed: var(--surface-canvas, #edf2f1);
+  --text-main: #0f172a;
+  --text-sub: #52656e;
+  --border-subtle: rgba(15, 23, 42, 0.09);
+  --card-blue: var(--surface-card, #ffffff);
+  --card-yellow: var(--surface-card, #ffffff);
+  --card-text: #0f172a;
+  --nav-hover: var(--surface-subtle, #e1eae8);
+  --share-dock-bg: var(--surface-card, #ffffff);
+  --share-capsule-bg: var(--surface-subtle, #e1eae8);
+  --share-input-color: #0f172a;
+  --share-input-placeholder: #52656e;
+  --share-emoji-color: #52656e;
+  --share-tools-color: #334155;
+  --share-tools-hover: #0f172a;
+  --share-send-btn-bg: var(--accent, #0d9488);
+  --share-send-btn-color: var(--accent-fg, #ffffff);
+  --share-send-btn-hover: #0f766e;
   --share-privacy-menu-bg: #ffffff;
-  --share-privacy-menu-text: #333333;
-  --share-privacy-menu-hover: #eeeeee;
+  --share-privacy-menu-text: #0f172a;
+  --share-privacy-menu-hover: #e1eae8;
   /* Danger tokens: 4.82:1 on #ffffff for 11-12px badge/error text (WCAG AA). */
   --danger: #cc3d53;
   --danger-hover-bg: #cc3d53;
@@ -41,35 +41,33 @@
 }
 
 [data-theme="dark"] {
-  --bg-window: #121318;
-  --bg-sidebar: #121318;
-  --bg-feed: #121318;
-  --text-main: #f9fafb;
-  --text-sub: #9ca3af;
-  --border-subtle: rgba(255, 255, 255, 0.08);
-  --card-blue: #192436;
-  --card-yellow: #282318;
-  --card-text: #e5e7eb;
-  --nav-hover: #1c1e26;
-  --share-dock-bg: #ffffff;
-  --share-capsule-bg: #f3f4f6;
-  --share-input-color: #111827;
-  --share-input-placeholder: #6b7280;
-  --share-emoji-color: #6b7280;
-  --share-tools-color: #4b5563;
-  --share-tools-hover: #111827;
-  --share-send-btn-bg: #111111;
-  --share-send-btn-color: #ffffff;
-  --share-send-btn-hover: #000000;
-  --share-privacy-menu-bg: #ffffff;
-  --share-privacy-menu-text: #111827;
-  --share-privacy-menu-hover: #f3f4f6;
-  /* 6.46:1 on #121318 — the light-theme red only reaches 4.28:1 at 11-12px text.
-     The hover fill is a deep rose, so its label uses the window colour: 4.66:1
-     (white on this fill would be 4.03:1 and miss AA at 12px). */
-  --danger: #f46a7e;
-  --danger-hover-bg: #e0465e;
-  --danger-hover-text: #121318;
+  --bg-window: var(--surface-canvas, #090e12);
+  --bg-sidebar: var(--surface-card, #111921);
+  --bg-feed: var(--surface-canvas, #090e12);
+  --text-main: #ecf4f6;
+  --text-sub: #8fa3b3;
+  --border-subtle: rgba(236, 244, 246, 0.09);
+  --card-blue: var(--surface-card, #111921);
+  --card-yellow: var(--surface-card, #111921);
+  --card-text: #ecf4f6;
+  --nav-hover: var(--surface-subtle, #19242f);
+  --share-dock-bg: var(--surface-card, #111921);
+  --share-capsule-bg: var(--surface-subtle, #19242f);
+  --share-input-color: #ecf4f6;
+  --share-input-placeholder: #8fa3b3;
+  --share-emoji-color: #8fa3b3;
+  --share-tools-color: #cbd5e1;
+  --share-tools-hover: #ecf4f6;
+  --share-send-btn-bg: var(--accent, #2dd4bf);
+  --share-send-btn-color: var(--accent-fg, #042f2e);
+  --share-send-btn-hover: #5eead4;
+  --share-privacy-menu-bg: #111921;
+  --share-privacy-menu-text: #ecf4f6;
+  --share-privacy-menu-hover: #19242f;
+  /* >7.2:1 on #121318 and #090e12 (WCAG AA/AAA) — hover label uses #090e12 (>7.8:1). */
+  --danger: #ff758f;
+  --danger-hover-bg: #ff758f;
+  --danger-hover-text: #090e12;
 }
 
 /* Application layout */
@@ -85,7 +83,7 @@ body {
   transition:
     background-color 0.3s ease,
     color 0.3s ease;
-  overflow-x: hidden;
+  overflow-x: clip;
   display: block;
   background: var(--bg-window);
   user-select: auto;
@@ -95,7 +93,7 @@ body {
   position: relative;
   justify-content: center;
   align-items: center;
-  transition: all 0.3s ease;
+  transition: transform 0.3s var(--ease-spring), opacity 0.24s var(--ease-spring);
   width: 100%;
   min-height: 100dvh;
   height: auto;
@@ -240,7 +238,7 @@ body {
   font-weight: 600;
   color: var(--text-main);
   text-decoration: none;
-  transition: all 0.18s ease;
+  transition: background-color 0.2s var(--ease-spring), color 0.2s var(--ease-spring), transform 0.2s var(--ease-spring);
   height: 44px;
   font-size: 13px;
   padding: 0 14px;
@@ -1069,7 +1067,7 @@ body {
   display: flex;
   align-items: center;
   justify-content: center;
-  transition: all 0.18s ease;
+  transition: background-color 0.2s var(--ease-spring), color 0.2s var(--ease-spring), transform 0.2s var(--ease-spring);
   width: 56px;
   height: 28px;
   font-size: 10px;
