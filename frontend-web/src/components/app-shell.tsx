@@ -248,6 +248,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     error,
     logout,
     refreshData,
+    openComposer,
   } = social;
 
   const pathname = usePathname(),
@@ -355,6 +356,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       }
       currentPath.current = pathname;
       returning.current = false;
+      if (pathname !== "/") setMobileShowMap(false);
     }
     screenMotion.set({ opacity: 0, y: 8 });
     void screenMotion.start({
@@ -412,6 +414,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   function triggerNewExperience() {
     if (!composerVisible) {
+      openComposer?.();
       router.push("/");
       return;
     }
@@ -654,6 +657,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                   type="button"
                   onClick={() => setMobileShowMap(v => !v)}
                   aria-label={mobileShowMap ? t("shell.showFeed") : t("shell.showMap")}
+                  aria-pressed={mobileShowMap}
                   className="lg:hidden inline-flex items-center justify-center gap-1 rounded-full w-8 h-8 p-0 sm:w-auto sm:px-2.5 text-xs font-semibold border cursor-pointer shrink-0"
                   style={{
                     backgroundColor: "var(--surface-subtle)",
