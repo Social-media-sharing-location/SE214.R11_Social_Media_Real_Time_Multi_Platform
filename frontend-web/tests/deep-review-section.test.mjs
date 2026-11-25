@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { test } from 'node:test';
 import ts from 'typescript';
+import * as i18n from '../src/lib/i18n.ts';
 import * as postContract from '../src/lib/place-post-contract.ts';
 
 const copy = value => JSON.parse(JSON.stringify(value));
@@ -28,6 +29,7 @@ function deepReviewHarness({ categoryId = 'cafe', rows = [], disabled = false } 
     require: name => name === 'react' ? hooks
       : name === 'react/jsx-runtime' ? { jsx, jsxs: jsx, Fragment: 'fragment' }
       : name.includes('place-post-contract') ? postContract
+      : name.includes('lib/i18n') ? i18n
       : name.includes('ui/button') ? { Button: 'button' }
       : name.includes('lucide-react') ? { ChevronDown: 'icon', Plus: 'icon', Star: 'icon', X: 'icon' }
       : {},

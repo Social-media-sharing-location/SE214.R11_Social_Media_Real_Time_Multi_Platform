@@ -4,6 +4,7 @@ import { runInNewContext } from 'node:vm';
 import { test } from 'node:test';
 import ts from 'typescript';
 import * as apiClient from '../src/lib/api-client.ts';
+import * as i18n from '../src/lib/i18n.ts';
 import * as placeContract from '../src/lib/place-contract.ts';
 import * as proposalContract from '../src/lib/proposal-contract.ts';
 import * as postContract from '../src/lib/place-post-contract.ts';
@@ -56,6 +57,7 @@ function pickerHarness({ respond, postType = 'SHARE', selected = null, accountId
     window: { sessionStorage }, require: name => name === 'react' ? hooks
       : name === 'react/jsx-runtime' ? { jsx, jsxs: jsx, Fragment: 'fragment' }
       : name.includes('api-client') ? { api, ApiError: apiClient.ApiError, SessionChangedError: apiClient.SessionChangedError }
+      : name.includes('lib/i18n') ? i18n
       : name.includes('place-contract') ? placeContract
       : name.includes('proposal-contract') ? proposalContract
       : name.includes('place-post-contract') ? postContract

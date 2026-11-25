@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Check, MapPin } from "lucide-react";
 import { api, ApiError, SessionChangedError } from "@/lib/api-client";
+import { DEFAULT_LOCALE, normalizeLocale, type Locale } from "@/lib/i18n";
 import {
   businessStatusLabel,
   categoryLabel,
@@ -68,6 +69,7 @@ export function PlaceTargetPicker({
   selected,
   accountId,
   onSelect,
+  locale,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -75,7 +77,10 @@ export function PlaceTargetPicker({
   selected: PlaceTarget | null;
   accountId?: string;
   onSelect: (target: PlaceTarget) => void;
+  locale?: Locale;
 }) {
+  const safeLoc: Locale = typeof normalizeLocale === "function" ? normalizeLocale(locale) : DEFAULT_LOCALE;
+  const isEn = safeLoc === "en";
   const [tab, setTab] = useState<"place" | "proposal">("place");
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<PlaceDetail[]>([]);
@@ -226,13 +231,15 @@ export function PlaceTargetPicker({
         style={{ width: "min(520px, calc(100vw - 32px))", maxHeight: "calc(100dvh - 32px)", overflowY: "auto" }}
       >
         <DialogHeader>
-          <DialogTitle>Chọn địa điểm cho bài viết</DialogTitle>
+          <DialogTitle>{isEn ? "Choose a place for your post" : "Chọn địa điểm cho bài viết"}</DialogTitle>
           <DialogDescription>
-            Mỗi bài chia sẻ hoặc đánh giá phải gắn với một địa điểm đã duyệt hoặc một đề xuất đang chờ duyệt.
+            {isEn
+              ? "Every share or review must attach to an approved place or a pending proposal."
+              : "Mỗi bài chia sẻ hoặc đánh giá phải gắn với một địa điểm đã duyệt hoặc một đề xuất đang chờ duyệt."}
           </DialogDescription>
         </DialogHeader>
 
-        <div role="tablist" aria-label="Nguồn địa điểm" className="flex gap-2">
+        <div role="tablist" aria-label={isEn ? "Place source" : "Nguồn địa điểm"} className="flex gap-2">
           <Button
             type="button"
             role="tab"
@@ -241,7 +248,7 @@ export function PlaceTargetPicker({
             variant={tab === "place" ? "default" : "ghost"}
             onClick={() => setTab("place")}
           >
-            Địa điểm
+            {isEn ? "Places" : "Địa điểm"}
           </Button>
           <Button
             type="button"
@@ -251,7 +258,7 @@ export function PlaceTargetPicker({
             variant={tab === "proposal" ? "default" : "ghost"}
             onClick={() => setTab("proposal")}
           >
-            Đề xuất chờ duyệt
+            {isEn ? "Pending proposals" : "Đề xuất chờ duyệt"}
           </Button>
         </div>
 
@@ -260,14 +267,18 @@ export function PlaceTargetPicker({
             <Input
               id="placeTargetSearch"
               type="search"
-              aria-label="Tìm địa điểm"
-              placeholder="Tìm theo tên hoặc địa chỉ…"
+              aria-label={isEn ? "Search places" : "Tìm địa điểm"}
+              placeholder={isEn ? "Search by name or address…" : "Tìm theo tên hoặc địa chỉ…"}
               autoComplete="off"
               value={query}
               onChange={event => setQuery(event.target.value)}
             />
             <p id="placeTargetStatus" className="text-sm text-muted-foreground" role="status">
-              {searching ? "Đang tìm địa điểm…" : results.length ? `${results.length} địa điểm` : "Chưa có địa điểm nào khớp."}
+              {searching
+                ? isEn ? "Searching places…" : "Đang tìm địa điểm…"
+                : results.length
+                  ? isEn ? `${results.length} places` : `${results.length} địa điểm`
+                  : isEn ? "No matching places yet." : "Chưa có địa điểm nào khớp."}
             </p>
             {searchError && (
               <p role="alert" className="text-sm text-destructive">
