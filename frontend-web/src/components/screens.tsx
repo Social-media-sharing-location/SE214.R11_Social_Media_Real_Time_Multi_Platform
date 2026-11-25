@@ -955,10 +955,7 @@ export function ProfileScreen({ name = "" }: { name?: string }) {
         : authorizedIds.map((id) => posts.find((post) => post.id === id)).filter((post): post is Post => !!post);
   const savedIds = Array.isArray(saved) ? saved : [];
   const savedPosts: Post[] = isSelf ? orderSavedPosts(savedIds, posts) : [];
-  const list =
-    effectiveTab === "saved" && isSelf
-      ? savedPosts
-      : ownPosts;
+  const list = ownPosts;
   const photos = ownPosts
     .flatMap((post) =>
       (post.media || []).map((item) => ({

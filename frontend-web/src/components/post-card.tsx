@@ -280,7 +280,6 @@ export function PostCard({
           void social.refreshPlaceSummary(post.placeId).catch(() => null);
         }
         const saveMsg = mapSavedError(cause, locale);
-        setActionError(saveMsg);
         setToast(saveMsg, true);
         return false;
       }
