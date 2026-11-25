@@ -15,7 +15,7 @@
 | Hạng mục | Giá trị đã xác minh | Bằng chứng trực tiếp |
 | :--- | :--- | :--- |
 | **Commit `origin/main` hiện hành** | `9f553ba` (`test(g2): kịch bản kiểm thử cổng G2 và báo cáo nghiệm thu (SE214-29) (#77)`) | [Commit `9f553ba`](https://github.com/Social-media-sharing-location/SE214.R11_Social_Media_Real_Time_Multi_Platform/commit/9f553ba) |
-| **CI/CD trên `origin/main` (`9f553ba`)** | **PASS**: `Test and build native Next.js UI` (`326/326` unit, `11/11` nhóm Chrome E2E), `Build and test` (`common-lib` `16/16`, `post-service` **379/379 PASS / 0 skipped** trên PostgreSQL 18.7, `notification-service` **34 PASS / 3 skipped**), `Deploy Next.js production to Cloudflare Workers` **PASS**; `Publish backend release` **SKIPPED** (chờ `STAGING_DEPLOY_ENABLED`) | Run [`45610988559`](https://github.com/Social-media-sharing-location/SE214.R11_Social_Media_Real_Time_Multi_Platform/actions/runs/45610988559) & [`45611933688`](https://github.com/Social-media-sharing-location/SE214.R11_Social_Media_Real_Time_Multi_Platform/actions/runs/45611933688) |
+| **CI/CD trên `origin/main` (`9f553ba`)** | **PASS**: `Test and build native Next.js UI` (`326/326` unit, `11/11` nhóm Chrome E2E), `Build and test` (`common-lib` `16/16`, `post-service` **379/379 PASS / 0 skipped** trên PostgreSQL 18.7, `notification-service` **34 PASS / 3 skipped**, `media-service` **52 PASS / 1 skipped**), `Deploy Next.js production to Cloudflare Workers` **PASS**; `Publish backend release` **SKIPPED** (chờ `STAGING_DEPLOY_ENABLED`) | Run [`45610988559`](https://github.com/Social-media-sharing-location/SE214.R11_Social_Media_Real_Time_Multi_Platform/actions/runs/45610988559) & [`45611933688`](https://github.com/Social-media-sharing-location/SE214.R11_Social_Media_Real_Time_Multi_Platform/actions/runs/45611933688) |
 | **PR code/test Sprint 2 còn mở** | **0 PR** — [PR #77](https://github.com/Social-media-sharing-location/SE214.R11_Social_Media_Real_Time_Multi_Platform/pull/77) (`SE214-29`) đã được `@BoyinGlasses` squash merge vào `main` tại `9f553ba` (giữ `#36` mở theo `Refs #36` chờ smoke live); hiện trên repo chỉ còn 2 PR tài liệu PM (`#106`, `#107`) | [PR #77](https://github.com/Social-media-sharing-location/SE214.R11_Social_Media_Real_Time_Multi_Platform/pull/77) · Run [`45610988559`](https://github.com/Social-media-sharing-location/SE214.R11_Social_Media_Real_Time_Multi_Platform/actions/runs/45610988559) |
 | **Tiến độ tổng dự án (Jira)** | **38 / 68 Done (55,9%)** · **5 In Progress** · **25 To Do** *(không tính 10 Epic)* | Sprint 0: `11/11` · Sprint 1: `10/10` · Sprint 2: `17/19` · Sprint 3: `0/28` (`4 In Progress`) |
 | **Tỷ lệ hoàn thành Sprint 2** | **17 / 19 issue Done (89,5%)** · **96 / 102 SP Done** *(PR `#77` của `SE214-29` `3 SP` đã merge tầng tự động tại `9f553ba`, giữ `#36` mở chờ smoke live; `SE214-30` / `#37` `3 SP` chờ chốt G2)* | Jira `project = SE214` + GitHub PR `#52`–`#77` |
@@ -57,7 +57,7 @@
 | `SE214-39` / `#43` | Rate limiting Gateway & giám sát (`X-Trace-Id`) *(Minh / Hoàng)* | PR `#68` (`76e44f6`) + `#73` | NFR Gateway | **PASS** (CI + `docs/SE214-39-nghiem-thu.md`, đã xử lý `TD-GW-01..03`) | **Chưa chạy đo tải trên Azure thật** | `[ ] Nhận / [ ] Chưa nhận` |
 | `SE214-41` / `#44` | Xác minh Fanpage theo chi nhánh & chặn leo thang *(Hoàng)* | PR `#54` (`5fe7502`) + `#73` | `AT-31`, `AT-32` | **PASS** (CI backend, đã bổ sung advisory lock `TD-FP-01`) | **Chưa có UI** (`#83`) & **chưa chạy nghiệm thu đa actor** (`#87`) | `[ ] Nhận BE / [ ] Chờ UI` |
 | `SE214-60` / `#45` | Quy tắc Place tạm đóng / đóng vĩnh viễn *(Minh / Tiến Sơn)* | PR `#69` (`0b6bf16`) | `AT-23`, `AT-49` | **PASS** (PostgreSQL 18.7 CI) | **Chưa chạy live staging** | `[ ] Nhận / [ ] Chưa nhận` |
-| `SE214-62` / `#46` | Bảo vệ URL ảnh/video của bài `FRIENDS` *(Minh / Trường Sơn)* | PR `#67` (`e153b7b`) | `AT-30` | **PASS** (CI + `docs/SE214-62-nghiem-thu.md`) | **Chưa kiểm URL trực tiếp trên S3/staging thật** | `[ ] Nhận / [ ] Chưa nhận` |
+| `SE214-62` / `#46` | Bảo vệ URL ảnh/video của bài `FRIENDS` *(Minh / Trường Sơn)* | PR `#67` (`e153b7b`) | `AT-30` | **PASS** (CI + `docs/SE214-62-nghiem-thu.md`; `1` ca `LegacyPostMediaMigrationMinioTest` **SKIPPED** trong `media-service` `52 PASS / 1 skipped` do thiếu `MEDIA_TEST_MINIO_URL`) | **Chưa kiểm URL trực tiếp trên S3/staging thật** | `[ ] Nhận / [ ] Chưa nhận` |
 | `SE214-63` / `#47` | Giới hạn 2 lượt sửa nội dung & media cho mỗi SHARE *(Tú)* | PR `#70` (`7cb62f9`) | `AT-47`, `TC-SH01`, `TC-SH02` | **PASS** (PostgreSQL 18.7 CI, gồm `ShareEditLimitTest` `37/37`) | **Chưa chạy live staging** | `[ ] Nhận / [ ] Chưa nhận` |
 | `SE214-64` / `#48` | Thực thi Block xuyên module ở Backend *(Tú)* | PR `#61` (`563a2af`) | `AT-37` | **PASS** (CI backend) | **Chưa tích hợp Chat STOMP** (`#84`) & chưa kiểm live | `[ ] Nhận / [ ] Chưa nhận` |
 | `SE214-65` / `#49` | Hồi quy Feed Follow & bộ đếm Reaction *(Trường Sơn)* | PR `#57` (`e353745`) | `AT-07`, `AT-08` | **PASS** (CI + `docs/SE214-65-nghiem-thu.md`) | **Chưa chạy live staging** | `[ ] Nhận / [ ] Chưa nhận` |
@@ -68,7 +68,7 @@
 ### Tóm tắt các phần CHƯA chạy được trên backend/môi trường thật (bắt buộc nêu rõ trong Review)
 
 1. **Toàn bộ lượt smoke live G2 & Google Maps key thật:** Azure staging VM (`doan1-165c7def.centralindia.cloudapp.azure.com`) hiện tắt, cờ `STAGING_DEPLOY_ENABLED` chưa bật, và chưa có bản build với Google Maps API key thật → các ca live của `SE214-24` (`#34`) và `SE214-29` (`#36`) đang ở trạng thái **Blocked (Live)** dù tầng tự động đã merge và PASS 100%.
-2. **`PostDiscardedMongoTest` (`3` ca ở `notification-service`):** Đang **SKIPPED** trên CI vì runner chưa cấu hình `NOTIFICATION_TEST_MONGO_URI`.
+2. **2 lớp kiểm thử tích hợp bị SKIPPED trên CI do thiếu hạ tầng phụ trợ:** `PostDiscardedMongoTest` (`3` ca ở `notification-service`: `34 PASS / 3 skipped`, thiếu `NOTIFICATION_TEST_MONGO_URI`) và `LegacyPostMediaMigrationMinioTest` (`1` ca ở `media-service`: `52 PASS / 1 skipped`, thiếu `MEDIA_TEST_MINIO_URL`).
 3. **Các nhóm AT thuộc Sprint 3 chưa triển khai code (tuyệt đối không ghi PASS):**
    - `AT-25`–`AT-29` (12 thuộc tính, Ưu/Nhược điểm, bộ lọc thuộc tính): chờ `#78`, `#79`, `#80`.
    - `AT-33`, `AT-34`, `AT-48` (Fanpage phản hồi REVIEW, quản lý Fanpage): `#82` đang `In Progress`, `#83` đang `To Do`.
@@ -100,7 +100,7 @@
 
 ## 5. Kế hoạch xử lý đầu việc chưa đạt & Danh sách Action Items
 
-*(Ghi nhận hoàn tất trước Review: [PR #77](https://github.com/Social-media-sharing-location/SE214.R11_Social_Media_Real_Time_Multi_Platform/pull/77) của `SE214-29` đã được `@BoyinGlasses` duyệt và squash merge vào `main` tại `9f553ba` ngày `25/11/2026`, CI `45610988559` PASS.)*
+*(Ghi nhận hoàn tất trước Review: [PR #77](https://github.com/Social-media-sharing-location/SE214.R11_Social_Media_Real_Time_Multi_Platform/pull/77) của `SE214-29` đã được `@BoyinGlasses` rà soát và squash merge vào `main` tại `9f553ba` ngày `25/11/2026`, CI `45610988559` PASS.)*
 
 | # | Action Item cụ thể | Issue liên quan | Người phụ trách | Thời hạn | Điều kiện hoàn thành |
 | :-: | :--- | :--- | :--- | :---: | :--- |
