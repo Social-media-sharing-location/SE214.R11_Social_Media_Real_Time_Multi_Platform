@@ -22,14 +22,22 @@ function safeLocale(social: unknown): {
   };
 }
 
-type CategoryFilter = "all" | "cafe" | "restaurant-food" | "fashion-store";
+export type CategoryFilter = "all" | "cafe" | "restaurant-food" | "fashion-store";
 
-function matchesCategory(post: Post, category: CategoryFilter): boolean {
+export function matchesCategory(
+  post: Post,
+  category: CategoryFilter,
+  placesById?: Record<string, { primaryCategoryId?: string }>,
+): boolean {
   if (category === "all") return true;
+  const resolvedCategory = post.placeId ? placesById?.[post.placeId]?.primaryCategoryId : undefined;
+  if (resolvedCategory) return resolvedCategory === category;
   const haystack = `${post.location ?? ""} ${post.text ?? ""}`.toLowerCase();
   if (category === "cafe") return /cà phê|cafe|coffee|trà|latte|matcha/.test(haystack);
-  if (category === "restaurant-food") return /cơm|bún|phở|quán ăn|nhà hàng|food|restaurant|bánh|lẩu/.test(haystack);
-  if (category === "fashion-store") return /studio|lụa|thời trang|fashion|shop|boutique|áo/.test(haystack);
+  if (category === "restaurant-food") return /cơm|bún|phở|cháo|quán ăn|nhà hàng|food|restaurant|bánh|lẩu/.test(haystack);
+  if (category === "fashion-store") {
+    return /studio|lụa|thời trang|fashion|shop|boutique|(?:^|[\s,.;:!?()\-/"'])(?:áo|váy|quần|giày)(?=$|[\s,.;:!?()\-/"'])/.test(haystack);
+  }
   return true;
 }
 
@@ -44,7 +52,7 @@ function isFeaturedPost(post: Post, index: number): boolean {
   return media || longReview || leadHighlight;
 }
 
-function computeBentoSpans(posts: readonly Post[]): string[] {
+export function computeBentoSpans(posts: readonly Post[]): string[] {
   const spans: string[] = [];
   let i = 0;
   let pairIndex = 0;
@@ -83,7 +91,7 @@ function computeBentoSpans(posts: readonly Post[]): string[] {
 export function Feed() {
   const social = useSocial();
   const { t } = safeLocale(social);
-  const { feedPosts: posts, loading, hasMoreFeed, loadMoreFeed, setToast } = social;
+  const { feedPosts: posts, friends = [], placesById = {}, loading, hasMoreFeed, loadMoreFeed, setToast } = social;
   const { activePlaceId, setActivePlaceId } = useSpatialFocus();
   const [loadingMore, setLoadingMore] = useState(false);
   const loadingMoreRef = useRef(false);
@@ -119,12 +127,12 @@ export function Feed() {
     });
   }, [contentMotion, filter]);
 
-  const byCategory = posts.filter((post) => matchesCategory(post, category));
+  const byCategory = posts.filter((post) => matchesCategory(post, category, placesById));
   const list =
     filter === "popular"
       ? [...byCategory].sort((a, b) => b.likes - a.likes)
       : filter === "friends"
-        ? byCategory.filter((post) => post.audience === "Friends")
+        ? byCategory.filter((post) => friends.includes(post.authorId || ""))
         : byCategory;
 
   const displayList = list;
