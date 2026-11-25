@@ -1194,10 +1194,15 @@ export function SettingsScreen() {
   } = social;
   const action = useAsyncAction();
   const { run } = action;
-  const [status, setStatus] = useState("");
-  const displayStatus = status || (isEn
-    ? "Profile is saved to your account; preferences stay on this browser."
-    : "Hồ sơ lưu trên tài khoản; tùy chọn giao diện lưu trên trình duyệt này.");
+  const [status, setStatus] = useState<"idle" | "dirty" | "saved">("idle");
+  const displayStatus =
+    status === "saved"
+      ? t("settings.saved")
+      : status === "dirty"
+        ? (isEn ? "Unsaved changes." : "Có thay đổi chưa lưu.")
+        : (isEn
+            ? "Profile is saved to your account; preferences stay on this browser."
+            : "Hồ sơ lưu trên tài khoản; tùy chọn giao diện lưu trên trình duyệt này.");
   const [formError, setFormError] = useState("");
   const [media, setMedia] = useState<{ tone: "status" | "alert"; text: string } | null>(null);
   const [uploading, setUploading] = useState<"AVATAR" | "COVER" | "">("");
@@ -1207,12 +1212,14 @@ export function SettingsScreen() {
     if (!file) return;
     const rejection = validateProfileImageFile(file, kind);
     if (rejection) { setMedia({ tone: "alert", text: rejection }); return; }
-    const label = kind === "AVATAR" ? "ảnh đại diện" : "ảnh bìa";
+    const label = kind === "AVATAR"
+      ? (isEn ? "avatar" : "ảnh đại diện")
+      : (isEn ? "cover photo" : "ảnh bìa");
     setUploading(kind);
-    setMedia({ tone: "status", text: `Đang tải ${label}…` });
+    setMedia({ tone: "status", text: isEn ? `Uploading ${label}…` : `Đang tải ${label}…` });
     try {
       await apply(file);
-      setMedia({ tone: "status", text: `Đã cập nhật ${label}.` });
+      setMedia({ tone: "status", text: isEn ? `Updated ${label}.` : `Đã cập nhật ${label}.` });
     } catch (cause) {
       setMedia({ tone: "alert", text: mapProfileError(cause, kind === "AVATAR" ? "avatar" : "cover") });
     } finally { setUploading(""); }
@@ -1256,7 +1263,7 @@ export function SettingsScreen() {
         if (normalized !== locale) setLocale(normalized);
       }
       setPreferences({ audience, notifications: data.has("notifications") });
-      setStatus(t("settings.saved"));
+      setStatus("saved");
     });
   }
 
@@ -1270,7 +1277,7 @@ export function SettingsScreen() {
             data-form="settings"
             className="settings-form"
             onSubmit={submit}
-            onChange={() => setStatus(isEn ? "Unsaved changes." : "Có thay đổi chưa lưu.")}
+            onChange={() => setStatus("dirty")}
           >
             <section className="settings-section">
               <h2>{t("settings.profileSection")}</h2>
@@ -1306,7 +1313,7 @@ export function SettingsScreen() {
                 <img
                   key={self.avatar || "default"}
                   src={assetUrl(self.avatar)}
-                  alt={`Ảnh đại diện của ${self.name || "bạn"}`}
+                  alt={isEn ? `${self.name || "Your"}'s avatar` : `Ảnh đại diện của ${self.name || "bạn"}`}
                   style={{
                     position: "relative",
                     zIndex: 1,
@@ -1369,7 +1376,7 @@ export function SettingsScreen() {
                 <img
                   key={self.cover || "default"}
                   src={assetUrl(self.cover || "/assets/post1_photo3.png")}
-                  alt={`Ảnh bìa của ${self.name || "bạn"}`}
+                  alt={isEn ? `${self.name || "Your"}'s cover photo` : `Ảnh bìa của ${self.name || "bạn"}`}
                   style={{
                     position: "relative",
                     zIndex: 1,
@@ -1506,6 +1513,7 @@ export function SettingsScreen() {
                 name="locale"
                 defaultValue={locale}
                 onChange={(event) => {
+                  event.stopPropagation?.();
                   const next = event.target.value;
                   if (next === "vi" || next === "en") setLocale(next);
                 }}
