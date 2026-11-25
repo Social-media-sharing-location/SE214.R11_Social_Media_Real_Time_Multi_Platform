@@ -524,6 +524,12 @@ select:focus-visible {
   inset: auto !important;
   transform: none !important;
   margin-left: 2px !important;
+  width: auto !important;
+  min-width: 18px !important;
+  height: 18px !important;
+  padding: 0 5px !important;
+  font-size: 10.5px !important;
+  border-radius: 9999px !important;
 }
 @media (min-width: 1024px) {
   .pill-dock .nav-item,
