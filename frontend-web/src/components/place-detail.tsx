@@ -2,12 +2,13 @@
 
 import Link from "next/link";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { ExternalLink, MapPin, Star } from "lucide-react";
+import { AlertTriangle, ExternalLink, Lock, MapPin, Star } from "lucide-react";
 import { api, ApiError, SessionChangedError } from "@/lib/api-client";
 import { useSocial } from "@/components/social-provider";
 import { PlaceMap } from "@/components/place-map";
 import type { MapStatus } from "@/lib/place-map";
 import { SecureImage } from "@/components/secure-media";
+import { ReviewCommunityRating } from "@/components/review-community-rating";
 import { Button } from "@/components/ui/button";
 import { DEFAULT_LOCALE, resolveLocaleTools, translate, type CopyKey, type Locale } from "@/lib/i18n";
 import {
@@ -15,6 +16,7 @@ import {
   businessStatusLabel,
   categoryLabel,
   formatCoordinate,
+  isPlaceInteractionClosed,
   parsePlaceDetail,
   parsePlacePostPage,
   parsePlaceRating,
@@ -22,6 +24,7 @@ import {
   type PlacePostPage,
   type PlacePostRead,
   type PlaceRating,
+  type ReviewRatingSummary,
 } from "@/lib/place-contract";
 import { canPostToTarget } from "@/lib/place-post-contract";
 
@@ -87,7 +90,23 @@ function ReviewAuthorAvatar({ label, anonymous }: { label: string; anonymous: bo
   );
 }
 
-function renderPlacePostCard(post: PlacePostRead, authenticated: boolean, locale: Locale) {
+function renderPlacePostCard(
+  post: PlacePostRead,
+  options: {
+    authenticated: boolean;
+    currentAccountId?: string;
+    placeClosed: boolean;
+    locale: Locale;
+    submitRating?: (
+      reviewId: string,
+      score: number,
+      idempotencyKey: string,
+      placeId?: string,
+    ) => Promise<ReviewRatingSummary>;
+    onRated: () => void;
+  },
+) {
+  const { authenticated, currentAccountId, placeClosed, locale, submitRating, onRated } = options;
   const isEn = locale === "en";
   if (post.accessMode === "ANONYMOUS_READ_ONLY") {
     const anonLabel = isEn ? "Anonymous user" : post.authorDisplay;
@@ -179,6 +198,21 @@ function renderPlacePostCard(post: PlacePostRead, authenticated: boolean, locale
               ),
             )}
           </div>
+        )}
+
+        {post.postType === "REVIEW" && post.review && (
+          <ReviewCommunityRating
+            reviewId={post.postId}
+            authorScore={post.review.authorScore}
+            placeId={post.placeId}
+            own={Boolean(currentAccountId && post.author.id === currentAccountId)}
+            authenticated={authenticated}
+            canRate={post.permissions.canRate}
+            placeClosed={placeClosed}
+            locale={locale}
+            submitRating={submitRating}
+            onRated={onRated}
+          />
         )}
 
         {authenticated && (
@@ -444,7 +478,10 @@ export function PlaceDetail({ id }: { id: string }) {
     ? { latitude: place.location.latitude as number, longitude: place.location.longitude as number }
     : null;
   const directionsUrl = buildGoogleMapsDirectionsUrl(place.location.latitude, place.location.longitude);
-  const canWriteHere = canPostToTarget({ kind: "place", place }, "SHARE").allowed;
+  const placeClosed = isPlaceInteractionClosed(place);
+  const isTempClosed = !placeClosed && place.businessStatus === "TEMPORARILY_CLOSED";
+  const showClosureBanner = place.businessStatus !== "ACTIVE" || place.recordStatus !== "ACTIVE";
+  const canWriteHere = !placeClosed && canPostToTarget({ kind: "place", place }, "SHARE").allowed;
 
   return (
     <div className="space-y-5 pb-8 min-w-0">
@@ -469,7 +506,7 @@ export function PlaceDetail({ id }: { id: string }) {
                   </span>
                 ))}
                 <span className="rounded-full border border-border px-3 py-0.5 text-xs font-semibold text-foreground">
-                  {businessStatusLabel(place.businessStatus)}
+                  {businessStatusLabel(place.businessStatus, locale)}
                 </span>
               </div>
             </div>
@@ -509,6 +546,41 @@ export function PlaceDetail({ id }: { id: string }) {
               )}
             </div>
           </div>
+
+          {showClosureBanner && (
+            <div
+              role="status"
+              data-testid="place-closure-banner"
+              data-closure-status={place.businessStatus}
+              className="flex items-start gap-2.5 rounded-2xl border px-3.5 py-2.5 text-xs font-medium"
+              style={
+                isTempClosed
+                  ? {
+                      backgroundColor: "var(--score-amber-soft)",
+                      borderColor: "color-mix(in srgb, var(--score-amber) 45%, var(--border-subtle))",
+                      color: "var(--text-main)",
+                    }
+                  : {
+                      backgroundColor: "color-mix(in srgb, var(--danger) 10%, var(--surface-subtle))",
+                      borderColor: "color-mix(in srgb, var(--danger) 35%, var(--border-subtle))",
+                      color: "var(--text-main)",
+                    }
+              }
+            >
+              {isTempClosed ? (
+                <AlertTriangle size={15} className="mt-0.5 shrink-0" style={{ color: "var(--score-amber)" }} aria-hidden="true" />
+              ) : (
+                <Lock size={15} className="mt-0.5 shrink-0" style={{ color: "var(--danger)" }} aria-hidden="true" />
+              )}
+              <span>
+                {isTempClosed
+                  ? t("place.closureTempBanner")
+                  : place.businessStatus === "RELOCATED"
+                    ? t("place.closureRelocatedBanner")
+                    : t("place.closurePermBanner")}
+              </span>
+            </div>
+          )}
         </div>
       </section>
 
@@ -538,7 +610,11 @@ export function PlaceDetail({ id }: { id: string }) {
                   style={{ backgroundColor: "var(--accent)", color: "var(--accent-fg)" }}
                   onClick={() => openComposerForPlace(place)}
                 >
-                  {isEn ? "Write a post here" : "Viết bài tại địa điểm này"}
+                  {isTempClosed
+                    ? t("place.writeShareOnly")
+                    : isEn
+                      ? "Write a post here"
+                      : "Viết bài tại địa điểm này"}
                 </Button>
               )}
               {directionsUrl && (
@@ -675,7 +751,16 @@ export function PlaceDetail({ id }: { id: string }) {
         )}
         {postsState.status === "ready" && postsState.data.content.length > 0 && (
           <div className="space-y-3">
-            {postsState.data.content.map(post => renderPlacePostCard(post, authenticated, locale))}
+            {postsState.data.content.map(post =>
+              renderPlacePostCard(post, {
+                authenticated,
+                currentAccountId: session?.accountId,
+                placeClosed,
+                locale,
+                submitRating: social.submitCommunityRating,
+                onRated: () => setRatingReload(c => c + 1),
+              }),
+            )}
           </div>
         )}
       </section>

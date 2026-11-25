@@ -5,8 +5,25 @@ import { api, ApiError, SessionChangedError } from "@/lib/api-client";
 import { normalizePostDto, privacyToApi, toComment, toMessage, toPerson, toPost } from "@/lib/adapters";
 import { buildProfileUpdatePayload, validateProfileImageFile, type ProfileUpdateInput } from "@/lib/profile-contract";
 import { StompConnection } from "@/lib/realtime";
-import { normalizeAudiencePreference, openComposerDraftForPlace, parseTypedPostCreated, type CreateTypedPostBody, type TypedPostDraft, type TypedPostCreatedResponse } from "@/lib/place-post-contract";
-import { parsePlaceDetail, parsePlaceRating, type PlaceDetail } from "@/lib/place-contract";
+import {
+  normalizeAudiencePreference,
+  openComposerDraftForPlace,
+  parseTypedPostCreated,
+  type CreateTypedPostBody,
+  type ReviewPatchBody,
+  type ReviewPatchResponse,
+  type SharePatchBody,
+  type SharePatchResponse,
+  type TypedPostCreatedResponse,
+  type TypedPostDraft,
+} from "@/lib/place-post-contract";
+import {
+  parsePlaceDetail,
+  parsePlaceRating,
+  parseReviewRatingSummary,
+  type PlaceDetail,
+  type ReviewRatingSummary,
+} from "@/lib/place-contract";
 import type { CommentDto, ConversationDto, FollowStatusDto, FriendshipDto, FriendshipStatusDto, MessageDto, NotificationDto, PageDto, PostDto, ProfileDto } from "@/lib/backend";
 import { NO_RELATION, mapRelationshipError, parseFollowStatus, parseFriendshipStatus, revokedPostIds, type FriendshipRelation } from "@/lib/social-relationship-contract";
 import { DEFAULT_LOCALE, loadStoredLocale, normalizeLocale, saveStoredLocale, type Locale } from "@/lib/i18n";
@@ -60,6 +77,7 @@ function useSocialState() {
   /** AC2: exact ordered post ids of the latest `GET /api/posts/author/{id}` answer per profile. */
   const [profilePostIds, setProfilePostIds] = useState<Record<string, string[]>>({});
   const [placesById, setPlacesById] = useState<Record<string, ResolvedPlaceSummary>>({});
+  const [reviewRatingRevisions, setReviewRatingRevisions] = useState<Record<string, number>>({});
   const fetchedPlaceIds = useRef(new Set<string>());
   // Latest committed post cache, read by purges that finish after an await (never a stale closure).
   const postCache = useRef<{ posts: Post[]; feedIds: string[]; profilePostIds: Record<string, string[]> }>({ posts: [], feedIds: [], profilePostIds: {} });
@@ -150,9 +168,10 @@ function useSocialState() {
     const profiles = await ensureProfiles(all.map(comment => comment.authorId)), comments = all.map(comment => toComment(comment, profiles));
     setPosts(current => current.map(post => post.id === postId ? { ...post, comments, commentCount: comments.length } : post));
   }), [perform, ensureProfiles]);
-  const loadPost = useCallback(async (id: string) => {
+  const loadPost = useCallback(async (id: string): Promise<Post | null> => {
     try {
-      await hydratePosts([await api.request<PostDto>(`/api/posts/${encodeURIComponent(id)}`)]);
+      const hydrated = await hydratePosts([await api.request<PostDto>(`/api/posts/${encodeURIComponent(id)}`)]);
+      return hydrated[0] ?? null;
     } catch (failure) {
       const status = (failure as { status?: unknown } | null)?.status;
       if (!(failure instanceof SessionChangedError) && status !== 403 && status !== 404) {
@@ -161,6 +180,96 @@ function useSocialState() {
       throw failure;
     }
   }, [hydratePosts]);
+  const loadPlaceSummary = useCallback(async (placeId: string, version: number): Promise<ResolvedPlaceSummary | null> => {
+    const encodedId = encodeURIComponent(placeId);
+    const anonymous = !api.getSession();
+    const [detailRes, ratingRes] = await Promise.allSettled([
+      api.request<unknown>(`/api/places/${encodedId}`, { anonymous }),
+      api.request<unknown>(`/api/places/${encodedId}/rating`, { anonymous }),
+    ]);
+    if (version !== api.getVersion()) return null;
+    if (detailRes.status === "rejected") {
+      const err = detailRes.reason;
+      const status = err instanceof ApiError ? err.status : 0;
+      // Allow retries after transient network/5xx errors; avoid retry storms on 404/403.
+      if (status !== 404 && status !== 403) fetchedPlaceIds.current.delete(placeId);
+      return null;
+    }
+    const rawDetail = detailRes.value;
+    const rawRating = ratingRes.status === "fulfilled" ? ratingRes.value : null;
+    const detailSource =
+      rawDetail && typeof rawDetail === "object" && !Array.isArray(rawDetail) && "place" in rawDetail
+        ? (rawDetail as { place: unknown }).place
+        : rawDetail;
+    const parsedDetail = parsePlaceDetail(detailSource);
+    let resolved: ResolvedPlaceSummary | null = parsedDetail;
+    if (!resolved && detailSource && typeof detailSource === "object" && !Array.isArray(detailSource)) {
+      const rec = detailSource as Record<string, unknown>;
+      if (typeof rec.id === "string" && rec.id.trim() && typeof rec.name === "string" && rec.name.trim()) {
+        const loc =
+          rec.location && typeof rec.location === "object" && !Array.isArray(rec.location)
+            ? (rec.location as Record<string, unknown>)
+            : rec;
+        const lat = typeof loc.latitude === "number" && Number.isFinite(loc.latitude) ? loc.latitude : null;
+        const lng = typeof loc.longitude === "number" && Number.isFinite(loc.longitude) ? loc.longitude : null;
+        const validBusinessStatus =
+          rec.businessStatus === "ACTIVE" ||
+          rec.businessStatus === "TEMPORARILY_CLOSED" ||
+          rec.businessStatus === "PERMANENTLY_CLOSED" ||
+          rec.businessStatus === "RELOCATED"
+            ? rec.businessStatus
+            : "ACTIVE";
+        const validRecordStatus =
+          rec.recordStatus === "ACTIVE" ||
+          rec.recordStatus === "MERGED" ||
+          rec.recordStatus === "ARCHIVED"
+            ? rec.recordStatus
+            : "ACTIVE";
+        resolved = {
+          id: rec.id,
+          name: rec.name,
+          primaryCategoryId:
+            typeof rec.primaryCategoryId === "string" && rec.primaryCategoryId.trim()
+              ? rec.primaryCategoryId
+              : "cafe",
+          secondaryCategoryIds: Array.isArray(rec.secondaryCategoryIds)
+            ? rec.secondaryCategoryIds.filter((item): item is string => typeof item === "string")
+            : [],
+          businessStatus: validBusinessStatus,
+          recordStatus: validRecordStatus,
+          location: {
+            address: typeof loc.address === "string" ? loc.address : "",
+            latitude: lat !== null && lng !== null ? lat : null,
+            longitude: lat !== null && lng !== null ? lng : null,
+          },
+          ...(typeof rec.rating === "number" && Number.isFinite(rec.rating) ? { rating: rec.rating } : {}),
+          ...(typeof rec.reviewCount === "number" && Number.isFinite(rec.reviewCount) ? { reviewCount: rec.reviewCount } : {}),
+        };
+      }
+    }
+    if (!resolved) return null;
+    const ratingSource =
+      rawRating ??
+      (rawDetail && typeof rawDetail === "object" && !Array.isArray(rawDetail) && "rating" in rawDetail
+        ? (rawDetail as { rating: unknown }).rating
+        : null);
+    const parsedRating = parsePlaceRating(ratingSource);
+    const summary: ResolvedPlaceSummary = parsedRating
+      ? { ...resolved, rating: parsedRating.rating, reviewCount: parsedRating.nReview }
+      : resolved;
+    setPlacesById(current => ({ ...current, [placeId]: summary }));
+    return summary;
+  }, []);
+  const refreshPlaceSummary = useCallback(async (placeId: string): Promise<ResolvedPlaceSummary | null> => {
+    if (!placeId) return null;
+    fetchedPlaceIds.current.add(placeId);
+    try {
+      return await loadPlaceSummary(placeId, api.getVersion());
+    } catch {
+      fetchedPlaceIds.current.delete(placeId);
+      return null;
+    }
+  }, [loadPlaceSummary]);
   const setRelation = useCallback((id: string, relation: FriendshipRelation) => setFriendshipStatuses(current => ({ ...current, [id]: relation })), []);
   const clearProfilePosts = useCallback((id: string) => {
     const selfId = api.getSession()?.accountId || "";
@@ -386,6 +495,85 @@ function useSocialState() {
   const editPost = useCallback((id: string, text: string) => perform(async () => {
     const dto = await api.request<PostDto>(`/api/posts/${encodeURIComponent(id)}`, { method: "PUT", body: { content: text.trim() } }); await hydratePosts([dto]); return true;
   }), [perform, hydratePosts]);
+  const editSharePost = useCallback(async (id: string, body: SharePatchBody, idempotencyKey: string): Promise<SharePatchResponse> => {
+    const placeId = postCache.current.posts.find(post => post.id === id)?.placeId;
+    try {
+      const updated = await api.request<SharePatchResponse>(`/api/shares/${encodeURIComponent(id)}`, {
+        method: "PATCH",
+        headers: { "Idempotency-Key": idempotencyKey },
+        body,
+      });
+      const nextMedia: Attachment[] = (updated.mediaUrls || []).map(url => ({
+        url,
+        type: /\.(mp4|webm|mov)(\?|$)/i.test(url) ? "video" : "image",
+        name: decodeURIComponent(url.split("/").at(-1)?.split("?")[0] || "Media"),
+      }));
+      setPosts(current => current.map(post => post.id === id ? {
+        ...post,
+        text: updated.content !== undefined ? updated.content : post.text,
+        media: nextMedia,
+        editCount: updated.editCount,
+        version: updated.version,
+      } : post));
+      return updated;
+    } catch (failure) {
+      if (failure instanceof ApiError && (failure.code === "CONCURRENT_MODIFICATION" || failure.code === "SHARE_EDIT_LIMIT_REACHED")) {
+        await loadPost(id).catch(() => null);
+      } else if (failure instanceof ApiError && failure.code === "PLACE_CLOSED" && placeId) {
+        await refreshPlaceSummary(placeId).catch(() => null);
+      }
+      throw failure;
+    }
+  }, [loadPost, refreshPlaceSummary]);
+  const editReviewPost = useCallback(async (id: string, body: ReviewPatchBody, idempotencyKey: string): Promise<ReviewPatchResponse> => {
+    const placeId = postCache.current.posts.find(post => post.id === id)?.placeId;
+    try {
+      const updated = await api.request<ReviewPatchResponse>(`/api/reviews/${encodeURIComponent(id)}`, {
+        method: "PATCH",
+        headers: { "Idempotency-Key": idempotencyKey },
+        body,
+      });
+      setPosts(current => current.map(post => post.id === id ? {
+        ...post,
+        text: body.content !== undefined ? body.content : post.text,
+        authorScore: body.authorScore !== undefined ? body.authorScore : post.authorScore,
+        reviewAttributes: body.attributes !== undefined ? body.attributes.map(item => ({ ...item })) : post.reviewAttributes,
+        editCount: updated.editCount,
+        version: updated.version,
+      } : post));
+      setReviewRatingRevisions(current => ({ ...current, [id]: (current[id] ?? 0) + 1 }));
+      if (body.authorScore !== undefined && placeId) {
+        await refreshPlaceSummary(placeId).catch(() => null);
+      }
+      return updated;
+    } catch (failure) {
+      if (failure instanceof ApiError && (failure.code === "CONCURRENT_MODIFICATION" || failure.code === "REVIEW_EDIT_LIMIT_REACHED")) {
+        await loadPost(id).catch(() => null);
+      } else if (failure instanceof ApiError && failure.code === "PLACE_CLOSED" && placeId) {
+        await refreshPlaceSummary(placeId).catch(() => null);
+      }
+      throw failure;
+    }
+  }, [loadPost, refreshPlaceSummary]);
+  const submitCommunityRating = useCallback(async (reviewId: string, score: number, idempotencyKey: string, placeId?: string): Promise<ReviewRatingSummary> => {
+    const targetPlaceId = placeId || postCache.current.posts.find(post => post.id === reviewId)?.placeId;
+    try {
+      const raw = await api.request<unknown>(`/api/reviews/${encodeURIComponent(reviewId)}/community-rating`, {
+        method: "PUT",
+        headers: { "Idempotency-Key": idempotencyKey },
+        body: { score },
+      });
+      const summary = parseReviewRatingSummary(raw);
+      if (!summary) throw new ApiError("Máy chủ trả dữ liệu đánh giá cộng đồng không hợp lệ.", 0);
+      if (targetPlaceId) await refreshPlaceSummary(targetPlaceId).catch(() => null);
+      return summary;
+    } catch (failure) {
+      if (failure instanceof ApiError && failure.code === "PLACE_CLOSED" && targetPlaceId) {
+        await refreshPlaceSummary(targetPlaceId).catch(() => null);
+      }
+      throw failure;
+    }
+  }, [refreshPlaceSummary]);
   const deletePost = useCallback((id: string) => perform(async () => {
     await api.request(`/api/posts/${encodeURIComponent(id)}`, { method: "DELETE" });
     setPosts(current => current.filter(post => post.id !== id)); setFeedIds(current => current.filter(post => post !== id)); setSaved(current => current.filter(post => post !== id));
@@ -589,7 +777,7 @@ function useSocialState() {
       fetchedPlaceIds.current.clear();
       knownMessageIds.current.clear();
       uploadedFiles.current = new WeakMap();
-      setPeople([emptySelf]); setPosts([]); setFeedIds([]); setConversations({}); setPlacesById({});
+      setPeople([emptySelf]); setPosts([]); setFeedIds([]); setConversations({}); setPlacesById({}); setReviewRatingRevisions({});
       setFriends([]); setRequests([]); setFollowing([]); setSaved([]); setNotifications([]); setError(""); setLoading(false);
       // Review Focus #5: Account A's blocks and relations must never survive into Account B.
       setBlocked([]); setFriendshipStatuses({}); setProfilePostIds({});
@@ -673,88 +861,13 @@ function useSocialState() {
     void Promise.all(
       missingPlaceIds.map(async placeId => {
         try {
-          const encodedId = encodeURIComponent(placeId);
-          const [detailRes, ratingRes] = await Promise.allSettled([
-            api.request<unknown>(`/api/places/${encodedId}`),
-            api.request<unknown>(`/api/places/${encodedId}/rating`),
-          ]);
-          if (version !== api.getVersion()) return;
-          if (detailRes.status === "rejected") {
-            const err = detailRes.reason;
-            const status = err instanceof ApiError ? err.status : 0;
-            // Allow retries after transient network/5xx errors; avoid retry storms on 404/403.
-            if (status !== 404 && status !== 403) fetchedPlaceIds.current.delete(placeId);
-            return;
-          }
-          const rawDetail = detailRes.value;
-          const rawRating = ratingRes.status === "fulfilled" ? ratingRes.value : null;
-          const detailSource =
-            rawDetail && typeof rawDetail === "object" && !Array.isArray(rawDetail) && "place" in rawDetail
-              ? (rawDetail as { place: unknown }).place
-              : rawDetail;
-          const parsedDetail = parsePlaceDetail(detailSource);
-          let resolved: ResolvedPlaceSummary | null = parsedDetail;
-          if (!resolved && detailSource && typeof detailSource === "object" && !Array.isArray(detailSource)) {
-            const rec = detailSource as Record<string, unknown>;
-            if (typeof rec.id === "string" && rec.id.trim() && typeof rec.name === "string" && rec.name.trim()) {
-              const loc =
-                rec.location && typeof rec.location === "object" && !Array.isArray(rec.location)
-                  ? (rec.location as Record<string, unknown>)
-                  : rec;
-              const lat = typeof loc.latitude === "number" && Number.isFinite(loc.latitude) ? loc.latitude : null;
-              const lng = typeof loc.longitude === "number" && Number.isFinite(loc.longitude) ? loc.longitude : null;
-              const validBusinessStatus =
-                rec.businessStatus === "ACTIVE" ||
-                rec.businessStatus === "TEMPORARILY_CLOSED" ||
-                rec.businessStatus === "PERMANENTLY_CLOSED" ||
-                rec.businessStatus === "RELOCATED"
-                  ? rec.businessStatus
-                  : "ACTIVE";
-              const validRecordStatus =
-                rec.recordStatus === "ACTIVE" ||
-                rec.recordStatus === "MERGED" ||
-                rec.recordStatus === "ARCHIVED"
-                  ? rec.recordStatus
-                  : "ACTIVE";
-              resolved = {
-                id: rec.id,
-                name: rec.name,
-                primaryCategoryId:
-                  typeof rec.primaryCategoryId === "string" && rec.primaryCategoryId.trim()
-                    ? rec.primaryCategoryId
-                    : "cafe",
-                secondaryCategoryIds: Array.isArray(rec.secondaryCategoryIds)
-                  ? rec.secondaryCategoryIds.filter((item): item is string => typeof item === "string")
-                  : [],
-                businessStatus: validBusinessStatus,
-                recordStatus: validRecordStatus,
-                location: {
-                  address: typeof loc.address === "string" ? loc.address : "",
-                  latitude: lat !== null && lng !== null ? lat : null,
-                  longitude: lat !== null && lng !== null ? lng : null,
-                },
-                ...(typeof rec.rating === "number" && Number.isFinite(rec.rating) ? { rating: rec.rating } : {}),
-                ...(typeof rec.reviewCount === "number" && Number.isFinite(rec.reviewCount) ? { reviewCount: rec.reviewCount } : {}),
-              };
-            }
-          }
-          if (!resolved) return;
-          const ratingSource =
-            rawRating ??
-            (rawDetail && typeof rawDetail === "object" && !Array.isArray(rawDetail) && "rating" in rawDetail
-              ? (rawDetail as { rating: unknown }).rating
-              : null);
-          const parsedRating = parsePlaceRating(ratingSource);
-          const summary: ResolvedPlaceSummary = parsedRating
-            ? { ...resolved, rating: parsedRating.rating, reviewCount: parsedRating.nReview }
-            : resolved;
-          setPlacesById(current => ({ ...current, [placeId]: summary }));
+          await loadPlaceSummary(placeId, version);
         } catch {
           fetchedPlaceIds.current.delete(placeId);
         }
       }),
     );
-  }, [ready, posts]);
+  }, [ready, posts, loadPlaceSummary]);
   useEffect(() => { document.documentElement.dataset.theme = theme; document.documentElement.classList.toggle("dark", theme === "dark"); }, [theme]);
   useEffect(() => { document.documentElement.lang = locale; }, [locale]);
   useEffect(() => { if (!toast) return; const timer = setTimeout(() => writeToast(""), 4200); return () => clearTimeout(timer); }, [toast]);
@@ -784,7 +897,7 @@ function useSocialState() {
   return {
     session, ready, loading: loading || !!session && people[0].id !== session.accountId, error, refreshData, login, register, logout,
     people, self: people.find(person => person.id === session?.accountId) || emptySelf,
-    posts: enrichedPosts, feedPosts, placesById, hasMoreFeed, loadMoreFeed, conversations, friends, requests, following, saved,
+    posts: enrichedPosts, feedPosts, placesById, reviewRatingRevisions, hasMoreFeed, loadMoreFeed, conversations, friends, requests, following, saved,
     blocked, friendshipStatuses, profilePostIds,
     notifications, preferences, setPreferences, theme, setTheme, locale, setLocale,
     preview, setPreview, previewFocus, composerDraft, setComposerDraft, messageDrafts, setMessageDrafts,
@@ -793,17 +906,32 @@ function useSocialState() {
       : "Bản nháp/tùy chọn lưu theo tài khoản trên trình duyệt; dữ liệu nghiệp vụ lưu ở backend.", storageError,
     toast, setToast, shareFlight, clearShareFlight, chatConnected,
     createPost, createTypedPost, upgradePostVisibility, openComposer, openComposerForPlace, composerSignal,
-    editPost, deletePost, addComment, loadComments, editComment, deleteComment, reactToPost, toggleSave, reportPost,
+    editPost, editSharePost, editReviewPost, submitCommunityRating, refreshPlaceSummary, deletePost, addComment, loadComments, editComment, deleteComment, reactToPost, toggleSave, reportPost,
     loadPost, loadProfile, clearProfilePosts, searchPeople, updateProfile, updateAvatar, updateCover, toggleFollow, acceptFriend, declineFriend, cancelFriendRequest, requestFriend, removeFriend, blockUser, unblockUser,
     openConversation, sendMessage, sharePost, readNotifications,
     uploadMedia, trackObjectURL, releaseObjectURL,
   };
 }
 type RawSocialState = ReturnType<typeof useSocialState>;
-export type SocialContextValue = Omit<RawSocialState, "clearProfilePosts" | "placesById" | "openComposer"> & {
+export type SocialContextValue = Omit<
+  RawSocialState,
+  | "clearProfilePosts"
+  | "placesById"
+  | "openComposer"
+  | "reviewRatingRevisions"
+  | "refreshPlaceSummary"
+  | "editSharePost"
+  | "editReviewPost"
+  | "submitCommunityRating"
+> & {
   clearProfilePosts?: RawSocialState["clearProfilePosts"];
   placesById?: RawSocialState["placesById"];
   openComposer?: RawSocialState["openComposer"];
+  reviewRatingRevisions?: RawSocialState["reviewRatingRevisions"];
+  refreshPlaceSummary?: RawSocialState["refreshPlaceSummary"];
+  editSharePost?: RawSocialState["editSharePost"];
+  editReviewPost?: RawSocialState["editReviewPost"];
+  submitCommunityRating?: RawSocialState["submitCommunityRating"];
 };
 const SocialContext = createContext<SocialContextValue | null>(null);
 export function SocialProvider({ children }: { children: ReactNode }) {

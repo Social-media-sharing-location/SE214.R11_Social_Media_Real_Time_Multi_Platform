@@ -21,7 +21,7 @@ const images = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'];
 const videos = ['video/mp4', 'video/webm', 'video/quicktime'];
 const chatFiles = ['audio/webm', 'audio/ogg', 'audio/mpeg', 'audio/mp4', 'audio/wav', 'audio/x-wav', 'application/pdf', 'application/msword', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/vnd.ms-excel', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'application/vnd.ms-powerpoint', 'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'application/zip', 'application/x-zip-compressed', 'text/plain'];
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=', 'base64');
-const valid = (condition, message, status = 400, code) => { if (!condition) throw Object.assign(new Error(message), { status, ...(code ? { code } : {}) }); };
+const valid = (condition, message, status = 400, code, details) => { if (!condition) throw Object.assign(new Error(message), { status, ...(code ? { code } : {}), ...(details ? { details } : {}) }); };
 const mediaPurposes = ['AVATAR', 'COVER', 'POST', 'CHAT', 'PAGE'];
 const validCategories = ['cafe', 'restaurant-food', 'fashion-store'];
 const uniqueNonBlankStrings = items => Array.isArray(items) && items.every(item => typeof item === 'string' && item.trim().length > 0) && new Set(items).size === items.length;
@@ -63,7 +63,7 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
     state = {
       requests: [], wsEvents: [], profiles: [profile(own, 'Thiên Sơn'), profile('user-2', 'Bạn Kiểm Thử'), profile('user-3', 'Người gửi lời mời'), profile('user-4', 'Người Lạ Kiểm Thử'), profile('admin-1', 'Fixture Admin')],
       posts: [post('post-1', 'user-2', 'Bài viết từ backend'), post('post-2', own, 'Bài viết của Thiên Sơn')],
-      comments: [], reactions: [], saved: [], reports: [], uploads: [], placeProposals: [], places: [], placePosts: [], pendingPlacePosts: [], placeRatings: Object.create(null), proposalIdempotency: Object.create(null), postIdempotency: Object.create(null),
+      comments: [], reactions: [], saved: [], reports: [], uploads: [], placeProposals: [], places: [], placePosts: [], pendingPlacePosts: [], placeRatings: Object.create(null), reviewRatings: [], reviewRatingVersions: Object.create(null), placeRatingVersions: Object.create(null), proposalIdempotency: Object.create(null), postIdempotency: Object.create(null),
       friendships: [{ id: 'friendship-1', requesterId: 'user-3', addresseeId: own, status: 'PENDING', createdAt: now, respondedAt: null }, { id: 'friendship-2', requesterId: 'user-2', addresseeId: own, status: 'ACCEPTED', createdAt: now, respondedAt: now }],
       follows: [{ followerId: own, followeeId: 'user-2' }, { followerId: 'user-2', followeeId: own }], blocks: [], dismissed: [],
       conversations: [{ id: 'conversation-1', type: 'PRIVATE', participantIds: [own, 'user-2'], lastMessagePreview: 'Tin nhắn từ backend', lastMessageAt: now, createdAt: now }],
@@ -84,7 +84,47 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
   const isPlaceInteractionLocked = placeId => {
     if (!placeId) return false;
     const place = state.places.find(item => item.id === placeId);
-    return Boolean(place && (place.businessStatus === 'PERMANENTLY_CLOSED' || place.businessStatus === 'RELOCATED'));
+    return Boolean(place && ((place.recordStatus && place.recordStatus !== 'ACTIVE') || place.businessStatus === 'PERMANENTLY_CLOSED' || place.businessStatus === 'RELOCATED'));
+  };
+  const findReviewTarget = reviewId => {
+    const post = state.posts.find(item => item.id === reviewId && item.postType === 'REVIEW' && (item.publishStatus || 'PUBLISHED') === 'PUBLISHED');
+    if (post) return { id: post.id, authorId: post.authorId, placeId: post.placeId, visibility: post.privacy, review: post.review };
+    const pp = state.placePosts.find(item => item.postId === reviewId && item.postType === 'REVIEW');
+    if (pp) return { id: pp.postId, authorId: pp.authorId, placeId: pp.placeId, visibility: pp.visibility, review: pp.review };
+    return null;
+  };
+  const reviewScoringSummary = (reviewTarget, actor) => {
+    const authorScore = reviewTarget.review.authorScore;
+    const rows = state.reviewRatings.filter(item => item.reviewId === reviewTarget.id);
+    const communityCount = rows.length;
+    const communityAverage = communityCount === 0 ? null : Number((rows.reduce((s, r) => s + r.score, 0) / communityCount).toFixed(4));
+    const reviewScore = communityCount === 0 ? authorScore : Number((0.5 * authorScore + 0.5 * communityAverage).toFixed(4));
+    const weight = Number((1 + Math.log2(1 + communityCount)).toFixed(4));
+    const summaryVersion = state.reviewRatingVersions[reviewTarget.id] || 1;
+    const summary = { reviewId: reviewTarget.id, authorScore, communityCount, communityAverage, reviewScore, weight, summaryVersion };
+    if (actor) {
+      summary.myScore = rows.find(item => item.raterId === actor)?.score ?? null;
+    }
+    return summary;
+  };
+  const computePlaceRating = placeId => {
+    const liveReviews = state.posts.filter(item => item.placeId === placeId && item.postType === 'REVIEW' && (item.publishStatus || 'PUBLISHED') === 'PUBLISHED' && item.review);
+    if (!liveReviews.length) {
+      return state.placeRatings[placeId] || { placeId, rating: null, nReview: 0, summaryVersion: state.placeRatingVersions[placeId] || 1 };
+    }
+    let weightedSum = 0;
+    let totalWeight = 0;
+    for (const review of liveReviews) {
+      const summary = reviewScoringSummary({ id: review.id, authorId: review.authorId, placeId: review.placeId, visibility: review.privacy, review: review.review }, null);
+      weightedSum += summary.reviewScore * summary.weight;
+      totalWeight += summary.weight;
+    }
+    return {
+      placeId,
+      rating: totalWeight > 0 ? Number((weightedSum / totalWeight).toFixed(2)) : null,
+      nReview: liveReviews.length,
+      summaryVersion: state.placeRatingVersions[placeId] || 1,
+    };
   };
   const withPostPermissions = post => (
     post.placeId && isPlaceInteractionLocked(post.placeId)
@@ -134,11 +174,11 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
       ...(post.publishedAt !== undefined ? { publishedAt: post.publishedAt } : {}),
       ...(post.mediaUrls !== undefined ? { mediaUrls: [...post.mediaUrls] } : {}),
       ...(post.review !== undefined ? { review: post.review } : {}),
-      permissions: { canViewAuthor: true, canReact: canInteract, canComment: canInteract, canRate: canInteract },
+      permissions: { canViewAuthor: true, canReact: canInteract, canComment: canInteract, canRate: canInteract && actor !== post.authorId && post.postType === 'REVIEW' },
     };
   };
   // Typed posts answer with the PB-02 `PostFull` shape (postId / visibility / publishedAt / author).
-  const postFullView = post => {
+  const postFullView = (post, actor = null) => {
     const authorProfile = state.profiles.find(item => item.id === post.authorId);
     const canInteract = !isPlaceInteractionLocked(post.placeId);
     return {
@@ -156,7 +196,7 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
       ...(post.content !== undefined ? { content: post.content } : {}),
       ...(post.mediaUrls?.length ? { mediaUrls: [...post.mediaUrls] } : {}),
       ...(post.review !== undefined ? { review: post.review } : {}),
-      permissions: { canViewAuthor: true, canReact: canInteract, canComment: canInteract, canRate: canInteract },
+      permissions: { canViewAuthor: true, canReact: canInteract, canComment: canInteract, canRate: canInteract && Boolean(actor) && actor !== post.authorId && post.postType === 'REVIEW' },
     };
   };
   const isAdmin = uid => accounts.find(item => item.id === uid)?.role === 'ADMIN';
@@ -350,11 +390,200 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
     if (path === '/api/posts/search' && method === 'GET') return page(state.posts.filter(p => p.privacy === 'PUBLIC' && p.content.toLowerCase().includes((query.get('q') || '').toLowerCase())).map(withPostPermissions), query);
     if ((match = path.match(/^\/api\/posts\/(author|page)\/([^/]+)$/)) && method === 'GET') return page(state.posts.filter(p => p[`${match[1]}Id`] === match[2] && visibleTo(p, actor)).map(withPostPermissions), query);
     if (path === '/api/posts' && method === 'POST' && body && typeof body === 'object' && body.postType !== undefined) return createTypedPost(body, actor, headers);
+    if ((match = path.match(/^\/api\/reviews\/([^/]+)\/community-rating$/)) && method === 'PUT') {
+      const key = requireIdempotencyKey(headers.idempotencyKey);
+      valid(body && typeof body === 'object' && !Array.isArray(body) && Object.keys(body).length === 1 && Number.isInteger(body.score) && body.score >= 1 && body.score <= 5, 'score must be integer 1..5', 422, 'INVALID_REVIEW_SCORE');
+      const reviewId = decodeURIComponent(match[1]);
+      const idemKey = `${actor}:rate-review:${reviewId}:${key}`;
+      const fingerprint = JSON.stringify({ score: body.score });
+      const previous = state.postIdempotency[idemKey];
+      if (previous) {
+        valid(previous.fingerprint === fingerprint, 'Idempotency key reused', 409, 'IDEMPOTENCY_KEY_REUSED');
+        return previous.response;
+      }
+      const reviewTarget = findReviewTarget(reviewId);
+      valid(reviewTarget && !isBlockedEitherWay(reviewTarget.authorId, actor), 'Review not found', 404, 'RESOURCE_NOT_FOUND');
+      valid(reviewTarget.authorId !== actor, 'Cannot rate your own review', 403, 'SELF_RATING_NOT_ALLOWED');
+      if (reviewTarget.visibility === 'FRIENDS' && !friends(actor).includes(reviewTarget.authorId)) {
+        valid(false, 'Review not rateable', 422, 'REVIEW_NOT_RATEABLE');
+      }
+      if (isPlaceInteractionLocked(reviewTarget.placeId)) {
+        const place = state.places.find(item => item.id === reviewTarget.placeId);
+        valid(false, 'Place is closed', 409, 'PLACE_CLOSED', { businessStatus: place?.businessStatus || 'PERMANENTLY_CLOSED' });
+      }
+      const existing = state.reviewRatings.find(item => item.reviewId === reviewId && item.raterId === actor);
+      if (!existing) {
+        state.reviewRatings.push({ reviewId, raterId: actor, score: body.score });
+        state.reviewRatingVersions[reviewId] = (state.reviewRatingVersions[reviewId] || 1) + 1;
+        state.placeRatingVersions[reviewTarget.placeId] = (state.placeRatingVersions[reviewTarget.placeId] || 1) + 1;
+      } else if (existing.score !== body.score) {
+        existing.score = body.score;
+        state.reviewRatingVersions[reviewId] = (state.reviewRatingVersions[reviewId] || 1) + 1;
+        state.placeRatingVersions[reviewTarget.placeId] = (state.placeRatingVersions[reviewTarget.placeId] || 1) + 1;
+      }
+      const summary = reviewScoringSummary(reviewTarget, actor);
+      state.postIdempotency[idemKey] = { fingerprint, response: summary };
+      return summary;
+    }
+    if ((match = path.match(/^\/api\/shares\/([^/]+)$/)) && method === 'PATCH') {
+      const key = requireIdempotencyKey(headers.idempotencyKey);
+      valid(body && typeof body === 'object' && !Array.isArray(body), 'Invalid payload', 422, 'INVALID_POST_PAYLOAD');
+      const allowedKeys = new Set(['expectedVersion', 'content', 'mediaIds']);
+      for (const k of Object.keys(body)) {
+        valid(allowedKeys.has(k), `Field not allowed: ${k}`, 422, 'INVALID_POST_PAYLOAD');
+      }
+      valid(Number.isInteger(body.expectedVersion) && body.expectedVersion >= 1, 'expectedVersion required', 422, 'INVALID_POST_PAYLOAD');
+      valid(body.content !== undefined || body.mediaIds !== undefined, 'At least one mutable field required', 422, 'INVALID_POST_PAYLOAD');
+      if (body.content !== undefined) {
+        valid(typeof body.content === 'string' && body.content.trim().length > 0, 'content must not be blank', 422, 'INVALID_POST_PAYLOAD');
+      }
+      if (body.mediaIds !== undefined) {
+        valid(Array.isArray(body.mediaIds) && body.mediaIds.length <= 20 && uniqueNonBlankStrings(body.mediaIds), 'Invalid mediaIds', 422, 'INVALID_POST_PAYLOAD');
+      }
+      const postId = decodeURIComponent(match[1]);
+      const stored = state.posts.find(item => item.id === postId);
+      valid(stored, 'Post not found', 404, 'RESOURCE_NOT_FOUND');
+      valid(stored.postType === 'SHARE', 'Not a SHARE post', 422, 'INVALID_POST_PAYLOAD');
+      valid(stored.authorId === actor, 'Forbidden', 403, 'PERMISSION_DENIED');
+      valid((stored.publishStatus || 'PUBLISHED') === 'PUBLISHED', 'Post not published', 409, 'INVALID_STATE');
+      const place = state.places.find(item => item.id === stored.placeId);
+      valid(place, 'Place not found', 404, 'PLACE_NOT_FOUND');
+      if ((place.recordStatus && place.recordStatus !== 'ACTIVE') || ['PERMANENTLY_CLOSED', 'RELOCATED'].includes(place.businessStatus)) {
+        valid(false, 'Place is closed', 409, 'PLACE_CLOSED', { businessStatus: place.businessStatus || 'PERMANENTLY_CLOSED' });
+      }
+      const idemKey = `${actor}:patch-share:${stored.id}:${key}`;
+      const fingerprint = JSON.stringify(body);
+      const previous = state.postIdempotency[idemKey];
+      if (previous) {
+        valid(previous.fingerprint === fingerprint, 'Idempotency key reused', 409, 'IDEMPOTENCY_KEY_REUSED');
+        return previous.response;
+      }
+      const currentVersion = stored.version || 1;
+      const currentEditCount = stored.editCount || 0;
+      valid(body.expectedVersion === currentVersion, 'Version conflict', 409, 'CONCURRENT_MODIFICATION', { currentVersion, editCount: currentEditCount });
+      const nextContent = body.content !== undefined ? body.content.trim() : stored.content;
+      const nextMediaUrls = body.mediaIds !== undefined
+        ? body.mediaIds.map(mediaId => {
+          const upload = state.uploads.find(item => item.id === mediaId);
+          valid(upload && upload.ownerId === actor, 'Media not owned', 403, 'PERMISSION_DENIED');
+          return upload.url;
+        })
+        : [...(stored.mediaUrls || [])];
+      valid(Boolean(nextContent) || nextMediaUrls.length > 0, 'Content or media required', 422, 'INVALID_POST_PAYLOAD');
+      const sameMedia = nextMediaUrls.length === (stored.mediaUrls || []).length && nextMediaUrls.every(u => (stored.mediaUrls || []).includes(u));
+      const changed = nextContent !== (stored.content || '') || !sameMedia;
+      if (changed) {
+        valid(currentEditCount < 2, 'SHARE edit limit reached', 409, 'SHARE_EDIT_LIMIT_REACHED', { currentVersion, editCount: currentEditCount });
+        stored.content = nextContent;
+        stored.mediaUrls = nextMediaUrls;
+        stored.editCount = currentEditCount + 1;
+        stored.version = currentVersion + 1;
+        stored.updatedAt = stamp();
+        const pp = state.placePosts.find(item => item.postId === stored.id);
+        if (pp) {
+          pp.content = nextContent;
+          pp.mediaUrls = [...nextMediaUrls];
+          pp.editCount = stored.editCount;
+          pp.version = stored.version;
+        }
+      }
+      const response = {
+        postId: stored.id,
+        postType: 'SHARE',
+        editCount: stored.editCount || 0,
+        remainingEdits: Math.max(0, 2 - (stored.editCount || 0)),
+        version: stored.version || 1,
+        ...(stored.content ? { content: stored.content } : {}),
+        mediaUrls: [...(stored.mediaUrls || [])],
+      };
+      state.postIdempotency[idemKey] = { fingerprint, response };
+      return response;
+    }
+    if ((match = path.match(/^\/api\/reviews\/([^/]+)$/)) && method === 'PATCH') {
+      const key = requireIdempotencyKey(headers.idempotencyKey);
+      valid(body && typeof body === 'object' && !Array.isArray(body), 'Invalid payload', 422, 'INVALID_POST_PAYLOAD');
+      for (const immutable of ['postType', 'placeId', 'placeProposalId', 'visibility']) {
+        valid(!(immutable in body), `Immutable field: ${immutable}`, 422, 'IMMUTABLE_FIELD');
+      }
+      const allowedKeys = new Set(['expectedVersion', 'content', 'authorScore', 'attributes']);
+      for (const k of Object.keys(body)) {
+        valid(allowedKeys.has(k), `Field not allowed: ${k}`, 422, 'INVALID_POST_PAYLOAD');
+      }
+      valid(Number.isInteger(body.expectedVersion) && body.expectedVersion >= 1, 'expectedVersion required', 422, 'INVALID_POST_PAYLOAD');
+      valid(body.content !== undefined || body.authorScore !== undefined || body.attributes !== undefined, 'At least one mutable field required', 422, 'INVALID_POST_PAYLOAD');
+      if (body.content !== undefined) {
+        valid(typeof body.content === 'string' && body.content.trim().length > 0, 'content must not be blank', 422, 'INVALID_POST_PAYLOAD');
+      }
+      if (body.authorScore !== undefined) {
+        valid(Number.isInteger(body.authorScore) && body.authorScore >= 1 && body.authorScore <= 5, 'Invalid authorScore', 422, 'INVALID_REVIEW_SCORE');
+      }
+      const postId = decodeURIComponent(match[1]);
+      const stored = state.posts.find(item => item.id === postId);
+      valid(stored, 'Review not found', 404, 'RESOURCE_NOT_FOUND');
+      valid(stored.postType === 'REVIEW' && stored.review, 'Not a REVIEW post', 422, 'INVALID_POST_PAYLOAD');
+      valid(stored.authorId === actor, 'Forbidden', 403, 'PERMISSION_DENIED');
+      valid((stored.publishStatus || 'PUBLISHED') === 'PUBLISHED', 'Review not published', 409, 'INVALID_STATE');
+      const place = state.places.find(item => item.id === stored.placeId);
+      valid(place, 'Place not found', 404, 'PLACE_NOT_FOUND');
+      if ((place.recordStatus && place.recordStatus !== 'ACTIVE') || (place.businessStatus || 'ACTIVE') !== 'ACTIVE') {
+        valid(false, 'Place is closed for REVIEW edits', 409, 'PLACE_CLOSED', { businessStatus: place.businessStatus || 'PERMANENTLY_CLOSED' });
+      }
+      if (body.attributes !== undefined) {
+        valid(Array.isArray(body.attributes) && body.attributes.length <= 12 && uniqueNonBlankStrings(body.attributes.map(a => a && a.attributeId)), 'Invalid attributes', 422, 'INVALID_ATTRIBUTE');
+        const allowedAttrs = new Set(ATTRIBUTE_IDS[place.primaryCategoryId] || []);
+        for (const attr of body.attributes) {
+          valid(attr && allowedAttrs.has(attr.attributeId) && Number.isInteger(attr.score) && attr.score >= 1 && attr.score <= 5, 'Invalid attribute', 422, 'INVALID_ATTRIBUTE');
+        }
+      }
+      const idemKey = `${actor}:patch-review:${stored.id}:${key}`;
+      const fingerprint = JSON.stringify(body);
+      const previous = state.postIdempotency[idemKey];
+      if (previous) {
+        valid(previous.fingerprint === fingerprint, 'Idempotency key reused', 409, 'IDEMPOTENCY_KEY_REUSED');
+        return previous.response;
+      }
+      const currentVersion = stored.version || 1;
+      const currentEditCount = stored.editCount || 0;
+      valid(body.expectedVersion === currentVersion, 'Version conflict', 409, 'CONCURRENT_MODIFICATION', { currentVersion, editCount: currentEditCount });
+      const nextContent = body.content !== undefined ? body.content.trim() : stored.content;
+      const nextScore = body.authorScore !== undefined ? body.authorScore : stored.review.authorScore;
+      const nextAttrs = body.attributes !== undefined ? body.attributes.map(a => ({ attributeId: a.attributeId, score: a.score })) : (stored.review.attributes || []);
+      const norm = arr => [...arr].sort((a, b) => a.attributeId.localeCompare(b.attributeId));
+      const changed = nextContent !== (stored.content || '') || nextScore !== stored.review.authorScore || JSON.stringify(norm(nextAttrs)) !== JSON.stringify(norm(stored.review.attributes || []));
+      if (changed) {
+        valid(currentEditCount < 2, 'REVIEW edit limit reached', 409, 'REVIEW_EDIT_LIMIT_REACHED', { currentVersion, editCount: currentEditCount });
+        stored.content = nextContent;
+        stored.review = { authorScore: nextScore, ...(nextAttrs.length ? { attributes: nextAttrs } : {}) };
+        stored.editCount = currentEditCount + 1;
+        stored.version = currentVersion + 1;
+        stored.updatedAt = stamp();
+        state.reviewRatingVersions[stored.id] = (state.reviewRatingVersions[stored.id] || 1) + 1;
+        state.placeRatingVersions[stored.placeId] = (state.placeRatingVersions[stored.placeId] || 1) + 1;
+        const pp = state.placePosts.find(item => item.postId === stored.id);
+        if (pp) {
+          pp.content = nextContent;
+          pp.review = { ...stored.review };
+          pp.editCount = stored.editCount;
+          pp.version = stored.version;
+        }
+      }
+      const response = {
+        reviewId: stored.id,
+        postId: stored.id,
+        editCount: stored.editCount || 0,
+        remainingEdits: Math.max(0, 2 - (stored.editCount || 0)),
+        version: stored.version || 1,
+        ratingRecalculation: 'NOT_NEEDED',
+      };
+      state.postIdempotency[idemKey] = { fingerprint, response };
+      return response;
+    }
     if ((match = path.match(/^\/api\/posts\/([^/]+)\/visibility$/)) && method === 'PATCH') {
       const key = requireIdempotencyKey(headers.idempotencyKey);
       const stored = find('posts', match[1]);
       valid(stored.postType !== undefined, 'Not a place post', 422, 'INVALID_PLACE_REFERENCE');
       valid(stored.authorId === actor, 'Only the author may change visibility', 403, 'PERMISSION_DENIED');
+      valid(!isPlaceInteractionLocked(stored.placeId), 'Place is closed', 409, 'PLACE_CLOSED');
       valid(Number.isInteger(body && body.expectedVersion) && body.expectedVersion >= 1, 'expectedVersion is required', 422, 'INVALID_POST_PAYLOAD');
       valid(body.visibility === 'PUBLIC', 'Only a one-way upgrade to PUBLIC is supported', 409, 'VISIBILITY_DOWNGRADE_NOT_ALLOWED');
       const idemKey = actor + ':visibility:' + stored.id + ':' + key;
@@ -370,7 +599,7 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
       stored.version = (stored.version || 1) + 1;
       const placePost = state.placePosts.find(item => item.postId === stored.id);
       if (placePost) placePost.visibility = 'PUBLIC';
-      const response = postFullView(stored);
+      const response = postFullView(stored, actor);
       state.postIdempotency[idemKey] = { fingerprint, response };
       return response;
     }
@@ -406,7 +635,7 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
         if (post.postType !== undefined || isBlockedEitherWay(post.authorId, actor)) {
           valid(canViewPost(post, actor), 'Post not found', 404, 'RESOURCE_NOT_FOUND');
         }
-        return post.postType !== undefined ? postFullView(post) : withPostPermissions(post);
+        return post.postType !== undefined ? postFullView(post, actor) : withPostPermissions(post);
       }
       valid(post.authorId === actor, 'Only author may change post', 403);
       if (match[2] && ['PUT', 'DELETE'].includes(method)) { post.pinned = method === 'PUT'; return post; }
@@ -432,7 +661,13 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
     if ((match = path.match(/^\/api\/comments\/([^/]+)\/replies$/)) && method === 'GET') { valid(!find('comments', match[1]).deleted, 'Comment not found', 404); return page(state.comments.filter(c => !c.deleted && c.parentCommentId === match[1]).reverse().map(publicComment), query); }
     if ((match = path.match(/^\/api\/comments\/([^/]+)$/))) {
       const comment = find('comments', match[1]); valid(!comment.deleted, 'Comment not found', 404); valid(comment.authorId === actor, 'Only author may change comment', 403);
-      if (method === 'PUT') { comment.content = body.content; comment.updatedAt = stamp(); return publicComment(comment); }
+      if (method === 'PUT') {
+        if (comment.targetType === 'POST') {
+          const parentPost = state.posts.find(p => p.id === comment.targetId);
+          valid(!(parentPost && isPlaceInteractionLocked(parentPost.placeId)), 'Không thể sửa bình luận: địa điểm đã đóng cửa', 409, 'PLACE_CLOSED');
+        }
+        comment.content = body.content; comment.updatedAt = stamp(); return publicComment(comment);
+      }
       if (method === 'DELETE') { comment.deleted = true; comment.updatedAt = stamp(); return null; }
     }
     if (path === '/api/reactions/summary' && method === 'GET') { const result = {}; for (const r of state.reactions.filter(r => r.targetType === query.get('targetType') && r.targetId === query.get('targetId'))) result[r.type] = (result[r.type] || 0) + 1; return { counts: result, total: Object.values(result).reduce((a, b) => a + b, 0) }; }
@@ -762,7 +997,7 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
     res.setHeader('Access-Control-Allow-Origin', req.headers.origin || '*');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization,Idempotency-Key'); res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
     if (method === 'OPTIONS') { res.writeHead(204); res.end(); return; }
-    const reply = (status, data, success = true, code) => { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(success ? { success: true, message: 'OK', ...(data == null ? {} : { data }), timestamp: stamp() } : { success: false, ...(code ? { code } : {}), message: data, timestamp: stamp() })); };
+    const reply = (status, data, success = true, code, details) => { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(success ? { success: true, message: 'OK', ...(data == null ? {} : { data }), timestamp: stamp() } : { success: false, ...(code ? { code } : {}), message: data, ...(details ? { details } : {}), timestamp: stamp() })); };
     let body = {}, entry, mediaBytes;
     try {
       const chunks = []; for await (const chunk of req) chunks.push(chunk); const raw = Buffer.concat(chunks);
@@ -848,6 +1083,26 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
         entry.status = 200; reply(200, { accountId: account.id, email: account.email, accessToken: `access-${account.id}`, refreshToken: `refresh-${account.id}` }); return;
       }
       if (path === '/api/auth/refresh' && method === 'POST') { valid(refreshTokens.includes(body?.refreshToken), 'Invalid refresh token', 401); entry.status = 200; reply(200, { accessToken: body.refreshToken.replace('refresh-', 'access-') }); return; }
+      if (method === 'GET' && /^\/api\/reviews\/([^/]+)\/rating-summary$/.test(path)) {
+        let actor = null;
+        if (req.headers.authorization) {
+          const optToken = /^Bearer (.+)$/.exec(req.headers.authorization)?.[1];
+          valid(accessTokens.includes(optToken), 'Missing or invalid access token', 401, 'UNAUTHENTICATED');
+          actor = optToken.replace('access-', '');
+        }
+        entry.actor = actor;
+        const reviewId = decodeURIComponent(path.match(/^\/api\/reviews\/([^/]+)\/rating-summary$/)[1]);
+        const reviewTarget = findReviewTarget(reviewId);
+        valid(reviewTarget, 'Review not found', 404, 'RESOURCE_NOT_FOUND');
+        const readable =
+          reviewTarget.visibility === 'PUBLIC' ||
+          (actor && (actor === reviewTarget.authorId || friends(actor).includes(reviewTarget.authorId)));
+        valid(readable && (!actor || !isBlockedEitherWay(reviewTarget.authorId, actor)), 'Review not found', 404, 'RESOURCE_NOT_FOUND');
+        entry.status = 200;
+        res.setHeader('Cache-Control', 'no-store, private');
+        reply(200, reviewScoringSummary(reviewTarget, actor));
+        return;
+      }
       if (method === 'GET' && (path === '/api/places' || /^\/api\/places\/[^/]+(?:\/(rating|posts))?$/.test(path))) {
         let actor = null;
         if (req.headers.authorization) {
@@ -872,7 +1127,7 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
         valid(place, 'Không tìm thấy địa điểm', 404, 'PLACE_NOT_FOUND');
         let data;
         if (!placeMatch[2]) data = placeView(place);
-        else if (placeMatch[2] === 'rating') data = state.placeRatings[placeId] || { placeId, rating: null, nReview: 0, summaryVersion: 1 };
+        else if (placeMatch[2] === 'rating') data = computePlaceRating(placeId);
         else {
           const visiblePosts = state.placePosts.filter(item => item.placeId === placeId).map(item => placePostView(item, actor)).filter(Boolean);
           data = page(visiblePosts, url.searchParams);
@@ -918,7 +1173,7 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
       }
       entry.status = method === 'POST' && ['/api/posts', '/api/comments', '/api/chat/conversations', '/api/moderation/reports', '/api/place-proposals'].includes(path) ? 201 : 200;
       if (/^\/api\/users\/[^/]+\/friend-ids$/.test(path)) { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(data)); } else reply(entry.status, data);
-    } catch (error) { if (entry) entry.status = error.status || 500; reply(error.status || 500, error.message, false, error.code); }
+    } catch (error) { if (entry) entry.status = error.status || 500; reply(error.status || 500, error.message, false, error.code, error.details); }
   });
   const ws = new WebSocketServer({ noServer: true });
   server.on('upgrade', (req, socket, head) => {

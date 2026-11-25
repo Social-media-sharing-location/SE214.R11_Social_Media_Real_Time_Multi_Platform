@@ -6,6 +6,7 @@ import ts from 'typescript';
 import { ApiError, SessionChangedError } from '../src/lib/api-client.ts';
 import * as adapters from '../src/lib/adapters.ts';
 import * as i18n from '../src/lib/i18n.ts';
+import * as placeContract from '../src/lib/place-contract.ts';
 import * as postContract from '../src/lib/place-post-contract.ts';
 
 function postCardHarness({ post, upgrade = async () => {} }) {
@@ -58,8 +59,11 @@ function postCardHarness({ post, upgrade = async () => {} }) {
       : name.includes('social-provider') ? { useSocial: () => social }
       : name.includes('app-shell') ? { useSpatialFocus: () => ({ activePlaceId: null, setActivePlaceId() {} }) }
       : name.includes('secure-media') ? { SecureImage: 'secure-image', SecureVideo: 'secure-video' }
+      : name.includes('review-community-rating') ? { ReviewCommunityRating: 'review-community-rating' }
+      : name.includes('deep-review-section') ? { DeepReviewSection: 'deep-review-section' }
       : name.includes('lib/adapters') ? adapters
       : name.includes('lib/i18n') ? i18n
+      : name.includes('place-contract') ? placeContract
       : name.includes('place-post-contract') ? postContract
       : fallback,
   });
@@ -213,16 +217,16 @@ test('Important #7: an upgrade error never leaks into the Edit/Delete dialog err
   assert.equal(h.alerts().some(text => /boom/.test(text)), false, 'menu action error stays out of dialog state');
 });
 
-test('PR #60 review: Edit Post is shown for own legacy posts and hidden for own typed SHARE/REVIEW posts', () => {
+test('SE214-51: Edit Post is shown for own legacy posts and restored for own published SHARE/REVIEW posts', () => {
   const legacy = postCardHarness({ post: basePost({ postType: undefined, publishStatus: undefined, placeId: undefined, authorScore: undefined }) });
   assert.equal(legacy.hasMenuAction('edit'), true, 'own legacy post keeps Edit Post');
   legacy.openEdit();
 
-  const share = postCardHarness({ post: basePost({ postType: 'SHARE', authorScore: undefined }) });
-  assert.equal(share.hasMenuAction('edit'), false, 'own SHARE post hides Edit Post');
+  const share = postCardHarness({ post: basePost({ postType: 'SHARE', authorScore: undefined, editCount: 0 }) });
+  assert.equal(share.hasMenuAction('edit'), true, 'own published SHARE post shows Edit Post');
   assert.equal(share.hasMenuAction('delete'), true, 'own SHARE post keeps Delete Post');
 
-  const review = postCardHarness({ post: basePost({ postType: 'REVIEW' }) });
-  assert.equal(review.hasMenuAction('edit'), false, 'own REVIEW post hides Edit Post');
+  const review = postCardHarness({ post: basePost({ postType: 'REVIEW', editCount: 0 }) });
+  assert.equal(review.hasMenuAction('edit'), true, 'own published REVIEW post shows Edit Post');
   assert.equal(review.hasMenuAction('delete'), true, 'own REVIEW post keeps Delete Post');
 });

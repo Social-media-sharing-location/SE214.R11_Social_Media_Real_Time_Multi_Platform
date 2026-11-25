@@ -62,7 +62,9 @@ export type Post = {
   placeProposalId?: string;
   publishStatus?: string;
   version?: number;
+  editCount?: number;
   authorScore?: number;
+  reviewAttributes?: { attributeId: string; score: number }[];
   accessMode?: string;
   sharedPostId?: string;
   commentCount?: number;

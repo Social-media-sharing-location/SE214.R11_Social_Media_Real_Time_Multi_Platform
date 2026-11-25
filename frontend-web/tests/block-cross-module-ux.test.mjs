@@ -4,9 +4,11 @@ import { runInNewContext } from 'node:vm';
 import { test } from 'node:test';
 import ts from 'typescript';
 import * as postContract from '../src/lib/place-post-contract.ts';
+import * as placeContract from '../src/lib/place-contract.ts';
 import * as adapters from '../src/lib/adapters.ts';
 import * as i18n from '../src/lib/i18n.ts';
 import * as socialContract from '../src/lib/social-relationship-contract.ts';
+import { ApiError } from '../src/lib/api-client.ts';
 
 /**
  * SE214-38 / AT-37 cross-module block UX. Both components run through a hooks/jsx
@@ -67,12 +69,16 @@ function makeRequire(hooks, social) {
                 : name.includes('viewers') ? { MediaGrid: 'media-grid' }
                   : name.includes('relationship-actions') ? { RelationshipActions: 'relationship-actions' }
                     : name.includes('secure-media') ? { SecureImage: 'secure-image', SecureVideo: 'secure-video' }
-                      : name.includes('lib/adapters') ? adapters
-                        : name.includes('lib/i18n') ? i18n
-                          : name.includes('place-post-contract') ? postContract
-                          : name.includes('social-relationship-contract') ? socialContract
-                            : name.includes('lucide-react') ? iconsStub
-                              : {});
+                      : name.includes('review-community-rating') ? { ReviewCommunityRating: 'review-community-rating' }
+                        : name.includes('deep-review-section') ? { DeepReviewSection: 'deep-review-section' }
+                          : name.includes('api-client') ? { ApiError }
+                            : name.includes('lib/adapters') ? adapters
+                              : name.includes('lib/i18n') ? i18n
+                                : name.includes('place-contract') ? placeContract
+                                  : name.includes('place-post-contract') ? postContract
+                                    : name.includes('social-relationship-contract') ? socialContract
+                                      : name.includes('lucide-react') ? iconsStub
+                                        : {});
 }
 
 const person = (id, name) => ({ id, name, avatar: 'share_avatar_circle.png', bio: '', location: '' });
@@ -124,15 +130,17 @@ const blockedPost = permissions => ({
   audience: 'Public', permissions,
 });
 
-function postCard({ post, addComment, reactToPost, editPost, deletePost, reportPost }) {
+function postCard({ post, addComment, reactToPost, editPost, deletePost, reportPost, locale = 'vi', refreshPlaceSummary }) {
   const social = {
     people: [person('user-1', 'Thiên Sơn'), person('user-2', 'Bạn Kiểm Thử')], self: person('user-1', 'Thiên Sơn'),
+    locale,
     saved: [], friends: ['user-2'], reactToPost, addComment, setPreview: () => {}, toggleSave: async () => {},
     setToast: () => {}, deletePost: deletePost || (async () => {}), sharePost: async () => ({}),
     editPost: editPost || (async () => {}),
     editComment: async () => {}, deleteComment: async () => {},
     reportPost: reportPost || (async () => {}),
     loadComments: async () => {}, upgradePostVisibility: async () => {},
+    refreshPlaceSummary: refreshPlaceSummary || (async () => null),
   };
   const view = load('post-card.tsx', social);
   return { ...view, open: () => view.render(exports => exports.PostCard({ post })) };
@@ -372,4 +380,30 @@ test('AT-37: a blocked friend request on /friends renders Vietnamese copy, never
   card.open('suggestions');
   assert.match(card.alerts()[0], /theo dõi/i, 'a follow rejection uses the follow context copy');
   assert.doesNotMatch(card.alerts()[0], /block exists/i);
+});
+
+test('SE214-51: 409 PLACE_CLOSED on comment renders localized VI/EN copy and keeps historical comments', async () => {
+  for (const [locale, pattern] of [['vi', /đóng cửa/i], ['en', /place is closed/i]]) {
+    const refreshed = [];
+    const card = postCard({
+      locale,
+      post: { ...blockedPost({ canViewAuthor: true, canReact: true, canComment: true, canRate: true }), placeId: 'place-closed' },
+      addComment: async () => { throw new ApiError('Place is closed for interactions', 409, 'PLACE_CLOSED'); },
+      reactToPost: async () => {},
+      refreshPlaceSummary: async id => { refreshed.push(id); return null; },
+    });
+    card.open();
+    card.find(node => node.props?.['data-testid'] === 'post-comment-trigger').props.onClick();
+    await tick();
+    card.open();
+    card.find(node => node.props?.className === 'comment-input').props.onChange({ target: { value: 'Bình luận mới' } });
+    card.open();
+    card.find(node => node.props?.className === 'comment-input-wrap').props.onSubmit({ preventDefault() {} });
+    await tick();
+    card.open();
+    assert.ok(card.alerts().some(text => pattern.test(text)), `expected localized ${locale} PLACE_CLOSED alert, got ${JSON.stringify(card.alerts())}`);
+    assert.equal(card.alerts().some(text => text === 'Place is closed for interactions'), false, 'raw backend English must not leak');
+    assert.match(card.text(), /Bình luận cũ/, 'historical comments stay visible');
+    assert.deepEqual(refreshed, ['place-closed']);
+  }
 });

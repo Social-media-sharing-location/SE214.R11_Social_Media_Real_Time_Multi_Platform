@@ -66,6 +66,7 @@ function mountPlaceDetail({ responder, session = null, locale = 'vi' }) {
         if (name === '@/lib/i18n') return i18n;
         if (name === './place-map' || name === '@/components/place-map') return { PlaceMap: 'PlaceMap' };
         if (name === './secure-media' || name === '@/components/secure-media') return { SecureImage: 'SecureImage' };
+        if (name === './review-community-rating' || name === '@/components/review-community-rating') return { ReviewCommunityRating: 'ReviewCommunityRating' };
         if (name === '@/components/ui/button' || name === './ui/button') return { Button: 'button' };
         if (name === '@/lib/place-contract') return placeContract;
         if (name === '@/lib/place-post-contract') return placePostContract;
@@ -461,4 +462,97 @@ test('PlaceDetail switches UI labels to English when locale is en', async () => 
   const text = JSON.stringify(nodes);
   assert.ok(text.includes('Google Maps directions') || text.includes('Directions'), 'en directions copy');
   assert.ok(text.includes('Community reviews'), 'en reviews heading');
+});
+
+test('SE214-51: TEMPORARILY_CLOSED Place shows closure banner, share-only CTA, localized status, mounts ReviewCommunityRating only on FULL REVIEW, and refreshes rating on onRated', async () => {
+  let ratingCalls = 0;
+  const fullReview = {
+    postId: 'rev-full', postType: 'REVIEW', visibility: 'PUBLIC', placeId: 'place-temp',
+    accessMode: 'FULL', author: { id: 'user-2', displayName: 'Reviewer' },
+    content: 'Review công khai', publishedAt: '2026-11-22T10:00:00Z',
+    publishStatus: 'PUBLISHED',
+    permissions: { canViewAuthor: true, canReact: true, canComment: true, canRate: true },
+    review: { authorScore: 4 },
+  };
+  const anonReview = {
+    postId: 'rev-anon', postType: 'REVIEW', visibility: 'FRIENDS', placeId: 'place-temp',
+    accessMode: 'ANONYMOUS_READ_ONLY', author: null, authorDisplay: 'Người dùng ẩn danh',
+    content: 'Review bạn bè', publishStatus: 'PUBLISHED',
+    permissions: { canViewAuthor: false, canReact: false, canComment: false, canRate: false },
+  };
+  const m = mountPlaceDetail({
+    locale: 'en',
+    session: { accountId: 'user-1', email: 'son@example.test', accessToken: 'tok', refreshToken: 'ref' },
+    responder: async path => {
+      if (path === '/api/places/place-temp') return { ...PLACE_A, id: 'place-temp', businessStatus: 'TEMPORARILY_CLOSED' };
+      if (path === '/api/places/place-temp/rating') {
+        ratingCalls++;
+        return { placeId: 'place-temp', rating: ratingCalls === 1 ? 4.0 : 4.5, nReview: 1, summaryVersion: ratingCalls };
+      }
+      if (path.startsWith('/api/places/place-temp/posts')) {
+        return { content: [fullReview, anonReview], page: 0, size: 20, totalElements: 2, totalPages: 1, last: true };
+      }
+      throw new m.ApiError('Not found', 404);
+    },
+  });
+  m.render('place-temp');
+  await tick();
+  const nodes = m.render('place-temp');
+  const banner = nodes.find(n => n.props?.['data-testid'] === 'place-closure-banner');
+  assert.ok(banner, 'TEMPORARILY_CLOSED renders place-closure-banner');
+  assert.equal(banner.props.role, 'status');
+  assert.equal(banner.props['data-closure-status'], 'TEMPORARILY_CLOSED');
+  assert.ok(JSON.stringify(nodes).includes('Temporarily closed'), 'localized English businessStatusLabel');
+  const writeBtn = nodes.find(n => n.props?.id === 'placeWritePostBtn');
+  assert.ok(writeBtn, '#placeWritePostBtn remains visible for TEMPORARILY_CLOSED');
+  assert.match(String(writeBtn.props.children), /Share a moment/i);
+
+  const ratings = nodes.filter(n => n.type === 'ReviewCommunityRating');
+  assert.equal(ratings.length, 1, 'ReviewCommunityRating mounts ONLY on FULL REVIEW, never ANONYMOUS_READ_ONLY');
+  assert.equal(ratings[0].props.reviewId, 'rev-full');
+  assert.equal(ratings[0].props.placeClosed, false);
+  assert.equal(ratings[0].props.own, false);
+  assert.equal(ratings[0].props.canRate, true);
+
+  ratings[0].props.onRated();
+  m.render('place-temp');
+  await tick();
+  const afterRate = m.render('place-temp');
+  assert.equal(ratingCalls, 2, 'onRated increments ratingReload and re-fetches /rating');
+  assert.ok(JSON.stringify(afterRate).includes('4.5'));
+});
+
+test('SE214-51: PERMANENTLY_CLOSED and RELOCATED Places show archive banner, hide #placeWritePostBtn, keep history, and lock ReviewCommunityRating', async () => {
+  for (const status of ['PERMANENTLY_CLOSED', 'RELOCATED']) {
+    const fullReview = {
+      postId: 'rev-arch', postType: 'REVIEW', visibility: 'PUBLIC', placeId: 'place-closed',
+      accessMode: 'FULL', author: { id: 'user-2', displayName: 'Reviewer' },
+      content: 'Lịch sử bài viết cũ', publishedAt: '2026-11-22T10:00:00Z',
+      publishStatus: 'PUBLISHED',
+      permissions: { canViewAuthor: true, canReact: false, canComment: false, canRate: false },
+      review: { authorScore: 5 },
+    };
+    const m = mountPlaceDetail({
+      session: { accountId: 'user-1', email: 'son@example.test', accessToken: 'tok', refreshToken: 'ref' },
+      responder: async path => {
+        if (path === '/api/places/place-closed') return { ...PLACE_A, id: 'place-closed', businessStatus: status };
+        if (path === '/api/places/place-closed/rating') return { placeId: 'place-closed', rating: 5.0, nReview: 1, summaryVersion: 1 };
+        if (path.startsWith('/api/places/place-closed/posts')) {
+          return { content: [fullReview], page: 0, size: 20, totalElements: 1, totalPages: 1, last: true };
+        }
+        throw new m.ApiError('Not found', 404);
+      },
+    });
+    m.render('place-closed');
+    await tick();
+    const nodes = m.render('place-closed');
+    const banner = nodes.find(n => n.props?.['data-testid'] === 'place-closure-banner');
+    assert.ok(banner, `${status} renders place-closure-banner`);
+    assert.equal(banner.props.role, 'status');
+    assert.equal(banner.props['data-closure-status'], status);
+    assert.equal(nodes.find(n => n.props?.id === 'placeWritePostBtn'), undefined, `${status} hides #placeWritePostBtn`);
+    assert.ok(JSON.stringify(nodes).includes('Lịch sử bài viết cũ'), 'historical post remains visible');
+    const ratingWidget = nodes.find(n => n.type === 'ReviewCommunityRating');
+    assert.equal(ratingWidget?.props?.placeClosed, true, `${status} passes placeClosed: true`);
+  }
 });

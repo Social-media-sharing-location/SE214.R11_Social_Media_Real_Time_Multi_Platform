@@ -1,0 +1,232 @@
+"use client";
+import { useEffect, useRef, useState } from "react";
+import { Star } from "lucide-react";
+import { api, ApiError, SessionChangedError } from "@/lib/api-client";
+import { parseReviewRatingSummary, type ReviewRatingSummary } from "@/lib/place-contract";
+import { createIdempotencyKey, mapTypedPostError } from "@/lib/place-post-contract";
+import { normalizeLocale, translate, type Locale } from "@/lib/i18n";
+import { Button } from "@/components/ui/button";
+
+export type ReviewCommunityRatingProps = {
+  reviewId: string;
+  authorScore?: number;
+  placeId?: string;
+  own?: boolean;
+  authenticated: boolean;
+  canRate: boolean;
+  placeClosed?: boolean;
+  locale?: Locale;
+  refreshRevision?: number;
+  onSummaryChange?: (summary: ReviewRatingSummary) => void;
+  onRated?: (summary: ReviewRatingSummary) => void;
+  submitRating?: (
+    reviewId: string,
+    score: number,
+    idempotencyKey: string,
+    placeId?: string,
+  ) => Promise<ReviewRatingSummary>;
+};
+
+function formatDecimal(value: number): string {
+  return Number.isInteger(value) ? `${value}.0` : value.toFixed(2).replace(/0$/, "");
+}
+
+export function ReviewCommunityRating({
+  reviewId,
+  authorScore,
+  placeId,
+  own = false,
+  authenticated,
+  canRate,
+  placeClosed = false,
+  locale: localeProp,
+  refreshRevision = 0,
+  onSummaryChange,
+  onRated,
+  submitRating,
+}: ReviewCommunityRatingProps) {
+  const locale = normalizeLocale(localeProp);
+  const t = (key: Parameters<typeof translate>[1], params?: Record<string, string | number>) =>
+    translate(locale, key, params);
+
+  const [summary, setSummary] = useState<ReviewRatingSummary | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState("");
+  const [savedNotice, setSavedNotice] = useState("");
+
+  const onSummaryChangeRef = useRef(onSummaryChange);
+  const onRatedRef = useRef(onRated);
+  const pendingKeyRef = useRef<{ score: number; key: string } | null>(null);
+  const fetchSeqRef = useRef(0);
+
+  useEffect(() => {
+    onSummaryChangeRef.current = onSummaryChange;
+    onRatedRef.current = onRated;
+  }, [onSummaryChange, onRated]);
+
+  useEffect(() => {
+    if (!reviewId || typeof api?.request !== "function") return;
+    let active = true;
+    const seq = ++fetchSeqRef.current;
+    void api
+      .request<unknown>(`/api/reviews/${encodeURIComponent(reviewId)}/rating-summary`, {
+        anonymous: !authenticated,
+      })
+      .then(raw => {
+        if (!active || seq !== fetchSeqRef.current) return;
+        const parsed = parseReviewRatingSummary(raw);
+        if (parsed) {
+          setSummary(parsed);
+          onSummaryChangeRef.current?.(parsed);
+        }
+      })
+      .catch(cause => {
+        if (!active || seq !== fetchSeqRef.current) return;
+        if (cause instanceof SessionChangedError) return;
+        const status = cause instanceof ApiError ? cause.status : 0;
+        // Degrade silently when endpoint is unmounted, unauthenticated, or unreadable.
+        if (status === 404 || status === 401 || status === 501) return;
+      });
+    return () => {
+      active = false;
+    };
+  }, [reviewId, authenticated, refreshRevision]);
+
+  const effectiveAuthorScore = summary?.authorScore ?? (typeof authorScore === "number" ? authorScore : null);
+  const effectiveReviewScore = summary?.reviewScore ?? effectiveAuthorScore;
+  const communityCount = summary?.communityCount ?? 0;
+  const communityAverage = summary?.communityAverage ?? null;
+  const weight = summary?.weight ?? 1;
+  const myScore = summary?.myScore ?? null;
+  const interactive = authenticated && !own && canRate && !placeClosed;
+
+  if (effectiveReviewScore === null && !summary) return null;
+
+  async function handleRate(score: number) {
+    if (!interactive || submitting) return;
+    setError("");
+    setSavedNotice("");
+    const key =
+      pendingKeyRef.current && pendingKeyRef.current.score === score
+        ? pendingKeyRef.current.key
+        : createIdempotencyKey();
+    pendingKeyRef.current = { score, key };
+    setSubmitting(true);
+    try {
+      const next = submitRating
+        ? await submitRating(reviewId, score, key, placeId)
+        : parseReviewRatingSummary(
+            await api.request<unknown>(`/api/reviews/${encodeURIComponent(reviewId)}/community-rating`, {
+              method: "PUT",
+              headers: { "Idempotency-Key": key },
+              body: { score },
+            }),
+          );
+      if (!next) throw new ApiError("Invalid rating summary", 0);
+      pendingKeyRef.current = null;
+      setSummary(next);
+      setSavedNotice(t("rating.savedToast"));
+      onSummaryChangeRef.current?.(next);
+      onRatedRef.current?.(next);
+    } catch (cause) {
+      if (cause instanceof SessionChangedError) return;
+      if ((cause as ApiError)?.code === "IDEMPOTENCY_KEY_REUSED") {
+        pendingKeyRef.current = null;
+      }
+      setError(mapTypedPostError(cause, "rating", locale));
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  let statusHint = "";
+  if (placeClosed) statusHint = t("rating.closedDisabled");
+  else if (own) statusHint = t("rating.ownDisabled");
+  else if (!authenticated) statusHint = t("rating.guestPrompt");
+  else if (!canRate) statusHint = t("rating.anonymousDisabled");
+
+  return (
+    <section
+      className="mt-3 rounded-[16px] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-3 text-xs text-[var(--text-main)]"
+      data-testid="review-community-rating"
+      data-review-id={reviewId}
+    >
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 tabular-nums">
+        {effectiveReviewScore !== null && (
+          <span
+            className="inline-flex items-center gap-1 rounded-full bg-[var(--score-amber-soft)] px-2.5 py-0.5 font-semibold text-[var(--score-amber)]"
+            data-testid="rating-effective-score"
+          >
+            <Star className="size-3 fill-current" aria-hidden="true" />
+            {t("rating.effectiveLabel")}: {formatDecimal(effectiveReviewScore)}/5
+          </span>
+        )}
+        {effectiveAuthorScore !== null && (
+          <span className="text-[var(--text-sub)]" data-testid="rating-author-score">
+            {t("rating.authorLabel")}: <strong className="text-[var(--text-main)]">{effectiveAuthorScore}/5</strong>
+          </span>
+        )}
+        <span className="text-[var(--text-sub)]" data-testid="rating-community-average">
+          {communityCount > 0 && communityAverage !== null ? (
+            <>
+              {t("rating.communityLabel", { count: communityCount })}:{" "}
+              <strong className="text-[var(--text-main)]">{formatDecimal(communityAverage)}/5</strong>
+            </>
+          ) : (
+            t("rating.communityEmpty")
+          )}
+        </span>
+        <span className="text-[var(--text-sub)]" data-testid="rating-community-count">
+          n={communityCount}
+        </span>
+        <span className="text-[var(--text-sub)]" data-testid="rating-weight">
+          {t("rating.weightLabel")}: <strong className="text-[var(--text-main)]">{formatDecimal(weight)}</strong>
+        </span>
+      </div>
+
+      {interactive ? (
+        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-2">
+          <span className="text-[11px] font-medium text-[var(--text-sub)]" data-testid="rating-my-status">
+            {myScore !== null ? t("rating.yourRating", { score: myScore }) : t("rating.ratePrompt")}
+          </span>
+          <div className="flex flex-wrap items-center gap-1" role="group" aria-label={t("rating.ratePrompt")}>
+            {[1, 2, 3, 4, 5].map(score => {
+              const active = myScore === score;
+              return (
+                <Button
+                  key={score}
+                  type="button"
+                  size="sm"
+                  variant={active ? "default" : "outline"}
+                  disabled={submitting}
+                  data-community-rate-score={score}
+                  aria-pressed={active ? "true" : "false"}
+                  aria-label={t("composer.starAria", { score })}
+                  className="h-7 min-w-8 rounded-full px-2 text-xs tabular-nums"
+                  onClick={() => void handleRate(score)}
+                >
+                  {score}★
+                </Button>
+              );
+            })}
+          </div>
+        </div>
+      ) : statusHint ? (
+        <p className="mt-2 border-t border-[var(--border-subtle)] pt-2 text-[11px] text-[var(--text-sub)]" data-testid="rating-readonly-hint">
+          {statusHint}
+        </p>
+      ) : null}
+
+      {savedNotice && !error && (
+        <p className="mt-1.5 text-[11px] font-medium text-[var(--accent-ink)]" role="status">
+          {savedNotice}
+        </p>
+      )}
+      {error && (
+        <p className="mt-1.5 text-[11px] font-medium text-[var(--danger)]" role="alert">
+          {error}
+        </p>
+      )}
+    </section>
+  );
+}

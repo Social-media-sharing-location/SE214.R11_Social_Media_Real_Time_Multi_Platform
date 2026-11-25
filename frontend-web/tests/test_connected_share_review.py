@@ -151,7 +151,7 @@ async def run(browser):
     assert review["review"]["authorScore"] == 4, review["review"]
     assert review["review"]["attributes"] == [{"attributeId": "drink-quality", "score": 5}], review["review"]
     review_menu = await open_post_menu(browser, review["id"])
-    assert not any(lbl in review_menu for lbl in ("Edit Post", "Chỉnh sửa bài viết")), review_menu
+    assert any(("Edit Post" in lbl or "Chỉnh sửa bài viết" in lbl) for lbl in review_menu), review_menu
     assert any(lbl in review_menu for lbl in ("Delete Post", "Xóa bài viết")), review_menu
     await escape(browser)
     await poll(browser, "getComputedStyle(document.body).pointerEvents !== 'none'", "menu closes and releases the page")
@@ -173,7 +173,7 @@ async def run(browser):
     assert share_writes[-1]["headers"]["idempotencyKey"], "POST carries Idempotency-Key"
     share_post = next(post for post in state()["posts"] if post.get("postType") == "SHARE" and post.get("content") == "Chia sẻ quán Góc Sân")
     share_menu = await open_post_menu(browser, share_post["id"])
-    assert not any(lbl in share_menu for lbl in ("Edit Post", "Chỉnh sửa bài viết")), share_menu
+    assert any(("Edit Post" in lbl or "Chỉnh sửa bài viết" in lbl) for lbl in share_menu), share_menu
     assert any(lbl in share_menu for lbl in ("Delete Post", "Xóa bài viết")), share_menu
     await browser.evaluate("[...document.querySelectorAll('[role=menuitem]')].find(el => el.dataset.menuAction === 'delete' || ['Delete Post', 'Xóa bài viết'].includes(el.textContent.trim())).click()")
     await poll(browser, "document.querySelector('[data-testid=\"delete-post-confirm\"]') !== null", "delete confirmation opens")
@@ -199,7 +199,7 @@ async def run(browser):
     assert friends_post["privacy"] == "FRIENDS", friends_post
     menu = await open_post_menu(browser, friends_id)
     assert any(lbl in menu for lbl in ("Chuyển sang Công khai", "Make Public")), menu
-    assert not any(lbl in menu for lbl in ("Edit Post", "Chỉnh sửa bài viết")), menu
+    assert any(("Edit Post" in lbl or "Chỉnh sửa bài viết" in lbl) for lbl in menu), menu
     assert any(lbl in menu for lbl in ("Delete Post", "Xóa bài viết")), menu
     await browser.evaluate("[...document.querySelectorAll('[role=menuitem]')].find(el => el.dataset.menuAction === 'upgrade' || ['Chuyển sang Công khai', 'Make Public'].includes(el.textContent.trim())).click()")
     await poll(browser, "!document.querySelector('[role=menu]') && !document.querySelector('" + f"#post{friends_id}" + " .card-more-btn').disabled", "upgrade settles")

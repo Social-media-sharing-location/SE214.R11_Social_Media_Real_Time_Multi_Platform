@@ -4,6 +4,7 @@ import { runInNewContext } from 'node:vm';
 import { test } from 'node:test';
 import ts from 'typescript';
 import * as adapters from '../src/lib/adapters.ts';
+import * as placeContract from '../src/lib/place-contract.ts';
 import * as postContract from '../src/lib/place-post-contract.ts';
 import * as profileContract from '../src/lib/profile-contract.ts';
 import * as socialContract from '../src/lib/social-relationship-contract.ts';
@@ -38,7 +39,7 @@ function harness() {
     + '\nexport { useSocialState };';
   const exports = {};
   runInNewContext(ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText, {
-    exports, require: name => name === 'react' ? hooks : name.includes('api-client') ? { api, ApiError, SessionChangedError } : name.includes('adapters') ? adapters : name.includes('place-post-contract') ? postContract : name.includes('profile-contract') ? profileContract : name.includes('social-relationship-contract') ? socialContract : name.includes('realtime') ? { StompConnection: Socket } : {},
+    exports, require: name => name === 'react' ? hooks : name.includes('api-client') ? { api, ApiError, SessionChangedError } : name.includes('adapters') ? adapters : name.includes('place-contract') ? placeContract : name.includes('place-post-contract') ? postContract : name.includes('profile-contract') ? profileContract : name.includes('social-relationship-contract') ? socialContract : name.includes('realtime') ? { StompConnection: Socket } : {},
     window: { location: { pathname: '/messages/friend', origin: 'http://localhost' } }, process: { env: {} }, URL, URLSearchParams,
     setTimeout: (...args) => { const timer = setTimeout(...args); timer.unref(); return timer; }, clearTimeout,
     setInterval: () => 1, clearInterval, FormData, Blob, File,
@@ -692,4 +693,237 @@ test('AC3: loadPost 404 and 403 reject without flashing a raw English toast', as
   await assert.rejects(() => h.render().loadPost('error-post'), error => error.status === 502);
   await tick();
   assert.ok(h.render().toast.length > 0, 'transient 5xx errors still surface a toast');
+});
+
+// --- SE214-51: Sprint 2 typed edit, community rating, and place summary refresh -------------
+
+test('SE214-51: loadPost returns hydrated Post with editCount, version, and reviewAttributes', async () => {
+  const h = harness();
+  h.setRequest((path, options, previous) => {
+    if (path === '/api/posts/post-1') {
+      return {
+        postId: 'post-1',
+        postType: 'REVIEW',
+        visibility: 'PUBLIC',
+        placeId: 'place-1',
+        publishStatus: 'PUBLISHED',
+        version: 3,
+        editCount: 1,
+        accessMode: 'FULL',
+        author: { id: 'self', displayName: 'Self' },
+        content: 'Cà phê đậm',
+        review: { authorScore: 5, attributes: [{ attributeId: 'drink-quality', score: 5 }] },
+      };
+    }
+    if (path.startsWith('/api/reactions/me')) return undefined;
+    return previous(path, options);
+  });
+  const loaded = await h.render().loadPost('post-1');
+  assert.equal(loaded?.id, 'post-1');
+  assert.equal(loaded?.version, 3);
+  assert.equal(loaded?.editCount, 1);
+  assert.deepEqual(loaded?.reviewAttributes, [{ attributeId: 'drink-quality', score: 5 }]);
+});
+
+test('SE214-51: refreshPlaceSummary fetches detail + rating and updates placesById', async () => {
+  const h = harness();
+  h.setRequest((path, options, previous) => {
+    if (path === '/api/places/place-1') {
+      return reviewPlace({ businessStatus: 'TEMPORARILY_CLOSED' });
+    }
+    if (path === '/api/places/place-1/rating') {
+      return { placeId: 'place-1', rating: 4.25, nReview: 3, summaryVersion: 4 };
+    }
+    return previous(path, options);
+  });
+  const summary = await h.render().refreshPlaceSummary('place-1');
+  assert.equal(summary?.businessStatus, 'TEMPORARILY_CLOSED');
+  assert.equal(summary?.rating, 4.25);
+  assert.equal(summary?.reviewCount, 3);
+  const stored = h.render().placesById['place-1'];
+  assert.equal(stored?.rating, 4.25);
+  assert.equal(stored?.businessStatus, 'TEMPORARILY_CLOSED');
+});
+
+test('SE214-51: editSharePost updates post, syncs loadPost on 409 conflict/limit, and refreshes place on PLACE_CLOSED', async () => {
+  const h = harness();
+  let mode = 'ok';
+  h.setRequest((path, options, previous) => {
+    if (path === '/api/posts/share-1') {
+      return {
+        postId: 'share-1',
+        postType: 'SHARE',
+        visibility: 'PUBLIC',
+        placeId: 'place-1',
+        publishStatus: 'PUBLISHED',
+        version: mode === 'ok' ? 1 : 4,
+        editCount: mode === 'limit' ? 2 : 1,
+        accessMode: 'FULL',
+        author: { id: 'self', displayName: 'Self' },
+        content: mode === 'ok' ? 'Initial' : 'Remote text',
+        mediaUrls: ['/api/media/m1/content/a.png'],
+      };
+    }
+    if (path === '/api/shares/share-1' && options?.method === 'PATCH') {
+      if (mode === 'ok') {
+        return {
+          postId: 'share-1',
+          postType: 'SHARE',
+          editCount: 1,
+          remainingEdits: 1,
+          version: 2,
+          content: 'Edited share',
+          mediaUrls: ['/api/media/m2/content/b.png'],
+        };
+      }
+      if (mode === 'conflict') {
+        return Promise.reject(new ApiError('Version conflict', 409, 'CONCURRENT_MODIFICATION', { currentVersion: 4, editCount: 1 }));
+      }
+      if (mode === 'limit') {
+        return Promise.reject(new ApiError('Edit limit reached', 409, 'SHARE_EDIT_LIMIT_REACHED', { currentVersion: 4, editCount: 2 }));
+      }
+      if (mode === 'closed') {
+        return Promise.reject(new ApiError('Place is closed', 409, 'PLACE_CLOSED', { businessStatus: 'PERMANENTLY_CLOSED' }));
+      }
+    }
+    if (path === '/api/places/place-1') return reviewPlace({ businessStatus: 'PERMANENTLY_CLOSED' });
+    if (path === '/api/places/place-1/rating') return { placeId: 'place-1', rating: 4.0, nReview: 1, summaryVersion: 2 };
+    if (path.startsWith('/api/reactions/me')) return undefined;
+    return previous(path, options);
+  });
+
+  await h.render().loadPost('share-1');
+  const res = await h.render().editSharePost('share-1', { expectedVersion: 1, content: 'Edited share', mediaIds: ['m2'] }, 'idem-share-1');
+  assert.equal(res.version, 2);
+  assert.equal(res.editCount, 1);
+  const patchedCall = h.calls.find(([path, opts]) => path === '/api/shares/share-1' && opts?.method === 'PATCH');
+  assert.equal(patchedCall[1].headers['Idempotency-Key'], 'idem-share-1');
+  const updated = h.render().posts.find(p => p.id === 'share-1');
+  assert.equal(updated.text, 'Edited share');
+  assert.equal(updated.editCount, 1);
+  assert.equal(updated.version, 2);
+  assert.equal(updated.media[0].url, '/api/media/m2/content/b.png');
+
+  // 409 CONCURRENT_MODIFICATION awaits loadPost without emitting raw English toast
+  mode = 'conflict';
+  await assert.rejects(
+    () => h.render().editSharePost('share-1', { expectedVersion: 2, content: 'Stale' }, 'idem-share-2'),
+    err => err instanceof ApiError && err.code === 'CONCURRENT_MODIFICATION',
+  );
+  assert.equal(h.render().posts.find(p => p.id === 'share-1')?.version, 4);
+  assert.equal(h.render().toast, '');
+
+  // 409 SHARE_EDIT_LIMIT_REACHED awaits loadPost
+  mode = 'limit';
+  await assert.rejects(
+    () => h.render().editSharePost('share-1', { expectedVersion: 4, content: 'Third' }, 'idem-share-3'),
+    err => err instanceof ApiError && err.code === 'SHARE_EDIT_LIMIT_REACHED',
+  );
+  assert.equal(h.render().posts.find(p => p.id === 'share-1')?.editCount, 2);
+
+  // 409 PLACE_CLOSED refreshes place summary
+  mode = 'closed';
+  await assert.rejects(
+    () => h.render().editSharePost('share-1', { expectedVersion: 4, content: 'Closed' }, 'idem-share-4'),
+    err => err instanceof ApiError && err.code === 'PLACE_CLOSED',
+  );
+  assert.equal(h.render().placesById['place-1']?.businessStatus, 'PERMANENTLY_CLOSED');
+});
+
+test('SE214-51: editReviewPost updates score/attributes, bumps reviewRatingRevisions, refreshes place, and syncs on 409', async () => {
+  const h = harness();
+  let conflict = false;
+  h.setRequest((path, options, previous) => {
+    if (path === '/api/posts/rev-1') {
+      return {
+        postId: 'rev-1',
+        postType: 'REVIEW',
+        visibility: 'PUBLIC',
+        placeId: 'place-1',
+        publishStatus: 'PUBLISHED',
+        version: conflict ? 5 : 1,
+        editCount: conflict ? 2 : 0,
+        accessMode: 'FULL',
+        author: { id: 'self', displayName: 'Self' },
+        content: 'Initial review',
+        review: { authorScore: 3, attributes: [{ attributeId: 'drink-quality', score: 3 }] },
+      };
+    }
+    if (path === '/api/reviews/rev-1' && options?.method === 'PATCH') {
+      if (conflict) {
+        return Promise.reject(new ApiError('Limit', 409, 'REVIEW_EDIT_LIMIT_REACHED', { currentVersion: 5, editCount: 2 }));
+      }
+      return { reviewId: 'rev-1', postId: 'rev-1', editCount: 1, remainingEdits: 1, version: 2, ratingRecalculation: 'NOT_NEEDED' };
+    }
+    if (path === '/api/places/place-1') return reviewPlace();
+    if (path === '/api/places/place-1/rating') return { placeId: 'place-1', rating: 4.8, nReview: 2, summaryVersion: 5 };
+    if (path.startsWith('/api/reactions/me')) return undefined;
+    return previous(path, options);
+  });
+
+  await h.render().loadPost('rev-1');
+  const res = await h.render().editReviewPost(
+    'rev-1',
+    { expectedVersion: 1, content: 'Updated review', authorScore: 5, attributes: [{ attributeId: 'drink-quality', score: 5 }] },
+    'idem-rev-1',
+  );
+  assert.equal(res.version, 2);
+  const state = h.render();
+  const updated = state.posts.find(p => p.id === 'rev-1');
+  assert.equal(updated.text, 'Updated review');
+  assert.equal(updated.authorScore, 5);
+  assert.deepEqual(Array.from(updated.reviewAttributes, item => ({ ...item })), [{ attributeId: 'drink-quality', score: 5 }]);
+  assert.equal(updated.editCount, 1);
+  assert.equal(state.reviewRatingRevisions['rev-1'], 1);
+  assert.equal(state.placesById['place-1']?.rating, 4.8);
+
+  conflict = true;
+  await assert.rejects(
+    () => h.render().editReviewPost('rev-1', { expectedVersion: 2, content: 'Fail' }, 'idem-rev-2'),
+    err => err instanceof ApiError && err.code === 'REVIEW_EDIT_LIMIT_REACHED',
+  );
+  assert.equal(h.render().posts.find(p => p.id === 'rev-1')?.editCount, 2);
+});
+
+test('SE214-51: submitCommunityRating sends PUT, parses summary, refreshes place rating, and account reset clears reviewRatingRevisions', async () => {
+  const h = harness();
+  h.setRequest((path, options, previous) => {
+    if (path === '/api/reviews/rev-9/community-rating' && options?.method === 'PUT') {
+      assert.deepEqual({ ...options.body }, { score: 4 });
+      assert.equal(options.headers['Idempotency-Key'], 'idem-rate-1');
+      return {
+        reviewId: 'rev-9',
+        authorScore: 5,
+        communityCount: 1,
+        communityAverage: 4,
+        reviewScore: 4.5,
+        weight: 2,
+        myScore: 4,
+        summaryVersion: 2,
+      };
+    }
+    if (path === '/api/places/place-9') return reviewPlace({ id: 'place-9' });
+    if (path === '/api/places/place-9/rating') return { placeId: 'place-9', rating: 4.5, nReview: 1, summaryVersion: 2 };
+    if (path === '/api/reviews/rev-9' && options?.method === 'PATCH') {
+      return { reviewId: 'rev-9', postId: 'rev-9', editCount: 1, remainingEdits: 1, version: 2, ratingRecalculation: 'NOT_NEEDED' };
+    }
+    return previous(path, options);
+  });
+
+  const summary = await h.render().submitCommunityRating('rev-9', 4, 'idem-rate-1', 'place-9');
+  assert.equal(summary.reviewScore, 4.5);
+  assert.equal(summary.myScore, 4);
+  assert.equal(h.render().placesById['place-9']?.rating, 4.5);
+
+  await h.render().editReviewPost('rev-9', { expectedVersion: 1, authorScore: 4 }, 'idem-rev-9');
+  assert.equal(h.render().reviewRatingRevisions['rev-9'], 1);
+
+  h.render().__test.setReady(true);
+  h.render();
+  h.setRequest(() => Promise.reject(new Error('signed out')));
+  const reset = h.effects.find(effect => effect.toString().includes('profileCache.current.clear'));
+  assert.ok(reset);
+  reset();
+  await tick();
+  assert.deepEqual(Object.keys(h.render().reviewRatingRevisions), []);
 });

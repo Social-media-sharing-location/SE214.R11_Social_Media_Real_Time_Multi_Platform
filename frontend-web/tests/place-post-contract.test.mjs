@@ -2,11 +2,16 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   CATEGORY_ATTRIBUTES,
+  MAX_TYPED_POST_EDITS,
   attributesForCategory,
   buildCreateTypedPostBody,
+  buildReviewPatchBody,
+  buildSharePatchBody,
   canLegacyEditPost,
   canPostToTarget,
   canUpgradeVisibility,
+  extractMediaIdFromUrl,
+  getTypedEditEligibility,
   loadRecentPendingProposals,
   mapTypedPostError,
   normalizeAudiencePreference,
@@ -227,5 +232,319 @@ test('canLegacyEditPost allows own legacy posts and rejects non-own or typed SHA
   assert.equal(canLegacyEditPost({ own: false }), false);
   assert.equal(canLegacyEditPost({ own: false, postType: undefined }), false);
   assert.equal(canLegacyEditPost({ own: true, postType: 'SHARE' }), false);
-  assert.equal(canLegacyEditPost({ own: true, postType: 'REVIEW' }), false);
+  const review = canLegacyEditPost({ own: true, postType: 'REVIEW' });
+  assert.equal(review, false);
+});
+
+test('extractMediaIdFromUrl extracts /api/media/{id}/content/* ids and ignores external/static URLs', () => {
+  assert.equal(extractMediaIdFromUrl('/api/media/abc-123/content/media.png'), 'abc-123');
+  assert.equal(extractMediaIdFromUrl('/api/media/abc-123/content/pic.jpg?v=1'), 'abc-123');
+  assert.equal(extractMediaIdFromUrl('https://cdn.example/pic.jpg'), null);
+  assert.equal(extractMediaIdFromUrl('/assets/a.png'), null);
+});
+
+test('getTypedEditEligibility enforces ownership, publishStatus, 2-edit limit, and Place closure rules', () => {
+  assert.equal(MAX_TYPED_POST_EDITS, 2);
+  assert.deepEqual(
+    getTypedEditEligibility({ own: true, postType: 'SHARE', publishStatus: 'PUBLISHED', editCount: 0 }, 'ACTIVE', 'ACTIVE'),
+    { allowed: true, remainingEdits: 2 },
+  );
+  assert.deepEqual(
+    getTypedEditEligibility({ own: true, postType: 'REVIEW', publishStatus: 'PUBLISHED', editCount: 1 }, 'ACTIVE', 'ACTIVE'),
+    { allowed: true, remainingEdits: 1 },
+  );
+  assert.deepEqual(
+    getTypedEditEligibility({ own: true, postType: 'SHARE', publishStatus: 'PUBLISHED' }, 'ACTIVE', 'ACTIVE'),
+    { allowed: true, remainingEdits: 2 },
+  );
+  assert.deepEqual(
+    getTypedEditEligibility({ own: true, postType: 'SHARE', publishStatus: 'PUBLISHED', editCount: 2 }, 'ACTIVE', 'ACTIVE'),
+    { allowed: false, reasonCode: 'EDIT_LIMIT_REACHED', remainingEdits: 0 },
+  );
+  assert.deepEqual(
+    getTypedEditEligibility({ own: true, postType: 'SHARE', publishStatus: 'PUBLISHED', editCount: 0 }, 'TEMPORARILY_CLOSED', 'ACTIVE'),
+    { allowed: true, remainingEdits: 2 },
+  );
+  assert.deepEqual(
+    getTypedEditEligibility({ own: true, postType: 'REVIEW', publishStatus: 'PUBLISHED', editCount: 0 }, 'TEMPORARILY_CLOSED', 'ACTIVE'),
+    { allowed: false, reasonCode: 'PLACE_CLOSED', remainingEdits: 2 },
+  );
+  assert.deepEqual(
+    getTypedEditEligibility({ own: true, postType: 'SHARE', publishStatus: 'PUBLISHED', editCount: 0 }, 'PERMANENTLY_CLOSED', 'ACTIVE'),
+    { allowed: false, reasonCode: 'PLACE_CLOSED', remainingEdits: 2 },
+  );
+  assert.deepEqual(
+    getTypedEditEligibility({ own: true, postType: 'REVIEW', publishStatus: 'PUBLISHED', editCount: 0 }, 'RELOCATED', 'ACTIVE'),
+    { allowed: false, reasonCode: 'PLACE_CLOSED', remainingEdits: 2 },
+  );
+  assert.deepEqual(
+    getTypedEditEligibility({ own: true, postType: 'SHARE', publishStatus: 'PUBLISHED', editCount: 0 }, 'ACTIVE', 'ARCHIVED'),
+    { allowed: false, reasonCode: 'PLACE_CLOSED', remainingEdits: 2 },
+  );
+  assert.equal(getTypedEditEligibility({ own: false, postType: 'SHARE', publishStatus: 'PUBLISHED' }).reasonCode, 'NOT_OWNER');
+  assert.equal(getTypedEditEligibility({ own: true, postType: 'SHARE', publishStatus: 'PENDING_PLACE' }).reasonCode, 'NOT_PUBLISHED');
+  assert.equal(getTypedEditEligibility({ own: true, publishStatus: 'PUBLISHED' }).reasonCode, 'NOT_TYPED');
+});
+
+test('buildSharePatchBody enforces strict allowlist, no-op detection, blank-content guard, and external URL safety', () => {
+  // No-op (order-insensitive media set)
+  assert.deepEqual(
+    buildSharePatchBody({
+      expectedVersion: 2,
+      initialContent: 'Hello',
+      nextContent: '  Hello  ',
+      initialMediaIds: ['m1', 'm2'],
+      nextMediaIds: ['m2', 'm1'],
+    }),
+    { body: null },
+  );
+
+  // Content-only edit omits mediaIds
+  const contentOnly = buildSharePatchBody({
+    expectedVersion: 2,
+    initialContent: 'Old',
+    nextContent: 'New text',
+    initialMediaIds: ['m1'],
+    nextMediaIds: ['m1'],
+  });
+  assert.deepEqual(contentOnly, { body: { expectedVersion: 2, content: 'New text' } });
+  assert.equal('mediaIds' in contentOnly.body, false);
+  assert.equal('postType' in contentOnly.body, false);
+  assert.equal('placeId' in contentOnly.body, false);
+  assert.equal('visibility' in contentOnly.body, false);
+  assert.equal('review' in contentOnly.body, false);
+
+  // Media-only edit omits content
+  const mediaOnly = buildSharePatchBody({
+    expectedVersion: 3,
+    initialContent: 'Keep',
+    nextContent: 'Keep',
+    initialMediaIds: ['m1'],
+    nextMediaIds: ['m1', 'm2'],
+  });
+  assert.deepEqual(mediaOnly, { body: { expectedVersion: 3, mediaIds: ['m1', 'm2'] } });
+  assert.equal('content' in mediaOnly.body, false);
+
+  // Clearing non-blank initialContent to blank is rejected even if media remains
+  const clearedText = buildSharePatchBody({
+    expectedVersion: 2,
+    initialContent: 'Existing text',
+    nextContent: '   ',
+    initialMediaIds: ['m1'],
+    nextMediaIds: ['m1'],
+  });
+  assert.equal(clearedText.body, null);
+  assert.ok(clearedText.error);
+
+  // Media-only SHARE (initialContent '') allows omitting content when mediaIds >= 1
+  const mediaOnlyShareEdit = buildSharePatchBody({
+    expectedVersion: 2,
+    initialContent: '',
+    nextContent: '',
+    initialMediaIds: ['m1'],
+    nextMediaIds: ['m2'],
+  });
+  assert.deepEqual(mediaOnlyShareEdit, { body: { expectedVersion: 2, mediaIds: ['m2'] } });
+
+  // Media-only SHARE rejecting removal of all media when content is blank
+  const emptyAll = buildSharePatchBody({
+    expectedVersion: 2,
+    initialContent: '',
+    nextContent: '',
+    initialMediaIds: ['m1'],
+    nextMediaIds: [],
+  });
+  assert.equal(emptyAll.body, null);
+  assert.ok(emptyAll.error);
+
+  // Legacy external URLs: preserved on content-only edit
+  const extContentOnly = buildSharePatchBody({
+    expectedVersion: 2,
+    initialContent: 'Old',
+    nextContent: 'Updated',
+    initialMediaIds: [],
+    nextMediaIds: [],
+    initialExternalUrls: ['https://cdn.example/a.jpg'],
+    nextExternalUrls: ['https://cdn.example/a.jpg'],
+  });
+  assert.deepEqual(extContentOnly, { body: { expectedVersion: 2, content: 'Updated' } });
+
+  // Rejects mutating mediaIds while keeping any external URLs
+  const extMixed = buildSharePatchBody({
+    expectedVersion: 2,
+    initialContent: 'Old',
+    nextContent: 'Old',
+    initialMediaIds: [],
+    nextMediaIds: ['m-new'],
+    initialExternalUrls: ['https://cdn.example/a.jpg'],
+    nextExternalUrls: ['https://cdn.example/a.jpg'],
+  });
+  assert.equal(extMixed.body, null);
+  assert.ok(extMixed.error);
+
+  // Allows media replacement once all legacy external URLs are removed
+  const extReplaced = buildSharePatchBody({
+    expectedVersion: 2,
+    initialContent: 'Old',
+    nextContent: 'Old',
+    initialMediaIds: [],
+    nextMediaIds: ['m-new'],
+    initialExternalUrls: ['https://cdn.example/a.jpg'],
+    nextExternalUrls: [],
+  });
+  assert.deepEqual(extReplaced, { body: { expectedVersion: 2, mediaIds: ['m-new'] } });
+
+  // Rejects > 20 mediaIds
+  const tooMany = buildSharePatchBody({
+    expectedVersion: 2,
+    initialContent: 'Old',
+    nextContent: 'Old',
+    initialMediaIds: [],
+    nextMediaIds: Array.from({ length: 21 }, (_, i) => `m-${i}`),
+  });
+  assert.equal(tooMany.body, null);
+  assert.ok(tooMany.error);
+});
+
+test('buildReviewPatchBody never emits mediaIds, handles attribute clearing, blank-content guard, and no-op', () => {
+  // No-op including unrated null rows
+  assert.deepEqual(
+    buildReviewPatchBody({
+      expectedVersion: 2,
+      initialContent: 'Nice',
+      nextContent: ' Nice ',
+      initialAuthorScore: 4,
+      nextAuthorScore: 4,
+      initialAttributes: [],
+      nextAttributes: [{ attributeId: 'drink-quality', score: null }],
+      categoryId: 'cafe',
+    }),
+    { body: null },
+  );
+
+  // Score + attributes edit never emits mediaIds or immutable fields
+  const edited = buildReviewPatchBody({
+    expectedVersion: 2,
+    initialContent: 'Nice',
+    nextContent: 'Much better',
+    initialAuthorScore: 4,
+    nextAuthorScore: 5,
+    initialAttributes: [{ attributeId: 'drink-quality', score: 4 }],
+    nextAttributes: [{ attributeId: 'drink-quality', score: 5 }, { attributeId: 'quiet-space', score: null }],
+    categoryId: 'cafe',
+  });
+  assert.deepEqual(edited, {
+    body: {
+      expectedVersion: 2,
+      content: 'Much better',
+      authorScore: 5,
+      attributes: [{ attributeId: 'drink-quality', score: 5 }],
+    },
+  });
+  assert.equal('mediaIds' in edited.body, false);
+  assert.equal('postType' in edited.body, false);
+  assert.equal('placeId' in edited.body, false);
+  assert.equal('visibility' in edited.body, false);
+
+  // Clearing previously saved attributes emits attributes: []
+  const clearedAttrs = buildReviewPatchBody({
+    expectedVersion: 2,
+    initialContent: 'Nice',
+    nextContent: 'Nice',
+    initialAuthorScore: 4,
+    nextAuthorScore: 4,
+    initialAttributes: [{ attributeId: 'drink-quality', score: 4 }],
+    nextAttributes: [{ attributeId: 'drink-quality', score: null }],
+    categoryId: 'cafe',
+  });
+  assert.deepEqual(clearedAttrs, { body: { expectedVersion: 2, attributes: [] } });
+
+  // Rejects clearing non-empty initialContent to blank
+  const clearedContent = buildReviewPatchBody({
+    expectedVersion: 2,
+    initialContent: 'Has text',
+    nextContent: '  ',
+    initialAuthorScore: 4,
+    nextAuthorScore: 5,
+    initialAttributes: [],
+    nextAttributes: [],
+    categoryId: 'cafe',
+  });
+  assert.equal(clearedContent.body, null);
+  assert.ok(clearedContent.error);
+
+  // Allows unchanged blank initialContent when score changes
+  const blankInitialScoreChange = buildReviewPatchBody({
+    expectedVersion: 2,
+    initialContent: '',
+    nextContent: '',
+    initialAuthorScore: 3,
+    nextAuthorScore: 5,
+    initialAttributes: [],
+    nextAttributes: [],
+    categoryId: 'cafe',
+  });
+  assert.deepEqual(blankInitialScoreChange, { body: { expectedVersion: 2, authorScore: 5 } });
+
+  // Rejects wrong-category attributes
+  const wrongCat = buildReviewPatchBody({
+    expectedVersion: 2,
+    initialContent: 'Nice',
+    nextContent: 'Nice',
+    initialAuthorScore: 4,
+    nextAuthorScore: 4,
+    initialAttributes: [],
+    nextAttributes: [{ attributeId: 'food-quality', score: 5 }],
+    categoryId: 'cafe',
+  });
+  assert.equal(wrongCat.body, null);
+  assert.ok(wrongCat.error);
+
+  // Rejects > 12 attributes
+  const tooManyAttrs = buildReviewPatchBody({
+    expectedVersion: 2,
+    initialContent: 'Nice',
+    nextContent: 'Nice',
+    initialAuthorScore: 4,
+    nextAuthorScore: 4,
+    initialAttributes: [],
+    nextAttributes: Array.from({ length: 13 }, (_, i) => ({ attributeId: `attr-${i}`, score: 4 })),
+    categoryId: null,
+  });
+  assert.equal(tooManyAttrs.body, null);
+  assert.ok(tooManyAttrs.error);
+});
+
+test('canUpgradeVisibility blocks PERMANENTLY_CLOSED and RELOCATED places while allowing ACTIVE and TEMPORARILY_CLOSED', () => {
+  const base = { own: true, audience: 'Friends', postType: 'SHARE', publishStatus: 'PUBLISHED', version: 2 };
+  assert.equal(canUpgradeVisibility(base, 'ACTIVE'), true);
+  assert.equal(canUpgradeVisibility(base, 'TEMPORARILY_CLOSED'), true);
+  assert.equal(canUpgradeVisibility(base, null), true);
+  assert.equal(canUpgradeVisibility(base, 'PERMANENTLY_CLOSED'), false);
+  assert.equal(canUpgradeVisibility(base, 'RELOCATED'), false);
+});
+
+test('mapTypedPostError translates Sprint 2 edit, rating, and closure codes in vi and en', () => {
+  const codes = [
+    'SHARE_EDIT_LIMIT_REACHED',
+    'REVIEW_EDIT_LIMIT_REACHED',
+    'IMMUTABLE_FIELD',
+    'SELF_RATING_NOT_ALLOWED',
+    'REVIEW_NOT_RATEABLE',
+    'CONCURRENT_MODIFICATION',
+  ];
+  for (const code of codes) {
+    const vi = mapTypedPostError(new ApiError('raw', 409, code), 'edit', 'vi');
+    const en = mapTypedPostError(new ApiError('raw', 409, code), 'edit', 'en');
+    assert.notEqual(vi, 'raw');
+    assert.notEqual(en, 'raw');
+    assert.notEqual(vi, en);
+  }
+  for (const ctx of ['create', 'visibility', 'edit', 'rating', 'interact']) {
+    const vi = mapTypedPostError(new ApiError('raw', 409, 'PLACE_CLOSED'), ctx, 'vi');
+    const en = mapTypedPostError(new ApiError('raw', 409, 'PLACE_CLOSED'), ctx, 'en');
+    assert.notEqual(vi, 'raw');
+    assert.notEqual(en, 'raw');
+    assert.notEqual(vi, en);
+  }
 });

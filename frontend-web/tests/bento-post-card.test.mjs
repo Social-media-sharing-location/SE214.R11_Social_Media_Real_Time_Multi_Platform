@@ -6,9 +6,10 @@ import ts from 'typescript';
 import { ApiError, SessionChangedError } from '../src/lib/api-client.ts';
 import * as adapters from '../src/lib/adapters.ts';
 import * as i18n from '../src/lib/i18n.ts';
+import * as placeContract from '../src/lib/place-contract.ts';
 import * as postContract from '../src/lib/place-post-contract.ts';
 
-function renderPostCard({ post, locale = 'vi', openComments = false }) {
+function renderPostCard({ post, locale = 'vi', openComments = false, placesById = {} }) {
   const slots = [], effects = [];
   let cursor = 0, nodes = [];
   let focusedPlace = null;
@@ -26,6 +27,7 @@ function renderPostCard({ post, locale = 'vi', openComments = false }) {
   const social = {
     people: [{ id: 'user-1', name: 'Nguyễn Thiên Sơn', avatar: 'a.png', bio: '', location: '' }],
     self: { id: 'viewer-1', name: 'Viewer', avatar: 'v.png', bio: '', location: '' },
+    placesById,
     locale, setLocale() {},
     reactToPost: async () => {}, setPreview: () => {}, saved: [], toggleSave: async () => {},
     setToast() {}, deletePost: async () => {}, friends: [],
@@ -64,8 +66,11 @@ function renderPostCard({ post, locale = 'vi', openComments = false }) {
       : name.includes('social-provider') ? { useSocial: () => social }
       : name.includes('app-shell') ? { useSpatialFocus: () => ({ activePlaceId: focusedPlace, setActivePlaceId: id => { focusedPlace = id; } }) }
       : name.includes('secure-media') ? { SecureImage: 'secure-image', SecureVideo: 'secure-video' }
+      : name.includes('review-community-rating') ? { ReviewCommunityRating: 'review-community-rating' }
+      : name.includes('deep-review-section') ? { DeepReviewSection: 'deep-review-section' }
       : name.includes('lib/adapters') ? adapters
       : name.includes('lib/i18n') ? i18n
+      : name.includes('place-contract') ? placeContract
       : name.includes('place-post-contract') ? postContract
       : fallback,
   });
@@ -144,4 +149,34 @@ test('Mixed [video, image] post preserves original media indices for layoutId wi
   assert.equal(imgBtn?.props?.layoutId, 'post-post-mixed-1', 'image uses original post.media index 1, not filtered index 0');
   const videoNode = nodes.find(n => n.props?.layoutId === 'post-post-mixed-0');
   assert.ok(videoNode, 'video keeps original post.media index 0');
+});
+
+test('SE214-51: own published SHARE/REVIEW exposes typed edit with remaining count, respects 2-edit cap and closure rules, and mounts ReviewCommunityRating', () => {
+  const activePlaces = { 'place-1': { id: 'place-1', name: 'Góc Sân', primaryCategoryId: 'cafe', secondaryCategoryIds: [], businessStatus: 'ACTIVE', recordStatus: 'ACTIVE', location: { address: 'A', latitude: null, longitude: null } } };
+  const tempPlaces = { 'place-1': { ...activePlaces['place-1'], businessStatus: 'TEMPORARILY_CLOSED' } };
+  const permPlaces = { 'place-1': { ...activePlaces['place-1'], businessStatus: 'PERMANENTLY_CLOSED' } };
+
+  const activeReview = renderPostCard({ post: { ...sampleReview, editCount: 0 }, placesById: activePlaces });
+  const editItem = activeReview.nodes.find(n => n.type === 'dropdown-item' && n.props?.['data-menu-action'] === 'edit');
+  assert.ok(editItem, 'own published REVIEW shows edit menu item');
+  assert.equal(Boolean(editItem.props.disabled), false);
+  assert.match(JSON.stringify(editItem.props.children), /2\/2/);
+  assert.ok(activeReview.nodes.some(n => n.type === 'review-community-rating'), 'published REVIEW mounts ReviewCommunityRating');
+
+  const exhaustedReview = renderPostCard({ post: { ...sampleReview, editCount: 2 }, placesById: activePlaces });
+  const exhaustedEdit = exhaustedReview.nodes.find(n => n.type === 'dropdown-item' && n.props?.['data-menu-action'] === 'edit');
+  assert.equal(exhaustedEdit?.props?.disabled, true, 'edit disabled at 2/2 edits');
+
+  const tempReview = renderPostCard({ post: { ...sampleReview, editCount: 0 }, placesById: tempPlaces });
+  assert.equal(tempReview.nodes.find(n => n.type === 'dropdown-item' && n.props?.['data-menu-action'] === 'edit')?.props?.disabled, true, 'REVIEW edit disabled on TEMPORARILY_CLOSED');
+
+  const tempShare = renderPostCard({ post: { ...sampleShare, editCount: 0 }, placesById: tempPlaces });
+  assert.equal(Boolean(tempShare.nodes.find(n => n.type === 'dropdown-item' && n.props?.['data-menu-action'] === 'edit')?.props?.disabled), false, 'SHARE edit stays enabled on TEMPORARILY_CLOSED');
+
+  const permShare = renderPostCard({ post: { ...sampleShare, editCount: 0 }, placesById: permPlaces });
+  assert.equal(permShare.nodes.find(n => n.type === 'dropdown-item' && n.props?.['data-menu-action'] === 'edit')?.props?.disabled, true, 'SHARE edit disabled on PERMANENTLY_CLOSED');
+  const banner = permShare.nodes.find(n => n.props?.['data-testid'] === 'post-closure-banner');
+  assert.ok(banner, 'PERMANENTLY_CLOSED post renders post-closure-banner');
+  assert.equal(banner.props.role, 'status');
+  assert.equal(banner.props['data-closure-status'], 'PERMANENTLY_CLOSED');
 });

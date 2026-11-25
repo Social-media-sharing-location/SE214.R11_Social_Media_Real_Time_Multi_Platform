@@ -43,6 +43,7 @@ import { emojiGroups, normalize } from "@/lib/data";
 import { DEFAULT_LOCALE, resolveLocaleTools, translate, type CopyKey, type Locale } from "@/lib/i18n";
 import type { Attachment } from "@/lib/types";
 import { assetUrl } from "@/lib/adapters";
+import { isPlaceInteractionClosed } from "@/lib/place-contract";
 import {
   AUDIENCE_OPTIONS,
   buildCreateTypedPostBody,
@@ -317,12 +318,26 @@ export function Composer({ visible }: { visible: boolean }) {
   const setAuthorScore = (next: number | null) => setComposerDraft((draft) => ({ ...draft, authorScore: next }));
   const setAttributes = (next: DeepReviewDraftRow[]) => setComposerDraft((draft) => ({ ...draft, attributes: next }));
   const setTarget = (next: PlaceTarget) =>
-    setComposerDraft((draft) => ({
-      ...draft,
-      target: next,
-      // A target from another category cannot keep deep-review attributes (422 INVALID_ATTRIBUTE).
-      attributes: targetCategoryId(next) === targetCategoryId(draft.target ?? null) ? draft.attributes ?? [] : [],
-    }));
+    setComposerDraft((draft) => {
+      const sameCategory = targetCategoryId(next) === targetCategoryId(draft.target ?? null);
+      const isTempClosed =
+        next.kind === "place" &&
+        !isPlaceInteractionClosed(next.place) &&
+        next.place.businessStatus === "TEMPORARILY_CLOSED";
+      const forceShare = isTempClosed && (draft.postType ?? "SHARE") === "REVIEW";
+      return {
+        ...draft,
+        target: next,
+        postType: forceShare ? "SHARE" : draft.postType,
+        authorScore: forceShare || !sameCategory ? null : draft.authorScore,
+        // A target from another category cannot keep deep-review attributes (422 INVALID_ATTRIBUTE).
+        attributes: forceShare || !sameCategory ? [] : draft.attributes ?? [],
+      };
+    });
+  const targetPlace = target?.kind === "place" ? target.place : null;
+  const targetClosedHard = isPlaceInteractionClosed(targetPlace);
+  const targetTempClosed = Boolean(targetPlace && !targetClosedHard && targetPlace.businessStatus === "TEMPORARILY_CLOSED");
+  const reviewTabBlocked = targetTempClosed || targetClosedHard;
   const [keyboardFocus, setKeyboardFocus] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<TypedPostValidationErrors | null>(null);
@@ -521,8 +536,9 @@ export function Composer({ visible }: { visible: boolean }) {
         // The server saw this key with a different payload; replaying it would deadlock the retry.
         idempotency.current = null;
       }
-      setSubmitError(mapTypedPostError(cause));
-      setToast(mapTypedPostError(cause), true);
+      const localizedError = mapTypedPostError(cause, "create", locale);
+      setSubmitError(localizedError);
+      setToast(localizedError, true);
     } finally {
       publishingRef.current = false;
       setPublishing(false);
@@ -633,8 +649,9 @@ export function Composer({ visible }: { visible: boolean }) {
                           backgroundColor: postType === value ? "var(--accent)" : "transparent",
                           color: postType === value ? "var(--accent-fg)" : "var(--text-sub)",
                         }}
-                        disabled={publishing}
+                        disabled={publishing || (value === "REVIEW" && reviewTabBlocked)}
                         onClick={() => {
+                          if (value === "REVIEW" && reviewTabBlocked) return;
                           setPostType(value);
                           setFieldErrors(null);
                           if (value === "SHARE") setAttributes([]);
@@ -862,6 +879,36 @@ export function Composer({ visible }: { visible: boolean }) {
                   </p>
                 )}
 
+                {targetTempClosed && (
+                  <p
+                    data-testid="composer-closure-notice"
+                    role="status"
+                    className="rounded-xl border px-3 py-2 text-xs font-medium m-0"
+                    style={{
+                      backgroundColor: "var(--score-amber-soft)",
+                      borderColor: "color-mix(in srgb, var(--score-amber) 45%, var(--border-subtle))",
+                      color: "var(--text-main)",
+                    }}
+                  >
+                    {t("composer.closureTempNotice")}
+                  </p>
+                )}
+                {targetClosedHard && (
+                  <p
+                    data-testid="composer-closure-notice"
+                    role="alert"
+                    className="rounded-xl border px-3 py-2 text-xs font-medium m-0"
+                    style={{
+                      backgroundColor: "color-mix(in srgb, var(--danger) 10%, var(--surface-subtle))",
+                      borderColor: "color-mix(in srgb, var(--danger) 35%, var(--border-subtle))",
+                      color: "var(--danger)",
+                    }}
+                  >
+                    {targetPlace?.businessStatus === "RELOCATED"
+                      ? t("composer.closureRelocatedNotice")
+                      : t("composer.closurePermNotice")}
+                  </p>
+                )}
                 {fieldErrors?.target && (
                   <p id="composerTargetError" role="alert" className="text-xs text-destructive m-0">
                     {fieldErrors.target}
@@ -994,7 +1041,7 @@ export function Composer({ visible }: { visible: boolean }) {
                       className="send-post-btn rounded-full px-4 h-8 text-xs font-semibold"
                       style={{ backgroundColor: "var(--accent)", color: "var(--accent-fg)" }}
                       onClick={() => void publish()}
-                      disabled={publishing}
+                      disabled={publishing || targetClosedHard}
                     >
                       {publishing ? t("composer.publishing") : t("composer.publish")}
                     </Button>
