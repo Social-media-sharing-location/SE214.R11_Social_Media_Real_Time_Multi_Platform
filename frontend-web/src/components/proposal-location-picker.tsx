@@ -16,25 +16,27 @@ export function ProposalLocationPicker({
   onChange,
   disabled = false,
   locale = "en",
+  onStatusChange,
 }: {
   value: ProposalPoint | null;
   onChange: (point: ProposalPoint) => void;
   disabled?: boolean;
   locale?: Locale;
+  onStatusChange?: (status: PickerStatus) => void;
 }) {
   const isVi = locale === "vi";
   const mapElement = useRef<HTMLDivElement>(null);
   const statusElement = useRef<HTMLParagraphElement>(null);
   const picker = useRef<ReturnType<typeof createProposalLocationPicker> | null>(null);
-  const latest = useRef({ value, onChange, disabled });
+  const latest = useRef({ value, onChange, disabled, onStatusChange });
   const [attempt, setAttempt] = useState(0);
   const [status, setStatus] = useState<PickerStatus>({ phase: "loading", message: "Loading map…" });
   const descriptionId = useId();
 
   useLayoutEffect(() => {
-    latest.current = { value, onChange, disabled };
+    latest.current = { value, onChange, disabled, onStatusChange };
     picker.current?.setValue(value);
-  }, [value, onChange, disabled]);
+  }, [value, onChange, disabled, onStatusChange]);
 
   useEffect(() => {
     if (!mapElement.current) return;
@@ -44,7 +46,10 @@ export function ProposalLocationPicker({
       onChange: point => {
         if (!latest.current.disabled) latest.current.onChange(point);
       },
-      onStatus: setStatus,
+      onStatus: next => {
+        setStatus(next);
+        latest.current.onStatusChange?.(next);
+      },
       apiKey: process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY ?? "",
       mapId: process.env.NEXT_PUBLIC_GOOGLE_MAPS_MAP_ID || "DEMO_MAP_ID",
     });
