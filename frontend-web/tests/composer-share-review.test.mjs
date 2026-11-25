@@ -7,6 +7,7 @@ import { ApiError, SessionChangedError } from '../src/lib/api-client.ts';
 import * as adapters from '../src/lib/adapters.ts';
 import * as data from '../src/lib/data.ts';
 import * as i18n from '../src/lib/i18n.ts';
+import * as placeContract from '../src/lib/place-contract.ts';
 import * as postContract from '../src/lib/place-post-contract.ts';
 
 const copy = value => JSON.parse(JSON.stringify(value));
@@ -90,6 +91,7 @@ function composerHarness({ responses = [], draft = {}, locale = 'vi' } = {}) {
       : name.includes('lib/data') ? data
       : name.includes('lib/i18n') ? i18n
       : name.includes('lib/adapters') ? adapters
+      : name.includes('place-contract') ? placeContract
       : name.includes('place-post-contract') ? postContract
       : fallback,
   });
@@ -492,4 +494,32 @@ test('Composer localizes button, hint, and change-place aria-label in VI and EN'
   en.click('composerToggle');
   en.selectTarget({ kind: 'place', place: ACTIVE_PLACE });
   assert.ok(en.node(n => String(n.props?.['aria-label'] ?? '').startsWith('Change place:')));
+});
+
+test('SE214-51: selecting TEMPORARILY_CLOSED Place switches REVIEW -> SHARE, disables #postTypeTabREVIEW, and shows status notice', () => {
+  const h = composerHarness({ locale: 'en' });
+  h.click('composerToggle');
+  h.click('postTypeTabREVIEW');
+  assert.equal(h.draft.postType, 'REVIEW');
+  h.selectTarget({ kind: 'place', place: { ...ACTIVE_PLACE, businessStatus: 'TEMPORARILY_CLOSED' } });
+  assert.equal(h.draft.postType, 'SHARE', 'switches REVIEW -> SHARE on TEMPORARILY_CLOSED');
+  assert.equal(h.draft.authorScore, null);
+  assert.equal(h.byId('postTypeTabREVIEW')?.props?.disabled, true);
+  assert.equal(Boolean(h.byId('sendPostBtn')?.props?.disabled), false, 'SHARE submit stays enabled on TEMPORARILY_CLOSED');
+  const notice = h.node(n => n.props?.['data-testid'] === 'composer-closure-notice');
+  assert.ok(notice, 'composer-closure-notice rendered');
+  assert.equal(notice.props.role, 'status');
+});
+
+test('SE214-51: selecting PERMANENTLY_CLOSED or RELOCATED Place disables #postTypeTabREVIEW and #sendPostBtn with role="alert" notice', () => {
+  for (const status of ['PERMANENTLY_CLOSED', 'RELOCATED']) {
+    const h = composerHarness({ locale: 'vi' });
+    h.click('composerToggle');
+    h.selectTarget({ kind: 'place', place: { ...ACTIVE_PLACE, businessStatus: status } });
+    assert.equal(h.byId('postTypeTabREVIEW')?.props?.disabled, true);
+    assert.equal(h.byId('sendPostBtn')?.props?.disabled, true);
+    const notice = h.node(n => n.props?.['data-testid'] === 'composer-closure-notice');
+    assert.ok(notice, `${status} renders composer-closure-notice`);
+    assert.equal(notice.props.role, 'alert');
+  }
 });
