@@ -142,12 +142,51 @@ export function PlaceProposalForm() {
   const submitting = useRef(false);
   const alive = useRef(true);
   const objectUrl = useRef("");
+  const pickerWrapperRef = useRef<HTMLDivElement>(null);
+  const [pickerStatus, setPickerStatus] = useState<"loading" | "ready" | "unconfigured" | "error">("loading");
+
+  useEffect(() => {
+    const container = pickerWrapperRef.current;
+    if (!pickerOpen || !container || typeof MutationObserver !== "function") return;
+    let active = true;
+    const syncPickerStatus = () => {
+      if (!active) return;
+      const region = container.querySelector('[role="region"]');
+      const alertEl = container.querySelector('[role="alert"]');
+      if (region && !region.hasAttribute("hidden") && region.getAttribute("aria-busy") === "false") {
+        setPickerStatus("ready");
+        return;
+      }
+      if (alertEl) {
+        const message = alertEl.textContent || "";
+        if (message.includes("not configured") || message.includes("chưa được cấu hình")) {
+          setPickerStatus("unconfigured");
+        } else {
+          setPickerStatus("error");
+        }
+        return;
+      }
+      setPickerStatus("loading");
+    };
+    void Promise.resolve().then(syncPickerStatus);
+    const observer = new MutationObserver(syncPickerStatus);
+    observer.observe(container, { childList: true, subtree: true, attributes: true, characterData: true });
+    return () => {
+      active = false;
+      observer.disconnect();
+    };
+  }, [pickerOpen]);
 
   function selectPoint(point: ProposalPoint | null) {
     if (submitting.current || pendingRequest.current) return;
     latestCoordinates.current = point;
     setCoordinates(point);
   }
+
+  const isEnRef = useRef(isEn);
+  useEffect(() => {
+    isEnRef.current = isEn;
+  }, [isEn]);
 
   useEffect(() => {
     alive.current = true;
@@ -172,7 +211,11 @@ export function PlaceProposalForm() {
         setCoordinates(latestCoordinates.current);
         setUploadedMedia({ id: restored.body.imageIds[0], url: "" });
         setUncertain(true);
-        setError("Submission result is uncertain. Your draft is preserved; retry with the same request key.");
+        setError(
+          isEnRef.current
+            ? "Submission result is uncertain. Your draft is preserved; retry with the same request key."
+            : "Kết quả gửi chưa xác định. Bản nháp đã được giữ lại; hãy thử gửi lại với cùng khóa yêu cầu.",
+        );
       } else if (raw !== null) {
         clearPendingRequest(accountId);
       }
@@ -206,7 +249,11 @@ export function PlaceProposalForm() {
     imageValidating.current = false;
     if (!valid) {
       input.value = "";
-      setError("Select a valid JPEG, PNG, GIF, or WebP image up to 10 MB.");
+      setError(
+        isEn
+          ? "Select a valid JPEG, PNG, GIF, or WebP image up to 10 MB."
+          : "Chọn ảnh JPEG, PNG, GIF hoặc WebP hợp lệ tối đa 10 MB.",
+      );
       return;
     }
     setFile(selected);
@@ -223,7 +270,8 @@ export function PlaceProposalForm() {
     setFile(null); setUploadedMedia(null); setUncertain(false); requestId.current = null;
     previewImage(null);
     if (imageInput.current) imageInput.current.value = "";
-    setError(""); setNotice("Proposal submitted and confirmed by the server.");
+    setError("");
+    setNotice(isEn ? "Proposal submitted and confirmed by the server." : "Đã gửi đề xuất và máy chủ đã xác nhận.");
     return proposal;
   }
 
@@ -232,17 +280,41 @@ export function PlaceProposalForm() {
     if (submitting.current) return;
     const existingFrozen = pendingRequest.current;
     if (!existingFrozen) {
-      if (imageValidating.current) { setError("Validating image. Please submit again once the image is ready."); return; }
+      if (imageValidating.current) {
+        setError(
+          isEn
+            ? "Validating image. Please submit again once the image is ready."
+            : "Đang kiểm tra ảnh. Vui lòng gửi lại khi ảnh sẵn sàng.",
+        );
+        return;
+      }
       const point = latestCoordinates.current;
       const placeName = name.trim(), placeCategory = primaryCategoryId.trim(), placeAddress = address.trim();
       setError(""); setNotice("");
       if (!placeName || !placeCategory || !PROPOSAL_CATEGORIES.some(item => item.id === placeCategory)) {
-        setError("Enter a place name and category.");
+        setError(isEn ? "Enter a place name and category." : "Vui lòng nhập tên địa điểm và danh mục.");
         return;
       }
-      if (file && imageInput.current?.files?.[0] !== file) { setError("The selected image changed. Check the image and submit again."); return; }
-      if (!file && !uploadedMedia) { setError("Select a place image before submitting."); return; }
-      if (!placeAddress && !point) { setError("Enter a street address or select a map pin."); return; }
+      if (file && imageInput.current?.files?.[0] !== file) {
+        setError(
+          isEn
+            ? "The selected image changed. Check the image and submit again."
+            : "Ảnh đã chọn vừa thay đổi. Kiểm tra lại ảnh rồi gửi lại.",
+        );
+        return;
+      }
+      if (!file && !uploadedMedia) {
+        setError(isEn ? "Select a place image before submitting." : "Vui lòng chọn ảnh địa điểm trước khi gửi.");
+        return;
+      }
+      if (!placeAddress && !point) {
+        setError(
+          isEn
+            ? "Enter a street address or select a map pin."
+            : "Vui lòng nhập địa chỉ đường hoặc chọn ghim trên bản đồ.",
+        );
+        return;
+      }
     } else {
       setError(""); setNotice("");
     }
@@ -364,7 +436,19 @@ export function PlaceProposalForm() {
             <label htmlFor="proposal-image" className="!my-0 !block !font-medium">
               {isEn ? "Place image *" : "Ảnh địa điểm *"}
             </label>
-            <input ref={imageInput} id="proposal-image" name="image" type="file" accept="image/jpeg,image/png,image/gif,image/webp" aria-label={t("proposals.imageLabel")} aria-invalid={error ? true : undefined} aria-describedby={error ? "proposal-form-error" : undefined} onChange={event => void selectImage(event)} disabled={busy || uncertain} />
+            <input
+              ref={imageInput}
+              id="proposal-image"
+              name="image"
+              type="file"
+              accept="image/jpeg,image/png,image/gif,image/webp"
+              aria-label={t("proposals.imageLabel")}
+              aria-invalid={error ? true : undefined}
+              aria-describedby={error ? "proposal-form-error" : undefined}
+              className="w-full rounded-xl border border-border bg-background px-3 py-2 text-sm text-foreground file:mr-3 file:rounded-full file:border-0 file:bg-secondary file:px-3.5 file:py-1.5 file:text-xs file:font-semibold file:text-foreground hover:file:bg-secondary/80 cursor-pointer"
+              onChange={event => void selectImage(event)}
+              disabled={busy || uncertain}
+            />
             {previewUrl && <img src={previewUrl} alt={t("proposals.imageAlt")} className="max-h-64 max-w-full self-start rounded-2xl object-cover border border-border" />}
             {!previewUrl && uploadedMedia && (
               <p data-preserved-media={uploadedMedia.id} className="text-sm text-muted-foreground">
@@ -376,13 +460,13 @@ export function PlaceProposalForm() {
             <label htmlFor="proposal-name" className="!my-0 !block !font-medium">
               {isEn ? "Place name *" : `${t("proposals.nameLabel")} *`}
             </label>
-            <input id="proposal-name" name="name" aria-label={t("proposals.nameLabel")} aria-invalid={error ? true : undefined} aria-describedby={error ? "proposal-form-error" : undefined} className="w-full rounded-xl border bg-background px-3 py-2" value={name} onChange={event => { if (!submitting.current && !pendingRequest.current) setName(event.target.value); }} disabled={busy || uncertain} />
+            <input id="proposal-name" name="name" aria-label={t("proposals.nameLabel")} aria-invalid={error ? true : undefined} aria-describedby={error ? "proposal-form-error" : undefined} className="w-full rounded-xl border border-border bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/30" value={name} onChange={event => { if (!submitting.current && !pendingRequest.current) setName(event.target.value); }} disabled={busy || uncertain} />
           </div>
           <div className="flex flex-col gap-1.5">
             <label htmlFor="proposal-category" className="!my-0 !block !font-medium">
               {isEn ? "Category *" : `${t("proposals.categoryLabel")} *`}
             </label>
-            <select id="proposal-category" name="primaryCategoryId" aria-label={t("proposals.categoryLabel")} aria-invalid={error ? true : undefined} aria-describedby={error ? "proposal-form-error" : undefined} className="w-full rounded-xl border bg-background px-3 py-2" value={primaryCategoryId} onChange={event => { if (!submitting.current && !pendingRequest.current) setPrimaryCategoryId(event.target.value); }} disabled={busy || uncertain}>
+            <select id="proposal-category" name="primaryCategoryId" aria-label={t("proposals.categoryLabel")} aria-invalid={error ? true : undefined} aria-describedby={error ? "proposal-form-error" : undefined} className="w-full rounded-xl border border-border bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/30" value={primaryCategoryId} onChange={event => { if (!submitting.current && !pendingRequest.current) setPrimaryCategoryId(event.target.value); }} disabled={busy || uncertain}>
               <option value="">{isEn ? "Select a category" : "Chọn danh mục"}</option>
               {PROPOSAL_CATEGORIES.map(item => (
                 <option key={item.id} value={item.id}>{item.label}</option>
@@ -393,7 +477,7 @@ export function PlaceProposalForm() {
             <label htmlFor="proposal-address" className="!my-0 !block !font-medium">
               {isEn ? "Address (required if no map pin is selected)" : "Địa chỉ (bắt buộc nếu chưa chọn ghim bản đồ)"}
             </label>
-            <input id="proposal-address" name="address" aria-label={t("proposals.addressLabel")} aria-invalid={error ? true : undefined} aria-describedby={error ? "proposal-form-error" : undefined} className="w-full rounded-xl border bg-background px-3 py-2" value={address} onChange={event => { if (!submitting.current && !pendingRequest.current) setAddress(event.target.value); }} disabled={busy || uncertain} />
+            <input id="proposal-address" name="address" aria-label={t("proposals.addressLabel")} aria-invalid={error ? true : undefined} aria-describedby={error ? "proposal-form-error" : undefined} className="w-full rounded-xl border border-border bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/30" value={address} onChange={event => { if (!submitting.current && !pendingRequest.current) setAddress(event.target.value); }} disabled={busy || uncertain} />
           </div>
           <div className="flex flex-wrap gap-2">
             <Button type="button" variant="outline" className="rounded-full" data-action="toggle-proposal-map" aria-expanded={pickerOpen} aria-controls="proposal-location" onClick={() => setPickerOpen(open => !open)} disabled={busy || uncertain}>
@@ -405,7 +489,63 @@ export function PlaceProposalForm() {
               </Button>
             )}
           </div>
-          <div id="proposal-location" data-selected-location={coordinates ? "true" : "false"}>
+          <div
+            id="proposal-location"
+            ref={pickerWrapperRef}
+            data-selected-location={coordinates ? "true" : "false"}
+            data-picker-status={pickerOpen ? pickerStatus : "closed"}
+            className={
+              pickerOpen
+                ? [
+                    "space-y-3",
+                    "[&_section]:!border-[var(--border-subtle)] [&_section]:!bg-[var(--surface-subtle)]",
+                    pickerStatus === "error"
+                      ? "[&_[role='alert']]:!text-[var(--danger)]"
+                      : !isEn && pickerStatus === "unconfigured"
+                        ? "[&_[role='alert']]:sr-only"
+                        : "[&_[role='alert']]:!text-[var(--text-sub)]",
+                  ].join(" ")
+                : undefined
+            }
+          >
+            {pickerOpen && pickerStatus === "unconfigured" && (
+              <div
+                className="relative overflow-hidden rounded-2xl border p-4"
+                style={{
+                  background: "radial-gradient(circle at 82% 22%, rgba(13, 148, 136, 0.14), transparent 55%), var(--surface-subtle)",
+                  borderColor: "var(--border-subtle)",
+                }}
+              >
+                <svg
+                  aria-hidden="true"
+                  viewBox="0 0 420 120"
+                  className="pointer-events-none absolute inset-0 h-full w-full opacity-35"
+                >
+                  <path d="M0 30 H420 M0 65 H420 M0 98 H420 M70 0 V120 M170 0 V120 M280 0 V120 M360 0 V120" stroke="var(--map-grid)" strokeWidth="1" />
+                  <path d="M-10 88 C 80 72, 165 104, 260 66 S 365 40, 430 58" fill="none" stroke="var(--map-water-deep)" strokeWidth="8" strokeLinecap="round" opacity="0.55" />
+                  <circle cx="245" cy="64" r="6" fill="var(--accent)" />
+                  <circle cx="245" cy="64" r="14" fill="var(--accent)" opacity="0.2" />
+                </svg>
+                <div className="relative flex flex-wrap items-center justify-between gap-2">
+                  <span
+                    className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold"
+                    style={{
+                      backgroundColor: "var(--surface-card)",
+                      borderColor: "var(--border-subtle)",
+                      color: "var(--text-sub)",
+                    }}
+                  >
+                    <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: "var(--accent)" }} />
+                    {isEn ? "Saigon Map · Offline Preview" : "Bản đồ Sài Gòn · Chế độ địa chỉ"}
+                  </span>
+                  <span className="text-xs font-medium" style={{ color: "var(--text-sub)" }}>
+                    {isEn
+                      ? "Street address fallback active"
+                      : "Google Maps chưa được cấu hình · Dùng địa chỉ đường ở trên"}
+                  </span>
+                </div>
+              </div>
+            )}
             {pickerOpen && <ProposalLocationPicker value={coordinates} onChange={selectPoint} disabled={busy || uncertain} locale={locale} />}
             {!pickerOpen && coordinates && (
               <p className="rounded-xl border border-border bg-background px-3 py-2 text-sm font-medium tabular-nums">
@@ -413,14 +553,20 @@ export function PlaceProposalForm() {
               </p>
             )}
           </div>
-          {error && <p id="proposal-form-error" role="alert" className="text-sm text-destructive">{error}</p>}
+          {error && <p id="proposal-form-error" role="alert" className="rounded-xl border border-destructive/25 bg-destructive/10 px-3.5 py-2.5 text-sm text-destructive">{error}</p>}
           {uncertain && (
-            <p role="status" className="text-sm text-muted-foreground">
+            <p role="status" className="rounded-xl border border-border bg-secondary/50 px-3.5 py-2.5 text-sm text-muted-foreground">
               {isEn ? "Draft is temporarily locked to replay the same request key." : "Bản nháp đang tạm khóa để gửi lại cùng khóa yêu cầu."}
             </p>
           )}
-          {notice && <p role="status" className="text-sm font-medium">{notice}</p>}
-          <Button type="submit" className="rounded-full px-5" data-action="submit-proposal" disabled={busy}>
+          {notice && <p role="status" className="rounded-xl border border-border bg-secondary/50 px-3.5 py-2.5 text-sm font-medium">{notice}</p>}
+          <Button
+            type="submit"
+            className="rounded-full px-5 font-semibold disabled:opacity-50"
+            style={{ backgroundColor: "var(--accent)", color: "var(--accent-fg)" }}
+            data-action="submit-proposal"
+            disabled={busy}
+          >
             {busy
               ? (isEn ? "Sending…" : t("proposals.submitting"))
               : uncertain
