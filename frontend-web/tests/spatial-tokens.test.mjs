@@ -78,4 +78,14 @@ test('Spatial Bento cascade neutralizes legacy quick-nav, 200px thumbnail overri
   assert.doesNotMatch(loginCss, /\.brand-period\s*\{[^}]*color:\s*#b8463b/s);
   assert.doesNotMatch(loginCss, /\.world-content\s+h2\s+em\s*\{[^}]*color:\s*#ac453e/s);
   assert.doesNotMatch(loginCss, /\.login-form-content\s+h1\s*>\s*span\s*\{[^}]*color:\s*#ac453e/s);
+
+  // Dark-mode WCAG AA tokens on /login error, help, divider, and dialog description
+  assert.match(loginCss, /\.login-error\s*\{[^}]*color:\s*var\(--danger/s);
+  assert.match(loginCss, /\.login-help\s*\{[^}]*color:\s*var\(--text-sub/s);
+  assert.match(loginCss, /\.login-help-dialog\s+\[data-slot="dialog-description"\]\s*\{[^}]*color:\s*var\(--text-sub/s);
+
+  // Pill dock badge allows multi-digit unread counts & comment-side-sheet is not duplicated in tokens.css
+  assert.match(globals, /\.pill-dock\s+\.nav-item\s+\.badge\s*\{[^}]*width:\s*auto\s*!important[^}]*min-width:\s*18px\s*!important/s);
+  const tokensCss = read('../src/app/tokens.css');
+  assert.doesNotMatch(tokensCss, /\.comment-side-sheet\[data-slot="dialog-content"\]/);
 });
