@@ -4,6 +4,7 @@ import com.socialapp.common.event.CommentCreatedEvent;
 import com.socialapp.common.event.FollowEvent;
 import com.socialapp.common.event.FriendRequestEvent;
 import com.socialapp.common.event.MessageEvent;
+import com.socialapp.common.event.PostDiscardedEvent;
 import com.socialapp.common.event.PostTaggedEvent;
 import com.socialapp.common.event.ReactionEvent;
 import com.socialapp.notification.document.Notification;
@@ -16,9 +17,11 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 
 import java.time.Instant;
+import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -241,5 +244,62 @@ class NotificationEventListenerTest {
         assertThat(captor.getValue().getType()).isEqualTo(NotificationType.FOLLOW);
         assertThat(captor.getValue().getTargetType()).isEqualTo("USER");
         assertThat(captor.getValue().getTargetId()).isEqualTo("alice");
+    }
+
+    // ---- PostDiscardedEvent (SE214-29 / AT-04, AT-22) ----
+
+    @Test
+    void onPostDiscarded_proposalRejected_notifiesAuthorWithoutRetryAt() {
+        Instant occurredAt = Instant.parse("2026-11-25T10:00:00Z");
+        when(notificationRepository.insert(any(Notification.class))).thenAnswer(inv -> inv.getArgument(0));
+        PostDiscardedEvent event = new PostDiscardedEvent(
+                "evt-reject-1", "post-pending-1", "proposal-1", "author-1", "admin-1",
+                "PROPOSAL_REJECTED", "Không xác minh được địa điểm", null, 2, occurredAt);
+
+        listener.onPostDiscarded(event);
+
+        ArgumentCaptor<Notification> captor = ArgumentCaptor.forClass(Notification.class);
+        verify(notificationRepository).insert(captor.capture());
+        Notification saved = captor.getValue();
+        assertThat(saved.getId()).isEqualTo("post-discarded:evt-reject-1");
+        assertThat(saved.getRecipientId()).isEqualTo("author-1");
+        assertThat(saved.getActorId()).isEqualTo("admin-1");
+        assertThat(saved.getType()).isEqualTo(NotificationType.POST_DISCARDED);
+        assertThat(saved.getTargetType()).isEqualTo("POST");
+        assertThat(saved.getTargetId()).isEqualTo("post-pending-1");
+        assertThat(saved.getMessage()).isEqualTo("Không xác minh được địa điểm");
+    }
+
+    @Test
+    void onPostDiscarded_reviewCooldown_notifiesAuthorWithRetryAtAndDeduplicatesRedelivery() {
+        Instant occurredAt = Instant.parse("2026-11-25T10:00:00Z");
+        Instant retryAt = Instant.parse("2026-12-25T10:00:00Z");
+        PostDiscardedEvent event = new PostDiscardedEvent(
+                "evt-cooldown-1", "post-review-2", "proposal-2", "author-1", "admin-1",
+                "REVIEW_COOLDOWN", "REVIEW requires 30 days between publications", retryAt, 2, occurredAt);
+
+        Notification persisted = Notification.builder()
+                .id("post-discarded:evt-cooldown-1")
+                .recipientId("author-1")
+                .actorId("admin-1")
+                .type(NotificationType.POST_DISCARDED)
+                .targetType("POST")
+                .targetId("post-review-2")
+                .message("REVIEW requires 30 days between publications. Có thể tạo REVIEW mới từ 2026-12-25T10:00:00Z")
+                .createdAt(occurredAt)
+                .build();
+        when(notificationRepository.insert(any(Notification.class)))
+                .thenAnswer(inv -> inv.getArgument(0))
+                .thenThrow(new DuplicateKeyException("duplicate"));
+        when(notificationRepository.findById("post-discarded:evt-cooldown-1"))
+                .thenReturn(Optional.of(persisted));
+
+        listener.onPostDiscarded(event);
+        listener.onPostDiscarded(event);
+
+        ArgumentCaptor<Notification> captor = ArgumentCaptor.forClass(Notification.class);
+        verify(notificationRepository, times(2)).insert(captor.capture());
+        assertThat(captor.getAllValues().get(0).getMessage()).contains("2026-12-25T10:00:00Z");
+        verify(notificationRepository, never()).save(any());
     }
 }
