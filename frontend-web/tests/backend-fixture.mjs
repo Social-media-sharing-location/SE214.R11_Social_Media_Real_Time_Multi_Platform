@@ -63,7 +63,7 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
     state = {
       requests: [], wsEvents: [], profiles: [profile(own, 'Thiên Sơn'), profile('user-2', 'Bạn Kiểm Thử'), profile('user-3', 'Người gửi lời mời'), profile('user-4', 'Người Lạ Kiểm Thử'), profile('admin-1', 'Fixture Admin')],
       posts: [post('post-1', 'user-2', 'Bài viết từ backend'), post('post-2', own, 'Bài viết của Thiên Sơn')],
-      comments: [], reactions: [], saved: [], reports: [], uploads: [], placeProposals: [], places: [], placePosts: [], placeRatings: Object.create(null), proposalIdempotency: Object.create(null), postIdempotency: Object.create(null),
+      comments: [], reactions: [], saved: [], reports: [], uploads: [], placeProposals: [], places: [], placePosts: [], pendingPlacePosts: [], placeRatings: Object.create(null), proposalIdempotency: Object.create(null), postIdempotency: Object.create(null),
       friendships: [{ id: 'friendship-1', requesterId: 'user-3', addresseeId: own, status: 'PENDING', createdAt: now, respondedAt: null }, { id: 'friendship-2', requesterId: 'user-2', addresseeId: own, status: 'ACCEPTED', createdAt: now, respondedAt: now }],
       follows: [{ followerId: own, followeeId: 'user-2' }, { followerId: 'user-2', followeeId: own }], blocks: [], dismissed: [],
       conversations: [{ id: 'conversation-1', type: 'PRIVATE', participantIds: [own, 'user-2'], lastMessagePreview: 'Tin nhắn từ backend', lastMessageAt: now, createdAt: now }],
@@ -252,7 +252,21 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
     };
     state.postIdempotency[idemKey] = { fingerprint, response };
     // PENDING_PLACE stays out of both the Feed and the Place post list until approval.
-    if (publishStatus === 'PENDING_PLACE') return response;
+    if (publishStatus === 'PENDING_PLACE') {
+      state.pendingPlacePosts.push({
+        postId,
+        placeProposalId,
+        authorId: actor,
+        postType: body.postType,
+        visibility: body.visibility,
+        publishStatus: 'PENDING_PLACE',
+        ...(body.content !== undefined ? { content: body.content } : {}),
+        mediaUrls,
+        ...(body.review !== undefined ? { review: body.review } : {}),
+        createdAt: now,
+      });
+      return response;
+    }
 
     state.posts.unshift({
       id: postId, authorId: actor, content: body.content || '', mediaUrls,
@@ -371,6 +385,20 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
       state.posts.unshift(post); return post;
     }
     if ((match = path.match(/^\/api\/posts\/([^/]+)(\/pin)?$/))) {
+      const pendingPost = !match[2] && method === 'GET' ? state.pendingPlacePosts.find(item => item.postId === match[1]) : null;
+      if (pendingPost) {
+        valid(pendingPost.authorId === actor, 'Post not found', 404, 'RESOURCE_NOT_FOUND');
+        return {
+          postId: pendingPost.postId,
+          postType: pendingPost.postType,
+          visibility: pendingPost.visibility,
+          placeProposalId: pendingPost.placeProposalId,
+          publishStatus: pendingPost.publishStatus,
+          editCount: 0,
+          version: 1,
+          accessMode: 'OWNER_STATE',
+        };
+      }
       const post = find('posts', match[1]);
       if (method === 'GET' && !match[2]) {
         // Mirrors PlaceLinkedPostService.read: typed posts and blocked authors return 404 when unauthorized.
@@ -473,8 +501,50 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
         const key = requireIdempotencyKey(headers.idempotencyKey);
         const proposal = state.placeProposals.find(item => item.id === match[1]);
         valid(proposal, 'Không tìm thấy đề xuất', 404, 'PROPOSAL_NOT_FOUND');
-        valid(body && typeof body === 'object' && !Array.isArray(body) && body.decision === 'APPROVE', 'Quyết định không hợp lệ', 422, 'INVALID_DECISION');
-        let resolved;
+        valid(
+          body && typeof body === 'object' && !Array.isArray(body) && (body.decision === 'APPROVE' || body.decision === 'REJECT'),
+          'Quyết định không hợp lệ',
+          422,
+          'INVALID_DECISION',
+        );
+        const idemKey = `${actor}:decide-proposal:${proposal.id}:${key}`;
+        if (body.decision === 'REJECT') {
+          valid(typeof body.reason === 'string' && body.reason.trim().length > 0, 'Cần lý do từ chối', 422, 'INVALID_DECISION');
+          const reason = body.reason.trim();
+          const fp = JSON.stringify({ decision: 'REJECT', reason });
+          const previous = state.proposalIdempotency[idemKey];
+          if (previous) {
+            valid(previous.fingerprint === fp, 'Khóa đã dùng cho dữ liệu khác', 409, 'IDEMPOTENCY_CONFLICT');
+            return previous.response;
+          }
+          if (proposal.status === 'APPROVED') valid(false, 'Đề xuất đã được quyết định ngược lại', 409, 'PROPOSAL_ALREADY_DECIDED');
+          if (proposal.status === 'REJECTED') {
+            const view = proposalView(proposal);
+            state.proposalIdempotency[idemKey] = { fingerprint: fp, response: view };
+            return view;
+          }
+          Object.assign(proposal, { status: 'REJECTED', rejectionReason: reason });
+          const linked = state.pendingPlacePosts.filter(item => item.placeProposalId === proposal.id && item.publishStatus === 'PENDING_PLACE');
+          for (const pending of linked) {
+            pending.publishStatus = 'DISCARDED';
+            pending.discardReason = reason;
+            state.notifications.unshift({
+              id: id('notification'),
+              recipientId: pending.authorId,
+              actorId: actor,
+              type: 'POST_DISCARDED',
+              targetType: 'POST',
+              targetId: pending.postId,
+              message: reason,
+              read: false,
+              createdAt: stamp(),
+            });
+          }
+          const view = proposalView(proposal);
+          state.proposalIdempotency[idemKey] = { fingerprint: fp, response: view };
+          return view;
+        }
+        let explicitLocation = null;
         if (body.location !== undefined) {
           const loc = body.location;
           valid(
@@ -485,8 +555,30 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
             422,
             'INVALID_LOCATION',
           );
-          resolved = { address: loc.address.trim(), latitude: normalizeZero(loc.latitude), longitude: normalizeZero(loc.longitude) };
-        } else {
+          explicitLocation = { address: loc.address.trim(), latitude: normalizeZero(loc.latitude), longitude: normalizeZero(loc.longitude) };
+        }
+        const fp = JSON.stringify({ decision: 'APPROVE', ...(explicitLocation ? { location: explicitLocation } : {}) });
+        const previous = state.proposalIdempotency[idemKey];
+        if (previous) {
+          valid(previous.fingerprint === fp, 'Khóa đã dùng cho dữ liệu khác', 409, 'IDEMPOTENCY_CONFLICT');
+          return previous.response;
+        }
+        if (proposal.status === 'REJECTED') valid(false, 'Đề xuất đã được quyết định ngược lại', 409, 'PROPOSAL_ALREADY_DECIDED');
+        if (proposal.status === 'APPROVED') {
+          if (explicitLocation) {
+            valid(
+              proposal.address === explicitLocation.address && proposal.latitude === explicitLocation.latitude && proposal.longitude === explicitLocation.longitude,
+              'Đề xuất đã được quyết định với vị trí khác',
+              409,
+              'PROPOSAL_ALREADY_DECIDED',
+            );
+          }
+          const view = proposalView(proposal);
+          state.proposalIdempotency[idemKey] = { fingerprint: fp, response: view };
+          return view;
+        }
+        let resolved = explicitLocation;
+        if (!resolved) {
           valid(
             typeof proposal.address === 'string' && proposal.address.trim().length > 0
               && validAxis(proposal.latitude, 90) && validAxis(proposal.longitude, 180),
@@ -495,24 +587,6 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
             'INVALID_LOCATION',
           );
           resolved = { address: proposal.address.trim(), latitude: normalizeZero(proposal.latitude), longitude: normalizeZero(proposal.longitude) };
-        }
-        const idemKey = `${actor}:decide-proposal:${proposal.id}:${key}`;
-        const fp = JSON.stringify({ decision: 'APPROVE', location: resolved });
-        const previous = state.proposalIdempotency[idemKey];
-        if (previous) {
-          valid(previous.fingerprint === fp, 'Khóa đã dùng cho dữ liệu khác', 409, 'IDEMPOTENCY_CONFLICT');
-          return previous.response;
-        }
-        if (proposal.status === 'APPROVED') {
-          valid(
-            proposal.address === resolved.address && proposal.latitude === resolved.latitude && proposal.longitude === resolved.longitude,
-            'Đề xuất đã được quyết định với vị trí khác',
-            409,
-            'PROPOSAL_ALREADY_DECIDED',
-          );
-          const view = proposalView(proposal);
-          state.proposalIdempotency[idemKey] = { fingerprint: fp, response: view };
-          return view;
         }
         // One synchronous fixture mutation, not evidence of PostgreSQL transaction atomicity.
         const place = {
@@ -528,6 +602,61 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
         };
         state.places.push(place);
         Object.assign(proposal, { status: 'APPROVED', address: resolved.address, latitude: resolved.latitude, longitude: resolved.longitude, placeId: place.id });
+        const linked = state.pendingPlacePosts.filter(item => item.placeProposalId === proposal.id && item.publishStatus === 'PENDING_PLACE');
+        const publishedIds = new Set();
+        const reviewedAuthors = new Set();
+        const publishedScores = [];
+        for (const pending of linked) {
+          if (pending.postType === 'REVIEW' && reviewedAuthors.has(pending.authorId)) {
+            const retryAt = new Date(Date.now() + 30 * 86_400_000).toISOString();
+            pending.publishStatus = 'DISCARDED';
+            pending.discardReason = 'REVIEW requires 30 days between publications';
+            state.notifications.unshift({
+              id: id('notification'),
+              recipientId: pending.authorId,
+              actorId: actor,
+              type: 'POST_DISCARDED',
+              targetType: 'POST',
+              targetId: pending.postId,
+              message: `REVIEW requires 30 days between publications. Có thể tạo REVIEW mới từ ${retryAt}`,
+              read: false,
+              createdAt: stamp(),
+            });
+            continue;
+          }
+          publishedIds.add(pending.postId);
+          const publishedAt = stamp();
+          state.posts.unshift({
+            id: pending.postId, authorId: pending.authorId, content: pending.content || '', mediaUrls: pending.mediaUrls,
+            privacy: pending.visibility, customAudienceUserIds: [], taggedUserIds: [], groupId: null, pageId: null,
+            sharedPostId: null, sharedReelId: null, pinned: false, commentCount: 0, reactionCount: 0, shareCount: 0,
+            createdAt: publishedAt, updatedAt: publishedAt,
+            postType: pending.postType, placeId: place.id, publishStatus: 'PUBLISHED', editCount: 0, version: 1, accessMode: 'FULL',
+            ...(pending.review !== undefined ? { review: pending.review } : {}),
+          });
+          state.placePosts.push({
+            postId: pending.postId,
+            placeId: place.id,
+            authorId: pending.authorId,
+            postType: pending.postType,
+            visibility: pending.visibility,
+            ...(pending.content !== undefined ? { content: pending.content } : {}),
+            ...(pending.mediaUrls.length ? { mediaUrls: pending.mediaUrls } : {}),
+            ...(pending.review !== undefined ? { review: pending.review } : {}),
+            publishedAt,
+          });
+          if (pending.postType === 'REVIEW') {
+            reviewedAuthors.add(pending.authorId);
+            if (typeof pending.review?.authorScore === 'number') publishedScores.push(pending.review.authorScore);
+          }
+        }
+        if (publishedIds.size) {
+          state.pendingPlacePosts = state.pendingPlacePosts.filter(item => !publishedIds.has(item.postId));
+        }
+        if (publishedScores.length) {
+          const avg = publishedScores.reduce((sum, score) => sum + score, 0) / publishedScores.length;
+          state.placeRatings[place.id] = { placeId: place.id, rating: Number(avg.toFixed(1)), nReview: publishedScores.length, summaryVersion: 1 };
+        }
         const view = proposalView(proposal);
         state.proposalIdempotency[idemKey] = { fingerprint: fp, response: view };
         return view;
@@ -754,6 +883,10 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
       }
       if (method === 'GET' && !req.headers.authorization && /^\/api\/posts\/([^/]+)$/.test(path) && !['/api/posts/batch', '/api/posts/search'].includes(path)) {
         const postId = path.slice('/api/posts/'.length);
+        if (state.pendingPlacePosts.some(item => item.postId === postId)) {
+          entry.actor = null;
+          valid(false, 'Post not found', 404, 'RESOURCE_NOT_FOUND');
+        }
         const post = state.posts.find(item => item.id === postId);
         if (post && post.postType !== undefined) {
           entry.actor = null;
