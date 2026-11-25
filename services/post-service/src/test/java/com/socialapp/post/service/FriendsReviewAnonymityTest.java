@@ -85,7 +85,7 @@ class FriendsReviewAnonymityTest {
         when(posts.mediaUrls("review")).thenReturn(List.of("/api/media/m1/content/photo.jpg"));
         when(posts.attributes("review")).thenReturn(List.of());
         when(idempotency.replay(anyString(), anyString(), anyString())).thenReturn(Optional.empty());
-        when(ratingRows.summary("review")).thenReturn(ReviewRatingRepository.Summary.NONE);
+        when(ratingRows.summary("review")).thenReturn(Optional.of(new ReviewRatingRepository.Summary(2, 0, null, 1)));
         when(audience.placeVisible("place")).thenReturn(true);
         when(audience.published("place", 20, 0)).thenReturn(List.of(PlaceLinkedPostReadTest.row("FRIENDS")));
         when(audience.countPublished("place")).thenReturn(1L);
