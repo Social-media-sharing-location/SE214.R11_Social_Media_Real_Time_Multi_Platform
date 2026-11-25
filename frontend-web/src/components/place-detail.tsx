@@ -61,14 +61,58 @@ function safeLocale(social: unknown): {
   };
 }
 
+function authorMonogram(label: string, anonymous: boolean): string {
+  if (anonymous) return "?";
+  const parts = label.trim().split(/\s+/).filter(Boolean);
+  if (!parts.length) return "?";
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+}
+
+function ReviewAuthorAvatar({ label, anonymous }: { label: string; anonymous: boolean }) {
+  const initials = authorMonogram(label, anonymous);
+  return (
+    <span
+      aria-hidden="true"
+      className="inline-flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden rounded-full border border-border"
+    >
+      <svg viewBox="0 0 32 32" className="h-full w-full">
+        <defs>
+          <linearGradient id={anonymous ? "anonAv" : "authAv"} x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" stopColor={anonymous ? "#334155" : "#0f2930"} />
+            <stop offset="100%" stopColor={anonymous ? "#475569" : "#0d9488"} />
+          </linearGradient>
+        </defs>
+        <rect width="32" height="32" rx="16" fill={`url(#${anonymous ? "anonAv" : "authAv"})`} />
+        <text
+          x="50%"
+          y="54%"
+          dominantBaseline="middle"
+          textAnchor="middle"
+          fill="#ffffff"
+          fontSize="11"
+          fontWeight="700"
+          fontFamily="system-ui, -apple-system, sans-serif"
+        >
+          {initials}
+        </text>
+      </svg>
+    </span>
+  );
+}
+
 function renderPlacePostCard(post: PlacePostRead, authenticated: boolean, locale: Locale) {
   const isEn = locale === "en";
   if (post.accessMode === "ANONYMOUS_READ_ONLY") {
+    const anonLabel = isEn ? "Anonymous user" : post.authorDisplay;
     return (
       <article key={post.postId} className="bento-shell">
         <div className="bento-core space-y-2 p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="font-semibold text-foreground">{isEn ? "Anonymous user" : post.authorDisplay}</span>
+            <div className="flex items-center gap-2">
+              <ReviewAuthorAvatar label={anonLabel} anonymous />
+              <span className="font-semibold text-foreground">{anonLabel}</span>
+            </div>
             <span className="rounded-full bg-secondary px-2.5 py-0.5 text-xs text-muted-foreground">
               {isEn ? "Read-only · Friends" : "Chỉ đọc · Bạn bè"}
             </span>
@@ -93,6 +137,7 @@ function renderPlacePostCard(post: PlacePostRead, authenticated: boolean, locale
       <div className="bento-core space-y-3 p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
+            <ReviewAuthorAvatar label={authorLabel} anonymous={!canViewAuthor} />
             {authenticated && canViewAuthor ? (
               <Link
                 href={`/profile/${encodeURIComponent(post.author.id)}`}
@@ -189,6 +234,12 @@ export function PlaceDetail({ id }: { id: string }) {
   const [primaryReload, setPrimaryReload] = useState(0);
   const [ratingReload, setRatingReload] = useState(0);
   const [postsReload, setPostsReload] = useState(0);
+  const mapWrapperRef = useRef<HTMLDivElement>(null);
+  const [rawMapPhase, setRawMapPhase] = useState<{ id: string; phase: "loading" | "ready" | "unconfigured" | "error" }>({
+    id,
+    phase: "loading",
+  });
+  const mapPhase = rawMapPhase.id === id ? rawMapPhase.phase : "loading";
 
   const primaryKey = `${id}:${sessionKey}:${primaryReload}`;
   const ratingKey = `${id}:${sessionKey}:${ratingReload}`;
@@ -346,6 +397,42 @@ export function PlaceDetail({ id }: { id: string }) {
     };
   }, [id, postsKey, authenticated]);
 
+  const mapPlace = placeState.status === "ready" ? placeState.data : null;
+  const hasCoords = Boolean(
+    mapPlace && mapPlace.location.latitude !== null && mapPlace.location.longitude !== null,
+  );
+
+  useEffect(() => {
+    const container = mapWrapperRef.current;
+    if (!hasCoords || !container || typeof MutationObserver !== "function") return;
+    let active = true;
+    const syncMapPhase = () => {
+      if (!active) return;
+      const region = container.querySelector('[role="region"]');
+      const alertEl = container.querySelector('[role="alert"]');
+      if (region && !region.hasAttribute("hidden") && region.getAttribute("aria-busy") === "false") {
+        setRawMapPhase({ id, phase: "ready" });
+        return;
+      }
+      if (alertEl) {
+        const message = alertEl.textContent || "";
+        setRawMapPhase({
+          id,
+          phase: message.includes("chưa được cấu hình") || message.includes("not configured") ? "unconfigured" : "error",
+        });
+        return;
+      }
+      setRawMapPhase({ id, phase: "loading" });
+    };
+    void Promise.resolve().then(syncMapPhase);
+    const observer = new MutationObserver(syncMapPhase);
+    observer.observe(container, { childList: true, subtree: true, attributes: true, characterData: true });
+    return () => {
+      active = false;
+      observer.disconnect();
+    };
+  }, [hasCoords, placeState.status, id]);
+
   if (placeState.status === "loading") {
     return (
       <section className="bento-shell" role="status">
@@ -387,7 +474,6 @@ export function PlaceDetail({ id }: { id: string }) {
   }
 
   const place = placeState.data;
-  const hasCoords = place.location.latitude !== null && place.location.longitude !== null;
   const mapPoint = hasCoords
     ? { latitude: place.location.latitude as number, longitude: place.location.longitude as number }
     : null;
@@ -482,7 +568,8 @@ export function PlaceDetail({ id }: { id: string }) {
                 <Button
                   type="button"
                   id="placeWritePostBtn"
-                  className="h-auto rounded-full px-4 py-2 text-xs font-semibold"
+                  className="h-auto rounded-full px-4 py-2 text-xs font-semibold disabled:opacity-50"
+                  style={{ backgroundColor: "var(--accent)", color: "var(--accent-fg)" }}
                   onClick={() => openComposerForPlace(place)}
                 >
                   {isEn ? "Write a post here" : "Viết bài tại địa điểm này"}
@@ -504,7 +591,93 @@ export function PlaceDetail({ id }: { id: string }) {
             </div>
           </div>
 
-          <PlaceMap key={place.id} point={mapPoint} placeName={place.name} locale={locale} />
+          <div
+            ref={mapWrapperRef}
+            data-map-status={hasCoords ? mapPhase : "no-coordinates"}
+            className={
+              hasCoords && mapPhase !== "ready"
+                ? [
+                    "space-y-3 rounded-2xl border p-4",
+                    "[&_section]:!border-0 [&_section]:!bg-transparent [&_section]:!p-0",
+                    mapPhase === "error"
+                      ? "[&_[role='alert']]:!text-[var(--danger)] [&_[role='alert']]:!m-0 [&_[role='alert']]:!text-xs"
+                      : "[&_[role='alert']]:!text-[var(--text-sub)] [&_[role='alert']]:!m-0 [&_[role='alert']]:!text-xs",
+                  ].join(" ")
+                : "space-y-3"
+            }
+            style={
+              hasCoords && mapPhase !== "ready"
+                ? {
+                    background:
+                      "radial-gradient(circle at 82% 24%, rgba(13, 148, 136, 0.14), transparent 56%), var(--surface-subtle)",
+                    borderColor: "var(--border-subtle)",
+                  }
+                : undefined
+            }
+          >
+            {hasCoords && mapPhase !== "ready" && (
+              <div
+                className="relative overflow-hidden rounded-xl border p-4"
+                style={{
+                  backgroundColor: "var(--surface-card)",
+                  borderColor: "var(--border-subtle)",
+                }}
+              >
+                <svg
+                  aria-hidden="true"
+                  viewBox="0 0 560 150"
+                  className="pointer-events-none absolute inset-0 h-full w-full opacity-45"
+                >
+                  <path
+                    d="M0 36 H560 M0 78 H560 M0 118 H560 M84 0 V150 M210 0 V150 M350 0 V150 M472 0 V150"
+                    stroke="var(--map-grid)"
+                    strokeWidth="1"
+                  />
+                  <path
+                    d="M-20 110 C 110 88, 220 132, 340 82 S 470 46, 580 70"
+                    fill="none"
+                    stroke="var(--map-water-deep)"
+                    strokeWidth="10"
+                    strokeLinecap="round"
+                    opacity="0.5"
+                  />
+                  <circle cx="332" cy="84" r="7" fill="var(--accent)" />
+                  <circle cx="332" cy="84" r="18" fill="var(--accent)" opacity="0.2" />
+                </svg>
+                <div className="relative flex flex-wrap items-center justify-between gap-3">
+                  <div className="space-y-1 min-w-0">
+                    <span
+                      className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold"
+                      style={{
+                        backgroundColor: "var(--surface-subtle)",
+                        borderColor: "var(--border-subtle)",
+                        color: "var(--text-sub)",
+                      }}
+                    >
+                      <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: "var(--accent)" }} />
+                      {isEn ? "Saigon Coordinate Preview" : "Xem trước tọa độ Sài Gòn"}
+                    </span>
+                    <p className="text-sm font-semibold text-foreground break-words m-0">{place.name}</p>
+                    <p className="text-xs break-words m-0" style={{ color: "var(--text-sub)" }}>
+                      {place.location.address}
+                    </p>
+                  </div>
+                  <div
+                    className="rounded-xl border px-3 py-2 text-xs font-semibold tabular-nums shrink-0"
+                    style={{
+                      backgroundColor: "var(--surface-subtle)",
+                      borderColor: "var(--border-subtle)",
+                      color: "var(--text-main)",
+                    }}
+                  >
+                    {formatCoordinate(place.location.latitude as number)},{" "}
+                    {formatCoordinate(place.location.longitude as number)}
+                  </div>
+                </div>
+              </div>
+            )}
+            <PlaceMap key={place.id} point={mapPoint} placeName={place.name} locale={locale} />
+          </div>
         </div>
       </section>
 
