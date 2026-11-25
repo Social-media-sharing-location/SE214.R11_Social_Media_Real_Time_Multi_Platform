@@ -9,6 +9,7 @@ import { normalizeAudiencePreference, openComposerDraftForPlace, parseTypedPostC
 import type { PlaceDetail } from "@/lib/place-contract";
 import type { CommentDto, ConversationDto, FollowStatusDto, FriendshipDto, FriendshipStatusDto, MessageDto, NotificationDto, PageDto, PostDto, ProfileDto } from "@/lib/backend";
 import { NO_RELATION, mapRelationshipError, parseFollowStatus, parseFriendshipStatus, revokedPostIds, type FriendshipRelation } from "@/lib/social-relationship-contract";
+import { DEFAULT_LOCALE, loadStoredLocale, normalizeLocale, saveStoredLocale, type Locale } from "@/lib/i18n";
 import type { Attachment, ComposerDraft, Conversation, Message, Person, Post, Preview } from "@/lib/types";
 
 /** Drafts persisted by older sessions may lack the typed fields; fill them before merging. */
@@ -61,6 +62,15 @@ function useSocialState() {
   const postCache = useRef<{ posts: Post[]; feedIds: string[]; profilePostIds: Record<string, string[]> }>({ posts: [], feedIds: [], profilePostIds: {} });
   const [notifications, setNotifications] = useState<NotificationView[]>([]);
   const [preferences, setPreferences] = useState({ audience: "Public", notifications: true }), [theme, setTheme] = useState("light");
+  const [locale, setLocaleState] = useState<Locale>(DEFAULT_LOCALE);
+  const setLocale = useCallback((next: Locale | ((current: Locale) => Locale)) => {
+    setLocaleState(current => {
+      const resolved = normalizeLocale(typeof next === "function" ? next(current) : next);
+      saveStoredLocale(resolved);
+      if (typeof document !== "undefined") document.documentElement.lang = resolved;
+      return resolved;
+    });
+  }, []);
   const [composerDraft, setComposerDraft] = useState<ComposerDraft>({ text: "", attachments: [], audience: null });
   const [composerSignal, setComposerSignal] = useState(0);
   const [messageDrafts, setMessageDrafts] = useState<Record<string, string>>({}), [draftAccount, setDraftAccount] = useState("");
@@ -538,7 +548,19 @@ function useSocialState() {
     const link = `${window.location.origin}/post/${encodeURIComponent(id)}`; for (const recipient of [...new Set(recipients)]) await sendMessage(recipient, link); setShareFlight({ id: ++shareCounter.current, from }); return true;
   }), [perform, sendMessage]);
   const readNotifications = useCallback((ids: string[]) => perform(async () => { await Promise.all(ids.map(id => api.request(`/api/notifications/${encodeURIComponent(id)}/read`, { method: "PUT" }))); setNotifications(current => current.map(item => ids.includes(item.id) ? { ...item, unread: false } : item)); }), [perform]);
-  useEffect(() => { void Promise.resolve().then(() => { api.restoreSession(); setReady(true); }); }, []);
+  useEffect(() => {
+    void Promise.resolve().then(() => {
+      api.restoreSession();
+      const storedLocale = loadStoredLocale();
+      setLocaleState(storedLocale);
+      if (typeof document !== "undefined") document.documentElement.lang = storedLocale;
+      try {
+        const storedTheme = localStorage.getItem("vibesocial_theme");
+        if (storedTheme === "dark" || storedTheme === "light") setTheme(storedTheme);
+      } catch { /* ignore private-browsing storage errors */ }
+      setReady(true);
+    });
+  }, []);
   useEffect(() => {
     if (!ready) return;
     let active = true;
@@ -620,6 +642,7 @@ function useSocialState() {
   }, [draftAccount, session?.accountId, composerDraft.text, composerDraft.audience, messageDrafts, preferences]);
   useEffect(() => { postCache.current = { posts, feedIds, profilePostIds }; }, [posts, feedIds, profilePostIds]);
   useEffect(() => { document.documentElement.dataset.theme = theme; document.documentElement.classList.toggle("dark", theme === "dark"); try { localStorage.setItem("vibesocial_theme", theme); } catch {} }, [theme]);
+  useEffect(() => { document.documentElement.lang = locale; }, [locale]);
   useEffect(() => { if (!toast) return; const timer = setTimeout(() => writeToast(""), 4200); return () => clearTimeout(timer); }, [toast]);
   const setPreview = useCallback((value: Preview | null) => { if (value) previewFocus.current = document.activeElement as HTMLElement; writePreview(value); }, []);
   const trackObjectURL = useCallback((url: string, blob: Blob) => { objectURLs.current.set(url, blob); }, []);
@@ -634,7 +657,7 @@ function useSocialState() {
     people, self: people.find(person => person.id === session?.accountId) || emptySelf,
     posts, feedPosts, hasMoreFeed, loadMoreFeed, conversations, friends, requests, following, saved,
     blocked, friendshipStatuses, profilePostIds,
-    notifications, preferences, setPreferences, theme, setTheme,
+    notifications, preferences, setPreferences, theme, setTheme, locale, setLocale,
     preview, setPreview, previewFocus, composerDraft, setComposerDraft, messageDrafts, setMessageDrafts,
     storageStatus: "Bản nháp/tùy chọn lưu theo tài khoản trên trình duyệt; dữ liệu nghiệp vụ lưu ở backend.", storageError,
     toast, setToast, shareFlight, clearShareFlight, chatConnected,
