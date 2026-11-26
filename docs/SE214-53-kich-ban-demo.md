@@ -46,7 +46,7 @@
 | Mức | Môi trường | Khi nào dùng | Điều kiện sẵn sàng |
 |---|---|---|---|
 | A (chính) | Production/staging Azure + frontend Cloudflare Workers | Khi #93 đã deploy, smoke lại 5 luồng chính đạt ở T-1 | Health check nội bộ toàn bộ service trên VM đạt; Maps key đã giới hạn referrer theo domain production; **đã gỡ cờ preview `NEXT_PUBLIC_PROPOSALS_FIXTURE_PREVIEW` cho `/proposals` và `/proposals/admin` (thuộc #92/#93)** để không trả 404 trên UI Cloudflare Workers (nếu chưa gỡ, Bước 3–4 chuyển sang dự phòng qua API/Swagger); tài khoản seed đã tạo |
-| B (dự phòng) | Stack native trên máy trình chiếu (`infra/no-docker/scripts/Start.ps1`, dữ liệu cloud demo của nhóm) | Môi trường A lỗi trước hoặc trong buổi | `Doctor.ps1` đạt; `.runtime/env.ps1` và `frontend-web/.env.local` đã cấu hình (nếu #92 chưa gỡ gate preview trên `main` thì phải bật `NEXT_PUBLIC_PROPOSALS_FIXTURE_PREVIEW=1` khi chạy Mức B, hoặc dùng dự phòng API/Swagger cho Bước 3–4); đã khởi động và chạy thử luồng 1–3 ngay trước buổi |
+| B (dự phòng) | Stack native trên máy trình chiếu (`infra/no-docker/scripts/Start.ps1`, dữ liệu cloud demo của nhóm) | Môi trường A lỗi trước hoặc trong buổi | `Doctor.ps1` đạt; `.runtime/env.ps1` và `frontend-web/.env.local` đã cấu hình (nếu #92 chưa gỡ gate preview trên `main` thì phải bật `NEXT_PUBLIC_PROPOSALS_FIXTURE_PREVIEW=1` khi chạy Mức B, hoặc dùng dự phòng API/Swagger cho Bước 3–4; lưu ý preview ảnh đề xuất trên `/proposals/admin` trả 404 nếu `#91`/`#92` chưa cấp ACL đọc `proposal_images` cho Admin); đã khởi động và chạy thử luồng 1–3 ngay trước buổi |
 | C (dự phòng cuối) | Video quay sẵn luồng 1–8 trên A hoặc B, cộng fixture kết nối frontend (`frontend-web/tests/CONNECTED_FIXTURE.md`) | Cả A và B lỗi | Video đã kiểm tra phát được offline; khi dùng fixture phải nói rõ đây là dữ liệu fixture, **không** phải backend thật |
 
 Phương án theo lỗi cụ thể:
@@ -71,7 +71,7 @@ Tạo qua UI/API trên môi trường demo trước buổi (T-1). Không dùng e
 | U-OWNER | Chủ Fanpage "Cà phê Góc Sân" | Gửi xác minh Fanpage, xem Fanpage Hub |
 | PL-01 | Place có sẵn "Cà phê Góc Sân" (danh mục cafe), có tọa độ | Trang Place (Bước 5), REVIEW Bạn bè (Bước 8), Fanpage (Bước 10) |
 | PL-02 | Place thứ hai để tìm kiếm không dấu ("Bun cha" ↔ "Bún chả"), **chưa có REVIEW của An** | Tìm kiếm (Bước 2); Place dự phòng cho Bước 6 nếu không tạo Place mới ở Bước 3–4 |
-| P-01 | Tại `PL-01`: **1 REVIEW Bạn bè của An (`U-AN`)** và **2 REVIEW Công khai do Bình (`U-BINH`) và Chi (`U-CHI`) đăng** (mỗi tác giả 1 REVIEW để không chạm `409 REVIEW_COOLDOWN`), kèm 2–3 lượt chấm điểm cộng đồng chéo | Điểm Place ban đầu (Bước 5), kiểm tra quyền riêng tư & ẩn danh (Bước 8) |
+| P-01 | Tại `PL-01`: **1 REVIEW Bạn bè của An (`U-AN`) bắt buộc đính kèm ít nhất 1 ảnh** (lưu sẵn URL ảnh từ phiên `U-AN`/`U-BINH` để kiểm thử AT-37 ở Bước 8) và **2 REVIEW Công khai do Bình (`U-BINH`) và Chi (`U-CHI`) đăng** (mỗi tác giả 1 REVIEW để không chạm `409 REVIEW_COOLDOWN`), kèm 2–3 lượt chấm điểm cộng đồng chéo | Điểm Place ban đầu (Bước 5), kiểm tra quyền riêng tư, ẩn danh & bảo vệ URL ảnh (Bước 8) |
 | P-02 | 1 đề xuất Place của An đang chờ, có ảnh và ghim, kèm 1 SHARE chờ | Dự phòng cho bước đề xuất khi Maps lỗi |
 | F-01 | Fanpage "Cà phê Góc Sân" của U-OWNER, đơn xác minh PL-01 đang chờ | Bước Fanpage |
 
@@ -83,11 +83,11 @@ Tạo qua UI/API trên môi trường demo trước buổi (T-1). Không dùng e
 | 1 | Đăng nhập | Thiên Sơn | Đăng nhập live tài khoản An trên cửa sổ 1; xác nhận các cửa sổ/profile độc lập đã đăng nhập sẵn cho Bình (cửa sổ 2), Chi (cửa sổ 3), Dũng (`U-DUNG`, cửa sổ 4), Admin (`U-ADMIN`, cửa sổ 5) và chủ Fanpage (`U-OWNER`, cửa sổ 6) | Sáu phiên độc lập sẵn sàng cho Bước 4–10 mà không phải đăng nhập tay `U-DUNG`, `U-ADMIN` hay `U-OWNER` giữa buổi | FR đăng nhập |
 | 2 | Tìm Place | Trường Sơn | Tìm "bun cha" | Ra PL-02 dù gõ không dấu | AT-38 |
 | 3 | Đề xuất Place + ghim Maps | Trường Sơn | An tạo đề xuất Place mới (`PL-NEW`) có ảnh, chọn ghim trên `/proposals`, đăng 1 SHARE chờ *(yêu cầu đã gỡ gate `NEXT_PUBLIC_PROPOSALS_FIXTURE_PREVIEW` thuộc #92/#93; dự phòng: gọi API/Swagger)* | Đề xuất ở trạng thái chờ; SHARE chưa hiện công khai | AT-01, AT-41 |
-| 4 | Admin duyệt | Hoàng | U-ADMIN duyệt đề xuất trên `/proposals/admin` *(dự phòng: gọi API/Swagger)* | Place mới `PL-NEW` có trang, SHARE chờ được đăng | AT-02–04, AT-22 |
+| 4 | Admin duyệt | Hoàng | U-ADMIN duyệt đề xuất trên `/proposals/admin` *(dự phòng: gọi API/Swagger; lưu ý: trên `main` hiện tại `MediaService` chưa cấp ACL đọc `proposal_images` cho Admin nên nếu `#91`/`#92` chưa bổ sung trước T-1 thì thao tác duyệt vẫn thành công nhưng preview ảnh đề xuất trên `/proposals/admin` sẽ trả 404 kèm thông báo không tải được ảnh)* | Place mới `PL-NEW` có trang, SHARE chờ được đăng | AT-02–04, AT-22 |
 | 5 | Trang Place, chỉ đường | Thiên Sơn | Mở PL-01: ghim, nút Chỉ đường, danh sách bài (`P-01` gồm REVIEW Công khai của Bình/Chi và điểm Place ban đầu) | Bản đồ đúng tọa độ; nếu Maps lỗi thì hiện địa chỉ + tọa độ | AT-42–46 |
 | 6 | SHARE / REVIEW | Thiên Sơn | An đăng 1 REVIEW Công khai tại **Place mới `PL-NEW` vừa duyệt ở Bước 4** (hoặc tại `PL-02` nếu Bước 3–4 dùng dự phòng chưa tạo Place mới — tránh `PL-01` nơi An đã có REVIEW seed để không chạm cooldown 30 ngày), rồi sửa nội dung 1 lần | Đăng thành công (không bị `409 REVIEW_COOLDOWN`); hiển thị số lượt sửa còn lại (còn 1/2 lượt) | AT-05, AT-47 |
 | 7 | Rating 50/50 | Tú | Bình chấm điểm cộng đồng cho REVIEW Công khai An vừa đăng ở Bước 6 | Điểm REVIEW (P = 50% A + 50% C) và điểm Place cập nhật theo công thức log₂ | AT-10–14 |
-| 8 | Privacy | Tú | Mở REVIEW Bạn bè đã seed của An tại `PL-01` (`P-01`) lần lượt trên cửa sổ của Bình, Chi và Dũng (`U-DUNG`) | Bình thấy đủ; Chi thấy ẩn danh chỉ đọc; Dũng không thấy; mở trực tiếp URL ảnh bài Bạn bè bằng Chi/Dũng nhận 404 | AT-06–09, AT-30, AT-37 |
+| 8 | Privacy | Tú | Mở REVIEW Bạn bè đã seed (có ảnh đính kèm) của An tại `PL-01` (`P-01`) lần lượt trên cửa sổ của Bình, Chi và Dũng (`U-DUNG`), rồi mở trực tiếp URL ảnh bài Bạn bè (lấy từ phiên `U-AN`/`U-BINH`) trên cửa sổ Chi và Dũng | Bình thấy đủ (gồm ảnh); Chi thấy ẩn danh chỉ đọc; Dũng không thấy; mở trực tiếp URL ảnh bài Bạn bè bằng Chi/Dũng nhận 404 | AT-06–09, AT-30, AT-37 |
 | 9 | Thuộc tính | Tú | **Không demo** — chưa có (#78–#80). Nêu trong slide giới hạn | — | AT-25–29 |
 | 10 | Fanpage | Hoàng | U-ADMIN duyệt đơn xác minh F-01 trên hàng đợi duyệt; U-OWNER mở Fanpage Hub (Phase 1 đã merge ở PR #109) kiểm tra trạng thái xác minh chi nhánh và phân quyền vai trò | Fanpage thành chính thức của PL-01; một Place không có 2 Fanpage chính thức; hiển thị vai trò quản trị trên Fanpage Hub (không demo phản hồi REVIEW vì thuộc #82 chưa có) | AT-31, AT-32 |
 | 11 | Thông báo | Trường Sơn | Chỉ demo nếu #89 (PR #113) đã merge: An xem thông báo duyệt đề xuất và bài chờ đã đăng | Thông báo đúng người nhận | FR-03, FR-06 |
@@ -114,7 +114,7 @@ Phân công người trình bày ở trên là **đề xuất** theo vai trò tr
 
 - [ ] Đối chiếu lại bảng mục 2 với `main`: issue/PR nào đã merge, bằng chứng nào mới.
 - [ ] Chốt môi trường A (#93) hoặc quyết định dùng B làm chính.
-- [ ] Kiểm tra trạng thái gỡ cờ preview `NEXT_PUBLIC_PROPOSALS_FIXTURE_PREVIEW` cho `/proposals` và `/proposals/admin` (#92/#93); nếu chưa gỡ ở production, chuẩn bị sẵn request API/Swagger dự phòng cho Bước 3–4 (và bật biến môi trường trên Mức B nếu chạy Mức B).
+- [ ] Kiểm tra trạng thái gỡ cờ preview `NEXT_PUBLIC_PROPOSALS_FIXTURE_PREVIEW` cho `/proposals` và `/proposals/admin` (#92/#93) và kiểm tra xem `#91`/`#92` đã bổ sung ACL đọc `proposal_images` cho Admin trên `/proposals/admin` chưa; nếu chưa gỡ gate trên production, chuẩn bị sẵn request API/Swagger dự phòng cho Bước 3–4 (và bật biến môi trường trên Mức B nếu chạy Mức B).
 - [ ] Họp 15 phút xác nhận người trình bày và người dự phòng.
 
 **T-1 (06/12/2026)**
