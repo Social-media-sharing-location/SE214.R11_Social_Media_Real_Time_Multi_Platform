@@ -1145,3 +1145,69 @@ test('SE214-76: removeFriend, blockUser, and session reset purge saved posts cle
   assert.deepEqual(Array.from(h.render().saved), []);
   assert.equal(h.render().savedSynced, false);
 });
+
+test('SE214-76: legacy /api/posts/batch hydration in refreshSaved preserves cached typed post metadata while fresh typed loadPost updates it', async () => {
+  const h = harness();
+  let typedVersion = 2;
+  let typedScore = 5;
+  h.setRequest((path, options, previous) => {
+    if (path === '/api/posts/rev-saved-1') {
+      return {
+        postId: 'rev-saved-1',
+        postType: 'REVIEW',
+        visibility: 'PUBLIC',
+        placeId: 'place-coffee-1',
+        publishStatus: 'PUBLISHED',
+        version: typedVersion,
+        editCount: 1,
+        accessMode: 'FULL',
+        permissions: { canViewAuthor: true, canReact: true, canComment: true, canRate: true },
+        author: { id: 'user-2', displayName: 'Reviewer' },
+        content: 'Cà phê rất ngon',
+        review: { authorScore: typedScore, attributes: [{ attributeId: 'drink-quality', score: typedScore }] },
+      };
+    }
+    if (path.startsWith('/api/saved/mine')) {
+      return authorPage([{ id: 's-typed-1', targetType: 'POST', targetId: 'rev-saved-1', createdAt: '2026-11-26T04:00:00Z' }]);
+    }
+    if (path.startsWith('/api/posts/batch')) {
+      // Real post-service GET /api/posts/batch returns legacy Post entities without postType/placeId/review.
+      return [{
+        id: 'rev-saved-1',
+        authorId: 'user-2',
+        content: 'Cà phê rất ngon (synced)',
+        privacy: 'PUBLIC',
+        reactionCount: 7,
+        commentCount: 2,
+        createdAt: '2026-11-26T01:00:00Z',
+      }];
+    }
+    if (path.startsWith('/api/reactions/me')) return undefined;
+    return previous(path, options);
+  });
+
+  await h.render().loadPost('rev-saved-1');
+  await tick();
+  await h.render().refreshSaved();
+  await tick();
+
+  const afterBatch = h.render().posts.find(p => p.id === 'rev-saved-1');
+  assert.equal(afterBatch?.postType, 'REVIEW');
+  assert.equal(afterBatch?.placeId, 'place-coffee-1');
+  assert.equal(afterBatch?.authorScore, 5);
+  assert.equal(afterBatch?.version, 2);
+  assert.equal(afterBatch?.editCount, 1);
+  assert.deepEqual(Array.from(afterBatch?.reviewAttributes || [], item => ({ ...item })), [{ attributeId: 'drink-quality', score: 5 }]);
+  assert.equal(afterBatch?.permissions?.canRate, true);
+  assert.equal(afterBatch?.text, 'Cà phê rất ngon (synced)');
+  assert.equal(afterBatch?.likes, 7);
+
+  // Fresh typed read must still overwrite cached typed fields.
+  typedVersion = 3;
+  typedScore = 4;
+  await h.render().loadPost('rev-saved-1');
+  await tick();
+  const afterTypedReload = h.render().posts.find(p => p.id === 'rev-saved-1');
+  assert.equal(afterTypedReload?.version, 3);
+  assert.equal(afterTypedReload?.authorScore, 4);
+});
