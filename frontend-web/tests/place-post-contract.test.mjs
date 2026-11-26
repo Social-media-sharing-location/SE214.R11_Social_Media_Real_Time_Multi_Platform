@@ -548,3 +548,24 @@ test('mapTypedPostError translates Sprint 2 edit, rating, and closure codes in v
     assert.notEqual(vi, en);
   }
 });
+
+test('PR108-1 & PR108-4: canPostToTarget blocks MERGED/ARCHIVED recordStatus and getTypedEditEligibility allows omitted publishStatus', () => {
+  const mergedPlace = { kind: 'place', place: { ...ACTIVE_PLACE.place, businessStatus: 'ACTIVE', recordStatus: 'MERGED' } };
+  assert.equal(canPostToTarget(mergedPlace, 'SHARE').allowed, false);
+  assert.equal(canPostToTarget(mergedPlace, 'REVIEW').allowed, false);
+  assert.ok(validateTypedPostDraft(draft({ target: mergedPlace }))?.target);
+
+  const archivedTempPlace = { kind: 'place', place: { ...ACTIVE_PLACE.place, businessStatus: 'TEMPORARILY_CLOSED', recordStatus: 'ARCHIVED' } };
+  assert.equal(canPostToTarget(archivedTempPlace, 'SHARE').allowed, false);
+
+  assert.deepEqual(
+    getTypedEditEligibility({ own: true, postType: 'SHARE', editCount: 1 }, 'ACTIVE', 'ACTIVE'),
+    { allowed: true, remainingEdits: 1 },
+  );
+  for (const status of ['PENDING_PLACE', 'PUBLISHING', 'DISCARDED', 'DELETED']) {
+    assert.equal(
+      getTypedEditEligibility({ own: true, postType: 'SHARE', publishStatus: status }, 'ACTIVE', 'ACTIVE').reasonCode,
+      'NOT_PUBLISHED',
+    );
+  }
+});
