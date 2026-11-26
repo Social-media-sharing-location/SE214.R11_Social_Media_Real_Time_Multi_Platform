@@ -235,7 +235,7 @@ class SavedItemServiceTest {
         Optional<SavedItem> result = savedItemService.getMine(TargetType.POST, "closed-post-1");
 
         assertThat(result).contains(existing);
-        verify(targetAccessService).requireReadable(TargetType.POST, "closed-post-1", "user-1");
+        verify(targetAccessService).isVisibleForSaved(TargetType.POST, "closed-post-1", "user-1");
         verify(targetAccessService, never()).requireInteractive(any(), anyString(), any());
     }
 

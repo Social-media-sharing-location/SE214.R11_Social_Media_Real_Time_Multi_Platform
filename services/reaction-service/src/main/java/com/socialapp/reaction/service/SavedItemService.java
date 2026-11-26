@@ -2,6 +2,7 @@ package com.socialapp.reaction.service;
 
 import com.socialapp.common.enums.TargetType;
 import com.socialapp.common.exception.BadRequestException;
+import com.socialapp.common.exception.ResourceNotFoundException;
 import com.socialapp.common.exception.UnauthorizedException;
 import com.socialapp.common.security.CurrentUserContext;
 import com.socialapp.reaction.dto.SaveItemRequest;
@@ -80,7 +81,9 @@ public class SavedItemService {
         requireTarget(targetType, targetId);
         String userId = CurrentUserContext.getUserId();
         requireAuthenticated(userId);
-        targetAccessService.requireReadable(targetType, targetId, userId);
+        if (!targetAccessService.isVisibleForSaved(targetType, targetId, userId)) {
+            throw new ResourceNotFoundException("Reaction target not found");
+        }
         return savedItemRepository.findByTargetTypeAndTargetIdAndUserId(targetType, targetId, userId);
     }
 
