@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import {
   buildGoogleMapsDirectionsUrl,
   businessStatusLabel,
+  categoryDisplayName,
   categoryLabel,
   formatCoordinate,
   isPlaceInteractionClosed,
@@ -148,4 +149,49 @@ test('isPlaceInteractionClosed and localized businessStatusLabel enforce closure
   assert.equal(businessStatusLabel('PERMANENTLY_CLOSED', 'en'), 'Permanently closed');
   assert.equal(businessStatusLabel('RELOCATED', 'en'), 'Relocated');
   assert.equal(businessStatusLabel('TEMPORARILY_CLOSED'), 'Tạm đóng cửa');
+});
+
+test('SE214-36: parsePlaceDetail preserves optional category summaries and rating fields while enforcing invariants', () => {
+  const base = {
+    id: 'place-1',
+    name: 'Highlands Coffee',
+    primaryCategoryId: 'cafe',
+    secondaryCategoryIds: ['study'],
+    businessStatus: 'ACTIVE',
+    recordStatus: 'ACTIVE',
+    location: { address: '86 Lê Lợi', latitude: 10.77, longitude: 106.7 },
+  };
+  assert.deepEqual(parsePlaceDetail(base), base);
+
+  const enriched = {
+    ...base,
+    primaryCategory: { id: 'cafe', name: 'Café' },
+    secondaryCategories: [{ id: 'study', name: 'Học tập' }],
+    rating: 4.5,
+    reviewCount: 2,
+  };
+  assert.deepEqual(parsePlaceDetail(enriched), enriched);
+
+  const unrated = { ...base, rating: null, reviewCount: 0 };
+  assert.deepEqual(parsePlaceDetail(unrated), unrated);
+
+  assert.equal(parsePlaceDetail({ ...base, rating: 4.5, reviewCount: 0 }), null);
+  assert.equal(parsePlaceDetail({ ...base, rating: null, reviewCount: 2 }), null);
+  assert.equal(parsePlaceDetail({ ...base, rating: 0.5, reviewCount: 1 }), null);
+  assert.equal(parsePlaceDetail({ ...base, rating: 5.5, reviewCount: 1 }), null);
+  assert.equal(parsePlaceDetail({ ...base, rating: Number.NaN, reviewCount: 1 }), null);
+  assert.equal(parsePlaceDetail({ ...base, rating: null, reviewCount: -1 }), null);
+  assert.equal(parsePlaceDetail({ ...base, primaryCategory: { id: 'restaurant-food', name: 'Food' } }), null);
+  assert.equal(parsePlaceDetail({ ...base, secondaryCategories: [{ id: 'bakery', name: 'Bánh' }] }), null);
+});
+
+test('SE214-36: categoryDisplayName localizes known categories and falls back cleanly', () => {
+  assert.equal(categoryDisplayName('cafe', 'vi'), 'Cà phê');
+  assert.equal(categoryDisplayName('cafe', 'en'), 'Café');
+  assert.equal(categoryDisplayName('restaurant-food', 'vi'), 'Nhà hàng / Ẩm thực');
+  assert.equal(categoryDisplayName('restaurant-food', 'en'), 'Restaurant/Food');
+  assert.equal(categoryDisplayName('fashion-store', 'vi'), 'Cửa hàng thời trang');
+  assert.equal(categoryDisplayName('fashion-store', 'en'), 'Fashion Store');
+  assert.equal(categoryDisplayName('study', 'vi', 'Học tập'), 'Học tập');
+  assert.equal(categoryDisplayName('study', 'vi'), 'study');
 });

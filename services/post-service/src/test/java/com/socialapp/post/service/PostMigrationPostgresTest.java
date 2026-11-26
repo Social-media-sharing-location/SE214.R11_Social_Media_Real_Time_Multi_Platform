@@ -223,6 +223,12 @@ class PostMigrationPostgresTest {
                     .andExpect(jsonPath("$.data.content.length()").value(1))
                     .andExpect(jsonPath("$.data.content[0].id").value("literal"));
             mvc.perform(get("/api/places").param("minRating", "4"))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.data.totalElements").value(0));
+            mvc.perform(get("/api/places").param("minRating", "0"))
+                    .andExpect(status().isBadRequest()).andExpect(jsonPath("$.success").value(false));
+            mvc.perform(get("/api/places").param("attributeIds", "study"))
+                    .andExpect(status().isBadRequest()).andExpect(jsonPath("$.success").value(false));
+            mvc.perform(get("/api/places").param("amenityIds", "wifi"))
                     .andExpect(status().isBadRequest()).andExpect(jsonPath("$.success").value(false));
             mvc.perform(get("/api/places").param("branch", "district-1")).andExpect(status().isBadRequest());
             mvc.perform(get("/api/places").param("q", "Cafe").param("q", "Food"))
