@@ -4,6 +4,7 @@ import com.socialapp.common.enums.TargetType;
 import com.socialapp.common.dto.ContentAccessResponse;
 import com.socialapp.common.exception.BadRequestException;
 import com.socialapp.common.exception.ConflictException;
+import com.socialapp.common.exception.ResourceNotFoundException;
 import com.socialapp.common.security.CurrentUserContext;
 import com.socialapp.reaction.dto.SaveItemRequest;
 import com.socialapp.reaction.entity.SavedItem;
@@ -237,6 +238,18 @@ class SavedItemServiceTest {
         assertThat(result).contains(existing);
         verify(targetAccessService).isVisibleForSaved(TargetType.POST, "closed-post-1", "user-1");
         verify(targetAccessService, never()).requireInteractive(any(), anyString(), any());
+    }
+
+    @Test
+    void getMine_blockedOrInaccessibleTarget_throwsNotFoundWithoutReadingRepository() {
+        CurrentUserContext.setForTests("user-1", List.of("USER"));
+        when(targetAccessService.isVisibleForSaved(TargetType.POST, "blocked-legacy-post", "user-1"))
+                .thenReturn(false);
+
+        assertThatThrownBy(() -> savedItemService.getMine(TargetType.POST, "blocked-legacy-post"))
+                .isInstanceOf(ResourceNotFoundException.class);
+
+        verify(savedItemRepository, never()).findByTargetTypeAndTargetIdAndUserId(any(), anyString(), anyString());
     }
 
     @Test
