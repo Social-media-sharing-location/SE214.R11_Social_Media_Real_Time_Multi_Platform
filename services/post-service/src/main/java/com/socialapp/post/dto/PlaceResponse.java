@@ -6,12 +6,23 @@ import java.util.List;
 
 /**
  * Place của một chi nhánh vật lý. {@code primaryCategoryId}/{@code secondaryCategoryIds} giữ nguyên hợp đồng cũ;
- * {@code primaryCategory}/{@code secondaryCategories} bổ sung tên danh mục để client hiển thị kết quả tìm kiếm.
+ * {@code primaryCategory}/{@code secondaryCategories} bổ sung tên danh mục và {@code rating}/{@code reviewCount}
+ * phản ánh điểm đánh giá hiện hành để client hiển thị kết quả tìm kiếm/bộ lọc.
  */
 public record PlaceResponse(String id, String name, String primaryCategoryId,
                             List<String> secondaryCategoryIds, String businessStatus,
                             String recordStatus, Location location,
-                            Category primaryCategory, List<Category> secondaryCategories) {
+                            Category primaryCategory, List<Category> secondaryCategories,
+                            @JsonInclude(JsonInclude.Include.ALWAYS) Double rating,
+                            int reviewCount) {
+    public PlaceResponse(String id, String name, String primaryCategoryId,
+                         List<String> secondaryCategoryIds, String businessStatus,
+                         String recordStatus, Location location,
+                         Category primaryCategory, List<Category> secondaryCategories) {
+        this(id, name, primaryCategoryId, secondaryCategoryIds, businessStatus, recordStatus,
+                location, primaryCategory, secondaryCategories, null, 0);
+    }
+
     @JsonInclude(JsonInclude.Include.ALWAYS)
     public record Location(String address, Double latitude, Double longitude) {}
 
