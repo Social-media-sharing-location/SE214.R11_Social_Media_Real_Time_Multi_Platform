@@ -91,3 +91,31 @@ test('Sprint 2 UI wiring keys exist in both vi and en dictionaries', () => {
     assert.ok(DICTIONARY.en[key]?.trim(), `en missing ${key}`);
   }
 });
+
+test('SE214-34 place pros/cons keys exist in both vi and en dictionaries and interpolate {count}/{pct}', () => {
+  const required = [
+    'place.attributesHeading',
+    'place.attributesSubtitle',
+    'place.attributesLoading',
+    'place.attributesEmpty',
+    'place.attributesProsHeading',
+    'place.attributesConsHeading',
+    'place.attributesProsEmpty',
+    'place.attributesConsEmpty',
+    'place.attributesRespondents',
+    'place.attributesPositivePct',
+    'place.attributesNegativePct',
+    'place.attributesExpand',
+    'place.attributesCollapse',
+    'place.attributesInvalidError',
+    'place.attributesLoadError',
+  ];
+  for (const key of required) {
+    assert.ok(DICTIONARY.vi[key]?.trim(), `vi missing ${key}`);
+    assert.ok(DICTIONARY.en[key]?.trim(), `en missing ${key}`);
+  }
+  assert.equal(translate('vi', 'place.attributesRespondents', { count: 12 }), '12 người phản hồi');
+  assert.equal(translate('en', 'place.attributesRespondents', { count: 12 }), '12 respondents');
+  assert.equal(translate('en', 'place.attributesPositivePct', { pct: 75 }), '75% positive');
+  assert.equal(translate('vi', 'place.attributesNegativePct', { pct: 67 }), '67% tiêu cực');
+});
