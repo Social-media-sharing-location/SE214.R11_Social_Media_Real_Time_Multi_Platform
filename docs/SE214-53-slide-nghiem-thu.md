@@ -82,15 +82,15 @@ Nội dung từng slide cho buổi nghiệm thu, đi kèm [kịch bản demo](SE
 
 **Nội dung**
 - Môi trường: `⟨production Azure (#93) hoặc môi trường đang dùng⟩`.
-- Rollback: deploy lại artifact của bản đang chạy trước đó; các migration Flyway hiện có không xóa hay đổi tên bảng/cột, nên bản cũ vẫn đọc được schema mới.
+- Rollback: đưa pointer `latest.json` backend về revision trước (Azure VM) và rollback Cloudflare Workers frontend (`wrangler rollback` / redeploy revision trước); các migration Flyway hiện có không xóa hay đổi tên bảng/cột nên bản cũ vẫn đọc được schema mới (kiểm tra lại migration bổ sung trước khi gắn tag).
 - Release notes và tag: #96.
 
 ## Slide 11 — Giới hạn và phần còn thiếu
 
 **Nội dung** (cập nhật theo bảng mục 2 ở T-1)
-- P0 chưa có: `⟨ví dụ: 12 thuộc tính và bộ lọc (#78–#80), Fanpage phản hồi REVIEW (#82), xử lý báo cáo (#86), yêu cầu tin nhắn (#84–#85)⟩`.
+- P0 chưa có: `⟨ví dụ: 12 thuộc tính và bộ lọc (#78–#80), Fanpage phản hồi REVIEW (#82), xử lý báo cáo (#86), yêu cầu tin nhắn (#84–#85); giao diện /proposals nếu chưa gỡ gate preview (#92/#93)⟩`.
 - P0 chỉ có kiểm thử tự động, chưa chạy live: `⟨…⟩`.
-- P1 chưa làm: gộp Place trùng (#99), tranh chấp Fanpage (#100), bài quảng bá (#101), dashboard nâng cao (#102). Thông báo tiếp quản Place (#103) đang review — chỉ nêu là "đã có" nếu đã merge.
+- P1 chưa làm: gộp Place trùng (#99), tranh chấp Fanpage (#100), bài quảng bá (#101), dashboard nâng cao (#102), bộ lọc giá và khu vực (#105). Giao diện lưu bài viết (#104, PR #122) và thông báo tiếp quản Place (#103, PR #116) đang review — chỉ nêu là "đã có" nếu đã merge.
 
 **Ghi chú người nói** (Trường Sơn): nói thẳng phần thiếu; không demo phần này.
 
