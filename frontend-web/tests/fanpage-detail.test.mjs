@@ -400,3 +400,60 @@ test('Finding #1: FanpageDetail does not refetch or unmount tabs on VI->EN toggl
   assert.equal(routeEl.key, 'pg 42', 'FanpageDetail must be keyed by decodedId');
   assert.equal(routeEl.props.id, 'pg 42');
 });
+
+test('PR109-1 & PR109-3: FanpageDetail formats post/follower ISO timestamps via <time> and detaches draft media images', () => {
+  const renderWithState = (activeTab, extra = {}) => {
+    const harness = makeStateHarness([
+      samplePage,
+      null,
+      false,
+      true,
+      [{ id: 'p-1', content: 'Hello', createdAt: '2026-11-25T14:30:00.000Z', mediaUrls: [] }],
+      [{ id: 'f-1', pageId: 'pg-1', userId: 'u-2', createdAt: '2026-11-25T15:45:00.000Z' }],
+      activeTab,
+      false,
+      '',
+      false,
+      '',
+      'PUBLIC',
+      extra.postMediaUrls ?? [],
+      false,
+      '',
+    ]);
+    const mod = loadTsx('../src/components/fanpage-detail.tsx', {
+      react: harness.react,
+      'next/link': { __esModule: true, default: 'a' },
+      'lucide-react': new Proxy({}, { get: (_, k) => String(k) }),
+      './social-provider': { useSocial: () => ({ self: { id: 'u-owner' }, locale: 'vi', setLocale() {} }) },
+      '@/lib/i18n': i18n,
+      '@/lib/fanpage-contract': contract,
+      '@/lib/place-contract': placeContract,
+      '@/lib/fanpage-api': {},
+      './fanpage-info-panel': { FanpageInfoPanel: 'fanpage-info-panel' },
+      './fanpage-verification-panel': { FanpageVerificationPanel: 'fanpage-verification-panel' },
+      './fanpage-admins-panel': { FanpageAdminsPanel: 'fanpage-admins-panel' },
+      './secure-media': { SecureImage: 'img' },
+      '@/components/ui/button': { Button: 'button' },
+      '@/components/ui/textarea': { Textarea: 'textarea' },
+    });
+    harness.reset();
+    return { harness, nodes: flatten(mod.FanpageDetail({ id: 'pg-1' })) };
+  };
+
+  const postsView = renderWithState('posts', {
+    postMediaUrls: ['/api/media/m1/content/a.png', '/api/media/m2/content/b.png'],
+  });
+  const postTime = postsView.nodes.find(n => n.type === 'time' && n.props?.dateTime === '2026-11-25T14:30:00.000Z');
+  assert.ok(postTime, 'post timestamp rendered in <time dateTime=...>');
+  assert.notEqual(textOf(postTime).trim(), '2026-11-25T14:30:00.000Z', 'raw ISO timestamp must be formatted');
+
+  const removeFirst = postsView.nodes.find(n => n.props?.['data-testid'] === 'fanpage-post-media-remove-0');
+  assert.ok(removeFirst, 'remove button exists for uploaded composer media');
+  removeFirst.props.onClick();
+  assert.deepEqual(Array.from(postsView.harness.states[12]), ['/api/media/m2/content/b.png']);
+
+  const followersView = renderWithState('followers');
+  const followerTime = followersView.nodes.find(n => n.type === 'time' && n.props?.dateTime === '2026-11-25T15:45:00.000Z');
+  assert.ok(followerTime, 'follower timestamp rendered in <time dateTime=...>');
+  assert.notEqual(textOf(followerTime).trim(), '2026-11-25T15:45:00.000Z');
+});
