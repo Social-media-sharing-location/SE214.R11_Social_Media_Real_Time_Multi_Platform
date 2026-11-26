@@ -759,7 +759,7 @@ export function FanpageVerificationPanel({
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-xs font-bold tabular-nums fanpage-wrap">
-                      Place: {item.placeId}
+                      {t("fanpage.verifyHistoryPlace", { placeId: item.placeId })}
                     </span>
                     <span
                       className="fanpage-status-pill"
