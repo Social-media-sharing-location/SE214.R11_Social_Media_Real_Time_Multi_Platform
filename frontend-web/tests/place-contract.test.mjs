@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  DEFAULT_MAX_ADVANTAGES,
+  DEFAULT_MAX_DISADVANTAGES,
+  attributeLabel,
   buildGoogleMapsDirectionsUrl,
   businessStatusLabel,
   categoryLabel,
   formatCoordinate,
   isPlaceInteractionClosed,
+  parsePlaceAttributes,
   parsePlaceDetail,
   parsePlacePostPage,
   parsePlacePostRead,
@@ -148,4 +152,155 @@ test('isPlaceInteractionClosed and localized businessStatusLabel enforce closure
   assert.equal(businessStatusLabel('PERMANENTLY_CLOSED', 'en'), 'Permanently closed');
   assert.equal(businessStatusLabel('RELOCATED', 'en'), 'Relocated');
   assert.equal(businessStatusLabel('TEMPORARILY_CLOSED'), 'Tạm đóng cửa');
+});
+
+const adv = (id, name, positiveRatio = 0.85, respondents = 10, averageScore = 4.4) => ({
+  attributeId: id,
+  name,
+  averageScore,
+  respondents,
+  positiveRatio,
+});
+
+const dis = (id, name, negativeRatio = 0.75, respondents = 4, averageScore = 2.25) => ({
+  attributeId: id,
+  name,
+  averageScore,
+  respondents,
+  negativeRatio,
+});
+
+test('parsePlaceAttributes accepts valid summary, enforces AT-27 >50% strict filter, and applies AT-29 5/2 default cap', () => {
+  assert.equal(DEFAULT_MAX_ADVANTAGES, 5);
+  assert.equal(DEFAULT_MAX_DISADVANTAGES, 2);
+
+  const basic = parsePlaceAttributes({
+    placeId: 'place-25',
+    advantages: [adv('drink-quality', 'Chất lượng đồ uống', 0.9, 20, 4.6)],
+    disadvantages: [dis('quiet-space', 'Không gian yên tĩnh', 0.75, 4, 2.25)],
+    hasMore: false,
+  });
+  assert.deepEqual(basic, {
+    placeId: 'place-25',
+    advantages: [adv('drink-quality', 'Chất lượng đồ uống', 0.9, 20, 4.6)],
+    disadvantages: [dis('quiet-space', 'Không gian yên tĩnh', 0.75, 4, 2.25)],
+    hasMore: false,
+  });
+
+  // AT-27: exact 50% (0.5) and <50% items must be excluded from both buckets
+  const filtered = parsePlaceAttributes({
+    placeId: 'place-25',
+    advantages: [
+      adv('drink-quality', 'Chất lượng đồ uống', 0.5, 4, 3.5),
+      adv('service-quality', 'Chất lượng phục vụ', 0.4, 5, 3.2),
+      adv('quiet-space', 'Không gian yên tĩnh', 0.51, 100, 3.8),
+    ],
+    disadvantages: [
+      dis('hygiene', 'Vệ sinh', 0.5, 4, 2.5),
+      dis('food-quality', 'Chất lượng món ăn', 0.3, 10, 3.1),
+      dis('staff-attitude', 'Thái độ nhân viên', 0.6, 5, 2.2),
+    ],
+    hasMore: false,
+  });
+  assert.deepEqual(filtered?.advantages.map(i => i.attributeId), ['quiet-space']);
+  assert.deepEqual(filtered?.disadvantages.map(i => i.attributeId), ['staff-attitude']);
+
+  // AT-29: default cap 5 pros / 2 cons sets hasMore: true; expanded: true returns all in 2 groups
+  const many = {
+    placeId: 'place-many',
+    advantages: Array.from({ length: 7 }, (_, i) => adv(`pro-${i + 1}`, `Ưu ${i + 1}`, 0.9 - i * 0.02)),
+    disadvantages: Array.from({ length: 3 }, (_, i) => dis(`con-${i + 1}`, `Nhược ${i + 1}`, 0.8 - i * 0.05)),
+    hasMore: false,
+  };
+  const collapsed = parsePlaceAttributes(many);
+  assert.equal(collapsed?.advantages.length, 5);
+  assert.equal(collapsed?.disadvantages.length, 2);
+  assert.equal(collapsed?.hasMore, true);
+
+  const expanded = parsePlaceAttributes(many, { expanded: true });
+  assert.equal(expanded?.advantages.length, 7);
+  assert.equal(expanded?.disadvantages.length, 3);
+  assert.equal(expanded?.hasMore, false);
+});
+
+test('parsePlaceAttributes rejects malformed schemas, oneOf violations, and duplicate attributeIds', () => {
+  const base = {
+    placeId: 'place-1',
+    advantages: [adv('drink-quality', 'Chất lượng đồ uống')],
+    disadvantages: [dis('quiet-space', 'Không gian yên tĩnh')],
+    hasMore: false,
+  };
+  assert.equal(parsePlaceAttributes(null), null);
+  assert.equal(parsePlaceAttributes([]), null);
+  assert.equal(parsePlaceAttributes({ ...base, placeId: '   ' }), null);
+  assert.equal(parsePlaceAttributes({ ...base, hasMore: 'false' }), null);
+  assert.equal(parsePlaceAttributes({ ...base, advantages: 'bad' }), null);
+  assert.equal(parsePlaceAttributes({ ...base, disadvantages: null }), null);
+  assert.equal(parsePlaceAttributes({ ...base, advantages: [adv('drink-quality', 'Chất lượng đồ uống', 0.8, 0)] }), null);
+  assert.equal(parsePlaceAttributes({ ...base, advantages: [adv('drink-quality', 'Chất lượng đồ uống', 0.8, 1.5)] }), null);
+  assert.equal(parsePlaceAttributes({ ...base, advantages: [adv('drink-quality', 'Chất lượng đồ uống', 0.8, 4, 0.9)] }), null);
+  assert.equal(parsePlaceAttributes({ ...base, advantages: [adv('drink-quality', 'Chất lượng đồ uống', 0.8, 4, 5.1)] }), null);
+  assert.equal(parsePlaceAttributes({ ...base, advantages: [adv('drink-quality', ' ', 0.8, 4, 4.2)] }), null);
+  assert.equal(
+    parsePlaceAttributes({
+      ...base,
+      advantages: [{ attributeId: 'drink-quality', name: 'Đồ uống', averageScore: 4, respondents: 5, positiveRatio: 0.8, negativeRatio: 0.2 }],
+    }),
+    null,
+  );
+  assert.equal(
+    parsePlaceAttributes({
+      ...base,
+      advantages: [{ attributeId: 'drink-quality', name: 'Đồ uống', averageScore: 4, respondents: 5, negativeRatio: 0.8 }],
+    }),
+    null,
+  );
+  assert.equal(
+    parsePlaceAttributes({
+      ...base,
+      disadvantages: [{ attributeId: 'quiet-space', name: 'Yên tĩnh', averageScore: 2, respondents: 5, positiveRatio: 0.8 }],
+    }),
+    null,
+  );
+  assert.equal(parsePlaceAttributes({ ...base, advantages: [adv('drink-quality', 'A', 1.1)] }), null);
+  assert.equal(parsePlaceAttributes({ ...base, disadvantages: [dis('quiet-space', 'B', -0.1)] }), null);
+  assert.equal(
+    parsePlaceAttributes({
+      ...base,
+      advantages: [adv('drink-quality', 'A'), adv('drink-quality', 'A2')],
+    }),
+    null,
+  );
+  assert.equal(
+    parsePlaceAttributes({
+      ...base,
+      advantages: [adv('drink-quality', 'A')],
+      disadvantages: [dis('drink-quality', 'B')],
+    }),
+    null,
+  );
+});
+
+test('attributeLabel resolves VI fallback, all 12 canonical SRS EN labels, and unknown custom IDs', () => {
+  assert.equal(attributeLabel('drink-quality', 'Chất lượng đồ uống'), 'Chất lượng đồ uống');
+  assert.equal(attributeLabel('drink-quality', 'Chất lượng đồ uống', 'vi'), 'Chất lượng đồ uống');
+
+  const expectedEn = {
+    'drink-quality': 'Drink quality',
+    'quiet-space': 'Quiet space',
+    'study-work-friendly': 'Study / work friendly',
+    'service-quality': 'Service quality',
+    'food-quality': 'Food quality',
+    hygiene: 'Hygiene',
+    'comfortable-space': 'Comfortable space',
+    'staff-attitude': 'Staff attitude',
+    'style-variety': 'Style variety',
+    'value-for-money': 'Value for money',
+    'fitting-room': 'Fitting room experience',
+    'fashion-staff-attitude': 'Staff attitude',
+  };
+  for (const [id, label] of Object.entries(expectedEn)) {
+    assert.equal(attributeLabel(id, 'Fallback', 'en'), label);
+  }
+  assert.equal(attributeLabel('custom-attr', 'Đặc điểm riêng', 'en'), 'Đặc điểm riêng');
 });
