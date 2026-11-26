@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { test } from 'node:test';
+import { createFixture } from './backend-fixture.mjs';
 
 const { ApiClient, ApiError, SessionChangedError } = await import('../src/lib/api-client.ts');
 const adapters = await import('../src/lib/adapters.ts');
@@ -279,4 +280,206 @@ test('adapters.toPost hydrates editCount and reviewAttributes when present and o
   }, [person], 'author-1');
   assert.equal('editCount' in plain, false);
   assert.equal('reviewAttributes' in plain, false);
+});
+
+test('backend-fixture GET /api/places/{id}/attributes enforces D-02 deduplication and AT-25..29 rules', async t => {
+  const fx = createFixture({ port: 0 });
+  await fx.listen();
+  t.after(() => fx.close());
+  const baseUrl = `http://127.0.0.1:${fx.server.address().port}`;
+
+  const call = async (path, { method = 'GET', token, body, idempotencyKey } = {}) => {
+    const res = await fetch(baseUrl + path, {
+      method,
+      headers: {
+        ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {}),
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    return { status: res.status, json: await res.json() };
+  };
+
+  const seedPlace = async (id, extra = {}) => {
+    const res = await call('/__test/seed-place', {
+      method: 'POST',
+      body: {
+        place: {
+          id,
+          name: `Place ${id}`,
+          primaryCategoryId: 'cafe',
+          secondaryCategoryIds: [],
+          businessStatus: 'ACTIVE',
+          recordStatus: 'ACTIVE',
+          location: { address: '227 Nguyễn Văn Cừ', latitude: 10.77, longitude: 106.66 },
+          ...extra,
+        },
+      },
+    });
+    assert.equal(res.status, 200);
+  };
+
+  const postReview = async (placeId, token, attributes, key) => {
+    const res = await call('/api/posts', {
+      method: 'POST',
+      token,
+      idempotencyKey: key,
+      body: {
+        postType: 'REVIEW',
+        visibility: 'PUBLIC',
+        placeId,
+        content: `Review ${key}`,
+        review: { authorScore: 4, attributes },
+      },
+    });
+    assert.equal(res.status, 201, JSON.stringify(res));
+    return res.json.data.postId;
+  };
+
+  // 1. AT-27 exact vectors: [5,4,2,3] -> 50% excluded; +[5] -> 60% pro; [1,2,2,4] -> 75% con
+  await seedPlace('place-at27');
+  const tokens = ['access-user-1', 'access-user-2', 'access-user-3', 'access-user-4'];
+  for (const [idx, score] of [5, 4, 2, 3].entries()) {
+    await postReview('place-at27', tokens[idx], [{ attributeId: 'drink-quality', score }], `at27-1-${idx}`);
+  }
+  const at50 = await call('/api/places/place-at27/attributes');
+  assert.equal(at50.status, 200);
+  assert.deepEqual(at50.json.data, { placeId: 'place-at27', advantages: [], disadvantages: [], hasMore: false });
+
+  await postReview('place-at27', 'access-admin-1', [{ attributeId: 'drink-quality', score: 5 }], 'at27-1-4');
+  const at60 = await call('/api/places/place-at27/attributes');
+  assert.deepEqual(at60.json.data.advantages, [
+    { attributeId: 'drink-quality', name: 'Chất lượng đồ uống', averageScore: 3.8, respondents: 5, positiveRatio: 0.6 },
+  ]);
+  assert.deepEqual(at60.json.data.disadvantages, []);
+
+  await seedPlace('place-at27-neg');
+  for (const [idx, score] of [1, 2, 2, 4].entries()) {
+    await postReview('place-at27-neg', tokens[idx], [{ attributeId: 'quiet-space', score }], `at27-neg-${idx}`);
+  }
+  const at75neg = await call('/api/places/place-at27-neg/attributes');
+  assert.deepEqual(at75neg.json.data.advantages, []);
+  assert.deepEqual(at75neg.json.data.disadvantages, [
+    { attributeId: 'quiet-space', name: 'Không gian yên tĩnh', averageScore: 2.25, respondents: 4, negativeRatio: 0.75 },
+  ]);
+
+  // 2. AT-25 & AT-26: per-author latest published review wins; editing older review never overrides; deleting newer falls back
+  await seedPlace('place-dedup');
+  const r1 = await postReview(
+    'place-dedup',
+    'access-user-1',
+    [
+      { attributeId: 'drink-quality', score: 2 },
+      { attributeId: 'quiet-space', score: 5 },
+    ],
+    'dedup-r1',
+  );
+  const r2 = await postReview(
+    'place-dedup',
+    'access-user-1',
+    [{ attributeId: 'drink-quality', score: 5 }],
+    'dedup-r2',
+  );
+  const dedupInitial = await call('/api/places/place-dedup/attributes');
+  assert.equal(dedupInitial.json.data.advantages.length, 2);
+  assert.equal(dedupInitial.json.data.advantages.find(a => a.attributeId === 'drink-quality')?.averageScore, 5);
+  assert.equal(dedupInitial.json.data.advantages.find(a => a.attributeId === 'drink-quality')?.respondents, 1);
+  assert.equal(dedupInitial.json.data.advantages.find(a => a.attributeId === 'quiet-space')?.averageScore, 5);
+
+  const patchOld = await call(`/api/reviews/${r1}`, {
+    method: 'PATCH',
+    token: 'access-user-1',
+    idempotencyKey: 'dedup-patch-r1',
+    body: { expectedVersion: 1, attributes: [{ attributeId: 'drink-quality', score: 1 }] },
+  });
+  assert.equal(patchOld.status, 200);
+  const afterOldEdit = await call('/api/places/place-dedup/attributes');
+  assert.equal(afterOldEdit.json.data.advantages.find(a => a.attributeId === 'drink-quality')?.averageScore, 5);
+
+  const delNew = await call(`/api/posts/${r2}`, { method: 'DELETE', token: 'access-user-1' });
+  assert.equal(delNew.status, 200);
+  const afterDelete = await call('/api/places/place-dedup/attributes');
+  assert.deepEqual(afterDelete.json.data.advantages, []);
+  assert.deepEqual(afterDelete.json.data.disadvantages, [
+    { attributeId: 'drink-quality', name: 'Chất lượng đồ uống', averageScore: 1, respondents: 1, negativeRatio: 1 },
+  ]);
+
+  // 3. AT-28 & AT-29: multi-category 7 Pros, 3 Cons, 2 exact-50% unclassified -> 5/2 default cap + 2-group expanded + 400/404 validation
+  await seedPlace('place-cap', {
+    primaryCategoryId: 'cafe',
+    secondaryCategoryIds: ['restaurant-food', 'fashion-store'],
+  });
+  // Author 1 answers all 12 attributes across primary + secondary categories
+  await postReview(
+    'place-cap',
+    'access-user-1',
+    [
+      { attributeId: 'drink-quality', score: 5 },
+      { attributeId: 'quiet-space', score: 5 },
+      { attributeId: 'study-work-friendly', score: 5 },
+      { attributeId: 'service-quality', score: 4 },
+      { attributeId: 'food-quality', score: 5 },
+      { attributeId: 'hygiene', score: 4 },
+      { attributeId: 'comfortable-space', score: 4 },
+      { attributeId: 'staff-attitude', score: 1 },
+      { attributeId: 'style-variety', score: 2 },
+      { attributeId: 'value-for-money', score: 2 },
+      { attributeId: 'fitting-room', score: 5 },
+      { attributeId: 'fashion-staff-attitude', score: 4 },
+    ],
+    'cap-u1',
+  );
+  // Author 2 boosts top pros/cons and balances fitting-room & fashion-staff-attitude to 50%
+  await postReview(
+    'place-cap',
+    'access-user-2',
+    [
+      { attributeId: 'drink-quality', score: 5 },
+      { attributeId: 'quiet-space', score: 5 },
+      { attributeId: 'study-work-friendly', score: 4 },
+      { attributeId: 'service-quality', score: 4 },
+      { attributeId: 'food-quality', score: 5 },
+      { attributeId: 'staff-attitude', score: 1 },
+      { attributeId: 'style-variety', score: 2 },
+      { attributeId: 'fitting-room', score: 2 },
+      { attributeId: 'fashion-staff-attitude', score: 2 },
+    ],
+    'cap-u2',
+  );
+  // Author 3 pushes drink-quality & staff-attitude to top count=3
+  await postReview(
+    'place-cap',
+    'access-user-3',
+    [
+      { attributeId: 'drink-quality', score: 5 },
+      { attributeId: 'staff-attitude', score: 1 },
+    ],
+    'cap-u3',
+  );
+
+  const collapsed = await call('/api/places/place-cap/attributes');
+  assert.equal(collapsed.status, 200);
+  assert.equal(collapsed.json.data.advantages.length, 5);
+  assert.equal(collapsed.json.data.disadvantages.length, 2);
+  assert.equal(collapsed.json.data.hasMore, true);
+  assert.equal(collapsed.json.data.advantages[0].attributeId, 'drink-quality');
+  assert.equal(collapsed.json.data.disadvantages[0].attributeId, 'staff-attitude');
+
+  const expanded = await call('/api/places/place-cap/attributes?expanded=true');
+  assert.equal(expanded.status, 200);
+  assert.equal(expanded.json.data.advantages.length, 7);
+  assert.equal(expanded.json.data.disadvantages.length, 3);
+  assert.equal(expanded.json.data.hasMore, false);
+  const allReturnedIds = new Set([
+    ...expanded.json.data.advantages.map(a => a.attributeId),
+    ...expanded.json.data.disadvantages.map(a => a.attributeId),
+  ]);
+  assert.equal(allReturnedIds.has('fitting-room'), false);
+  assert.equal(allReturnedIds.has('fashion-staff-attitude'), false);
+
+  const invalid = await call('/api/places/place-cap/attributes?expanded=invalid');
+  assert.equal(invalid.status, 400);
+  const missing = await call('/api/places/non-existent-place/attributes');
+  assert.equal(missing.status, 404);
 });
