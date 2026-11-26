@@ -76,7 +76,7 @@ Trên môi trường đã deploy SHA ứng viên, với tài khoản seed (xem `
 
 | # | Luồng | Kết quả |
 |---|---|---|
-| 1 | Health check nội bộ trên VM qua kênh quản trị private (không gọi qua Caddy/Gateway vì Caddy chỉ proxy `/api/*`, `/ws*`, `/ws-notifications*` và `/actuator/*` trả 404 từ ngoài): gọi `http://127.0.0.1:<port>/actuator/health` (HTTP 200, `status=UP`) cho mọi service trong `/opt/doan/releases/<active_revision>/deployment.json`; đối chiếu `/var/lib/doan-deploy/state.json` (`status: "healthy"`, `revision == active_revision == <SHA>`); chạy `python infra/azure/release_evidence.py --gate ... --status ... --health ... --output .runtime/verified-release-evidence.json` trả `deployment_status: "PASS"`, `health: "UP"` | ⟨Pass/Fail⟩ |
+| 1 | Health check nội bộ trên VM qua kênh quản trị private (không gọi qua Caddy/Gateway vì Caddy chỉ proxy `/api/*`, `/ws*`, `/ws-notifications*` và `/actuator/*` trả 404 từ ngoài): gọi `http://127.0.0.1:<port>/actuator/health` (HTTP 200, `status=UP`) cho mọi service trong `/opt/doan/releases/<active_revision>/deployment.json`; đối chiếu `/var/lib/doan-deploy/state.json` (`status: "healthy"`, `revision == active_revision == <SHA>`); chạy `python infra/azure/release_evidence.py --gate ... --deployment-url ... --run-url ... --status ... --health ... --output .runtime/verified-release-evidence.json` trả `deployment_status: "PASS"`, `health: "UP"` | ⟨Pass/Fail⟩ |
 | 2 | Đăng nhập / đăng xuất | ⟨Pass/Fail⟩ |
 | 3 | Tìm Place, mở trang Place có bản đồ | ⟨Pass/Fail⟩ |
 | 4 | Đề xuất Place → Admin duyệt → bài chờ được đăng *(yêu cầu đã gỡ cờ `NEXT_PUBLIC_PROPOSALS_FIXTURE_PREVIEW` cho `/proposals` và `/proposals/admin` thuộc #92/#93; nếu UI proposals chưa mở trên production thì kiểm tra luồng tương đương qua API và ghi rõ vào mục Hạn chế)* | ⟨Pass/Fail⟩ |
@@ -97,7 +97,7 @@ Chi tiết lệnh thu thập `vm-status.json`, `vm-health.json` và tạo `.runt
 
 **Frontend (Cloudflare Workers):**
 
-- Khi lỗi nằm ở frontend hoặc lệch hợp đồng sau khi backend rollback, chạy `npx wrangler rollback --config frontend-web/wrangler.production.jsonc` (hoặc redeploy commit/revision trước đã kiểm chứng bằng `npm run cloudflare:deploy:production`), kiểm tra lại URL production và ghi version ID trước/sau vào biên bản sự cố.
+- Khi lỗi nằm ở frontend hoặc lệch hợp đồng sau khi backend rollback, chuyển vào thư mục `frontend-web` (`cd frontend-web`) với đầy đủ biến môi trường `CLOUDFLARE_ACCOUNT_ID` và `CLOUDFLARE_API_TOKEN` (như job production trong `.github/workflows/ci-cd.yml`), sau đó chạy `npx wrangler rollback <version-id> --config wrangler.production.jsonc` (hoặc redeploy commit/revision trước đã kiểm chứng bằng `npm run cloudflare:deploy:production`), kiểm tra lại URL production và ghi version ID trước/sau vào biên bản sự cố.
 
 **Cơ sở dữ liệu và migration:**
 
