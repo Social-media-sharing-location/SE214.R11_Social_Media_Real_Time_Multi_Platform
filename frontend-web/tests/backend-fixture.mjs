@@ -24,6 +24,25 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
 const valid = (condition, message, status = 400, code, details) => { if (!condition) throw Object.assign(new Error(message), { status, ...(code ? { code } : {}), ...(details ? { details } : {}) }); };
 const mediaPurposes = ['AVATAR', 'COVER', 'POST', 'CHAT', 'PAGE'];
 const validCategories = ['cafe', 'restaurant-food', 'fashion-store'];
+const PLACE_CATEGORY_NAMES = new Map([
+  ['cafe', 'Café'],
+  ['restaurant-food', 'Nhà hàng & Ẩm thực'],
+  ['fashion-store', 'Thời trang'],
+  ['bakery', 'Tiệm bánh'],
+  ['study', 'Học tập & Làm việc'],
+]);
+const placeCategorySummary = categoryId => (categoryId ? { id: categoryId, name: PLACE_CATEGORY_NAMES.get(categoryId) || categoryId } : null);
+const foldVietnamese = value => String(value ?? '').normalize('NFC').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd');
+const extractPlaceKeywords = raw => {
+  if (raw === null || raw === undefined) return [];
+  const tokens = new Set();
+  for (const part of raw.trim().split(/[\s\p{Z}]+/u)) {
+    if (part) tokens.add(part);
+  }
+  valid(tokens.size <= 10, 'Too many Place search keywords', 400, 'INVALID_REQUEST');
+  return [...tokens];
+};
+const compareStrings = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const uniqueNonBlankStrings = items => Array.isArray(items) && items.every(item => typeof item === 'string' && item.trim().length > 0) && new Set(items).size === items.length;
 const validAxis = (value, max) => typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= max;
 const normalizeZero = value => (value === 0 ? 0 : value);
@@ -109,8 +128,19 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
     return summary;
   };
   const computePlaceRating = placeId => {
-    const liveReviews = state.posts.filter(item => item.placeId === placeId && item.postType === 'REVIEW' && (item.publishStatus || 'PUBLISHED') === 'PUBLISHED' && item.review);
+    const reviewPosts = state.posts.filter(item => item.placeId === placeId && item.postType === 'REVIEW');
+    const published = reviewPosts
+      .filter(item => (item.publishStatus || 'PUBLISHED') === 'PUBLISHED' && item.review)
+      .sort((a, b) => compareStrings(String(b.publishedAt || b.createdAt || ''), String(a.publishedAt || a.createdAt || '')) || compareStrings(b.id, a.id));
+    const liveByAuthor = new Map();
+    for (const post of published) {
+      if (!liveByAuthor.has(post.authorId)) liveByAuthor.set(post.authorId, post);
+    }
+    const liveReviews = [...liveByAuthor.values()];
     if (!liveReviews.length) {
+      if (reviewPosts.length > 0) {
+        return { placeId, rating: null, nReview: 0, summaryVersion: state.placeRatingVersions[placeId] || 1 };
+      }
       return state.placeRatings[placeId] || { placeId, rating: null, nReview: 0, summaryVersion: state.placeRatingVersions[placeId] || 1 };
     }
     let weightedSum = 0;
@@ -122,7 +152,7 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
     }
     return {
       placeId,
-      rating: totalWeight > 0 ? Number((weightedSum / totalWeight).toFixed(2)) : null,
+      rating: totalWeight > 0 ? Math.round((weightedSum / totalWeight) * 10000) / 10000 : null,
       nReview: liveReviews.length,
       summaryVersion: state.placeRatingVersions[placeId] || 1,
     };
@@ -132,17 +162,25 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
       ? { ...post, permissions: { canViewAuthor: true, canReact: false, canComment: false, canRate: false } }
       : post
   );
-  const placeView = p => ({
-    id: p.id,
-    name: p.name,
-    primaryCategoryId: p.primaryCategoryId,
-    secondaryCategoryIds: [...(p.secondaryCategoryIds || [])],
-    businessStatus: p.businessStatus || 'ACTIVE',
-    recordStatus: p.recordStatus || 'ACTIVE',
-    location: p.location
-      ? { address: p.location.address, latitude: p.location.latitude ?? null, longitude: p.location.longitude ?? null }
-      : { address: p.address, latitude: p.latitude ?? null, longitude: p.longitude ?? null },
-  });
+  const placeView = p => {
+    const summary = computePlaceRating(p.id);
+    const secondaryIds = [...(p.secondaryCategoryIds || [])].sort();
+    return {
+      id: p.id,
+      name: p.name,
+      primaryCategoryId: p.primaryCategoryId,
+      primaryCategory: placeCategorySummary(p.primaryCategoryId),
+      secondaryCategoryIds: secondaryIds,
+      secondaryCategories: secondaryIds.map(placeCategorySummary),
+      businessStatus: p.businessStatus || 'ACTIVE',
+      recordStatus: p.recordStatus || 'ACTIVE',
+      location: p.location
+        ? { address: p.location.address, latitude: p.location.latitude ?? null, longitude: p.location.longitude ?? null }
+        : { address: p.address ?? null, latitude: p.latitude ?? null, longitude: p.longitude ?? null },
+      rating: summary?.rating ?? null,
+      reviewCount: summary?.nReview ?? 0,
+    };
+  };
   const placePostView = (post, actor) => {
     if (actor && isBlockedEitherWay(post.authorId, actor)) return null;
     const canSeeFull = post.visibility === 'PUBLIC' || (actor && (actor === post.authorId || friends(actor).includes(post.authorId)));
@@ -1316,18 +1354,91 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
         }
         entry.actor = actor;
         if (path === '/api/places') {
-          const term = (url.searchParams.get('q') || '').trim().toLowerCase();
-          const matches = term
-            ? state.places.filter(place => place.name.toLowerCase().includes(term) || String(place.address || '').toLowerCase().includes(term))
-            : state.places;
+          const supported = new Set(['q', 'categoryId', 'minRating', 'page', 'size', 'attributeIds', 'amenityIds']);
+          for (const key of url.searchParams.keys()) {
+            valid(supported.has(key), 'Unsupported Place filter', 400, 'INVALID_REQUEST');
+          }
+          // shortcut: attributeIds and amenityIds wait on SE214-33 (#78) and SE214-42 (#82).
+          for (const deferred of ['attributeIds', 'amenityIds']) {
+            valid(!url.searchParams.has(deferred), `Place filter not yet supported: ${deferred}`, 400, 'INVALID_REQUEST');
+          }
+          for (const single of ['q', 'categoryId', 'minRating', 'page', 'size']) {
+            valid(url.searchParams.getAll(single).length <= 1, `Duplicate Place parameter: ${single}`, 400, 'INVALID_REQUEST');
+          }
+          if (url.searchParams.has('page')) {
+            const rawPage = url.searchParams.get('page').trim();
+            valid(/^-?\d+$/.test(rawPage) && Number(rawPage) >= 0, 'Invalid page', 400, 'INVALID_REQUEST');
+          }
+          if (url.searchParams.has('size')) {
+            const rawSize = url.searchParams.get('size').trim();
+            valid(/^-?\d+$/.test(rawSize) && Number(rawSize) >= 1 && Number(rawSize) <= 100, 'Invalid size', 400, 'INVALID_REQUEST');
+          }
+          let categoryId = null;
+          if (url.searchParams.has('categoryId')) {
+            categoryId = url.searchParams.get('categoryId');
+            valid(categoryId.trim().length > 0 && categoryId.length <= 255, 'Invalid category ID', 400, 'INVALID_REQUEST');
+          }
+          let minRating = null;
+          if (url.searchParams.has('minRating')) {
+            const rawMin = url.searchParams.get('minRating').trim();
+            valid(rawMin.length > 0, 'Invalid minRating', 400, 'INVALID_REQUEST');
+            minRating = Number(rawMin);
+            valid(Number.isFinite(minRating) && minRating >= 1 && minRating <= 5, 'Invalid minRating', 400, 'INVALID_REQUEST');
+          }
+          const qRaw = url.searchParams.get('q');
+          valid(qRaw === null || [...qRaw].length <= 200, 'Invalid Place search parameters', 400, 'INVALID_REQUEST');
+          const keywords = extractPlaceKeywords(qRaw);
+          const foldedKeywords = keywords.map(foldVietnamese);
+          const phrase = foldedKeywords.length ? foldVietnamese(keywords.join(' ')) : '';
+
+          const matches = state.places
+            .filter(item => (item.recordStatus || 'ACTIVE') === 'ACTIVE')
+            .map(item => {
+              const view = placeView(item);
+              const foldedName = foldVietnamese(item.name);
+              const foldedAddress = foldVietnamese(view.location.address ?? '');
+              return { item, view, foldedName, foldedAddress };
+            })
+            .filter(({ item, view, foldedName, foldedAddress }) => {
+              if (categoryId !== null && item.primaryCategoryId !== categoryId && !(item.secondaryCategoryIds || []).includes(categoryId)) {
+                return false;
+              }
+              if (minRating !== null && (view.rating === null || view.rating < minRating)) {
+                return false;
+              }
+              if (foldedKeywords.length) {
+                const haystack = `${foldedName} ${foldedAddress}`;
+                if (!foldedKeywords.every(kw => haystack.includes(kw))) return false;
+              }
+              return true;
+            });
+
+          const rank = entryItem => {
+            if (entryItem.foldedName === phrase) return 0;
+            if (entryItem.foldedName.startsWith(phrase)) return 1;
+            if (entryItem.foldedName.includes(phrase)) return 2;
+            if (entryItem.foldedAddress.includes(phrase)) return 3;
+            return 4;
+          };
+          matches.sort((a, b) => {
+            if (foldedKeywords.length) {
+              const rankDiff = rank(a) - rank(b);
+              if (rankDiff !== 0) return rankDiff;
+            } else if (minRating !== null) {
+              const ratingDiff = (b.view.rating ?? -1) - (a.view.rating ?? -1);
+              if (ratingDiff !== 0) return ratingDiff;
+            }
+            return compareStrings(a.item.name.toLowerCase(), b.item.name.toLowerCase()) || compareStrings(a.item.id, b.item.id);
+          });
+
           entry.status = 200;
-          reply(200, page(matches.map(placeView), url.searchParams));
+          reply(200, page(matches.map(m => m.view), url.searchParams));
           return;
         }
         const placeMatch = path.match(/^\/api\/places\/([^/]+)(?:\/(rating|posts))?$/);
         let placeId;
         try { placeId = decodeURIComponent(placeMatch[1]); } catch { placeId = placeMatch[1]; }
-        const place = state.places.find(item => item.id === placeId);
+        const place = state.places.find(item => item.id === placeId && (item.recordStatus || 'ACTIVE') === 'ACTIVE');
         valid(place, 'Không tìm thấy địa điểm', 404, 'PLACE_NOT_FOUND');
         let data;
         if (!placeMatch[2]) data = placeView(place);
