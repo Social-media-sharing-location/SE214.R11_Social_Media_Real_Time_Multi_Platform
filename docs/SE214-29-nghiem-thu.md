@@ -3,18 +3,18 @@
 ## Kết luận nhanh
 
 - **Tình trạng kiểm thử tự động (Backend + Frontend):** **ĐẠT (PASS)** trên toàn bộ 4 kịch bản cổng G2 và 11 ca chấp nhận SRS v1.4 (`AT-01`–`AT-04`, `AT-22`, `AT-41`–`AT-46`):
-  - **GitHub Actions CI PR #77 — run [`45598275207`](https://github.com/Social-media-sharing-location/SE214.R11_Social_Media_Real_Time_Multi_Platform/actions/runs/45598275207) (head `7f40529`):** **PASS 3/3** check bắt buộc (`Validate PR workflow` 7s; `Build and test (19 services plus common library)` 3m34s chạy trên **PostgreSQL 18.7** thật — `common-lib` **16/16**, `post-service` **376/376** gồm `G2GateAcceptancePostgresTest` **5/5**, `notification-service` **34 PASS / 3 skipped** `PostDiscardedMongoTest`; `Test and build native Next.js UI` 4m13s — `eslint`, `test:unit` **326/326**, `typecheck`, `next build`, và **11/11** nhóm headless Chrome gồm `test_connected_g2_gate`).
-  - **Kiểm thử local trên ổ D (`D:\SE214-worktrees\SE214-29`, đã rebase lên `origin/main` `04e3b37` gồm PR #76 và PR #73):** `common-lib` **16/16**, `post-service` **250/250** non-Postgres + biên dịch sạch `G2GateAcceptancePostgresTest` với constructor mới `PlaceLinkedPostService(..., clock, tx)`, `notification-service` **34/34** gồm `NotificationEventListenerTest.onPostDiscarded_*` verify `convertAndSendToUser`, frontend `eslint` + `test:unit` **326/326** + `typecheck` + `next build` + headless Chrome `test_connected_g2_gate`, `test_connected_proposals`, `test_connected_places` đều PASS.
+  - **GitHub Actions CI trên `main` sau merge PR #77 (`9f553ba`) — run [`45610988559`](https://github.com/Social-media-sharing-location/SE214.R11_Social_Media_Real_Time_Multi_Platform/actions/runs/45610988559):** **PASS** (`Build and test (19 services plus common library)` 4m11s trên **PostgreSQL 18.7** thật — `common-lib` **16/16**, `post-service` **379/379 PASS, 0 skipped** gồm **250** non-Postgres + **129** Postgres với `G2GateAcceptancePostgresTest` **5/5**, `notification-service` **34 PASS / 3 skipped** `PostDiscardedMongoTest`; `Test and build native Next.js UI` 3m43s — `eslint`, `test:unit` **326/326**, `typecheck`, `next build`, và **11/11** nhóm headless Chrome gồm `test_connected_g2_gate`). Trước khi merge, CI chốt PR #77 trên base `04e3b37` (run [`45603189456`](https://github.com/Social-media-sharing-location/SE214.R11_Social_Media_Real_Time_Multi_Platform/actions/runs/45603189456), head `2ef43b8`) cũng **PASS 3/3** check bắt buộc (`Validate PR workflow`, `Build and test`, `Test and build native Next.js UI`).
+  - **Kiểm thử local trên ổ D (`D:\SE214-worktrees\SE214-29`, trên base `04e3b37` gồm PR #76 và PR #73):** `common-lib` **16/16**, `post-service` **250/250** non-Postgres + biên dịch sạch `G2GateAcceptancePostgresTest` với constructor mới `PlaceLinkedPostService(..., clock, tx)`, `notification-service` **34/34** gồm `NotificationEventListenerTest.onPostDiscarded_*` verify `convertAndSendToUser`, frontend `eslint` + `test:unit` **326/326** + `typecheck` + `next build` + headless Chrome `test_connected_g2_gate`, `test_connected_proposals`, `test_connected_places` đều PASS.
 - **Phần chưa xác nhận trên hạ tầng sống (Staging / Google Maps key thật):**
-  - Host Azure `https://doan1-165c7def.centralindia.cloudapp.azure.com/actuator/health` hết thời gian chờ tại thời điểm kiểm thử ngày **25/11/2026**; workflow `Publish backend release` đang `skipped` trên `main` (`STAGING_DEPLOY_ENABLED` chưa bật).
+  - Host Azure `https://doan1-165c7def.centralindia.cloudapp.azure.com/actuator/health` hết thời gian chờ ở cả hai lượt kiểm tra ngày **25/11/2026** và **00:59 ngày 26/11/2026**; workflow `Publish backend release` (run `45611933688` trên `9f553ba`) đang `skipped` (`STAGING_DEPLOY_ENABLED` chưa bật).
   - Do đó kết quả hiện tại xác nhận đầy đủ logic backend (PostgreSQL 18.7 thật trên CI) + giao diện/hợp đồng tích hợp trình duyệt (headless Chrome fixture), **chưa** thay thế lượt smoke trực tiếp trên staging với backend Java chạy thật, MongoDB thật (`PostDiscardedMongoTest`, 3 ca) và Google Maps JavaScript API key thật (cùng điều kiện nghiệm thu mở của Issue #34 / `SE214-24`).
 
 ## Phạm vi và căn cứ
 
 - **GitHub Issue:** https://github.com/Social-media-sharing-location/SE214.R11_Social_Media_Real_Time_Multi_Platform/issues/36
-- **Pull Request:** https://github.com/Social-media-sharing-location/SE214.R11_Social_Media_Real_Time_Multi_Platform/pull/77
+- **Pull Request:** https://github.com/Social-media-sharing-location/SE214.R11_Social_Media_Real_Time_Multi_Platform/pull/77 *(đã squash merge vào `main` tại `9f553bafda6d2c610ab55073a63b0f5e7e04d1f2`)*
 - **Jira:** https://edison001002019.atlassian.net/browse/SE214-29
-- **Nhánh:** `SE214-29`, đã rebase lên `origin/main` tại commit `04e3b373b0076eaa929da6c883eaf24d39994133` (gồm toàn bộ phụ thuộc G2/G3: `SE214-22`, `SE214-24`, `SE214-25`, `SE214-26`, `SE214-27`, `SE214-28`, `SE214-31`, `SE214-32`, `SE214-37`, `SE214-60`, cùng PR #76 Spatial Bento và PR #73 tech debt cleanup).
+- **Nhánh / Commit gốc:** `SE214-29` trên base `04e3b373b0076eaa929da6c883eaf24d39994133` → merge tại `9f553ba` (gồm toàn bộ phụ thuộc G2/G3: `SE214-22`, `SE214-24`, `SE214-25`, `SE214-26`, `SE214-27`, `SE214-28`, `SE214-31`, `SE214-32`, `SE214-37`, `SE214-60`, cùng PR #76 Spatial Bento và PR #73 tech debt cleanup).
 - **Người thực hiện:** TV5 – Tester / QA (`Jandz01`) · **Reviewer chính:** Tú (`NguyenAnhTuM10`).
 - **Tài liệu đối chiếu:** `docs/sprint-0/PB-08_SRS_v1.4_Ban_sach.docx` (`AT-01`–`AT-04`, `AT-22`, `AT-41`–`AT-46`), `docs/sprint-0/PB-02_OpenAPI.json`, `docs/sprint-0/PB-02_Ra_soat_API_Contract.md`.
 
@@ -54,17 +54,18 @@ Không thay đổi mã nguồn production (`src/main`, `frontend-web/src`); ch�
 
 ## Bằng chứng lần chạy ngày 25/11/2026
 
-### 1. GitHub Actions CI trên PR #77 — run [`45598275207`](https://github.com/Social-media-sharing-location/SE214.R11_Social_Media_Real_Time_Multi_Platform/actions/runs/45598275207) (head `7f40529`)
+### 1. GitHub Actions CI trên `main` (`9f553ba`) & PR #77 (`2ef43b8`)
 
-- **`Validate PR workflow` (`139150076619`):** **PASS** (7s) — nhánh `SE214-29`, tiêu đề Conventional Commit và liên kết Jira hợp lệ.
-- **`Build and test (19 services plus common library)` (`139150076894`):** **PASS** (3m34s) trên `ubuntu-latest` + **PostgreSQL 18.7** (`postgresql 18+290ubuntu1`):
-  - `common-lib`: **16/16 PASS**
-  - `post-service`: **376/376 PASS, 0 skipped** — gồm **5/5 `G2GateAcceptancePostgresTest`**, `ProposalPostgresTest` (19/19), `PlaceLinkedPostPostgresTest` (31/31), `ProposalDecisionPostgresTest` (22/22), `PostAudiencePostgresTest` (1/1), `PlaceSearchPostgresTest` (9/9), `PostMigrationPostgresTest` (7/7), `ReviewRatingPostgresTest` (2/2)
-  - `notification-service`: **34 PASS, 0 fail, 3 skipped** (`PostDiscardedMongoTest`, cần `NOTIFICATION_TEST_MONGO_URI`; gồm `NotificationEventListenerTest` **16/16** và `NotificationServiceTest` **12/12**)
-  - Toàn bộ các service còn lại + `infra/azure/tests`: **PASS**
-- **`Test and build native Next.js UI` (`139150076136`):** **PASS** (4m13s) — `eslint`, `test:unit` (**326/326**), `typecheck`, `next build --webpack`, `test_chrome_startup.py`, và `python tests/run_connected.py` (**11/11** nhóm headless Chrome gồm `test_connected_g2_gate`).
+- **PR #77 trước khi merge — run [`45603189456`](https://github.com/Social-media-sharing-location/SE214.R11_Social_Media_Real_Time_Multi_Platform/actions/runs/45603189456) (head `2ef43b8`, base `04e3b37`):** **PASS 3/3** check bắt buộc (`Validate PR workflow` `139167150461`, `Build and test` `139167150875`, `Test and build native Next.js UI` `139167150893`).
+- **`main` sau squash merge PR #77 — run [`45610988559`](https://github.com/Social-media-sharing-location/SE214.R11_Social_Media_Real_Time_Multi_Platform/actions/runs/45610988559) (commit `9f553ba`):**
+  - **`Build and test (19 services plus common library)` (`139194130679`):** **PASS** (4m11s) trên `ubuntu-latest` + **PostgreSQL 18.7** (`postgresql 18+290ubuntu1`):
+    - `common-lib`: **16/16 PASS**
+    - `post-service`: **379/379 PASS, 0 skipped** — gồm **250** ca non-Postgres và **129** ca Postgres: `G2GateAcceptancePostgresTest` (**5/5**), `ProposalPostgresTest` (**19/19**), `PlaceLinkedPostPostgresTest` (**39/39**), `ProposalDecisionPostgresTest` (**32/32**), `PostAudiencePostgresTest` (**1/1**), `PlaceSearchPostgresTest` (**24/24**), `PostMigrationPostgresTest` (**7/7**), `ReviewRatingPostgresTest` (**2/2**)
+    - `notification-service`: **34 PASS, 0 fail, 3 skipped** (`PostDiscardedMongoTest`, cần `NOTIFICATION_TEST_MONGO_URI`; gồm `NotificationEventListenerTest` **16/16**, `NotificationServiceTest` **12/12**, `NotificationStompInboundGuardTest` **4/4**, `WebSocketOriginTest` **2/2**)
+    - Toàn bộ các service còn lại + `infra/azure/tests`: **PASS**
+  - **`Test and build native Next.js UI` (`139194130273`):** **PASS** (3m43s) — `eslint`, `test:unit` (**326/326**), `typecheck`, `next build --webpack`, `test_chrome_startup.py`, và `python tests/run_connected.py` (**11/11** nhóm headless Chrome gồm `test_connected_g2_gate`).
 
-### 2. Môi trường kiểm thử local sau rebase lên `04e3b37` (ổ D: `D:\SE214-worktrees\SE214-29`)
+### 2. Môi trường kiểm thử local trên base `04e3b37` (ổ D: `D:\SE214-worktrees\SE214-29`)
 
 - Hệ điều hành: Windows · JDK 21 (target 17) · Maven 3.9.15 · Node.js `v24.15.0` · npm `11.12.1` · Python `3.11.9` (`websockets 15.0.1`) · Google Chrome headless.
 - Lệnh Backend:
@@ -72,7 +73,7 @@ Không thay đổi mã nguồn production (`src/main`, `frontend-web/src`); ch�
   mvn -B "-Dmaven.repo.local=D:\tmp\se214-29-m2" -pl services/post-service,services/notification-service -am test-compile test
   ```
   - `common-lib`: **16/16 PASS**
-  - `post-service`: **250/250 PASS** non-Postgres (+ biên dịch sạch 5 ca `G2GateAcceptancePostgresTest` với `PlaceLinkedPostService(..., clock, tx)`; 97 ca Postgres chạy trên PostgreSQL 18.7 trong CI)
+  - `post-service`: **250/250 PASS** non-Postgres (+ biên dịch sạch 5 ca `G2GateAcceptancePostgresTest` với `PlaceLinkedPostService(..., clock, tx)`; 97 phương thức test Postgres skip ở mức lớp khi máy local không cài PostgreSQL, mở rộng thành **129** ca thực thi trên PostgreSQL 18.7 trong CI, khớp tổng `250 + 129 = 379`)
   - `notification-service`: **34/34 PASS**, 3 skipped (`PostDiscardedMongoTest`)
 - Lệnh Frontend:
   ```powershell
