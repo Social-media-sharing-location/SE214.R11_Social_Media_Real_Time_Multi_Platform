@@ -113,9 +113,26 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
     if (!liveReviews.length) {
       return state.placeRatings[placeId] || { placeId, rating: null, nReview: 0, summaryVersion: state.placeRatingVersions[placeId] || 1 };
     }
+    const isNewerReview = (candidate, current) => {
+      const candTs = Date.parse(candidate.publishedAt || candidate.createdAt || '');
+      const currTs = Date.parse(current.publishedAt || current.createdAt || '');
+      if (Number.isFinite(candTs) && Number.isFinite(currTs) && candTs !== currTs) {
+        return candTs > currTs;
+      }
+      if (Number.isFinite(candTs) !== Number.isFinite(currTs)) {
+        return Number.isFinite(candTs);
+      }
+      return String(candidate.id) >= String(current.id);
+    };
+    const latestByAuthor = new Map();
+    for (const review of liveReviews) {
+      const prev = latestByAuthor.get(review.authorId);
+      if (!prev || isNewerReview(review, prev)) latestByAuthor.set(review.authorId, review);
+    }
+    const effectiveReviews = [...latestByAuthor.values()];
     let weightedSum = 0;
     let totalWeight = 0;
-    for (const review of liveReviews) {
+    for (const review of effectiveReviews) {
       const summary = reviewScoringSummary({ id: review.id, authorId: review.authorId, placeId: review.placeId, visibility: review.privacy, review: review.review }, null);
       weightedSum += summary.reviewScore * summary.weight;
       totalWeight += summary.weight;
@@ -123,7 +140,7 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
     return {
       placeId,
       rating: totalWeight > 0 ? Number((weightedSum / totalWeight).toFixed(2)) : null,
-      nReview: liveReviews.length,
+      nReview: effectiveReviews.length,
       summaryVersion: state.placeRatingVersions[placeId] || 1,
     };
   };
