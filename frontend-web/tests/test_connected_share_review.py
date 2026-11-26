@@ -179,7 +179,7 @@ async def run(browser):
     await poll(browser, "document.querySelector('[data-testid=\"delete-post-confirm\"]') !== null", "delete confirmation opens")
     await click(browser, '[data-testid="delete-post-confirm"]')
     await poll(browser, f"document.querySelector('#post{share_post['id']}') === null && !document.querySelector('[role=dialog]') && getComputedStyle(document.body).pointerEvents !== 'none'", "typed SHARE post is deleted")
-    print("PASS AC1 SHARE: no review object, Place required, Idempotency-Key sent, Edit Post hidden & Delete Post works", flush=True)
+    print("PASS AC1 SHARE: no review object, Place required, Idempotency-Key sent, Edit Post shown & Delete Post works", flush=True)
 
     # AC2 / AT-30: composer exposes only PUBLIC/FRIENDS and upgrades FRIENDS one way.
     await open_composer(browser)
