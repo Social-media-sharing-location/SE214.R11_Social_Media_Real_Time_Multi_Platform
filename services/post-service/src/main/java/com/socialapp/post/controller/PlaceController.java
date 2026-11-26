@@ -32,17 +32,30 @@ public class PlaceController {
     public ApiResponse<PageResponse<PlaceResponse>> listPlaces(@RequestParam MultiValueMap<String, String> params) {
         Set<String> supported = Set.of("q", "categoryId", "page", "size", "minRating", "attributeIds", "amenityIds");
         if (!supported.containsAll(params.keySet())) throw new BadRequestException("Unsupported Place filter");
-        // ponytail: fail explicitly until the dependent filter data sources are integrated.
-        for (String filter : new String[]{"minRating", "attributeIds", "amenityIds"}) {
+        // shortcut: attributeIds and amenityIds wait on SE214-33 (#78) and SE214-42 (#82).
+        for (String filter : new String[]{"attributeIds", "amenityIds"}) {
             if (params.containsKey(filter)) throw new BadRequestException("Place filter not yet supported: " + filter);
         }
-        for (String single : new String[]{"q", "categoryId", "page", "size"}) {
+        for (String single : new String[]{"q", "categoryId", "minRating", "page", "size"}) {
             if (params.getOrDefault(single, java.util.List.of()).size() > 1) {
                 throw new BadRequestException("Duplicate Place parameter: " + single);
             }
         }
         return ApiResponse.success(places.search(params.getFirst("q"), params.getFirst("categoryId"),
-                integerParam(params, "page", 0), integerParam(params, "size", 20)));
+                doubleParam(params, "minRating"), integerParam(params, "page", 0), integerParam(params, "size", 20)));
+    }
+
+    private static Double doubleParam(MultiValueMap<String, String> params, String name) {
+        if (!params.containsKey(name)) return null;
+        String raw = params.getFirst(name);
+        if (raw == null || raw.isBlank()) throw new BadRequestException("Invalid " + name);
+        try {
+            double parsed = Double.parseDouble(raw);
+            if (!Double.isFinite(parsed)) throw new BadRequestException("Invalid " + name);
+            return parsed;
+        } catch (NumberFormatException ex) {
+            throw new BadRequestException("Invalid " + name);
+        }
     }
 
     private static int integerParam(MultiValueMap<String, String> params, String name, int fallback) {
