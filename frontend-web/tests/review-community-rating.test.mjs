@@ -363,3 +363,104 @@ test('inline onSummaryChange does not trigger repeat fetches and surfaces locali
   assert.equal(h.alerts().length, 1);
   assert.match(h.alerts()[0], /own review/i);
 });
+
+test('PR108-2: unkeyed reviewId prop change resets stale summary/alert/key and ignores late PUT completions', async () => {
+  const submitted = [];
+  const summaryChanges = [];
+  const ratedEvents = [];
+  let resolveDeferredPut;
+  const h = ratingHarness({
+    request: async path => {
+      if (path === '/api/reviews/rev-1/rating-summary') {
+        return { reviewId: 'rev-1', authorScore: 5, communityCount: 4, communityAverage: 4, reviewScore: 4.5, weight: 3.32, myScore: 5, summaryVersion: 2 };
+      }
+      if (path === '/api/reviews/rev-2/rating-summary') {
+        throw new ApiError('unavailable', 404);
+      }
+      if (path === '/api/reviews/rev-3/rating-summary') {
+        return { reviewId: 'rev-3', authorScore: 1, communityCount: 1, communityAverage: 1, reviewScore: 1, weight: 2, myScore: null, summaryVersion: 1 };
+      }
+      return null;
+    },
+  });
+
+  const submitRating = async (reviewId, score, idempotencyKey) => {
+    submitted.push({ reviewId, score, idempotencyKey });
+    if (reviewId === 'rev-1') throw new ApiError('temporary', 503);
+    return new Promise(resolve => {
+      resolveDeferredPut = () =>
+        resolve({
+          reviewId,
+          authorScore: 2,
+          communityCount: 1,
+          communityAverage: score,
+          reviewScore: (2 + score) / 2,
+          weight: 2,
+          myScore: score,
+          summaryVersion: 2,
+        });
+    });
+  };
+
+  await h.renderAndFlush({
+    reviewId: 'rev-1',
+    authorScore: 5,
+    authenticated: true,
+    canRate: true,
+    locale: 'en',
+    submitRating,
+    onSummaryChange: s => summaryChanges.push(s),
+    onRated: s => ratedEvents.push(s),
+  });
+  await h.clickStar(3);
+  assert.equal(h.alerts().length, 1);
+
+  // Switch unkeyed reviewId from rev-1 -> rev-2 (404 summary falls back cleanly to authorScore=2, n=0)
+  await h.renderAndFlush({
+    reviewId: 'rev-2',
+    authorScore: 2,
+    authenticated: true,
+    canRate: true,
+    locale: 'en',
+    submitRating,
+    onSummaryChange: s => summaryChanges.push(s),
+    onRated: s => ratedEvents.push(s),
+  });
+  assert.equal(h.alerts().length, 0, 'stale error alert from rev-1 must clear immediately on rev-2');
+  assert.match(h.allText(), /2(?:\.0)?\s*\/5/);
+  assert.match(h.allText(), /n=\s*0/);
+  assert.doesNotMatch(h.allText(), /4\.5\s*\/5/);
+  assert.equal(
+    h.starButtons().find(s => Number(s.props['data-community-rate-score']) === 5)?.props['aria-pressed'],
+    'false',
+    'stale myScore=5 from rev-1 must not appear on rev-2',
+  );
+
+  // Start in-flight PUT for rev-2 with score 3: must generate a fresh Idempotency-Key (never rev-1's key)
+  const star3 = h.starButtons().find(s => Number(s.props['data-community-rate-score']) === 3);
+  star3.props.onClick();
+  assert.equal(submitted.length, 2);
+  assert.equal(submitted[1].reviewId, 'rev-2');
+  assert.notEqual(submitted[1].idempotencyKey, submitted[0].idempotencyKey, 'rev-2 must not reuse rev-1 Idempotency-Key');
+
+  // Switch to rev-3 BEFORE rev-2's in-flight PUT settles
+  await h.renderAndFlush({
+    reviewId: 'rev-3',
+    authorScore: 1,
+    authenticated: true,
+    canRate: true,
+    locale: 'en',
+    submitRating,
+    onSummaryChange: s => summaryChanges.push(s),
+    onRated: s => ratedEvents.push(s),
+  });
+  const countBeforeLateSettle = summaryChanges.length;
+  resolveDeferredPut();
+  for (let i = 0; i < 30; i++) await Promise.resolve();
+  h.render();
+
+  assert.equal(ratedEvents.length, 0, 'late rev-2 completion must not fire onRated when rev-3 is active');
+  assert.equal(summaryChanges.length, countBeforeLateSettle, 'late rev-2 completion must not fire onSummaryChange when rev-3 is active');
+  assert.match(h.allText(), /1(?:\.0)?\s*\/5/);
+  assert.doesNotMatch(h.allText(), /2\.5\s*\/5/);
+});
