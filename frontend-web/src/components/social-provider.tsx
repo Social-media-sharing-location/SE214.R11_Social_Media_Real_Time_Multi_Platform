@@ -55,6 +55,28 @@ const query = (values: Record<string, string | number>) => new URLSearchParams(O
 const unique = <T extends { id: string }>(items: T[]) => [...new Map(items.map(item => [item.id, item])).values()];
 const mergeMessages = (current: Message[], incoming: Message[]) => [...new Map([...current, ...incoming].map(message => [message.id || message, message])).values()]
   .sort((a, b) => new Date(a.sentAt || 0).getTime() - new Date(b.sentAt || 0).getTime());
+function mergeHydratedPost(existing: Post | undefined, incoming: Post): Post {
+  if (!existing) return incoming;
+  const preserveTyped = !incoming.postType && Boolean(existing.postType);
+  return {
+    ...(preserveTyped
+      ? {
+          postType: existing.postType,
+          ...(existing.placeId ? { placeId: existing.placeId } : {}),
+          ...(existing.placeProposalId ? { placeProposalId: existing.placeProposalId } : {}),
+          ...(existing.publishStatus ? { publishStatus: existing.publishStatus } : {}),
+          ...(typeof existing.version === "number" ? { version: existing.version } : {}),
+          ...(typeof existing.editCount === "number" ? { editCount: existing.editCount } : {}),
+          ...(typeof existing.authorScore === "number" ? { authorScore: existing.authorScore } : {}),
+          ...(existing.reviewAttributes ? { reviewAttributes: existing.reviewAttributes } : {}),
+          ...(existing.accessMode ? { accessMode: existing.accessMode } : {}),
+          ...(existing.permissions ? { permissions: existing.permissions } : {}),
+        }
+      : {}),
+    ...incoming,
+    comments: existing.comments || [],
+  };
+}
 async function pages<T extends { id: string }>(path: string): Promise<T[]> {
   const result: T[] = [];
   for (let page = 0; ; page++) {
@@ -167,7 +189,7 @@ function useSocialState() {
       return post;
     }))).filter((post): post is Post => post !== null);
     if (version !== api.getVersion()) throw new SessionChangedError();
-    setPosts(current => { const next = new Map(current.map(post => [post.id, post])); for (const post of mapped) next.set(post.id, { ...post, comments: next.get(post.id)?.comments || [] }); return [...next.values()]; });
+    setPosts(current => { const next = new Map(current.map(post => [post.id, post])); for (const post of mapped) next.set(post.id, mergeHydratedPost(next.get(post.id), post)); return [...next.values()]; });
     return mapped;
   }, [ensureProfiles]);
   const hydrateSavedIds = useCallback(async (rawItems: unknown, version: number): Promise<string[]> => {
