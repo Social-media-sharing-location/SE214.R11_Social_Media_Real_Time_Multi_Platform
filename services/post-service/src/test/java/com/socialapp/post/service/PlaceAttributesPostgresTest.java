@@ -106,10 +106,10 @@ class PlaceAttributesPostgresTest {
         adminJdbc.execute("create schema " + schema);
         Flyway.configure().dataSource(url, user, password).defaultSchema(schema).load().migrate();
 
-        var dataSource = new DriverManagerDataSource(
+        var rawDataSource = new DriverManagerDataSource(
                 url + (url.contains("?") ? "&" : "?") + "currentSchema=" + schema, user, password);
-        jdbc = new JdbcTemplate(dataSource);
-        txManager = new DataSourceTransactionManager(dataSource);
+        jdbc = new JdbcTemplate(rawDataSource);
+        txManager = new DataSourceTransactionManager(rawDataSource);
         var txTemplate = new TransactionTemplate(txManager);
         var txInterceptor = new TransactionInterceptor(txManager, new AnnotationTransactionAttributeSource());
 
@@ -401,25 +401,30 @@ class PlaceAttributesPostgresTest {
     }
 
     private void deleteViaPostService(String postId, String actorId, boolean moderation) {
-        try (SessionFactory factory = new Configuration().addAnnotatedClass(Post.class)
-                .setPhysicalNamingStrategy(new CamelCaseToUnderscoresNamingStrategy())
-                .setProperty("hibernate.connection.url", url)
-                .setProperty("hibernate.connection.username", user)
-                .setProperty("hibernate.connection.password", password)
-                .setProperty("hibernate.default_schema", schema)
-                .setProperty("hibernate.hbm2ddl.auto", "validate")
-                .buildSessionFactory(); var session = factory.openSession()) {
-            var tx = session.beginTransaction();
-            var repository = new JpaRepositoryFactory(session).getRepository(PostRepository.class);
-            var postService = new PostService(repository, null, null, null);
-            ReflectionTestUtils.setField(postService, "placeLinkedPosts", postRepo);
-            if (moderation) {
-                postService.removeForModeration(postId);
-            } else {
-                actor(actorId);
-                postService.deletePost(postId);
+        var singleDs = new org.springframework.jdbc.datasource.SingleConnectionDataSource(
+                url + (url.contains("?") ? "&" : "?") + "currentSchema=" + schema, user, password, true);
+        try {
+            var cfg = new Configuration().addAnnotatedClass(Post.class)
+                    .setPhysicalNamingStrategy(new CamelCaseToUnderscoresNamingStrategy())
+                    .setProperty("hibernate.default_schema", schema)
+                    .setProperty("hibernate.hbm2ddl.auto", "validate");
+            cfg.getProperties().put(org.hibernate.cfg.AvailableSettings.DATASOURCE, singleDs);
+            try (SessionFactory factory = cfg.buildSessionFactory(); var session = factory.openSession()) {
+                var hTx = session.beginTransaction();
+                var repository = new JpaRepositoryFactory(session).getRepository(PostRepository.class);
+                var sharedPostRepo = new PlaceLinkedPostRepository(new JdbcTemplate(singleDs), schema);
+                var postService = new PostService(repository, null, null, null);
+                ReflectionTestUtils.setField(postService, "placeLinkedPosts", sharedPostRepo);
+                if (moderation) {
+                    postService.removeForModeration(postId);
+                } else {
+                    actor(actorId);
+                    postService.deletePost(postId);
+                }
+                hTx.commit();
             }
-            tx.commit();
+        } finally {
+            singleDs.destroy();
         }
     }
 

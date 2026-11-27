@@ -245,6 +245,7 @@ public class PostService {
         return saved;
     }
 
+    @org.springframework.transaction.annotation.Transactional
     public void deletePost(String id) {
         Post post = getPost(id);
         String currentUserId = CurrentUserContext.getUserId();
@@ -420,6 +421,7 @@ public class PostService {
     }
 
     /** Driven by moderation-service's ContentRemovedEvent — idempotent, a no-op if already gone. */
+    @org.springframework.transaction.annotation.Transactional
     public void removeForModeration(String postId) {
         postRepository.findById(postId).ifPresent(post -> {
             java.util.Optional<String> reviewPlaceId = placeLinkedPosts == null
