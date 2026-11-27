@@ -124,10 +124,4 @@ public class FanpageReviewReplyRepository {
                 reviewIds.toArray());
         return grouped;
     }
-
-    public void enqueueEvent(String eventType, String aggregateId, String json) {
-        jdbc.update(
-                "insert into " + schema + "post_outbox(event_id,event_type,aggregate_id,payload) values (?::uuid,?,?,?::jsonb)",
-                java.util.UUID.randomUUID().toString(), eventType, aggregateId, json);
-    }
 }

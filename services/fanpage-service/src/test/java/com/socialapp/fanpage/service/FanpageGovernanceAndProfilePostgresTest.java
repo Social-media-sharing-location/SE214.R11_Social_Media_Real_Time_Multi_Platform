@@ -217,5 +217,38 @@ class FanpageGovernanceAndProfilePostgresTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.placeIds.length()").value(1))
                 .andExpect(jsonPath("$.placeIds[0]").value("place-a"));
+
+        // Second PUT with overlapping amenityIds (["wifi","parking"] -> ["wifi","delivery"]) must flush delete cleanly
+        CurrentUserContext.setForTests("owner-a", List.of("USER"));
+        mvc.perform(put("/api/pages/fp-a/place-profile")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"galleryImageIds\":[\"img-a\"],\"amenityIds\":[\"wifi\",\"delivery\"]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.amenityIds.length()").value(2));
+
+        mvc.perform(get("/internal/fanpages/places-by-amenities").param("amenityIds", "wifi,parking"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.placeIds.length()").value(0));
+
+        mvc.perform(get("/internal/fanpages/places-by-amenities").param("amenityIds", "wifi,delivery"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.placeIds.length()").value(1))
+                .andExpect(jsonPath("$.placeIds[0]").value("place-a"));
+
+        // Revoking fp-b and verifying replacement fp-b-new for place-b must replace prior place_id profile cleanly
+        new TransactionTemplate(txManager).executeWithoutResult(status -> {
+            Fanpage oldB = fanpageRepo.findById("fp-b").orElseThrow();
+            oldB.setVerified(false);
+            oldB.setOfficialPlaceId(null);
+            fanpageRepo.save(oldB);
+        });
+        seedFanpage("fp-b-new", "Cafe Branch B Reverified", "owner-b2", "place-b", true);
+        CurrentUserContext.setForTests("owner-b2", List.of("USER"));
+        mvc.perform(put("/api/pages/fp-b-new/place-profile")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"amenityIds\":[\"wifi\",\"takeaway\"]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.fanpageId").value("fp-b-new"))
+                .andExpect(jsonPath("$.data.placeId").value("place-b"));
     }
 }

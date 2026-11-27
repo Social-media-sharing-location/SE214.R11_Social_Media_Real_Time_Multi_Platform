@@ -286,6 +286,18 @@ class FanpageReviewReplyServiceTest {
                         .content("{\"fanpageId\":\"fanpage-a\",\"content\":\"Closed reply\"}"))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("PLACE_CLOSED"));
+
+        // ARCHIVED or MERGED Place hides dedicated replies endpoint -> 404 PLACE_NOT_FOUND
+        reviewRow.put("business_status", "ACTIVE");
+        reviewRow.put("record_status", "ARCHIVED");
+        CurrentUserContext.clearForTests();
+        mvc.perform(get("/api/reviews/rev-1/fanpage-replies"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("PLACE_NOT_FOUND"));
+        reviewRow.put("record_status", "MERGED");
+        mvc.perform(get("/api/reviews/rev-1/fanpage-replies"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("PLACE_NOT_FOUND"));
     }
 
     @Test

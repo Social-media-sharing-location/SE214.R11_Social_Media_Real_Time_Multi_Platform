@@ -209,13 +209,6 @@ public class FanpageReviewReplyService {
                 now
         );
 
-        Map<String, Object> event = new LinkedHashMap<>();
-        event.put("replyId", replyId);
-        event.put("reviewId", reviewId);
-        event.put("placeId", placeId);
-        event.put("fanpageId", fanpageId);
-        event.put("createdAt", now.toString());
-        replies.enqueueEvent("FANPAGE_REVIEW_REPLIED", reviewId, serialize(event));
         replies.remember(actor, operation, idempotencyKey, 201, payloadHash, serialize(response));
         return response;
     }
@@ -231,6 +224,11 @@ public class FanpageReviewReplyService {
         Map<String, Object> review = replies.findReviewWithPlace(reviewId)
                 .filter(row -> "PUBLISHED".equals(row.get("publish_status")) && row.get("place_id") != null)
                 .orElseThrow(() -> new PostPayloadFailure(404, "RESOURCE_NOT_FOUND", "Review not found"));
+
+        String recordStatus = (String) review.get("record_status");
+        if (recordStatus != null && !"ACTIVE".equals(recordStatus)) {
+            fail(404, "PLACE_NOT_FOUND", "Place not found");
+        }
 
         String authorId = (String) review.get("author_id");
         if (viewer != null && !viewer.equals(authorId) && relationships != null) {

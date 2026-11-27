@@ -168,7 +168,8 @@ public class PlaceLinkedPostService {
                 if (!owner || "DELETED".equals(status)) fail(404, "RESOURCE_NOT_FOUND", "Post not found");
                 return mapper.valueToTree(ownerState(row));
             }
-            boolean fanpage = access.resolve(row, viewer, actingFanpageId) == PlaceLinkedPostAccess.Mode.FANPAGE;
+            PlaceLinkedPostAccess.Mode mode = access.resolve(row, viewer, actingFanpageId);
+            boolean fanpage = mode == PlaceLinkedPostAccess.Mode.FANPAGE;
             var result = new LinkedHashMap<String, Object>();
             result.put("postId", id);
             result.put("postType", row.get("post_type"));
@@ -186,7 +187,9 @@ public class PlaceLinkedPostService {
             boolean placeInteractive = authenticated && posts.interactive((String) row.get("place_id"));
             boolean interactive = !fanpage && placeInteractive;
             boolean isReview = "REVIEW".equals(row.get("post_type"));
-            boolean canFanpageReply = fanpage && placeInteractive && isReview;
+            boolean canFanpageReply = actingFanpageId != null
+                    && (fanpage || mode == PlaceLinkedPostAccess.Mode.OWNER)
+                    && placeInteractive && isReview;
             var permissions = new LinkedHashMap<String, Object>();
             permissions.put("canViewAuthor", true);
             permissions.put("canReact", interactive);

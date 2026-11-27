@@ -29,6 +29,8 @@ import com.socialapp.fanpage.repository.FanpageSelfDeclaredProfileRepository;
 import com.socialapp.fanpage.repository.PageAdminRepository;
 import feign.FeignException;
 import jakarta.annotation.PostConstruct;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.kafka.core.KafkaTemplate;
@@ -59,6 +61,8 @@ import java.util.stream.Collectors;
  */
 @Service
 public class FanpagePlaceProfileService {
+
+    private static final Logger log = LoggerFactory.getLogger(FanpagePlaceProfileService.class);
 
     public static final String DATA_SOURCE = "FANPAGE_SELF_DECLARED";
 
@@ -287,6 +291,9 @@ public class FanpagePlaceProfileService {
             }
             String placeId = lockedPage.getOfficialPlaceId();
 
+            profileRepository.deleteByPlaceIdAndFanpageIdNot(placeId, fanpageId);
+            profileRepository.flush();
+
             FanpageSelfDeclaredProfile profile = profileRepository.findById(fanpageId)
                     .orElseGet(() -> FanpageSelfDeclaredProfile.builder()
                             .fanpageId(fanpageId)
@@ -304,6 +311,7 @@ public class FanpagePlaceProfileService {
             profileRepository.save(profile);
 
             declaredAmenityRepository.deleteByFanpageId(fanpageId);
+            declaredAmenityRepository.flush();
             for (String amenityId : amenityIds) {
                 declaredAmenityRepository.save(FanpageDeclaredAmenity.builder()
                         .fanpageId(fanpageId)
@@ -332,7 +340,18 @@ public class FanpagePlaceProfileService {
         });
 
         if (kafkaTemplate != null) {
-            kafkaTemplate.send(KafkaTopics.PAGE, new PageEvent(fanpageId, actor, "PROFILE_UPDATED", now));
+            try {
+                var future = kafkaTemplate.send(KafkaTopics.PAGE, new PageEvent(fanpageId, actor, "PROFILE_UPDATED", now));
+                if (future != null) {
+                    future.whenComplete((result, ex) -> {
+                        if (ex != null) {
+                            log.warn("Failed to publish PROFILE_UPDATED event for fanpage {}", fanpageId, ex);
+                        }
+                    });
+                }
+            } catch (RuntimeException ex) {
+                log.warn("Failed to publish PROFILE_UPDATED event for fanpage {}", fanpageId, ex);
+            }
         }
         return saved;
     }

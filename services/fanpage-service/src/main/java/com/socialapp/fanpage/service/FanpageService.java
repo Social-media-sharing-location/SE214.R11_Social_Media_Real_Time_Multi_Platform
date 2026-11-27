@@ -148,16 +148,16 @@ public class FanpageService {
         // SE214-42 / F03 (AT-31, BR-16): Regular admin management can NEVER assign or modify OWNER.
         if (request.role() == AdminRole.OWNER) {
             throw new ForbiddenException(
-                    "Cannot assign OWNER role via regular admin management; ownership transfer is restricted",
-                    "OWNER_ESCALATION_FORBIDDEN");
+                    "OWNER_ESCALATION_FORBIDDEN",
+                    "Cannot assign OWNER role via regular admin management; ownership transfer is restricted");
         }
 
         Optional<PageAdmin> existing = pageAdminRepository.findByPageIdAndUserId(pageId, request.userId());
         if ((existing.isPresent() && existing.get().getRole() == AdminRole.OWNER)
                 || Objects.equals(page.getOwnerId(), request.userId())) {
             throw new ForbiddenException(
-                    "Cannot modify page owner role via regular admin management; ownership transfer is restricted",
-                    "OWNER_MODIFICATION_FORBIDDEN");
+                    "OWNER_MODIFICATION_FORBIDDEN",
+                    "Cannot modify page owner role via regular admin management; ownership transfer is restricted");
         }
 
         PageAdmin admin = existing
@@ -180,7 +180,7 @@ public class FanpageService {
 
         PageAdmin admin = pageAdminRepository.findByPageIdAndUserId(pageId, userId)
                 .orElseThrow(() -> selfLeave
-                        ? new ForbiddenException("Only page owner may perform this action", "PERMISSION_DENIED")
+                        ? new ForbiddenException("PERMISSION_DENIED", "Only page owner may perform this action")
                         : new ResourceNotFoundException("User is not an admin of this page"));
 
         if (admin.getRole() == AdminRole.OWNER) {
@@ -197,8 +197,8 @@ public class FanpageService {
         if (!isPlatformAdmin()) {
             pageAdminRepository.findByPageIdAndUserId(pageId, currentUserId)
                     .orElseThrow(() -> new ForbiddenException(
-                            "Only page managers or platform admins may view the admin list",
-                            "PERMISSION_DENIED"));
+                            "PERMISSION_DENIED",
+                            "Only page managers or platform admins may view the admin list"));
         }
         return pageAdminRepository.findByPageIdOrderByAddedAtAsc(pageId);
     }
@@ -265,8 +265,8 @@ public class FanpageService {
         String userId = requireUserId();
         if (!isPlatformAdmin()) {
             throw new ForbiddenException(
-                    "Only platform admins may transfer Fanpage ownership",
-                    "PERMISSION_DENIED");
+                    "PERMISSION_DENIED",
+                    "Only platform admins may transfer Fanpage ownership");
         }
         return userId;
     }

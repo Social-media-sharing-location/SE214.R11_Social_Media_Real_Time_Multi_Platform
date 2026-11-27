@@ -124,7 +124,7 @@ public class PostController {
             @RequestHeader(name = "X-Fanpage-Id", required = false) String fanpageHeader,
             @RequestParam(required = false) String actingFanpageId) {
         if (resolveNonBlankFanpage(actingFanpageId, fanpageHeader) != null) {
-            throw new ForbiddenException("Fanpage cannot edit user posts", "PERMISSION_DENIED");
+            throw new ForbiddenException("PERMISSION_DENIED", "Fanpage cannot edit user posts");
         }
         rejectActorFields(body);
         if (placeLinkedPosts != null && placeLinkedPosts.isTyped(id)) {
@@ -136,7 +136,7 @@ public class PostController {
             String currentUser = CurrentUserContext.getUserId();
             if ("REVIEW".equals(storedType) && currentUser != null && !currentUser.isBlank()
                     && placeLinkedPosts.postAuthor(id).map(author -> !author.equals(currentUser)).orElse(false)) {
-                throw new ForbiddenException("Only the author can update this review", "PERMISSION_DENIED");
+                throw new ForbiddenException("PERMISSION_DENIED", "Only the author can update this review");
             }
             throw new com.socialapp.post.service.PostPayloadFailure(
                     409, "USE_TYPED_PATCH", "Place-linked Posts must be updated through their typed PATCH endpoint");
@@ -175,7 +175,7 @@ public class PostController {
             @RequestHeader(name = "X-Fanpage-Id", required = false) String fanpageHeader,
             @RequestParam(required = false) String actingFanpageId) {
         if (resolveNonBlankFanpage(actingFanpageId, fanpageHeader) != null) {
-            throw new ForbiddenException("Fanpage cannot delete user posts", "PERMISSION_DENIED");
+            throw new ForbiddenException("PERMISSION_DENIED", "Fanpage cannot delete user posts");
         }
         postService.deletePost(id);
         return ResponseEntity.ok(ApiResponse.success("Post deleted", null));
