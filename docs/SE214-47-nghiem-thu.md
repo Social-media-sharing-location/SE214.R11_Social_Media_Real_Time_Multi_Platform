@@ -49,8 +49,18 @@
 
 ## 5. Kết quả CI và môi trường kiểm chứng
 
-- **Kết quả CI:** _(sẽ cập nhật URL CI Run, commit SHA và số lượng test Surefire thực tế ngay sau khi GitHub Actions hoàn tất)_.
+- **CI Run đã chạy thực tế trên GitHub Actions (`d700ddb`):** [Run `45992368739`](https://github.com/Social-media-sharing-location/SE214.R11_Social_Media_Real_Time_Multi_Platform/actions/runs/45992368739)
+  - `Validate PR workflow`: **PASS**
+  - `Test and build native Next.js UI`: **PASS**
+  - `Build and test` (PostgreSQL 18.7 thật + WebSocket STOMP 1.2 thật):
+    - `com.socialapp.gateway.G4GatewayWebSocketSecurityTest`: **10/10 PASS**, 0 skipped (2.987 s)
+    - `com.socialapp.post.service.G4FanpageAcceptancePostgresTest`: **2/2 PASS**, 0 skipped (1.745 s) — toàn module `post-service` **401/401 PASS**
+    - `com.socialapp.fanpage.service.G4FanpageVerificationAndRolePostgresTest`: **3/3 PASS**, 0 skipped (3.878 s) — toàn module `fanpage-service` **92/92 PASS**
+    - `com.socialapp.chat.security.G4ChatWebSocketSecurityGuardTest`: **3/3 PASS**, 0 skipped (0.079 s)
+    - `com.socialapp.chat.G4ChatStompLiveAcceptanceTest`: **2/3 PASS**, 1 fail (thiếu 1 dòng `poll` frame echo của chính người gửi ở dòng 270 trước khi đọc tin phản hồi; đã sửa ở commit `2aa1d81`)
+- **Trạng thái chạy lại CI cho bản sửa cuối (`2aa1d81`):** [Run `45993505512`](https://github.com/Social-media-sharing-location/SE214.R11_Social_Media_Real_Time_Multi_Platform/actions/runs/45993505512) bị GitHub chặn trước khi khởi động runner do tổ chức `Social-media-sharing-location` chạm hạn mức phút chạy / `Billing & plans` của GitHub Actions (`The job was not started because recent account payments have failed or your spending limit needs to be increased`). Cần mở lại quota/spending limit của org rồi re-run CI để xác nhận 3/3 xanh trên head mới nhất trước khi merge PR `#133`.
 - **Hạng mục còn chặn đóng `#87` (`SE214-47`):**
+  - Mở lại quota GitHub Actions của org và xác nhận CI xanh 3/3 cho PR `#133`.
   - Issue `#83` (`SE214-43` — Frontend Fanpage) chưa merge xong.
   - Issue `#85` (`SE214-45` — Frontend Chat real-time) chưa merge xong.
   - Sau khi `#83` và `#85` được merge lên `main`, thực hiện bước nghiệm thu bổ sung trên giao diện thật + backend thật và cập nhật trạng thái cuối cùng để đóng `#87`.
