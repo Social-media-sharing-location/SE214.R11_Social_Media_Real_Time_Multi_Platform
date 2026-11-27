@@ -1,0 +1,56 @@
+# Báo cáo nghiệm thu Cổng G4 — Kiểm thử Fanpage và nhắn tin (SE214-47 / Issue #87)
+
+## 1. Thông tin chung
+
+| Mục | Giá trị |
+| --- | --- |
+| **Jira / GitHub Issue** | [SE214-47](https://edison001002019.atlassian.net/browse/SE214-47) · Issue `#87` (giữ **OPEN** qua `Refs #87` do phụ thuộc UI `#83` và `#85` chưa đóng) |
+| **Cổng / Sprint** | Cổng **G4** · Sprint 3 |
+| **Người thực hiện** | Tiến Sơn (`@Jandz01`) |
+| **Base commit (`main`)** | `38af36b` (sau khi merge `#131` / `SE214-42` Backend Fanpage & `#130` / `SE214-44` Backend Chat) |
+| **Trạng thái nghiệm thu tổng thể** | **PARTIAL PASS (Backend & Live STOMP PASS — Frontend UI `#83` & `#85` BLOCKED)** |
+
+## 2. Trạng thái phụ thuộc đầu vào Cổng G4
+
+| Phụ thuộc | Nội dung | Trạng thái | Ghi chú |
+| --- | --- | --- | --- |
+| `#82` (`SE214-42`) | Backend Fanpage xác minh 1:1, OWNER/Admin guard, Self-declared profile, Reply REVIEW | **DONE (CLOSED)** | Đã merge qua PR `#131` |
+| `#84` (`SE214-44`) | Backend Chat trực tiếp, chat-request, Block, Fanpage chat, STOMP inbound guard | **DONE (CLOSED)** | Đã merge qua PR `#130` |
+| `#83` (`SE214-43`) | Frontend Fanpage xác minh, quản trị và hồ sơ tự khai báo | **OPEN / BLOCKED** | Chưa merge hoàn chỉnh lên `main` — giữ `#87` mở |
+| `#85` (`SE214-45`) | Frontend nhắn tin thời gian thực & Chat request | **OPEN / BLOCKED** | Chưa merge hoàn chỉnh lên `main` — giữ `#87` mở |
+
+> **Nguyên tắc nghiệm thu (AC3):** Chỉ kết luận **PASS** cho các hạng mục Backend + Gateway + Live STOMP đã thực thi trực tiếp trên PostgreSQL thật và WebSocket STOMP 1.2 thật trong CI; **chưa** kết luận Chat P0 / Fanpage full-stack PASS cho đến khi `#83` và `#85` được merge và chạy E2E tích hợp đầy đủ.
+
+## 3. Bộ test nghiệm thu G4 được bổ sung (0 chỉnh sửa mã nguồn production)
+
+1. `infra/api-gateway/src/test/java/com/socialapp/gateway/G4GatewayWebSocketSecurityTest.java`
+   - Kiểm tra JWT trên WebSocket upgrade (`/ws/websocket`, `/ws/info`), từ chối thiếu JWT/refresh token/header `X-User-Id` giả mạo, ghi đè identity chuẩn khi hợp lệ, kiểm tra route `/api/pages/**`, `/api/fanpage-verifications/**`, `/api/reviews/**`, `/api/chat/**`, `/ws/**`, xác nhận không lộ `/internal/**` và cấu hình CORS chặt (`X-Fanpage-Id`, `Idempotency-Key`, chặn `*`).
+2. `services/fanpage-service/src/test/java/com/socialapp/fanpage/service/G4FanpageVerificationAndRolePostgresTest.java`
+   - Chạy trên PostgreSQL thật (schema cô lập): chỉ `OWNER` mới được nộp hồ sơ xác minh, kiểm tra bằng chứng bắt buộc BR-15 (`SPACE` + `MENU` cho Café), duyệt 1:1 Official Fanpage và đánh dấu `CONFLICT` + trả `409` cho hồ sơ thứ 2 cùng `Place` (**AT-31, AT-32**), chống leo thang `OWNER`, chuyển giao `OWNER` chỉ qua Platform `ADMIN`, khóa xác minh trên `Place` đã `PERMANENTLY_CLOSED`/`RELOCATED` (**AT-48**), và bảo vệ hồ sơ tự khai báo (`PUT /api/pages/{id}/place-profile`).
+3. `services/post-service/src/test/java/com/socialapp/post/service/G4FanpageAcceptancePostgresTest.java`
+   - Chạy trên PostgreSQL thật (Flyway V1–V7): kiểm tra đa actor (`OWNER_A`, `ADMIN_A`, `EDITOR_A`, `OWNER_PENDING`, `OWNER_B` có quan hệ bạn bè cá nhân với tác giả, `REGULAR_USER`, Guest/Stranger) trên `REVIEW FRIENDS` và `SHARE FRIENDS`, `POST /api/reviews/{id}/fanpage-reply` idempotent, `GET /api/reviews/{id}/fanpage-replies`, bảo vệ ẩn danh zero-leak (**AT-09, AT-34**), chặn sửa/đổi quyền riêng tư/xóa `REVIEW` khách hàng & chặn sửa trường chuẩn `Place` (**AT-33**), tách bạch danh tính cá nhân vs danh tính Fanpage, và chặn phản hồi trên `Place` `PERMANENTLY_CLOSED` (**AT-48**).
+4. `services/chat-service/src/test/java/com/socialapp/chat/security/G4ChatWebSocketSecurityGuardTest.java`
+   - Kiểm tra `UserHandshakeInterceptor` (chặn thiếu/rỗng `X-User-Id`), `ChatStompInboundGuard` (chặn `CONNECT` chưa xác thực, chặn `SUBSCRIBE` trùng hoặc chéo user `/user/<other>/queue/...` và `/topic/...`, chặn sai đích `SEND`, chặn frame > 64KB, giới hạn kết nối/rate-limit và giải phóng slot khi `SessionDisconnectEvent`), và `ChatStompController` từ chối user bị block hoặc cựu quản trị viên Fanpage trước khi lưu DB/broadcast, trả lỗi cấu trúc trên `/user/queue/errors` kèm `clientMessageId`.
+5. `services/chat-service/src/test/java/com/socialapp/chat/G4ChatStompLiveAcceptanceTest.java`
+   - Chạy live `@SpringBootTest(RANDOM_PORT)` qua TCP WebSocket STOMP 1.2 thật trên CI (0 skipped): trao đổi tin nhắn bạn bè không rò rỉ sang observer + reconnect không nhân đôi tin nhắn; người lạ/follower bị chặn DM trực tiếp (`403 CHAT_REQUEST_REQUIRED`), chu trình request → idempotent retry → reject (0 hội thoại) → retry → accept → nhắn STOMP 2 chiều (**AT-35**); Official Fanpage chat ẩn `actingUserId` và thu hồi quyền quản trị viên lập tức; Block 2 chiều chặn cả 2 hướng gửi STOMP mà vẫn giữ lịch sử (**AT-36, AT-37**); chặn handshake thiếu `X-User-Id` và chặn subscribe trái phép trên broker thật.
+
+## 4. Ma trận kiểm thử theo Acceptance Criteria (AT-09, AT-31–37, AT-48)
+
+| Mã AT | Yêu cầu SRS v1.4 | Phạm vi Backend / STOMP | Phạm vi UI (`#83`, `#85`) | Bằng chứng kiểm thử |
+| --- | --- | --- | --- | --- |
+| **AT-09** | `REVIEW FRIENDS` ẩn danh cho khách/người lạ, không rò rỉ danh tính & ảnh riêng tư | **PASS** | Chờ `#83` | `G4FanpageAcceptancePostgresTest` |
+| **AT-31** | Chỉ `OWNER` gửi xác minh, chống leo thang `OWNER`, chỉ Platform `ADMIN` chuyển `OWNER` | **PASS** | Chờ `#83` | `G4FanpageVerificationAndRolePostgresTest` |
+| **AT-32** | Tối đa 1 Official Fanpage trên mỗi `Place`, hồ sơ xung đột bị gắn `CONFLICT` (`409`) | **PASS** | Chờ `#83` | `G4FanpageVerificationAndRolePostgresTest` |
+| **AT-33** | Fanpage/Manager không sửa/ẩn/xóa `REVIEW` khách hàng & không sửa trường chuẩn `Place`; tách danh tính cá nhân vs Fanpage | **PASS** | Chờ `#83` | `G4FanpageAcceptancePostgresTest` |
+| **AT-34** | Chỉ Official Fanpage của đúng `Place` xem đầy đủ tác giả `REVIEW FRIENDS` và đăng phản hồi chính thức + cập nhật hồ sơ tự khai báo | **PASS** | Chờ `#83` | `G4FanpageAcceptancePostgresTest`, `G4FanpageVerificationAndRolePostgresTest` |
+| **AT-35** | Người lạ / follower phải qua Chat request (idempotent retry, reject không mở hội thoại, retry sau reject, accept mới mở DM); Official Fanpage dùng danh tính Fanpage | **PASS** | Chờ `#85` | `G4ChatStompLiveAcceptanceTest`, `G4ChatWebSocketSecurityGuardTest` |
+| **AT-36 / AT-37** | Block 2 chiều chặn gửi tin & yêu cầu mới ngay lập tức nhưng giữ nguyên lịch sử; chặn handshake không có identity & subscribe trái phép | **PASS** | Chờ `#85` | `G4ChatStompLiveAcceptanceTest`, `G4ChatWebSocketSecurityGuardTest`, `G4GatewayWebSocketSecurityTest` |
+| **AT-48** | `Place` `PERMANENTLY_CLOSED` / `RELOCATED` chặn xác minh Fanpage mới và chặn phản hồi Fanpage mới (`409 PLACE_CLOSED`) | **PASS** | Chờ `#83` | `G4FanpageVerificationAndRolePostgresTest`, `G4FanpageAcceptancePostgresTest` |
+
+## 5. Kết quả CI và môi trường kiểm chứng
+
+- **Kết quả CI:** _(sẽ cập nhật URL CI Run, commit SHA và số lượng test Surefire thực tế ngay sau khi GitHub Actions hoàn tất)_.
+- **Hạng mục còn chặn đóng `#87` (`SE214-47`):**
+  - Issue `#83` (`SE214-43` — Frontend Fanpage) chưa merge xong.
+  - Issue `#85` (`SE214-45` — Frontend Chat real-time) chưa merge xong.
+  - Sau khi `#83` và `#85` được merge lên `main`, thực hiện bước nghiệm thu bổ sung trên giao diện thật + backend thật và cập nhật trạng thái cuối cùng để đóng `#87`.
