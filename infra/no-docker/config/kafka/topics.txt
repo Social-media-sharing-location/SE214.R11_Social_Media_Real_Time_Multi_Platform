@@ -10,3 +10,4 @@ post-tagged-events
 follow-events
 post-discarded-events
 place-moderation-events
+chat-request-events

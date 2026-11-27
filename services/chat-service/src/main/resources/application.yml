@@ -14,6 +14,8 @@ spring:
   data:
     mongodb:
       uri: mongodb://${MONGO_HOST:localhost}:${MONGO_PORT:27017}/chat_db
+      # SE214-44: creates the partial unique index one_pending_per_pair on chat_requests.
+      auto-index-creation: true
     redis:
       host: ${REDIS_HOST:localhost}
       port: ${REDIS_PORT:6379}
@@ -74,4 +76,6 @@ resilience4j:
         automatic-transition-from-open-to-half-open-enabled: true
     instances:
       user-service:
+        base-config: default
+      fanpage-service:
         base-config: default
