@@ -68,7 +68,10 @@ class PostMigrationPostgresTest {
             execute(schema, "insert into post_idempotency(actor_id,operation,request_key,request_hash) values ('author','create','key','hash')");
             assertRejected(schema, "23505", "insert into post_idempotency(actor_id,operation,request_key,request_hash) values ('author','create','key','other-hash')");
             execute(schema, "insert into review_creation_ledger(author_id,place_id,review_post_id) values ('author','branch-a','review')");
+            assertRejected(schema, "23514", "insert into fanpage_review_replies(id,review_post_id,place_id,fanpage_id,responder_user_id,content) values ('rep-bad','review','branch-a','fp-a','mgr-a','   ')");
+            execute(schema, "insert into fanpage_review_replies(id,review_post_id,place_id,fanpage_id,responder_user_id,content) values ('rep-1','review','branch-a','fp-a','mgr-a','Thank you!')");
             execute(schema, "delete from posts where id='review'");
+            assertThat(seedJdbc.queryForObject("select count(*) from " + schema + ".fanpage_review_replies", Integer.class)).isZero();
             assertRejected(schema, "23505", "insert into review_creation_ledger(author_id,place_id,review_post_id) values ('author','branch-a','review')");
         });
     }

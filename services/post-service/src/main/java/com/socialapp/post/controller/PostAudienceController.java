@@ -2,6 +2,7 @@ package com.socialapp.post.controller;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.socialapp.common.dto.ApiResponse;
+import com.socialapp.common.exception.BadRequestException;
 import com.socialapp.common.security.CurrentUserContext;
 import com.socialapp.post.service.PostAudienceService;
 import lombok.RequiredArgsConstructor;
@@ -32,8 +33,18 @@ public class PostAudienceController {
     public ResponseEntity<?> listPlacePosts(@PathVariable String id,
                                             @RequestParam(defaultValue = "0") int page,
                                             @RequestParam(defaultValue = "20") int size,
-                                            @RequestParam(required = false) String actingFanpageId) {
+                                            @RequestParam(required = false) String actingFanpageId,
+                                            @RequestHeader(name = "X-Fanpage-Id", required = false) String fanpageHeader) {
+        String effectiveFanpage = resolveFanpageContext(actingFanpageId, fanpageHeader);
         return ResponseEntity.ok().cacheControl(CacheControl.noStore().cachePrivate())
-                .body(ApiResponse.success(audience.listPlacePosts(id, CurrentUserContext.getUserId(), actingFanpageId, page, size)));
+                .body(ApiResponse.success(audience.listPlacePosts(id, CurrentUserContext.getUserId(), effectiveFanpage, page, size)));
+    }
+
+    static String resolveFanpageContext(String actingFanpageId, String fanpageHeader) {
+        if (actingFanpageId != null && fanpageHeader != null
+                && !actingFanpageId.trim().equals(fanpageHeader.trim())) {
+            throw new BadRequestException("Conflicting actingFanpageId and X-Fanpage-Id");
+        }
+        return actingFanpageId != null ? actingFanpageId : fanpageHeader;
     }
 }

@@ -1,14 +1,19 @@
 package com.socialapp.post.repository;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.socialapp.post.dto.FanpageReviewReplyResponse;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.stream.Collectors;
 
 @Repository
 public class PlaceLinkedPostRepository {
@@ -45,6 +50,11 @@ public class PlaceLinkedPostRepository {
 
     public Optional<String> postType(String id) {
         return jdbc.query("select post_type from " + schema + "posts where id = ?",
+                (rs, row) -> rs.getString(1), id).stream().findFirst();
+    }
+
+    public Optional<String> postAuthor(String id) {
+        return jdbc.query("select author_id from " + schema + "posts where id = ?",
                 (rs, row) -> rs.getString(1), id).stream().findFirst();
     }
 
@@ -265,6 +275,56 @@ public class PlaceLinkedPostRepository {
     public List<Map<String, Object>> attributes(String id) {
         return jdbc.query("select attribute_id,score from " + schema + "review_attribute_answers where review_post_id=? order by attribute_id",
                 (rs, row) -> Map.<String,Object>of("attributeId", rs.getString(1), "score", rs.getInt(2)), id);
+    }
+
+    public List<FanpageReviewReplyResponse> fanpageReplies(String reviewId) {
+        return jdbc.query(
+                "select id, review_post_id, place_id, fanpage_id, fanpage_name, content, created_at, updated_at "
+                        + "from " + schema + "fanpage_review_replies "
+                        + "where review_post_id = ? "
+                        + "order by created_at asc, id asc",
+                (rs, rowNum) -> new FanpageReviewReplyResponse(
+                        rs.getString("id"),
+                        rs.getString("review_post_id"),
+                        rs.getString("place_id"),
+                        rs.getString("fanpage_id"),
+                        rs.getString("fanpage_name"),
+                        true,
+                        rs.getString("content"),
+                        rs.getTimestamp("created_at").toInstant(),
+                        rs.getTimestamp("updated_at").toInstant()
+                ),
+                reviewId);
+    }
+
+    public Map<String, List<FanpageReviewReplyResponse>> fanpageRepliesByReviewIds(List<String> reviewIds) {
+        if (reviewIds == null || reviewIds.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        String placeholders = reviewIds.stream().map(id -> "?").collect(Collectors.joining(", "));
+        Map<String, List<FanpageReviewReplyResponse>> grouped = new LinkedHashMap<>();
+        jdbc.query(
+                "select id, review_post_id, place_id, fanpage_id, fanpage_name, content, created_at, updated_at "
+                        + "from " + schema + "fanpage_review_replies "
+                        + "where review_post_id in (" + placeholders + ") "
+                        + "order by created_at asc, id asc",
+                rs -> {
+                    String reviewId = rs.getString("review_post_id");
+                    grouped.computeIfAbsent(reviewId, k -> new ArrayList<>())
+                            .add(new FanpageReviewReplyResponse(
+                                    rs.getString("id"),
+                                    reviewId,
+                                    rs.getString("place_id"),
+                                    rs.getString("fanpage_id"),
+                                    rs.getString("fanpage_name"),
+                                    true,
+                                    rs.getString("content"),
+                                    rs.getTimestamp("created_at").toInstant(),
+                                    rs.getTimestamp("updated_at").toInstant()
+                            ));
+                },
+                reviewIds.toArray());
+        return grouped;
     }
 
     public void enqueue(String id, String json) {
