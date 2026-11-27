@@ -288,12 +288,12 @@ class G4FanpageVerificationAndRolePostgresTest {
         mvc.perform(get("/internal/pages/" + fp1 + "/place-access")
                         .param("placeId", "place-cafe-1").param("userId", "owner-1"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.official").value(true))
+                .andExpect(jsonPath("$.officialForPlace").value(true))
                 .andExpect(jsonPath("$.manager").value(true));
         mvc.perform(get("/internal/pages/" + fp1 + "/place-access")
                         .param("placeId", "place-cafe-1").param("userId", "outsider-1"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.official").value(true))
+                .andExpect(jsonPath("$.officialForPlace").value(true))
                 .andExpect(jsonPath("$.manager").value(false));
 
         mvc.perform(get("/internal/fanpages/" + fp1 + "/chat-access").param("userId", "admin-1"))
