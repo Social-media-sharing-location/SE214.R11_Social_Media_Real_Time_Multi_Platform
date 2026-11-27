@@ -45,6 +45,17 @@
 5. `services/media-service/src/test/java/com/socialapp/media/integration/G3MediaPrivacyAcceptanceTest.java` — Bảo vệ media riêng tư, header `private, no-store` và thu hồi quyền tức thì.
 6. `docs/SE214-40-nghiem-thu.md` — Hồ sơ nghiệm thu cổng G3 (cập nhật kết quả CI thật ngay sau lượt chạy CI).
 
-## Bằng chứng CI
+## Bằng chứng CI đã xác minh (PostgreSQL thật)
 
-*(Đang chạy lượt CI kiểm chứng trên PostgreSQL thật; kết quả run URL, số ca PASS/skipped và commit SHA sẽ được ghi trực tiếp sau khi CI hoàn tất.)*
+- **GitHub Actions CI — PR `#132` (nhánh `SE214-40`, head `854e9df` trên baseline `origin/main` `2564dfe6`) — Run [`45986226703`](https://github.com/Social-media-sharing-location/SE214.R11_Social_Media_Real_Time_Multi_Platform/actions/runs/45986226703):** **PASS 3/3 check bắt buộc** (`Deploy Next.js production to Cloudflare Workers` = `skipped`):
+  - **`Validate PR workflow`** (`140462431697`, 7s): **PASS**.
+  - **`Build and test (19 services plus common library)`** (`140462432147`, 4m48s trên `ubuntu-latest` + PostgreSQL native, **1.070 PASS / 0 fail / 0 error / 10 skipped** — gồm 1 ca MinIO và 9 ca MongoDB):
+    - `com.socialapp.post.service.G3GateAcceptancePostgresTest`: **5/5 PASS, 0 skipped** (11.11 s trên PostgreSQL thật; toàn `post-service` **399/399 PASS, 0 skipped**).
+    - `com.socialapp.comment.repository.G3CommentPrivacyAcceptancePostgresTest`: **1/1 PASS, 0 skipped** (5.32 s trên PostgreSQL thật; toàn `comment-service` **54/54 PASS**).
+    - `com.socialapp.reaction.repository.G3ReactionPrivacyAcceptancePostgresTest`: **1/1 PASS, 0 skipped** (6.11 s trên PostgreSQL thật; toàn `reaction-service` **41/41 PASS**).
+    - `com.socialapp.feed.integration.G3FeedPrivacyAcceptanceTest`: **1/1 PASS, 0 skipped** (1.26 s; toàn `feed-service` **32/32 PASS**).
+    - `com.socialapp.media.integration.G3MediaPrivacyAcceptanceTest`: **1/1 PASS, 0 skipped** (1.29 s; toàn `media-service` **53 PASS / 1 skipped** MinIO).
+    - Các module còn lại đều PASS: `common-lib` (**17/17**), `api-gateway` (**61/61**), `auth-service` (**87/87**), `user-service` (**96/96**), `fanpage-service` (**89/89**), `chat-service` (**66 PASS / 3 skipped**), `notification-service` (**44 PASS / 6 skipped**), `moderation-service` (**31/31**).
+  - **`Test and build native Next.js UI`** (`140462431943`, 7m03s): **PASS** (`run.test.mjs` 1/1, `eslint`, `npm run test:unit` **431/431 PASS**, `typecheck`, `next build`, `test_chrome_startup.py` 8/8, và **15/15 nhóm** Chrome E2E `run_connected.py`).
+- **Tài khoản / ghi chú tái lập:** Không chỉnh sửa mã nguồn production; có thể tái chạy trực tiếp toàn bộ bộ test cổng G3 qua `mvn -B clean test` với biến môi trường `RUN_NATIVE_POSTGRES_TESTS=true` và `POST_TEST_POSTGRES_URL` trỏ tới PostgreSQL.
+
