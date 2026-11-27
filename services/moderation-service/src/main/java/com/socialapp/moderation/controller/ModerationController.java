@@ -11,6 +11,7 @@ import com.socialapp.moderation.entity.ReportTargetType;
 import com.socialapp.moderation.service.ModerationService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.web.PageableDefault;
 import org.springframework.http.HttpStatus;
@@ -28,6 +29,8 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/moderation")
 @RequiredArgsConstructor
 public class ModerationController {
+
+    static final int MAX_AUDIT_PAGE_SIZE = 100;
 
     private final ModerationService moderationService;
 
@@ -74,7 +77,10 @@ public class ModerationController {
             @RequestParam(required = false) String targetId,
             @RequestParam(required = false) String action,
             @PageableDefault(size = 20) Pageable pageable) {
+        Pageable bounded = PageRequest.of(
+                Math.max(0, pageable.getPageNumber()),
+                Math.max(1, Math.min(pageable.getPageSize(), MAX_AUDIT_PAGE_SIZE)));
         return ResponseEntity.ok(ApiResponse.success(PageResponse.from(
-                moderationService.listAuditLogs(actorId, targetType, targetId, action, pageable))));
+                moderationService.listAuditLogs(actorId, targetType, targetId, action, bounded))));
     }
 }

@@ -19,11 +19,15 @@ import org.mockito.ArgumentCaptor;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.kafka.support.SendResult;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -33,6 +37,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class AccountAdminServiceTest {
@@ -56,6 +61,9 @@ class AccountAdminServiceTest {
     @AfterEach
     void clearUser() {
         CurrentUserContext.clearForTests();
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
     }
 
     private static Account account(String id, AccountStatus status) {
@@ -151,6 +159,24 @@ class AccountAdminServiceTest {
     }
 
     @Test
+    void ban_failureInsideTransaction_defersKafkaPublishUntilAfterCompletion() {
+        CurrentUserContext.setForTests("admin-1", List.of("USER", "ADMIN"));
+        when(accounts.findByIdForUpdate("user-1")).thenReturn(Optional.of(account("user-1", AccountStatus.BANNED)));
+        TransactionSynchronizationManager.initSynchronization();
+
+        assertThatThrownBy(() -> service.ban("user-1", "again"))
+                .isInstanceOf(ApiException.class);
+
+        // Still inside the transaction / row-lock scope: Kafka must NOT have been called yet.
+        verifyNoInteractions(kafka);
+
+        for (TransactionSynchronization sync : TransactionSynchronizationManager.getSynchronizations()) {
+            sync.afterCompletion(TransactionSynchronization.STATUS_ROLLED_BACK);
+        }
+        assertThat(publishedAudit().outcome()).isEqualTo(AdminAuditEvent.OUTCOME_FAILED);
+    }
+
+    @Test
     void ban_missingAccount_isNotFound() {
         CurrentUserContext.setForTests("admin-1", List.of("USER", "ADMIN"));
         when(accounts.findByIdForUpdate("ghost")).thenReturn(Optional.empty());
@@ -204,12 +230,21 @@ class AccountAdminServiceTest {
     }
 
     @Test
-    void ban_whenAuditPipelineFails_stillBans() {
+    void ban_whenAuditPipelineFailsSyncOrAsync_stillBans() {
         CurrentUserContext.setForTests("admin-1", List.of("USER", "ADMIN"));
         when(accounts.findByIdForUpdate("user-1")).thenReturn(Optional.of(account("user-1", AccountStatus.ACTIVE)));
         when(kafka.send(anyString(), anyString(), any())).thenThrow(new IllegalStateException("kafka down"));
 
         assertThat(service.ban("user-1", "spam").status()).isEqualTo(AccountStatus.BANNED);
         verify(revoked).markRevoked("user-1");
+
+        Account target2 = account("user-2", AccountStatus.ACTIVE);
+        when(accounts.findByIdForUpdate("user-2")).thenReturn(Optional.of(target2));
+        CompletableFuture<SendResult<String, Object>> failedFuture = new CompletableFuture<>();
+        failedFuture.completeExceptionally(new IllegalStateException("async broker error"));
+        when(kafka.send(anyString(), eq("user-2"), any())).thenReturn(failedFuture);
+
+        assertThat(service.ban("user-2", "spam").status()).isEqualTo(AccountStatus.BANNED);
+        verify(revoked).markRevoked("user-2");
     }
 }

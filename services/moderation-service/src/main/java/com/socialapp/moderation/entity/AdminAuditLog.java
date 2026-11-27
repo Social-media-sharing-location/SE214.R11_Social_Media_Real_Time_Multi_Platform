@@ -21,9 +21,9 @@ import java.time.Instant;
  */
 @Entity
 @Table(name = "admin_audit_logs", indexes = {
-        @Index(name = "idx_admin_audit_logs_occurred_at", columnList = "occurredAt"),
-        @Index(name = "idx_admin_audit_logs_target", columnList = "targetType,targetId"),
-        @Index(name = "idx_admin_audit_logs_actor", columnList = "actorId")
+        @Index(name = "idx_admin_audit_logs_occurred_at", columnList = "occurred_at"),
+        @Index(name = "idx_admin_audit_logs_target", columnList = "target_type,target_id"),
+        @Index(name = "idx_admin_audit_logs_actor", columnList = "actor_id")
 })
 @Getter
 @Setter
@@ -35,30 +35,30 @@ public class AdminAuditLog {
     @Id
     private String id;
 
-    @Column(nullable = false)
+    @Column(name = "actor_id", nullable = false)
     private String actorId;
 
-    @Column(nullable = false, length = 64)
+    @Column(name = "action", nullable = false, length = 64)
     private String action;
 
-    @Column(nullable = false, length = 32)
+    @Column(name = "target_type", nullable = false, length = 32)
     private String targetType;
 
-    @Column(nullable = false)
+    @Column(name = "target_id", nullable = false)
     private String targetId;
 
-    @Column(nullable = false, length = 16)
+    @Column(name = "outcome", nullable = false, length = 16)
     private String outcome;
 
-    @Column(length = 500)
+    @Column(name = "reason", length = 500)
     private String reason;
 
-    @Column(length = 64)
+    @Column(name = "detail", length = 255)
     private String detail;
 
-    @Column(nullable = false, length = 64)
+    @Column(name = "source_service", nullable = false, length = 64)
     private String sourceService;
 
-    @Column(nullable = false)
+    @Column(name = "occurred_at", nullable = false)
     private Instant occurredAt;
 }

@@ -117,7 +117,7 @@ public class AccountAdminService {
         }
         List<String> roles = CurrentUserContext.getRoles();
         if (roles == null || !roles.contains(ADMIN_ROLE)) {
-            publish(actorId, action, accountId, AdminAuditEvent.OUTCOME_DENIED, null, "PERMISSION_DENIED");
+            afterCompletion(() -> publish(actorId, action, accountId, AdminAuditEvent.OUTCOME_DENIED, null, "PERMISSION_DENIED"));
             throw new ForbiddenException("PERMISSION_DENIED", "Admin access required");
         }
         return actorId;
@@ -125,7 +125,7 @@ public class AccountAdminService {
 
     private ApiException fail(String actorId, String action, String accountId, String reason,
                               HttpStatus status, String code, String message) {
-        publish(actorId, action, accountId, AdminAuditEvent.OUTCOME_FAILED, reason, code);
+        afterCompletion(() -> publish(actorId, action, accountId, AdminAuditEvent.OUTCOME_FAILED, reason, code));
         return new ApiException(status, code, message);
     }
 
@@ -133,7 +133,16 @@ public class AccountAdminService {
         AdminAuditEvent event = new AdminAuditEvent(UUID.randomUUID().toString(), actorId, action,
                 TARGET_ACCOUNT, accountId, outcome, reason, detail, SOURCE, Instant.now());
         try {
-            kafkaTemplate.send(KafkaTopics.ADMIN_AUDIT, accountId, event);
+            var future = kafkaTemplate.send(KafkaTopics.ADMIN_AUDIT, accountId, event);
+            if (future != null) {
+                future.whenComplete((res, ex) -> {
+                    if (ex != null) {
+                        Throwable cause = ex.getCause() != null ? ex.getCause() : ex;
+                        log.error("Async publish of admin audit event {} failed for {} on account {}: {}",
+                                event.eventId(), action, accountId, cause.getClass().getSimpleName());
+                    }
+                });
+            }
         } catch (RuntimeException ex) {
             // The admin action itself must not fail because the audit pipeline is down.
             log.error("Could not publish admin audit event {} for {} on account {}: {}",
@@ -147,6 +156,20 @@ public class AccountAdminService {
             TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
                 @Override
                 public void afterCommit() {
+                    action.run();
+                }
+            });
+        } else {
+            action.run();
+        }
+    }
+
+    // FAILED/DENIED audits run after rollback/completion so Kafka I/O never holds a FOR UPDATE lock.
+    private static void afterCompletion(Runnable action) {
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCompletion(int status) {
                     action.run();
                 }
             });

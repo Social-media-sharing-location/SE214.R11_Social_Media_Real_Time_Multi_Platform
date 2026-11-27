@@ -30,14 +30,18 @@ import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.kafka.support.SendResult;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -192,6 +196,40 @@ class ModerationServiceTest {
         assertThat(captor.getValue().reportId()).isEqualTo("report-1");
         verify(auditService).recordLocal("admin-1", "REPORT_REMOVE_CONTENT", "REPORT", "report-1",
                 AdminAuditEvent.OUTCOME_SUCCESS, "confirmed harassment", "POST:post-1");
+    }
+
+    @Test
+    void resolveReport_whenAuditRecordThrows_stillPublishesContentRemovedEvent() {
+        CurrentUserContext.setForTests("admin-1", List.of("USER", "ADMIN"));
+        Report report = pendingReport("report-1", "review-1", ReportTargetType.POST);
+        when(reportRepository.findById("report-1")).thenReturn(Optional.of(report));
+        when(reportRepository.resolveIfPending(eq("report-1"), eq(ReportStatus.ACTION_TAKEN), eq("admin-1"), any(), any()))
+                .thenReturn(1);
+        doThrow(new IllegalStateException("audit db pool exhausted"))
+                .when(auditService).recordLocal(any(), any(), any(), any(), eq(AdminAuditEvent.OUTCOME_SUCCESS), any(), any());
+
+        Report resolved = moderationService.resolveReport("report-1",
+                new ResolveReportRequest(ResolveReportRequest.ModerationAction.REMOVE_CONTENT, "violation"));
+
+        assertThat(resolved.getStatus()).isEqualTo(ReportStatus.ACTION_TAKEN);
+        verify(kafkaTemplate).send(eq(KafkaTopics.CONTENT_REMOVED), eq("review-1"), any(ContentRemovedEvent.class));
+    }
+
+    @Test
+    void resolveReport_whenKafkaFutureFailsAsynchronously_completesCleanly() {
+        CurrentUserContext.setForTests("admin-1", List.of("USER", "ADMIN"));
+        Report report = pendingReport("report-1", "review-1", ReportTargetType.POST);
+        when(reportRepository.findById("report-1")).thenReturn(Optional.of(report));
+        when(reportRepository.resolveIfPending(eq("report-1"), eq(ReportStatus.ACTION_TAKEN), eq("admin-1"), any(), any()))
+                .thenReturn(1);
+        CompletableFuture<SendResult<String, Object>> failedFuture = new CompletableFuture<>();
+        failedFuture.completeExceptionally(new IllegalStateException("broker unreachable"));
+        when(kafkaTemplate.send(anyString(), anyString(), any())).thenReturn(failedFuture);
+
+        Report resolved = moderationService.resolveReport("report-1",
+                new ResolveReportRequest(ResolveReportRequest.ModerationAction.REMOVE_CONTENT, "violation"));
+
+        assertThat(resolved.getStatus()).isEqualTo(ReportStatus.ACTION_TAKEN);
     }
 
     @Test

@@ -144,22 +144,40 @@ public class ModerationService {
 
         String contentRef = report.getTargetType().name() + ":" + report.getTargetId();
         afterCommit(() -> {
-            // Record the committed decision first so a Kafka outage cannot lose the SUCCESS audit row.
-            auditService.recordLocal(actorId, action, AUDIT_TARGET_REPORT, id,
-                    AdminAuditEvent.OUTCOME_SUCCESS, request.note(), contentRef);
+            // Isolate audit persistence so a transient DB error never drops ContentRemovedEvent.
+            try {
+                auditService.recordLocal(actorId, action, AUDIT_TARGET_REPORT, id,
+                        AdminAuditEvent.OUTCOME_SUCCESS, request.note(), contentRef);
+            } catch (RuntimeException ex) {
+                log.error("Could not record admin audit log for report {} ({}): {}",
+                        id, action, ex.getClass().getSimpleName());
+            }
             if (remove) {
                 ContentRemovedEvent event = new ContentRemovedEvent(
                         report.getTargetType().name(), report.getTargetId(), report.getId(),
                         report.getReason().name(), Instant.now());
-                try {
-                    kafkaTemplate.send(KafkaTopics.CONTENT_REMOVED, report.getTargetId(), event);
-                } catch (RuntimeException ex) {
-                    log.error("Could not publish content-removed event for report {} ({}): {}",
-                            id, contentRef, ex.getClass().getSimpleName());
-                }
+                publishContentRemoved(id, contentRef, report.getTargetId(), event);
             }
         });
         return report;
+    }
+
+    private void publishContentRemoved(String reportId, String contentRef, String targetId, ContentRemovedEvent event) {
+        try {
+            var future = kafkaTemplate.send(KafkaTopics.CONTENT_REMOVED, targetId, event);
+            if (future != null) {
+                future.whenComplete((res, ex) -> {
+                    if (ex != null) {
+                        Throwable cause = ex.getCause() != null ? ex.getCause() : ex;
+                        log.error("Async publish of content-removed event failed for report {} ({}): {}",
+                                reportId, contentRef, cause.getClass().getSimpleName());
+                    }
+                });
+            }
+        } catch (RuntimeException ex) {
+            log.error("Could not publish content-removed event for report {} ({}): {}",
+                    reportId, contentRef, ex.getClass().getSimpleName());
+        }
     }
 
     /** Admin-only query over admin_audit_logs, newest first. */
