@@ -76,6 +76,7 @@ public class JwtAuthenticationFilter implements GlobalFilter, Ordered {
                         || "/api/amenities".equals(path)
                         || pathMatcher.match("/api/places/{id}", path)
                         || pathMatcher.match("/api/places/{id}/rating", path)
+                        || pathMatcher.match("/api/places/{id}/attributes", path)
                         || pathMatcher.match("/api/places/{id}/posts", path)
                         || pathMatcher.match("/api/places/{id}/fanpage-profile", path)
                         || pathMatcher.match("/api/pages/{id}/place-profile", path)

@@ -1,5 +1,6 @@
 package com.socialapp.post.repository;
 
+import com.socialapp.post.dto.PlaceAttributesResponse;
 import com.socialapp.post.dto.PlaceResponse;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -14,12 +15,18 @@ import com.socialapp.common.exception.BadRequestException;
 import com.socialapp.common.exception.ResourceNotFoundException;
 import org.springframework.stereotype.Repository;
 
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 
 @Repository
 public class PlaceReadRepository {
+    public static final int DEFAULT_MAX_ADVANTAGES = 5;
+    public static final int DEFAULT_MAX_DISADVANTAGES = 2;
+
     private final JdbcTemplate jdbc;
     private final String byId;
     private final String projection;
@@ -28,7 +35,19 @@ public class PlaceReadRepository {
     private final String categoriesTable;
     private final String placesTable;
     private final String ratingLateral;
+    private final String liveAttributeQuery;
+    private final String hasReviewQuery;
+    private final String summaryAttributeQuery;
     private final NamedParameterJdbcTemplate namedJdbc;
+
+    public record AttributeSummaryRow(
+            String attributeId,
+            String name,
+            int respondents,
+            BigDecimal averageScore,
+            int positiveCount,
+            int negativeCount
+    ) {}
 
     public PlaceReadRepository(JdbcTemplate jdbc, @Value("${spring.flyway.default-schema}") String schema) {
         this.jdbc = jdbc;
@@ -101,11 +120,138 @@ public class PlaceReadRepository {
                 """.formatted(categoriesTable, secondaryCategories);
         visiblePlaces = " from " + placesTable + " p where p.record_status = 'ACTIVE'";
         byId = projection + " from " + placesTable + " p" + ratingLateral + " where p.record_status = 'ACTIVE' and p.id = ?";
+        liveAttributeQuery = """
+                with effective as (
+                    select distinct on (p.author_id collate "C", a.attribute_id collate "C")
+                           a.attribute_id,
+                           a.score
+                    from %1$s.posts p
+                    join %1$s.review_attribute_answers a on a.review_post_id = p.id
+                    where p.place_id = ?
+                      and p.post_type = 'REVIEW'
+                      and p.publish_status = 'PUBLISHED'
+                      and p.published_at is not null
+                    order by p.author_id collate "C", a.attribute_id collate "C", p.published_at desc, p.id collate "C" desc
+                )
+                select e.attribute_id,
+                       ad.name,
+                       count(*)::int as respondents,
+                       avg(e.score::numeric) as average_score,
+                       count(*) filter (where e.score >= 4)::int as positive_count,
+                       count(*) filter (where e.score <= 2)::int as negative_count
+                from effective e
+                join %1$s.attribute_definitions ad on ad.id = e.attribute_id
+                group by e.attribute_id, ad.name
+                order by e.attribute_id
+                """.formatted(quotedSchema);
+        hasReviewQuery = "select exists(select 1 from " + postsTable + " rp where rp.place_id = ? and rp.post_type = 'REVIEW')";
+        summaryAttributeQuery = """
+                select s.attribute_id, ad.name, s.respondents, s.average_score, s.positive_count, s.negative_count
+                from %1$s.place_attribute_summary s
+                join %1$s.attribute_definitions ad on ad.id = s.attribute_id
+                where s.place_id = ?
+                  and s.respondents > 0
+                order by s.attribute_id
+                """.formatted(quotedSchema);
     }
 
     public Optional<PlaceResponse> findVisibleById(String id) {
         return jdbc.query(byId, PLACE_MAPPER, id).stream().findFirst();
     }
+
+    /**
+     * SE214-33 (FR-15, FR-16, BR-41..BR-43, D-02, D-05): classifies effective Place attribute answers
+     * (at most one answer per author per attribute, taken from that author's latest PUBLISHED REVIEW
+     * answering the attribute) strictly at {@code > 50%} positive ({@code advantages}) or {@code > 50%}
+     * negative ({@code disadvantages}). Exact 50% and neutral attributes stay hidden in both views.
+     */
+    public PlaceAttributesResponse attributes(String placeId, boolean expanded) {
+        List<AttributeSummaryRow> rows = jdbc.query(liveAttributeQuery, ATTRIBUTE_ROW_MAPPER, placeId);
+        if (rows.isEmpty() && !Boolean.TRUE.equals(jdbc.queryForObject(hasReviewQuery, Boolean.class, placeId))) {
+            rows = jdbc.query(summaryAttributeQuery, ATTRIBUTE_ROW_MAPPER, placeId);
+        }
+        return classifyAttributes(placeId, rows, expanded);
+    }
+
+    public static PlaceAttributesResponse classifyAttributes(
+            String placeId, List<AttributeSummaryRow> rows, boolean expanded) {
+        List<AttributeSummaryRow> pros = new ArrayList<>();
+        List<AttributeSummaryRow> cons = new ArrayList<>();
+        for (AttributeSummaryRow row : rows) {
+            if (row == null || row.respondents() <= 0 || row.averageScore() == null) {
+                continue;
+            }
+            if (row.positiveCount() * 2 > row.respondents()) {
+                pros.add(row);
+            } else if (row.negativeCount() * 2 > row.respondents()) {
+                cons.add(row);
+            }
+        }
+        pros.sort((a, b) -> {
+            int byCount = Integer.compare(b.positiveCount(), a.positiveCount());
+            if (byCount != 0) return byCount;
+            int byRatio = Long.compare(
+                    (long) b.positiveCount() * a.respondents(),
+                    (long) a.positiveCount() * b.respondents());
+            if (byRatio != 0) return byRatio;
+            int byScore = b.averageScore().compareTo(a.averageScore());
+            if (byScore != 0) return byScore;
+            return a.attributeId().compareTo(b.attributeId());
+        });
+        cons.sort((a, b) -> {
+            int byCount = Integer.compare(b.negativeCount(), a.negativeCount());
+            if (byCount != 0) return byCount;
+            int byRatio = Long.compare(
+                    (long) b.negativeCount() * a.respondents(),
+                    (long) a.negativeCount() * b.respondents());
+            if (byRatio != 0) return byRatio;
+            int byScore = a.averageScore().compareTo(b.averageScore());
+            if (byScore != 0) return byScore;
+            return a.attributeId().compareTo(b.attributeId());
+        });
+
+        boolean hasMore = !expanded
+                && (pros.size() > DEFAULT_MAX_ADVANTAGES || cons.size() > DEFAULT_MAX_DISADVANTAGES);
+        List<AttributeSummaryRow> selectedPros = expanded
+                ? pros
+                : pros.subList(0, Math.min(pros.size(), DEFAULT_MAX_ADVANTAGES));
+        List<AttributeSummaryRow> selectedCons = expanded
+                ? cons
+                : cons.subList(0, Math.min(cons.size(), DEFAULT_MAX_DISADVANTAGES));
+
+        List<PlaceAttributesResponse.AttributeResult> advantages = selectedPros.stream()
+                .map(row -> PlaceAttributesResponse.AttributeResult.advantage(
+                        row.attributeId(),
+                        row.name(),
+                        row.averageScore().setScale(4, RoundingMode.HALF_UP).doubleValue(),
+                        row.respondents(),
+                        ratio(row.positiveCount(), row.respondents())))
+                .toList();
+        List<PlaceAttributesResponse.AttributeResult> disadvantages = selectedCons.stream()
+                .map(row -> PlaceAttributesResponse.AttributeResult.disadvantage(
+                        row.attributeId(),
+                        row.name(),
+                        row.averageScore().setScale(4, RoundingMode.HALF_UP).doubleValue(),
+                        row.respondents(),
+                        ratio(row.negativeCount(), row.respondents())))
+                .toList();
+        return new PlaceAttributesResponse(placeId, advantages, disadvantages, hasMore);
+    }
+
+    private static double ratio(int count, int respondents) {
+        return BigDecimal.valueOf(count)
+                .divide(BigDecimal.valueOf(respondents), 4, RoundingMode.HALF_UP)
+                .doubleValue();
+    }
+
+    private static final RowMapper<AttributeSummaryRow> ATTRIBUTE_ROW_MAPPER = (rs, row) -> new AttributeSummaryRow(
+            rs.getString("attribute_id"),
+            rs.getString("name"),
+            rs.getInt("respondents"),
+            rs.getBigDecimal("average_score"),
+            rs.getInt("positive_count"),
+            rs.getInt("negative_count")
+    );
 
     public Page<PlaceResponse> searchVisible(List<String> keywords, String categoryId, PageRequest page) {
         return searchVisible(keywords, categoryId, null, page);

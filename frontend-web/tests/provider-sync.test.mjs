@@ -956,3 +956,93 @@ test('SE214-51: submitCommunityRating sends PUT, parses summary, refreshes place
   await tick();
   assert.deepEqual(Object.keys(h.render().reviewRatingRevisions), []);
 });
+
+test('SE214-34: placeRevisions increments on published createTypedPost, attributes-only editReviewPost, and deletePost, and clears on reset', async () => {
+  const h = harness();
+  let placeRating = 4.0;
+  h.setRequest((path, options, previous) => {
+    if (path === '/api/posts' && options?.method === 'POST') {
+      return {
+        postId: 'rev-new-1',
+        postType: 'REVIEW',
+        visibility: 'PUBLIC',
+        placeId: 'place-1',
+        publishStatus: 'PUBLISHED',
+        editCount: 0,
+        version: 1,
+      };
+    }
+    if (path === '/api/posts/rev-new-1' && !options?.method) {
+      return {
+        postId: 'rev-new-1',
+        postType: 'REVIEW',
+        visibility: 'PUBLIC',
+        placeId: 'place-1',
+        publishStatus: 'PUBLISHED',
+        version: 1,
+        editCount: 0,
+        accessMode: 'FULL',
+        author: { id: 'self', displayName: 'Self' },
+        content: 'Great coffee',
+        review: { authorScore: 5, attributes: [{ attributeId: 'drink-quality', score: 5 }] },
+      };
+    }
+    if (path === '/api/reviews/rev-new-1' && options?.method === 'PATCH') {
+      return {
+        reviewId: 'rev-new-1',
+        postId: 'rev-new-1',
+        editCount: 1,
+        remainingEdits: 1,
+        version: 2,
+        ratingRecalculation: 'NOT_NEEDED',
+      };
+    }
+    if (path === '/api/posts/rev-new-1' && options?.method === 'DELETE') {
+      placeRating = 3.5;
+      return null;
+    }
+    if (path === '/api/places/place-1') return reviewPlace({ id: 'place-1' });
+    if (path === '/api/places/place-1/rating') return { placeId: 'place-1', rating: placeRating, nReview: 1, summaryVersion: 2 };
+    if (path.startsWith('/api/reactions/me')) return undefined;
+    return previous(path, options);
+  });
+
+  await h.render().createTypedPost(
+    {
+      postType: 'REVIEW',
+      visibility: 'PUBLIC',
+      placeId: 'place-1',
+      content: 'Great coffee',
+      review: { authorScore: 5, attributes: [{ attributeId: 'drink-quality', score: 5 }] },
+    },
+    'idem-attr-create-1',
+  );
+  await tick();
+  assert.equal(h.render().placeRevisions['place-1'], 1);
+
+  // Edit ONLY attributes (no authorScore) -> still bumps placeRevisions['place-1']
+  await h.render().editReviewPost(
+    'rev-new-1',
+    { expectedVersion: 1, attributes: [{ attributeId: 'drink-quality', score: 2 }] },
+    'idem-attr-edit-1',
+  );
+  await tick();
+  assert.equal(h.render().placeRevisions['place-1'], 2);
+
+  // Delete REVIEW -> bumps placeRevisions['place-1'] and refreshes placesById['place-1']
+  await h.render().deletePost('rev-new-1');
+  await tick();
+  const afterDelete = h.render();
+  assert.equal(afterDelete.placeRevisions['place-1'], 3);
+  assert.equal(afterDelete.placesById['place-1']?.rating, 3.5);
+
+  // Account reset clears placeRevisions
+  afterDelete.__test.setReady(true);
+  h.render();
+  h.setRequest(() => Promise.reject(new Error('signed out')));
+  const reset = h.effects.find(effect => effect.toString().includes('profileCache.current.clear'));
+  assert.ok(reset);
+  reset();
+  await tick();
+  assert.deepEqual(Object.keys(h.render().placeRevisions), []);
+});

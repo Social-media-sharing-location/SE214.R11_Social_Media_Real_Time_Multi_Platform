@@ -16,6 +16,12 @@ spring:
     properties:
       hibernate:
         format_sql: true
+  data:
+    redis:
+      # Same Redis as api-gateway: banned account ids are written here (SE214-46).
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      timeout: 2s
   flyway:
     enabled: true
     baseline-on-migrate: ${AUTH_FLYWAY_BASELINE_ON_MIGRATE:true}
@@ -38,6 +44,10 @@ spring:
     producer:
       key-serializer: org.apache.kafka.common.serialization.StringSerializer
       value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
+      properties:
+        # Fail fast instead of blocking the request thread for the 60s default
+        # when the broker or topic metadata is unavailable.
+        max.block.ms: ${KAFKA_PRODUCER_MAX_BLOCK_MS:3000}
 eureka:
   client:
     service-url:
@@ -61,6 +71,10 @@ management:
     web:
       exposure:
         include: health,info,prometheus
+  health:
+    redis:
+      # Redis only shortens the access-token window after a ban; auth must stay UP without it.
+      enabled: false
   metrics:
     distribution:
       percentiles-histogram:
