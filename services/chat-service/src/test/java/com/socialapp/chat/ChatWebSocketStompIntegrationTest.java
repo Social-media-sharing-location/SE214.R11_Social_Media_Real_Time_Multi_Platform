@@ -158,6 +158,8 @@ class ChatWebSocketStompIntegrationTest {
                 .thenReturn(new ChatFanpageClient.ChatAccess(true, true));
         when(fanpages.chatAccess(page, colleague))
                 .thenReturn(new ChatFanpageClient.ChatAccess(true, true));
+        when(fanpages.chatAccess(page, user))
+                .thenReturn(new ChatFanpageClient.ChatAccess(true, false));
         when(fanpages.chatManagers(anyString())).thenReturn(List.of());
         when(fanpages.chatManagers(page)).thenReturn(List.of(manager, colleague));
     }
@@ -201,6 +203,15 @@ class ChatWebSocketStompIntegrationTest {
                     ChatRequestStatus status = inv.getArgument(1);
                     return requestDb.values().stream()
                             .filter(r -> sender.equals(r.getSenderId()) && r.getStatus() == status)
+                            .sorted(Comparator.comparing(ChatRequest::getCreatedAt).reversed())
+                            .toList();
+                });
+        lenient().when(requestRepository.findByFanpageIdAndStatusOrderByCreatedAtDesc(anyString(), any()))
+                .thenAnswer(inv -> {
+                    String fp = inv.getArgument(0);
+                    ChatRequestStatus status = inv.getArgument(1);
+                    return requestDb.values().stream()
+                            .filter(r -> fp.equals(r.getFanpageId()) && r.getStatus() == status)
                             .sorted(Comparator.comparing(ChatRequest::getCreatedAt).reversed())
                             .toList();
                 });
@@ -410,10 +421,73 @@ class ChatWebSocketStompIntegrationTest {
                     .containsEntry("clientMessageId", "m-blocked");
             assertThat(u.messages.poll(250, TimeUnit.MILLISECONDS)).isNull();
 
+            ResponseEntity<Map<String, Object>> reopenedForHistory =
+                    post(user, "/api/chat/conversations", Map.of("participantIds", List.of(stranger)));
+            assertThat(reopenedForHistory.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+            assertThat(data(reopenedForHistory)).containsEntry("id", convId);
+
             ResponseEntity<Map<String, Object>> history =
                     get(user, "/api/chat/conversations/" + convId + "/messages");
             assertThat(history.getStatusCode()).isEqualTo(HttpStatus.OK);
             assertThat(String.valueOf(history.getBody())).contains("xin chào sau khi accept");
+        }
+    }
+
+    @Test
+    void fanpageManagerHandoffAndOfficialRevocationProtectFormerManagerLeakAndCustomerSends() throws Exception {
+        String reqId = (String) data(post(manager, "/api/chat/requests",
+                Map.of("recipientId", user, "fanpageId", page))).get("id");
+
+        // manager (M1) is removed; colleague (M2) remains manager; user (Bob) personally blocks M1.
+        when(fanpages.chatAccess(page, manager)).thenReturn(new ChatFanpageClient.ChatAccess(true, false));
+        when(fanpages.chatManagers(page)).thenReturn(List.of(colleague));
+        when(relationships.get(manager, user)).thenReturn(new UserRelationshipClient.Relationship(true, false));
+        when(relationships.get(user, manager)).thenReturn(new UserRelationshipClient.Relationship(true, false));
+
+        // Former manager M1 cannot view or list the Fanpage request; current manager M2 can.
+        assertThat(get(manager, "/api/chat/requests/" + reqId).getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat((List<?>) dataList(get(manager, "/api/chat/requests/outgoing"))).isEmpty();
+        assertThat(get(manager, "/api/chat/requests/outgoing?fanpageId=" + page).getStatusCode())
+                .isEqualTo(HttpStatus.FORBIDDEN);
+
+        ResponseEntity<Map<String, Object>> m2Get = get(colleague, "/api/chat/requests/" + reqId);
+        assertThat(m2Get.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(data(m2Get)).containsEntry("id", reqId).containsEntry("senderId", null);
+        assertThat(dataList(get(colleague, "/api/chat/requests/outgoing?fanpageId=" + page))).hasSize(1);
+
+        try (Client m1 = connect(manager); Client m2 = connect(colleague); Client bob = connect(user)) {
+            ResponseEntity<Map<String, Object>> accepted =
+                    post(user, "/api/chat/requests/" + reqId + "/accept", Map.of());
+            assertThat(accepted.getStatusCode()).isEqualTo(HttpStatus.OK);
+            String convId = (String) data(accepted).get("conversationId");
+            assertThat(convId).isEqualTo("dm-page:" + page + ":" + user);
+
+            // Current manager M2 receives STOMP accept update; former manager M1 receives nothing.
+            assertThat(m2.requests.poll(5, TimeUnit.SECONDS))
+                    .containsEntry("id", reqId)
+                    .containsEntry("status", "ACCEPTED")
+                    .containsEntry("conversationId", convId)
+                    .containsEntry("senderId", null);
+            assertThat(m1.requests.poll(300, TimeUnit.MILLISECONDS)).isNull();
+
+            // Customer can send while Fanpage is Official.
+            bob.send(convId, "xin chào Fanpage", "bob-1");
+            assertThat(m2.messages.poll(5, TimeUnit.SECONDS)).containsEntry("content", "xin chào Fanpage");
+
+            // Fanpage loses Official status -> customer can still read history but STOMP send is refused.
+            when(fanpages.chatAccess(page, user)).thenReturn(new ChatFanpageClient.ChatAccess(false, false));
+            when(fanpages.chatAccess(page, colleague)).thenReturn(new ChatFanpageClient.ChatAccess(false, false));
+            when(fanpages.chatManagers(page)).thenReturn(List.of());
+            int savedBeforeRevoke = messageDb.size();
+
+            bob.send(convId, "sau khi gỡ Official", "bob-after-revoke");
+            assertThat(bob.errors.poll(5, TimeUnit.SECONDS))
+                    .containsEntry("status", 403)
+                    .containsEntry("code", "FANPAGE_CHAT_NOT_ALLOWED")
+                    .containsEntry("clientMessageId", "bob-after-revoke");
+            assertThat(messageDb).hasSize(savedBeforeRevoke);
+            assertThat(get(user, "/api/chat/conversations/" + convId + "/messages").getStatusCode())
+                    .isEqualTo(HttpStatus.OK);
         }
     }
 
@@ -543,6 +617,12 @@ class ChatWebSocketStompIntegrationTest {
     private static Map<String, Object> data(ResponseEntity<Map<String, Object>> response) {
         assertThat(response.getBody()).as("body of %s", response.getStatusCode()).isNotNull();
         return (Map<String, Object>) response.getBody().get("data");
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Map<String, Object>> dataList(ResponseEntity<Map<String, Object>> response) {
+        assertThat(response.getBody()).as("body of %s", response.getStatusCode()).isNotNull();
+        return (List<Map<String, Object>>) response.getBody().get("data");
     }
 
     private Client connect(String userId) throws Exception {

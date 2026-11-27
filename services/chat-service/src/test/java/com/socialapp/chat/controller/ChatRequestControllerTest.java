@@ -106,6 +106,8 @@ class ChatRequestControllerTest {
     void listAndPathAliasesSupportIncomingAndOutgoingBoxes() throws Exception {
         when(service.incoming("user")).thenReturn(List.of(view("in-1", null, ChatRequestStatus.PENDING, null)));
         when(service.outgoing("user")).thenReturn(List.of(view("out-1", null, ChatRequestStatus.PENDING, null)));
+        when(service.outgoingForFanpage("page-1", "user"))
+                .thenReturn(List.of(view("fp-out-1", "page-1", ChatRequestStatus.PENDING, null)));
 
         mvc.perform(get("/api/chat/requests?box=incoming"))
                 .andExpect(status().isOk())
@@ -116,6 +118,16 @@ class ChatRequestControllerTest {
         mvc.perform(get("/api/chat/requests/outgoing"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data[0].id").value("out-1"));
+        mvc.perform(get("/api/chat/requests/outgoing?fanpageId=page-1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].id").value("fp-out-1"));
+        mvc.perform(get("/api/chat/requests?box=outgoing").header("X-Fanpage-Id", "page-1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].id").value("fp-out-1"));
+        mvc.perform(get("/api/chat/requests/outgoing?fanpageId=page-1").header("X-Fanpage-Id", "page-2"))
+                .andExpect(status().isBadRequest());
+        mvc.perform(get("/api/chat/requests?box=incoming&fanpageId=page-1"))
+                .andExpect(status().isBadRequest());
         mvc.perform(get("/api/chat/requests?box=invalid"))
                 .andExpect(status().isBadRequest());
     }

@@ -90,6 +90,40 @@ public class DirectChatAccess {
         }
     }
 
+    /** True only while {@code fanpageId} is Official and {@code userId} currently manages it. */
+    public boolean isCurrentFanpageManager(String fanpageId, String userId) {
+        if (fanpageId == null || fanpageId.isBlank() || userId == null || userId.isBlank()) {
+            return false;
+        }
+        return fanpageAccess(fanpageId, userId).manager();
+    }
+
+    /**
+     * Current managers of an Official Fanpage. Fails closed (empty list) on lookup failure so a
+     * former manager is never guessed or notified.
+     */
+    public List<String> fanpageManagers(String fanpageId) {
+        if (fanpageId == null || fanpageId.isBlank()) {
+            return List.of();
+        }
+        try {
+            List<String> managers = fanpages.chatManagers(fanpageId);
+            if (managers == null || managers.isEmpty()) {
+                return List.of();
+            }
+            Set<String> unique = new LinkedHashSet<>();
+            for (String managerId : managers) {
+                if (managerId != null && !managerId.isBlank()) {
+                    unique.add(managerId.trim());
+                }
+            }
+            return new ArrayList<>(unique);
+        } catch (RuntimeException failure) {
+            log.warn("Could not look up the managers of Fanpage {}: {}", fanpageId, failure.toString());
+            return List.of();
+        }
+    }
+
     /**
      * A Fanpage request stays acceptable while the Fanpage is Official, even if the manager who sent it
      * has since left: the conversation belongs to the Fanpage, and its current managers take it over.
@@ -151,6 +185,9 @@ public class DirectChatAccess {
         if (identity.equals(fanpageId)) {
             // The manager writing for the Fanpage; requireMember already checked the current role.
             requireNotBlocked(userId, otherId);
+        } else {
+            // The recipient writing to the Fanpage; stop new messages once the Fanpage loses Official status.
+            requireOfficialFanpage(fanpageId, userId);
         }
         return identity;
     }
@@ -169,14 +206,7 @@ public class DirectChatAccess {
             }
         }
         if (fanpageId != null && conversation.getParticipantIds().contains(fanpageId)) {
-            try {
-                List<String> managers = fanpages.chatManagers(fanpageId);
-                if (managers != null) {
-                    targets.addAll(managers);
-                }
-            } catch (RuntimeException failure) {
-                log.warn("Could not look up the managers of Fanpage {}: {}", fanpageId, failure.toString());
-            }
+            targets.addAll(fanpageManagers(fanpageId));
         }
         return new ArrayList<>(targets);
     }

@@ -88,8 +88,9 @@ class DirectChatAccessTest {
         when(relationships.get("colleague", "u")).thenReturn(new Relationship(false, false));
         when(fanpages.chatAccess("page", "manager")).thenReturn(new ChatFanpageClient.ChatAccess(true, true));
         when(fanpages.chatAccess("page", "colleague")).thenReturn(new ChatFanpageClient.ChatAccess(true, true));
+        when(fanpages.chatAccess("page", "u")).thenReturn(new ChatFanpageClient.ChatAccess(true, false));
 
-        // Both managers act as the Fanpage; the customer acts as themselves.
+        // Both managers act as the Fanpage; the customer acts as themselves while the Fanpage is Official.
         assertThat(access.requireCanSend(conv, "manager")).isEqualTo("page");
         assertThat(access.requireCanSend(conv, "colleague")).isEqualTo("page");
         assertThat(access.requireCanSend(conv, "u")).isEqualTo("u");
@@ -102,6 +103,11 @@ class DirectChatAccessTest {
         // Block between colleague and user stops sending.
         when(relationships.get("colleague", "u")).thenReturn(new Relationship(true, false));
         assertCode(() -> access.requireCanSend(conv, "colleague"), DirectChatAccess.BLOCKED);
+
+        // Fanpage loses Official status -> customer can still read history but cannot send new messages.
+        when(fanpages.chatAccess("page", "u")).thenReturn(new ChatFanpageClient.ChatAccess(false, false));
+        assertThat(access.requireMember(conv, "u")).isEqualTo("u");
+        assertCode(() -> access.requireCanSend(conv, "u"), DirectChatAccess.FANPAGE_CHAT_NOT_ALLOWED);
     }
 
     @Test

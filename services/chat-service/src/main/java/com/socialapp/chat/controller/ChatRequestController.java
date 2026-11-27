@@ -51,13 +51,24 @@ public class ChatRequestController {
                 .body(ApiResponse.success(result.request()));
     }
 
-    /** PENDING requests addressed to the caller ({@code box=incoming}) or sent by the caller ({@code box=outgoing}). */
+    /** PENDING requests addressed to the caller ({@code box=incoming}) or sent by the caller / an Official Fanpage ({@code box=outgoing}). */
     @GetMapping
-    public ApiResponse<List<ChatRequestService.View>> list(@RequestParam(defaultValue = "incoming") String box) {
+    public ApiResponse<List<ChatRequestService.View>> list(
+            @RequestParam(defaultValue = "incoming") String box,
+            @RequestParam(required = false) String fanpageId,
+            @RequestHeader(value = "X-Fanpage-Id", required = false) String fanpageHeader) {
         String userId = currentUser();
+        String resolvedFanpage = resolveFanpage(fanpageId, fanpageHeader);
         return switch (box) {
-            case "incoming" -> ApiResponse.success(chatRequests.incoming(userId));
-            case "outgoing" -> ApiResponse.success(chatRequests.outgoing(userId));
+            case "incoming" -> {
+                if (!isBlank(resolvedFanpage)) {
+                    throw new BadRequestException("fanpageId is only supported for box=outgoing");
+                }
+                yield ApiResponse.success(chatRequests.incoming(userId));
+            }
+            case "outgoing" -> ApiResponse.success(isBlank(resolvedFanpage)
+                    ? chatRequests.outgoing(userId)
+                    : chatRequests.outgoingForFanpage(resolvedFanpage.trim(), userId));
             default -> throw new BadRequestException("box must be incoming or outgoing");
         };
     }
@@ -68,8 +79,14 @@ public class ChatRequestController {
     }
 
     @GetMapping("/outgoing")
-    public ApiResponse<List<ChatRequestService.View>> outgoing() {
-        return ApiResponse.success(chatRequests.outgoing(currentUser()));
+    public ApiResponse<List<ChatRequestService.View>> outgoing(
+            @RequestParam(required = false) String fanpageId,
+            @RequestHeader(value = "X-Fanpage-Id", required = false) String fanpageHeader) {
+        String userId = currentUser();
+        String resolvedFanpage = resolveFanpage(fanpageId, fanpageHeader);
+        return ApiResponse.success(isBlank(resolvedFanpage)
+                ? chatRequests.outgoing(userId)
+                : chatRequests.outgoingForFanpage(resolvedFanpage.trim(), userId));
     }
 
     @GetMapping("/{id}")
@@ -98,6 +115,13 @@ public class ChatRequestController {
             throw new UnauthorizedException("Authentication required");
         }
         return userId;
+    }
+
+    private static String resolveFanpage(String fanpageId, String fanpageHeader) {
+        if (!isBlank(fanpageId) && !isBlank(fanpageHeader) && !fanpageId.trim().equals(fanpageHeader.trim())) {
+            throw new BadRequestException("fanpageId query parameter and X-Fanpage-Id header must match");
+        }
+        return isBlank(fanpageId) ? fanpageHeader : fanpageId;
     }
 
     private static boolean isBlank(String value) {

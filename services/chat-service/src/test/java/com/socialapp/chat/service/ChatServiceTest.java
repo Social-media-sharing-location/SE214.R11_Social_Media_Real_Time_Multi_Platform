@@ -121,6 +121,21 @@ class ChatServiceTest {
     }
 
     @Test
+    void createConversation_existingPrivateConversation_isStillReturnedForHistoryWhenBlockedOrUnfriended() {
+        CurrentUserContext.setForTests("bob", List.of("USER"));
+        Conversation existing = conversation("conv-history", ConversationType.PRIVATE, List.of("alice", "bob"));
+        when(conversationRepository.findPrivateConversations("bob", "alice")).thenReturn(List.of(existing));
+        lenient().doThrow(new ForbiddenException(DirectChatAccess.BLOCKED, "blocked"))
+                .when(access).requireCanOpenPersonal("bob", "alice");
+
+        Conversation result = chatService.createConversation(List.of("alice"));
+
+        assertThat(result).isSameAs(existing);
+        verify(access, never()).requireCanOpenPersonal(anyString(), anyString());
+        verify(conversationRepository, never()).insert(any(Conversation.class));
+    }
+
+    @Test
     void createConversation_legacyDuplicatePrivateConversations_reusesOldestInsteadOfFailing() {
         CurrentUserContext.setForTests("alice", List.of("USER"));
         Conversation older = conversation("conv-old", ConversationType.PRIVATE, List.of("alice", "bob"));

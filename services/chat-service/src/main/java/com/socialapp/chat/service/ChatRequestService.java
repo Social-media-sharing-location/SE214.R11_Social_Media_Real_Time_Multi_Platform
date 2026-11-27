@@ -168,7 +168,7 @@ public class ChatRequestService {
                     senderKey, recipient, ChatRequestStatus.PENDING).orElseThrow(() -> concurrentDuplicate);
             return new SendResult(View.of(existing, senderId), false);
         }
-        publish(saved);
+        publish(saved, List.of());
         push(saved.getRecipientId(), saved);
         return new SendResult(View.of(saved, senderId), true);
     }
@@ -183,30 +183,46 @@ public class ChatRequestService {
     public List<View> outgoing(String userId) {
         return requests.findBySenderIdAndStatusOrderByCreatedAtDesc(userId, ChatRequestStatus.PENDING)
                 .stream()
+                .filter(request -> request.getFanpageId() == null || isCurrentFanpageManagerSafe(request.getFanpageId(), userId))
+                .map(request -> View.of(request, userId))
+                .toList();
+    }
+
+    /** Outgoing PENDING requests sent for an Official Fanpage, accessible only to its current managers. */
+    public List<View> outgoingForFanpage(String fanpageId, String userId) {
+        String page = trimToNull(fanpageId);
+        if (page == null || page.length() > ID_MAX_LENGTH) {
+            throw new BadRequestException("fanpageId is required and must be at most 128 characters");
+        }
+        access.requireFanpageSender(page, userId);
+        return requests.findByFanpageIdAndStatusOrderByCreatedAtDesc(page, ChatRequestStatus.PENDING)
+                .stream()
                 .map(request -> View.of(request, userId))
                 .toList();
     }
 
     public View get(String requestId, String userId) {
         ChatRequest request = requests.findById(requestId)
-                .filter(found -> userId.equals(found.getRecipientId()) || userId.equals(found.getSenderId()))
+                .filter(found -> canView(found, userId))
                 .orElseThrow(() -> new ResourceNotFoundException("Chat request not found: " + requestId));
         return View.of(request, userId);
     }
 
     /**
      * Opens the conversation. Repeating an accept returns the same conversation; accepting a
-     * rejected request is refused. Block and the Fanpage's Official status are checked again at this
-     * point, so an old request cannot open a channel that is no longer allowed. A Fanpage request
-     * opens the Fanpage's conversation, which its current managers take over.
+     * rejected request is refused. Block (for personal requests) and the Fanpage's Official status
+     * are checked again at this point, so an old request cannot open a channel that is no longer
+     * allowed. A Fanpage request opens the Fanpage's conversation, and acceptance updates go only
+     * to its current managers — never a former manager who lost the role.
      */
     public View accept(String requestId, String recipientId) {
         ChatRequest request = forRecipient(requestId, recipientId);
         if (request.getStatus() == ChatRequestStatus.REJECTED) {
             throw new ConflictException("CHAT_REQUEST_REJECTED", "This chat request was rejected");
         }
-        access.requireNotBlocked(request.getSenderId(), recipientId);
-        if (request.getFanpageId() != null) {
+        if (request.getFanpageId() == null) {
+            access.requireNotBlocked(request.getSenderId(), recipientId);
+        } else {
             access.requireOfficialFanpage(request.getFanpageId(), request.getSenderId());
         }
         Instant now = clock.instant();
@@ -232,8 +248,13 @@ public class ChatRequestService {
             store.settleReversePersonal(recipientId, request.getSenderId(), conversation.getId(), now);
         }
         if (decidedNow) {
-            publish(request);
-            push(request.getSenderId(), request);
+            List<String> notifyTargets = request.getFanpageId() == null
+                    ? List.of(request.getSenderId())
+                    : access.fanpageManagers(request.getFanpageId());
+            publish(request, notifyTargets);
+            for (String targetId : notifyTargets) {
+                push(targetId, request);
+            }
         }
         return View.of(request, recipientId);
     }
@@ -251,6 +272,25 @@ public class ChatRequestService {
         return View.of(request, recipientId);
     }
 
+    private boolean canView(ChatRequest request, String userId) {
+        if (userId.equals(request.getRecipientId())) {
+            return true;
+        }
+        if (request.getFanpageId() != null) {
+            return access.isCurrentFanpageManager(request.getFanpageId(), userId);
+        }
+        return userId.equals(request.getSenderId());
+    }
+
+    private boolean isCurrentFanpageManagerSafe(String fanpageId, String userId) {
+        try {
+            return access.isCurrentFanpageManager(fanpageId, userId);
+        } catch (RuntimeException failure) {
+            log.warn("Could not verify Fanpage {} manager access for {}: {}", fanpageId, userId, failure.toString());
+            return false;
+        }
+    }
+
     /** Requests addressed to someone else look like missing ones, so ids cannot be probed. */
     private ChatRequest forRecipient(String requestId, String recipientId) {
         return requests.findById(requestId)
@@ -259,15 +299,17 @@ public class ChatRequestService {
     }
 
     /** Only new and accepted requests are announced; a rejection is not reported to the sender. */
-    private void publish(ChatRequest request) {
+    private void publish(ChatRequest request, List<String> notifyTargets) {
+        boolean fromFanpage = request.getFanpageId() != null;
         ChatRequestEvent event = new ChatRequestEvent(
                 request.getId() + ":" + request.getStatus(),
                 request.getId(),
-                request.getSenderId(),
+                fromFanpage ? null : request.getSenderId(),
                 request.getFanpageId(),
                 request.getRecipientId(),
                 request.getStatus().name(),
                 request.getConversationId(),
+                notifyTargets == null || notifyTargets.isEmpty() ? null : List.copyOf(notifyTargets),
                 clock.instant());
         try {
             kafkaTemplate.send(KafkaTopics.CHAT_REQUEST, request.getRecipientId(), event);

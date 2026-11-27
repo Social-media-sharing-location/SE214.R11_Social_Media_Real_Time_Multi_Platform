@@ -132,6 +132,8 @@ class ChatRequestStompSmokeTest {
                 .thenReturn(new ChatFanpageClient.ChatAccess(true, true));
         when(fanpages.chatAccess(page, colleague))
                 .thenReturn(new ChatFanpageClient.ChatAccess(true, true));
+        when(fanpages.chatAccess(page, user))
+                .thenReturn(new ChatFanpageClient.ChatAccess(true, false));
         when(fanpages.chatManagers(anyString())).thenReturn(List.of());
         when(fanpages.chatManagers(page)).thenReturn(List.of(manager, colleague));
     }

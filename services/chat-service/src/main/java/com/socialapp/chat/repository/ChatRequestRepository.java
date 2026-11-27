@@ -14,6 +14,8 @@ public interface ChatRequestRepository extends MongoRepository<ChatRequest, Stri
 
     List<ChatRequest> findBySenderIdAndStatusOrderByCreatedAtDesc(String senderId, ChatRequestStatus status);
 
+    List<ChatRequest> findByFanpageIdAndStatusOrderByCreatedAtDesc(String fanpageId, ChatRequestStatus status);
+
     Optional<ChatRequest> findFirstBySenderKeyAndRecipientIdAndStatus(
             String senderKey, String recipientId, ChatRequestStatus status);
 

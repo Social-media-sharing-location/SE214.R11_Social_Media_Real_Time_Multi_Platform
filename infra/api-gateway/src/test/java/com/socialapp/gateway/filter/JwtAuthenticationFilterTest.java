@@ -309,4 +309,27 @@ class JwtAuthenticationFilterTest {
         assertThat(invalid.getResponse().getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
         assertThat(mutate.getResponse().getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
     }
+
+    @Test
+    void corsPreflightAllowsFanpageHeaderOnChatRequestsAndConversations() {
+        var cors = new com.socialapp.gateway.config.GatewayConfig().corsWebFilter("http://localhost:3000");
+
+        var postReq = MockServerWebExchange.from(MockServerHttpRequest.options("http://localhost/api/chat/requests")
+                .header("Origin", "http://localhost:3000")
+                .header("Access-Control-Request-Method", "POST")
+                .header("Access-Control-Request-Headers", "authorization,content-type,x-fanpage-id").build());
+        cors.filter(postReq, ignored -> Mono.empty()).block();
+        assertThat(postReq.getResponse().getHeaders().getAccessControlAllowHeaders())
+                .anyMatch(value -> value.equalsIgnoreCase("x-fanpage-id"));
+        assertThat(postReq.getResponse().getStatusCode()).isNotEqualTo(HttpStatus.FORBIDDEN);
+
+        var getConvs = MockServerWebExchange.from(MockServerHttpRequest.options("http://localhost/api/chat/conversations")
+                .header("Origin", "http://localhost:3000")
+                .header("Access-Control-Request-Method", "GET")
+                .header("Access-Control-Request-Headers", "authorization,x-fanpage-id").build());
+        cors.filter(getConvs, ignored -> Mono.empty()).block();
+        assertThat(getConvs.getResponse().getHeaders().getAccessControlAllowHeaders())
+                .anyMatch(value -> value.equalsIgnoreCase("x-fanpage-id"));
+        assertThat(getConvs.getResponse().getStatusCode()).isNotEqualTo(HttpStatus.FORBIDDEN);
+    }
 }

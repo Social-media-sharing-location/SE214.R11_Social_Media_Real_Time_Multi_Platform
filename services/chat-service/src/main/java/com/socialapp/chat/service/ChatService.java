@@ -35,9 +35,11 @@ public class ChatService {
     private final DirectChatAccess access;
 
     /**
-     * Opens (or reuses) a conversation for the caller. A 1-1 conversation needs friendship or an
-     * accepted chat request (SE214-44); a Block in either direction refuses it (SE214-64), while an old
-     * conversation stays readable through {@link #getConversations}/{@link #getMessages}.
+     * Opens (or reuses) a conversation for the caller. An existing 1-1 history conversation is
+     * returned so clients such as {@code openConversation(userId)} can keep reading history after
+     * Block or Unfriend (AT-37, SE214-64) while {@link DirectChatAccess#requireCanSend} blocks new
+     * messages. Creating a brand-new 1-1 conversation requires friendship or an accepted chat
+     * request and no active block (SE214-44).
      */
     public Conversation createConversation(List<String> participantIds) {
         String currentUserId = CurrentUserContext.getUserId();
@@ -49,8 +51,12 @@ public class ChatService {
 
         if (distinct.size() == 2) {
             String otherId = distinct.stream().filter(id -> !id.equals(currentUserId)).findFirst().orElseThrow();
+            Optional<Conversation> existing = findExistingPrivate(currentUserId, otherId);
+            if (existing.isPresent()) {
+                return existing.get();
+            }
             access.requireCanOpenPersonal(currentUserId, otherId);
-            return openPrivate(currentUserId, otherId);
+            return createNewPrivate(currentUserId, otherId);
         }
 
         for (String participantId : distinct) {
@@ -72,12 +78,19 @@ public class ChatService {
      * conversations: the loser of the insert race reads the winner's document. Callers must check access first.
      */
     public Conversation openPrivate(String userA, String userB) {
+        return findExistingPrivate(userA, userB).orElseGet(() -> createNewPrivate(userA, userB));
+    }
+
+    private Optional<Conversation> findExistingPrivate(String userA, String userB) {
         List<Conversation> existing = conversationRepository.findPrivateConversations(userA, userB);
-        if (!existing.isEmpty()) {
-            return existing.stream()
-                    .min(Comparator.comparing(Conversation::getCreatedAt, Comparator.nullsLast(Comparator.naturalOrder())))
-                    .orElseThrow();
+        if (existing == null || existing.isEmpty()) {
+            return Optional.empty();
         }
+        return existing.stream()
+                .min(Comparator.comparing(Conversation::getCreatedAt, Comparator.nullsLast(Comparator.naturalOrder())));
+    }
+
+    private Conversation createNewPrivate(String userA, String userB) {
         boolean ordered = userA.compareTo(userB) <= 0;
         String id = "dm:" + (ordered ? userA : userB) + ":" + (ordered ? userB : userA);
         return insertOnce(Conversation.builder()

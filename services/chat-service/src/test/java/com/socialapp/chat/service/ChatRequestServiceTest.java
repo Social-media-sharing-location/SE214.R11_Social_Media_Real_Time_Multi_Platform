@@ -283,6 +283,7 @@ class ChatRequestServiceTest {
         ChatRequest accepted = copy(pending, ChatRequestStatus.ACCEPTED);
         when(requests.findById("req-p")).thenReturn(Optional.of(pending));
         when(store.decide("req-p", "u", ChatRequestStatus.ACCEPTED, NOW)).thenReturn(Optional.of(accepted));
+        when(access.fanpageManagers("page")).thenReturn(List.of("m"));
         Conversation conversation = Conversation.builder()
                 .id("dm-page:page:u")
                 .type(ConversationType.PRIVATE)
@@ -297,7 +298,66 @@ class ChatRequestServiceTest {
         assertThat(view.senderId()).isNull();
         // The sender's manager role is not required any more: the Fanpage's current managers take over.
         verify(access, never()).requireFanpageSender(anyString(), anyString());
+        verify(access, never()).requireNotBlocked(anyString(), anyString());
         verify(chatService, never()).openPrivate(any(), any());
+    }
+
+    @Test
+    void fanpageManagerHandoffRevokesFormerManagerAndNotifiesOnlyCurrentManagersEvenWhenFormerManagerIsBlocked() {
+        ChatRequest pending = pending("req-p", "m1", "page");
+        ChatRequest personal = pending("req-personal", "m1", null);
+        ChatRequest accepted = copy(pending, ChatRequestStatus.ACCEPTED);
+        when(requests.findById("req-p")).thenReturn(Optional.of(pending));
+        when(requests.findBySenderIdAndStatusOrderByCreatedAtDesc("m1", ChatRequestStatus.PENDING))
+                .thenReturn(List.of(pending, personal));
+        when(requests.findByFanpageIdAndStatusOrderByCreatedAtDesc("page", ChatRequestStatus.PENDING))
+                .thenReturn(List.of(pending));
+        when(store.decide("req-p", "u", ChatRequestStatus.ACCEPTED, NOW)).thenReturn(Optional.of(accepted));
+        Conversation conversation = Conversation.builder()
+                .id("dm-page:page:u")
+                .type(ConversationType.PRIVATE)
+                .participantIds(new ArrayList<>(List.of("page", "u")))
+                .fanpageId("page")
+                .build();
+        when(chatService.openFanpage("page", "u", "req-p")).thenReturn(conversation);
+
+        // m1 lost manager role and is personally blocked by u; m2 is the current manager of Official Fanpage "page".
+        when(access.isCurrentFanpageManager("page", "m1")).thenReturn(false);
+        when(access.isCurrentFanpageManager("page", "m2")).thenReturn(true);
+        when(access.fanpageManagers("page")).thenReturn(List.of("m2"));
+        doThrow(new ForbiddenException(DirectChatAccess.BLOCKED, "blocked")).when(access).requireNotBlocked("m1", "u");
+
+        // Former manager m1 cannot read or list the Fanpage request; current manager m2 can (without seeing m1).
+        assertThatThrownBy(() -> service.get("req-p", "m1")).isInstanceOf(ResourceNotFoundException.class);
+        assertThat(service.outgoing("m1")).extracting(ChatRequestService.View::id).containsExactly("req-personal");
+        var m2View = service.get("req-p", "m2");
+        assertThat(m2View.id()).isEqualTo("req-p");
+        assertThat(m2View.fanpageId()).isEqualTo("page");
+        assertThat(m2View.senderId()).isNull();
+        assertThat(service.outgoingForFanpage("page", "m2"))
+                .singleElement()
+                .satisfies(view -> {
+                    assertThat(view.id()).isEqualTo("req-p");
+                    assertThat(view.senderId()).isNull();
+                });
+
+        // Recipient u accepts even though u personally blocked former manager m1.
+        var acceptedView = service.accept("req-p", "u");
+        assertThat(acceptedView.conversationId()).isEqualTo("dm-page:page:u");
+
+        // STOMP and Kafka go only to current manager m2, never to former manager m1.
+        ArgumentCaptor<ChatRequestService.View> pushed = ArgumentCaptor.forClass(ChatRequestService.View.class);
+        verify(messaging).convertAndSendToUser(eq("m2"), eq(ChatRequestService.UPDATES_DESTINATION), pushed.capture());
+        assertThat(pushed.getValue().conversationId()).isEqualTo("dm-page:page:u");
+        assertThat(pushed.getValue().senderId()).isNull();
+        verify(messaging, never()).convertAndSendToUser(eq("m1"), anyString(), any());
+
+        ArgumentCaptor<Object> eventCaptor = ArgumentCaptor.forClass(Object.class);
+        verify(kafka).send(eq(KafkaTopics.CHAT_REQUEST), eq("u"), eventCaptor.capture());
+        ChatRequestEvent event = (ChatRequestEvent) eventCaptor.getValue();
+        assertThat(event.fanpageId()).isEqualTo("page");
+        assertThat(event.senderId()).isNull();
+        assertThat(event.notifyUserIds()).containsExactly("m2");
     }
 
     private static ChatRequest pending(String id, String senderId, String fanpageId) {

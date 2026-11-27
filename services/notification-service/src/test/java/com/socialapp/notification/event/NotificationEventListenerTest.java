@@ -430,4 +430,27 @@ class NotificationEventListenerTest {
         assertThat(captor.getValue().getType()).isEqualTo(NotificationType.CHAT_REQUEST_ACCEPTED);
         assertThat(captor.getValue().getTargetId()).isEqualTo("dm:bob:stranger");
     }
+
+    @Test
+    void onChatRequest_acceptedFanpage_notifiesOnlyCurrentManagersAndNeverFormerSender() {
+        stubSaveEcho();
+        Instant at = Instant.parse("2026-11-28T01:02:03Z");
+        listener.onChatRequest(new ChatRequestEvent(
+                "req-fp:ACCEPTED", "req-fp", "former-manager", "page-1", "bob", "ACCEPTED",
+                "dm-page:page-1:bob", java.util.List.of("m2", "m3", "m2"), at));
+        // Even if a legacy Fanpage event has no notifyUserIds, it must never fall back to senderId.
+        listener.onChatRequest(new ChatRequestEvent(
+                "req-fp-legacy:ACCEPTED", "req-fp-legacy", "former-manager", "page-1", "bob", "ACCEPTED",
+                "dm-page:page-1:bob", null, at));
+
+        ArgumentCaptor<Notification> captor = ArgumentCaptor.forClass(Notification.class);
+        verify(notificationRepository, times(2)).insert(captor.capture());
+        assertThat(captor.getAllValues()).extracting(Notification::getRecipientId).containsExactly("m2", "m3");
+        assertThat(captor.getAllValues()).extracting(Notification::getId)
+                .containsExactly("chat-request:req-fp:ACCEPTED:m2", "chat-request:req-fp:ACCEPTED:m3");
+        assertThat(captor.getAllValues()).extracting(Notification::getActorId).containsOnly("bob");
+        assertThat(captor.getAllValues()).extracting(Notification::getType)
+                .containsOnly(NotificationType.CHAT_REQUEST_ACCEPTED);
+        assertThat(captor.getAllValues()).extracting(Notification::getTargetId).containsOnly("dm-page:page-1:bob");
+    }
 }
