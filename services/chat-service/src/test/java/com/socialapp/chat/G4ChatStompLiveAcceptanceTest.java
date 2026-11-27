@@ -315,7 +315,7 @@ class G4ChatStompLiveAcceptanceTest {
         try (StompClient a = connect(friendA); StompClient b = connect(friendB)) {
             a.send(convId, "Tin trước khi block", "g4-pre-blk");
             assertThat(b.messages.poll(5, TimeUnit.SECONDS)).containsEntry("content", "Tin trước khi block");
-            a.messages.clear();
+            assertThat(a.messages.poll(5, TimeUnit.SECONDS)).containsEntry("content", "Tin trước khi block");
 
             when(relationships.get(friendA, friendB)).thenReturn(new UserRelationshipClient.Relationship(true, false));
             when(relationships.get(friendB, friendA)).thenReturn(new UserRelationshipClient.Relationship(true, false));
