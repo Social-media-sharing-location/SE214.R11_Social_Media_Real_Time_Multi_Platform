@@ -85,6 +85,10 @@ function useAsyncAction(
 ) {
   const [pending, setPending] = useState("");
   const [error, setError] = useState("");
+  const formatErrorRef = useRef(formatError);
+  useEffect(() => {
+    formatErrorRef.current = formatError;
+  });
   // `override` covers a screen whose row mixes contexts (friend, follow, block) behind one hook.
   const run = useCallback(async (key: string, action: () => Promise<unknown>, override?: RelationshipActionContext) => {
     setPending(key);
@@ -92,14 +96,15 @@ function useAsyncAction(
     const forError = override ?? context;
     try { await action(); }
     catch (cause) {
-      if (formatError) {
-        setError(formatError(cause, forError));
+      const formatter = formatErrorRef.current;
+      if (formatter) {
+        setError(formatter(cause, forError));
       } else {
         setError(forError ? mapRelationshipError(cause, forError) : cause instanceof Error ? cause.message : "Please try again.");
       }
     }
     finally { setPending(""); }
-  }, [context, formatError]);
+  }, [context]);
   return { pending, error, run };
 }
 
@@ -350,7 +355,7 @@ export function MessagesScreen({
     ensureFanpageProfile,
   } = social;
 
-  const formatChatError = useCallback((cause: unknown, override?: RelationshipActionContext) => {
+  const formatChatError = (cause: unknown, override?: RelationshipActionContext) => {
     if (override === "block") return mapRelationshipError(cause, "block");
     const rec = typeof cause === "object" && cause !== null ? (cause as { code?: unknown; status?: unknown }) : {};
     const code = typeof rec.code === "string" ? rec.code.trim().toUpperCase() : "";
@@ -359,7 +364,7 @@ export function MessagesScreen({
       return mapChatRequestError(cause, "send_message", locale, name || null);
     }
     return mapRelationshipError(cause, override ?? "message");
-  }, [locale, name]);
+  };
 
   const action = useAsyncAction("message", formatChatError);
   const { run } = action;
@@ -368,8 +373,12 @@ export function MessagesScreen({
   const setMessage = (text: string) => setMessageDrafts((drafts) => ({ ...drafts, [name]: text }));
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerQuery, setPickerQuery] = useState("");
-  const [sidebarTab, setSidebarTab] = useState<"chats" | "requests">(initialTab);
-  const [activeFanpageId, setActiveFanpageId] = useState(initialFanpageId);
+  const [tabOverride, setTabOverride] = useState<{ base: "chats" | "requests"; value: "chats" | "requests" } | null>(null);
+  const sidebarTab = tabOverride && tabOverride.base === initialTab ? tabOverride.value : initialTab;
+  const setSidebarTab = (next: "chats" | "requests") => setTabOverride({ base: initialTab, value: next });
+  const [fanpageOverride, setFanpageOverride] = useState<{ base: string; value: string } | null>(null);
+  const activeFanpageId = fanpageOverride && fanpageOverride.base === initialFanpageId ? fanpageOverride.value : initialFanpageId;
+  const setActiveFanpageId = (next: string) => setFanpageOverride({ base: initialFanpageId, value: next });
   const [managedOfficialPages, setManagedOfficialPages] = useState<FanpageDto[]>([]);
   const [managedPagesLoaded, setManagedPagesLoaded] = useState(false);
   const [sessionDecided, setSessionDecided] = useState<ChatRequestView[]>([]);
@@ -389,14 +398,6 @@ export function MessagesScreen({
   const effectiveFanpageId =
     activeFanpageId ||
     (fanpageTarget && fanpageTarget.recipientId !== self.id ? fanpageTarget.fanpageId : "");
-
-  useEffect(() => {
-    setSidebarTab(initialTab);
-  }, [initialTab]);
-
-  useEffect(() => {
-    setActiveFanpageId(initialFanpageId);
-  }, [initialFanpageId]);
 
   useEffect(() => {
     let alive = true;
@@ -423,9 +424,10 @@ export function MessagesScreen({
 
   useEffect(() => {
     if (!name || name === self.id) return;
-    if (fanpageTarget) {
+    const targetFanpage = parseFanpageConversationId(name);
+    if (targetFanpage) {
       void run("conversation", async () => {
-        await ensureFanpageProfile?.(fanpageTarget.fanpageId);
+        await ensureFanpageProfile?.(targetFanpage.fanpageId);
         await openConversation(name);
       });
       return;
@@ -437,8 +439,6 @@ export function MessagesScreen({
   }, [
     name,
     self.id,
-    fanpageTarget?.fanpageId,
-    fanpageTarget?.recipientId,
     loadProfile,
     openConversation,
     ensureFanpageProfile,
