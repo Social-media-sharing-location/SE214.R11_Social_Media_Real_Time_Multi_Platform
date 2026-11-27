@@ -129,14 +129,22 @@ public class PlaceLinkedPostService {
                     });
                 }
             }
+            String proposalId = pending ? body.get("placeProposalId").textValue() : null;
             for (JsonNode answer : body.path("review").path("attributes")) {
-                if (!posts.attributeAllowed(category, answer.get("attributeId").textValue())) {
-                    fail(422, "INVALID_ATTRIBUTE", "Attribute does not belong to the primary category");
+                String attrId = answer.get("attributeId").textValue();
+                boolean allowed = pending
+                        ? (posts.attributeAllowedForProposal(proposalId, attrId) || posts.attributeAllowed(category, attrId))
+                        : (posts.attributeAllowedForPlace(place, attrId) || posts.attributeAllowed(category, attrId));
+                if (!allowed) {
+                    fail(422, "INVALID_ATTRIBUTE", "Attribute does not belong to the Place categories");
                 }
             }
             String id = UUID.randomUUID().toString();
             Instant now = clock.instant();
             posts.insert(id, actor, body, urls, now);
+            if (review && !pending) {
+                posts.recalculateAttributeSummary(place);
+            }
             var result = new LinkedHashMap<String, Object>();
             result.put("postId", id);
             result.put("postType", body.get("postType").textValue());
@@ -304,8 +312,8 @@ public class PlaceLinkedPostService {
             newAttributes = new ArrayList<>();
             for (JsonNode ans : attrNode) {
                 String attrId = ans.get("attributeId").textValue();
-                if (!posts.attributeAllowed(category, attrId)) {
-                    fail(422, "INVALID_ATTRIBUTE", "Attribute does not belong to the primary category");
+                if (!posts.attributeAllowedForPlace(placeId, attrId) && !posts.attributeAllowed(category, attrId)) {
+                    fail(422, "INVALID_ATTRIBUTE", "Attribute does not belong to the Place categories");
                 }
                 newAttributes.add(Map.of("attributeId", attrId, "score", ans.get("score").intValue()));
             }
@@ -349,7 +357,10 @@ public class PlaceLinkedPostService {
 
         posts.recordRevision(id, currentEditCount + 1, String.join(",", changedFields), actor, now);
         if (contentChanged) posts.updatePostContent(id, newContent, now);
-        if (attributesChanged) posts.updateReviewAttributes(id, newAttributes);
+        if (attributesChanged) {
+            posts.updateReviewAttributes(id, newAttributes);
+            posts.recalculateAttributeSummary(placeId);
+        }
 
         var result = new LinkedHashMap<String, Object>();
         result.put("reviewId", id);
