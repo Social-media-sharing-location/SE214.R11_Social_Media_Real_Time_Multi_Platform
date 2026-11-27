@@ -424,6 +424,7 @@ export function PostCard({
     seedEditDraft(post, place?.primaryCategoryId ?? null);
     setDialog("edit");
     const needsPostHydration =
+      post.publishStatus === undefined ||
       post.editCount === undefined ||
       post.version === undefined ||
       (isReview && post.reviewAttributes === undefined);
@@ -437,7 +438,13 @@ export function PostCard({
         canHydratePost ? social.loadPost(post.id).catch(() => null) : Promise.resolve(null),
         canHydratePlace && post.placeId ? social.refreshPlaceSummary!(post.placeId).catch(() => null) : Promise.resolve(null),
       ]);
-      seedEditDraft(hydratedPost ?? post, hydratedPlace?.primaryCategoryId ?? place?.primaryCategoryId ?? null);
+      const resolvedPost = hydratedPost ?? post;
+      if (resolvedPost.publishStatus !== undefined && resolvedPost.publishStatus !== "PUBLISHED") {
+        setDialog(null);
+        setToast(mapTypedPostError(new Error(""), "edit", locale), true);
+        return;
+      }
+      seedEditDraft(resolvedPost, hydratedPlace?.primaryCategoryId ?? place?.primaryCategoryId ?? null);
     } finally {
       setEditHydrating(false);
     }
@@ -451,6 +458,29 @@ export function PostCard({
     setPending("edit");
     try {
       if (post.postType === "SHARE") {
+        const previewMediaIds = editMedia
+          .map((item, idx) => item.mediaId ?? (item.file ? `__pending_${idx}__` : null))
+          .filter((id): id is string => Boolean(id));
+        const previewExternalUrls = editMedia.filter((item) => !item.mediaId && !item.file).map((item) => item.url);
+        const precheck = buildSharePatchBody({
+          expectedVersion: editExpectedVersion,
+          initialContent: editInitialText,
+          nextContent: editText,
+          initialMediaIds: editInitialMediaIds,
+          nextMediaIds: previewMediaIds,
+          initialExternalUrls: editInitialExternalUrls,
+          nextExternalUrls: previewExternalUrls,
+        });
+        if (precheck.error) {
+          setEditError(precheck.error);
+          return;
+        }
+        if (!precheck.body) {
+          setDialog(null);
+          setToast(t("post.editNoChanges"));
+          return;
+        }
+
         const resolvedMedia: EditableMediaItem[] = [];
         for (const item of editMedia) {
           if (item.file && !item.mediaId && typeof social.uploadMedia === "function") {
@@ -936,7 +966,9 @@ export function PostCard({
                           ? `${t("post.edit")} (${t("post.editRemaining", { remaining: typedEditEligibility.remainingEdits })})`
                           : typedEditEligibility.reasonCode === "EDIT_LIMIT_REACHED"
                             ? `${t("post.edit")} (${t("post.editLimitReached")})`
-                            : `${t("post.edit")} (${t("post.editClosedDisabled")})`}
+                            : typedEditEligibility.reasonCode === "PLACE_CLOSED"
+                              ? `${t("post.edit")} (${t("post.editClosedDisabled")})`
+                              : t("post.edit")}
                       </DropdownMenuItem>
                     )}
                     <DropdownMenuItem data-menu-action="delete" onSelect={() => setDialog("delete")}>

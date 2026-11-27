@@ -392,7 +392,7 @@ export function FanpageVerificationQueue({ version }: { version: number }) {
                       className="text-xs fanpage-wrap tabular-nums"
                       style={{ color: "var(--text-sub)" }}
                     >
-                      Fanpage: {item.fanpageId} · Place: {item.placeId}
+                      {t("fanpage.adminQueueItemMeta", { fanpageId: item.fanpageId, placeId: item.placeId })}
                     </span>
                   </button>
                 </div>
@@ -426,7 +426,7 @@ export function FanpageVerificationQueue({ version }: { version: number }) {
                         className="m-0 text-xs tabular-nums fanpage-wrap"
                         style={{ color: "var(--text-sub)" }}
                       >
-                        Request {selected.id} · Applicant {selected.applicantId}
+                        {t("fanpage.adminRequestMeta", { id: selected.id, applicantId: selected.applicantId })}
                       </p>
                     </div>
                     <span
@@ -474,7 +474,7 @@ export function FanpageVerificationQueue({ version }: { version: number }) {
                         style={{ color: "var(--text-sub)" }}
                       >
                         <MapPin size={12} aria-hidden="true" />
-                        Place
+                        {t("fanpage.adminPlaceHeading")}
                       </span>
                       <Link
                         href={`/places/${encodeURIComponent(selected.placeId)}`}
@@ -527,7 +527,7 @@ export function FanpageVerificationQueue({ version }: { version: number }) {
                           >
                             <SecureImage
                               src={media.url}
-                              alt={`Evidence ${media.id}`}
+                              alt={t("fanpage.adminEvidenceAlt", { id: media.id })}
                               className="w-full h-28 object-cover rounded-xl block"
                             />
                             <span

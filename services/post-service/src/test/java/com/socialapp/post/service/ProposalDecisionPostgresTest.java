@@ -95,6 +95,7 @@ class ProposalDecisionPostgresTest {
     private JsonNode reject() throws Exception { return mapper.readTree("{\"decision\":\"REJECT\",\"reason\":\"Unable to verify\"}"); }
     private String decide() throws Exception { return service.decide("proposal", approve(), "approve").path("placeId").asText(); }
     private long count(String table) { return jdbc.queryForObject("select count(*) from " + table, Long.class); }
+    private long events(String type) { return jdbc.queryForObject("select count(*) from post_outbox where event_type=?", Long.class, type); }
     private String state(String id) { return jdbc.queryForObject("select publish_status from posts where id=?", String.class, id); }
     private void pending(String id, String type, String privacy, Instant createdAt) {
         jdbc.update("insert into posts(id,author_id,privacy,post_type,place_proposal_id,publish_status,edit_count,version,created_at,updated_at) "
@@ -127,7 +128,22 @@ class ProposalDecisionPostgresTest {
         assertThat(state("share")).isEqualTo("PUBLISHED");
         assertThat(state("review")).isEqualTo("PUBLISHED");
         assertThat(count("review_creation_ledger")).isEqualTo(1);
-        assertThat(count("post_outbox")).isEqualTo(2);
+        assertThat(events("POST_CREATED")).isEqualTo(2);
+        // One notification per real outcome: the decision once despite two replays, one per published Post.
+        assertThat(events("PROPOSAL_DECIDED")).isEqualTo(1);
+        assertThat(events("PENDING_POST_PUBLISHED")).isEqualTo(2);
+        assertThat(count("post_outbox")).isEqualTo(5);
+        var decided = mapper.readTree(jdbc.queryForObject("select payload::text from post_outbox where event_type='PROPOSAL_DECIDED'", String.class));
+        assertThat(decided.path("recipientId").asText()).isEqualTo("author");
+        assertThat(decided.path("decision").asText()).isEqualTo("APPROVED");
+        assertThat(decided.path("targetType").asText()).isEqualTo("PLACE");
+        assertThat(decided.path("targetId").asText()).isEqualTo(first.path("placeId").asText());
+        var published = mapper.readTree(jdbc.queryForObject("select payload::text from post_outbox where event_type='PENDING_POST_PUBLISHED' and aggregate_id='share'", String.class));
+        assertThat(published.path("recipientId").asText()).isEqualTo("author");
+        assertThat(published.path("targetType").asText()).isEqualTo("POST");
+        assertThat(published.path("targetId").asText()).isEqualTo("share");
+        assertThat(published.path("eventId").asText()).isEqualTo(jdbc.queryForObject(
+                "select event_id::text from post_outbox where event_type='PENDING_POST_PUBLISHED' and aggregate_id='share'", String.class));
         assertThat(jdbc.queryForObject("select privacy from posts where id='share'", String.class)).isEqualTo("FRIENDS");
         assertThat(jdbc.queryForObject("select created_at from review_creation_ledger", Timestamp.class).toInstant()).isEqualTo(now);
         assertThat(jdbc.queryForObject("select published_at from posts where id='review'", Timestamp.class).toInstant()).isEqualTo(now);
@@ -148,7 +164,14 @@ class ProposalDecisionPostgresTest {
         assertThat(state("review")).isEqualTo("DISCARDED");
         assertThat(count("places")).isZero();
         assertThat(count("review_creation_ledger")).isZero();
-        assertThat(jdbc.queryForList("select event_type from post_outbox", String.class)).containsOnly("POST_DISCARDED").hasSize(2);
+        assertThat(jdbc.queryForList("select event_type from post_outbox where event_type<>'PROPOSAL_DECIDED'", String.class)).containsOnly("POST_DISCARDED").hasSize(2);
+        assertThat(events("PROPOSAL_DECIDED")).as("retry of the same rejection notifies once").isEqualTo(1);
+        assertThat(events("PENDING_POST_PUBLISHED")).isZero();
+        var decided = mapper.readTree(jdbc.queryForObject("select payload::text from post_outbox where event_type='PROPOSAL_DECIDED'", String.class));
+        assertThat(decided.path("decision").asText()).isEqualTo("REJECTED");
+        assertThat(decided.path("reason").asText()).isEqualTo("Unable to verify");
+        assertThat(decided.path("targetType").asText()).isEqualTo("PROPOSAL");
+        assertThat(decided.path("targetId").asText()).isEqualTo("proposal");
         var event = mapper.readTree(jdbc.queryForObject("select payload::text from post_outbox where aggregate_id='review'", String.class));
         assertThat(event.path("reasonCode").asText()).isEqualTo("PROPOSAL_REJECTED");
         assertThat(event.path("reason").asText()).isEqualTo("Unable to verify");
@@ -196,7 +219,7 @@ class ProposalDecisionPostgresTest {
         processor.drain();
         assertThat(state("pending")).isEqualTo(offsetSeconds < 0 ? "DISCARDED" : "PUBLISHED");
         if (offsetSeconds < 0) {
-            var event = mapper.readTree(jdbc.queryForObject("select payload::text from post_outbox", String.class));
+            var event = mapper.readTree(jdbc.queryForObject("select payload::text from post_outbox where event_type='POST_DISCARDED'", String.class));
             assertThat(event.path("reasonCode").asText()).isEqualTo("REVIEW_COOLDOWN");
             assertThat(event.path("retryAt").asText()).isEqualTo(now.plusSeconds(1).toString());
             assertThat(count("review_creation_ledger")).isEqualTo(1);
@@ -231,7 +254,8 @@ class ProposalDecisionPostgresTest {
         pending("a", "REVIEW", "PUBLIC", now);
         pending("b", "SHARE", "PUBLIC", now);
         decide();
-        jdbc.execute("alter table post_outbox add constraint reject_event check (false)");
+        // Rejects every event the worker writes (the committed decision event is already stored).
+        jdbc.execute("alter table post_outbox add constraint reject_event check (event_type = 'PROPOSAL_DECIDED')");
         assertThatThrownBy(processor::processNext).isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
         assertThat(state("a")).isEqualTo("PENDING_PLACE");
         assertThat(count("review_creation_ledger")).isZero();
@@ -240,7 +264,8 @@ class ProposalDecisionPostgresTest {
         processor.drain();
         assertThat(state("a")).isEqualTo("PUBLISHED");
         assertThat(state("b")).isEqualTo("PUBLISHED");
-        assertThat(count("post_outbox")).isEqualTo(2);
+        assertThat(events("POST_CREATED")).isEqualTo(2);
+        assertThat(events("PENDING_POST_PUBLISHED")).as("the rolled-back attempt notified nobody").isEqualTo(2);
     }
 
     @Test
@@ -256,16 +281,24 @@ class ProposalDecisionPostgresTest {
             try { publisher.publish(); }
             catch (Exception failure) { throw new IllegalStateException(failure); }
         })).isInstanceOf(IllegalStateException.class);
-        assertThat(jdbc.queryForObject("select count(*) from post_outbox where published_at is null", Long.class)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("select count(*) from post_outbox where published_at is null", Long.class)).isEqualTo(2);
         when(kafka.send(anyString(), anyString(), any())).thenReturn(java.util.concurrent.CompletableFuture.completedFuture(null));
         tx.executeWithoutResult(s -> {
             try { publisher.publish(); }
             catch (Exception failure) { throw new IllegalStateException(failure); }
         });
         var event = org.mockito.ArgumentCaptor.forClass(Object.class);
-        verify(kafka, times(2)).send(eq(com.socialapp.common.event.KafkaTopics.POST_DISCARDED), eq("pending"), event.capture());
+        verify(kafka).send(eq(com.socialapp.common.event.KafkaTopics.POST_DISCARDED), eq("pending"), event.capture());
         assertThat(event.getValue()).isInstanceOfSatisfying(com.socialapp.common.event.PostDiscardedEvent.class,
                 discarded -> assertThat(discarded.recipientId()).isEqualTo("author"));
+        // The older decision event is first in line: it failed once on the broker and was retried.
+        var decision = org.mockito.ArgumentCaptor.forClass(Object.class);
+        verify(kafka, times(2)).send(eq(com.socialapp.common.event.KafkaTopics.PLACE_MODERATION), eq("proposal"), decision.capture());
+        assertThat(decision.getValue()).isInstanceOfSatisfying(com.socialapp.common.event.PlaceModerationEvent.class, moderation -> {
+            assertThat(moderation.eventType()).isEqualTo("PROPOSAL_DECIDED");
+            assertThat(moderation.recipientId()).isEqualTo("author");
+            assertThat(moderation.decision()).isEqualTo("REJECTED");
+        });
         assertThat(jdbc.queryForObject("select count(*) from post_outbox where published_at is null", Long.class)).isZero();
     }
 
@@ -338,7 +371,9 @@ class ProposalDecisionPostgresTest {
         processor.drain();
         assertThat(state("a")).isEqualTo("PUBLISHED");
         assertThat(state("b")).isEqualTo("DISCARDED");
-        assertThat(count("post_outbox")).isEqualTo(2);
+        assertThat(events("POST_CREATED")).isEqualTo(1);
+        assertThat(events("POST_DISCARDED")).isEqualTo(1);
+        assertThat(events("PENDING_POST_PUBLISHED")).isEqualTo(1);
     }
 
     @Test
@@ -463,7 +498,10 @@ class ProposalDecisionPostgresTest {
         assertThat(state(postId)).isEqualTo("PUBLISHED");
         assertThat(jdbc.queryForObject("select place_id from posts where id=?", String.class, postId)).isEqualTo(placeId);
         assertThat(jdbc.queryForObject("select place_proposal_id from posts where id=?", String.class, postId)).isNull();
-        assertThat(count("post_outbox")).isEqualTo(1);
+        assertThat(events("POST_CREATED")).isEqualTo(1);
+        assertThat(events("PROPOSAL_DECIDED")).isEqualTo(1);
+        assertThat(jdbc.queryForObject("select payload->>'recipientId' from post_outbox where event_type='PENDING_POST_PUBLISHED'", String.class))
+                .isEqualTo("proposer-1");
     }
 
     @Test
@@ -511,8 +549,10 @@ class ProposalDecisionPostgresTest {
         assertThat(count("places")).isZero();
         assertThat(state(postId)).isEqualTo("DISCARDED");
         assertThat(jdbc.queryForObject("select discard_reason from posts where id=?", String.class, postId)).isEqualTo("Unable to verify");
-        assertThat(count("post_outbox")).isEqualTo(1);
-        assertThat(jdbc.queryForObject("select event_type from post_outbox", String.class)).isEqualTo("POST_DISCARDED");
+        assertThat(events("POST_DISCARDED")).isEqualTo(1);
+        assertThat(events("PENDING_POST_PUBLISHED")).isZero();
+        assertThat(jdbc.queryForObject("select payload->>'recipientId' from post_outbox where event_type='PROPOSAL_DECIDED'", String.class))
+                .isEqualTo("proposer-1");
     }
 
     private void race(Callable<Integer> first, Callable<Integer> second) throws Exception {

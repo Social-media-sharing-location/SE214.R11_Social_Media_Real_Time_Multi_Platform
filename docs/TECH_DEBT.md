@@ -19,7 +19,7 @@ Tài liệu này tổng hợp toàn bộ các hạng mục nợ kỹ thuật, c�
 | **`TD-POST-05`** | `services/post-service` | PR #60 (SE214-27) | `@Jandz01` | Thấp | Để lại cho owner | Trả đủ các trường typed (`postType`, `version`, `placeId`,...) trong API danh sách bài |
 | **`TD-AUTH-01`** | `services/auth-service` | PR #23 (SE214-20) | `@NguyenAnhTuM10` | Thấp | Hoãn (chờ duyệt contract) | Chống dò tài khoản ở `/confirm` OTP mà vẫn khớp status/message và UI đã chốt |
 | **`TD-AUTH-02`** | `services/auth-service` | PR #14 | `@NguyenAnhTuM10` | Thấp | **Đã xử lý** | Tham số hóa unit test refresh token cho toàn bộ trạng thái tài khoản non-ACTIVE |
-| **`TD-FE-01`** | `frontend-web` | PR #14 | `@NguyenAnhTuM10` | Thấp | Để lại cho owner | Không tự đăng xuất khi gặp 403 tạm thời và bổ sung exponential backoff khi refresh |
+| **`TD-FE-01`** | `frontend-web` | PR #14 | `@NguyenAnhTuM10` | Thấp | **Đã xử lý** | Không tự đăng xuất khi gặp 403 tạm thời và bổ sung exponential backoff khi refresh |
 | **`TD-FE-02`** | `services/user-service` | PR #64 (SE214-38) | `@NguyenAnhTuM10` | Thấp | Để lại cho owner | Bổ sung tự động hủy quan hệ Follow hai chiều khi thực hiện Block ở Backend |
 
 ---
@@ -124,10 +124,13 @@ Tài liệu này tổng hợp toàn bộ các hạng mục nợ kỹ thuật, c�
 
 ### Nhóm E: Frontend & Mạng xã hội (`frontend-web` / `user-service`)
 
-#### 12. `TD-FE-01`: Tối ưu hóa xử lý lỗi mạng tạm thời và loại trừ đăng xuất nhầm ở 403 — **Để lại cho owner**
+#### 12. `TD-FE-01`: Tối ưu hóa xử lý lỗi mạng tạm thời và loại trừ đăng xuất nhầm ở 403 — **Đã xử lý**
 - **Phân hệ / Module:** `frontend-web`
+  - Code: `frontend-web/src/lib/api-client.ts` (`ApiClient.refresh`)
+  - Test: `frontend-web/tests/api.test.mjs`
 - **Nguồn:** Review PR #14 bởi `@NguyenAnhTuM10`.
-- **Ghi chú:** Cần đánh giá đồng bộ cơ chế refresh token và chính sách HTTP 403 từ gateway/WAF phía Frontend.
+- **Thay đổi đã thực hiện:**
+  Chỉ xóa phiên trong `ApiClient.refresh()` khi backend trả về HTTP `401` (`auth-service` luôn trả `401` cho token không hợp lệ/hết hạn/bị thu hồi và tài khoản non-ACTIVE), giữ nguyên phiên khi gặp HTTP `403` JSON hoặc HTML từ gateway/WAF hoặc lỗi `5xx`/mạng tạm thời. Bổ sung exponential backoff theo phiên (`1s`, `2s`, `4s`… tối đa `30s`, reset khi refresh thành công hoặc `setSession`) kèm unit test cho `403`, `401`, chuỗi backoff và reset phiên.
 
 #### 13. `TD-FE-02`: Tự động hủy quan hệ Follow hai chiều khi Block ở Backend — **Để lại cho owner**
 - **Phân hệ / Module:** `services/user-service` (`FriendshipService.block()`)

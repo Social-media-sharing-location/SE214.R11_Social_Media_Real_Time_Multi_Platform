@@ -1,6 +1,6 @@
 import type { ApiError } from "./api-client.ts";
 import type { Locale } from "./i18n.ts";
-import type { PlaceBusinessStatus, PlaceDetail, PlaceRecordStatus } from "./place-contract.ts";
+import { isPlaceInteractionClosed, type PlaceBusinessStatus, type PlaceDetail, type PlaceRecordStatus } from "./place-contract.ts";
 import { parseProposalView, type ProposalView } from "./proposal-contract.ts";
 
 export const POST_TYPES = ["SHARE", "REVIEW"] as const;
@@ -187,7 +187,7 @@ export function canPostToTarget(target: PlaceTarget, postType: PostType): { allo
       : { allowed: false, reason: "Đề xuất này đã được xử lý. Chọn đề xuất khác đang chờ duyệt." };
   }
   const status = target.place.businessStatus;
-  if (CLOSED_FOR_POSTING.has(status)) {
+  if (isPlaceInteractionClosed(target.place)) {
     return { allowed: false, reason: "Địa điểm đã đóng cửa hoặc chuyển chỗ nên không nhận bài viết mới." };
   }
   if (status === "TEMPORARILY_CLOSED" && postType === "REVIEW") {
@@ -389,7 +389,9 @@ export function getTypedEditEligibility(
       : 0;
   const remainingEdits = Math.max(0, MAX_TYPED_POST_EDITS - editCount);
   if (!post.own) return { allowed: false, reasonCode: "NOT_OWNER", remainingEdits };
-  if (post.publishStatus !== "PUBLISHED") return { allowed: false, reasonCode: "NOT_PUBLISHED", remainingEdits };
+  if (post.publishStatus !== undefined && post.publishStatus !== "PUBLISHED") {
+    return { allowed: false, reasonCode: "NOT_PUBLISHED", remainingEdits };
+  }
   if (placeRecordStatus && placeRecordStatus !== "ACTIVE") {
     return { allowed: false, reasonCode: "PLACE_CLOSED", remainingEdits };
   }

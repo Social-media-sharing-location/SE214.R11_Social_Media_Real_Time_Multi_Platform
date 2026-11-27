@@ -49,7 +49,8 @@ public class FollowService {
             throw new ConflictException("Cannot follow; a block exists between these users");
         }
         followRepository.save(Follow.builder().followerId(currentUserId).followeeId(targetId).build());
-        kafkaTemplate.send(KafkaTopics.FOLLOW, new FollowEvent(currentUserId, targetId, Instant.now()));
+        FollowEvent event = new FollowEvent(currentUserId, targetId, Instant.now());
+        AfterCommit.run(() -> kafkaTemplate.send(KafkaTopics.FOLLOW, event));
     }
 
     @Transactional

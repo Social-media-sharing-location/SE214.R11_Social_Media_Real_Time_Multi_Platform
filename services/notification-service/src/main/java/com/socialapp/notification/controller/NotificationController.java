@@ -3,7 +3,8 @@ package com.socialapp.notification.controller;
 import com.socialapp.common.dto.ApiResponse;
 import com.socialapp.common.dto.PageResponse;
 import com.socialapp.common.security.CurrentUserContext;
-import com.socialapp.notification.document.Notification;
+import com.socialapp.common.exception.UnauthorizedException;
+import com.socialapp.notification.dto.NotificationResponse;
 import com.socialapp.notification.service.NotificationService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.PageRequest;
@@ -27,34 +28,43 @@ public class NotificationController {
 
     private final NotificationService notificationService;
 
+    /** Every endpoint works on the caller's own notifications only. */
+    private static String currentUser() {
+        String userId = CurrentUserContext.getUserId();
+        if (userId == null || userId.isBlank()) {
+            throw new UnauthorizedException("Authentication required");
+        }
+        return userId;
+    }
+
     @GetMapping("/me")
-    public ResponseEntity<ApiResponse<PageResponse<Notification>>> getMine(
+    public ResponseEntity<ApiResponse<PageResponse<NotificationResponse>>> getMine(
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size) {
         Pageable pageable = PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, "createdAt"));
         return ResponseEntity.ok(ApiResponse.success(
-                PageResponse.from(notificationService.getMyNotifications(CurrentUserContext.getUserId(), pageable))));
+                PageResponse.from(notificationService.getMyNotifications(currentUser(), pageable))));
     }
 
     @PutMapping("/{id}/read")
-    public ResponseEntity<ApiResponse<Notification>> markRead(@PathVariable String id) {
-        return ResponseEntity.ok(ApiResponse.success(notificationService.markRead(id, CurrentUserContext.getUserId())));
+    public ResponseEntity<ApiResponse<NotificationResponse>> markRead(@PathVariable String id) {
+        return ResponseEntity.ok(ApiResponse.success(notificationService.markRead(id, currentUser())));
     }
 
     @PutMapping("/read-all")
     public ResponseEntity<ApiResponse<Void>> markAllRead() {
-        notificationService.markAllRead(CurrentUserContext.getUserId());
+        notificationService.markAllRead(currentUser());
         return ResponseEntity.ok(ApiResponse.success("All notifications marked as read", null));
     }
 
     @GetMapping("/unread-count")
     public ResponseEntity<ApiResponse<Map<String, Long>>> unreadCount() {
-        return ResponseEntity.ok(ApiResponse.success(Map.of("count", notificationService.unreadCount(CurrentUserContext.getUserId()))));
+        return ResponseEntity.ok(ApiResponse.success(Map.of("count", notificationService.unreadCount(currentUser()))));
     }
 
     @DeleteMapping("/{id}")
     public ResponseEntity<ApiResponse<Void>> delete(@PathVariable String id) {
-        notificationService.delete(id, CurrentUserContext.getUserId());
+        notificationService.delete(id, currentUser());
         return ResponseEntity.ok(ApiResponse.success("Notification deleted", null));
     }
 }

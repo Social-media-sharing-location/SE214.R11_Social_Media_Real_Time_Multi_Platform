@@ -109,6 +109,12 @@ public class ProposalDecisionRepository {
                 + "where id=? and publish_status='PENDING_PLACE'", reason, Timestamp.from(now), id);
     }
 
+    /** PROPOSAL_DECIDED / PENDING_POST_PUBLISHED, committed with the change they announce. */
+    public void moderationEvent(String eventId, String eventType, String aggregate, String json) {
+        jdbc.update("insert into " + schema + "post_outbox(event_id,event_type,aggregate_id,payload) values (?::uuid,?,?,?::jsonb)",
+                eventId, eventType, aggregate, json);
+    }
+
     public void discardEvent(String eventId, String post, String json) {
         jdbc.update("insert into " + schema + "post_outbox(event_id,event_type,aggregate_id,payload) values (?::uuid,'POST_DISCARDED',?,?::jsonb)", eventId, post, json);
     }
