@@ -65,6 +65,7 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
   let state, failures = [], sequence = 10;
   let fixturePasswords, resetRequests;
   const sockets = new Set();
+  const createdResponses = new WeakSet();
   const id = prefix => `${prefix}-${++sequence}`;
   const find = (collection, key) => {
     const result = state[collection]?.find(item => item.id === key);
@@ -86,11 +87,47 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
       fanpages: [], pageAdmins: [], pageFollowers: [], fanpageVerifications: [],
       friendships: [{ id: 'friendship-1', requesterId: 'user-3', addresseeId: own, status: 'PENDING', createdAt: now, respondedAt: null }, { id: 'friendship-2', requesterId: 'user-2', addresseeId: own, status: 'ACCEPTED', createdAt: now, respondedAt: now }],
       follows: [{ followerId: own, followeeId: 'user-2' }, { followerId: 'user-2', followeeId: own }], blocks: [], dismissed: [],
-      conversations: [{ id: 'conversation-1', type: 'PRIVATE', participantIds: [own, 'user-2'], lastMessagePreview: 'Tin nhắn từ backend', lastMessageAt: now, createdAt: now }],
+      conversations: [{ id: 'conversation-1', type: 'PRIVATE', fanpageId: null, participantIds: [own, 'user-2'], lastMessagePreview: 'Tin nhắn từ backend', lastMessageAt: now, createdAt: now }],
       messages: [{ id: 'message-1', conversationId: 'conversation-1', senderId: 'user-2', content: 'Tin nhắn từ backend', mediaUrl: null, storyReplyId: null, storyReplyPreviewUrl: null, sentAt: now, readBy: ['user-2'], deleted: false }],
+      chatRequests: [],
       notifications: [{ id: 'notification-1', recipientId: own, actorId: 'user-2', type: 'COMMENT', targetType: 'POST', targetId: 'post-1', message: 'đã bình luận bài viết', read: false, createdAt: now }],
     };
   }
+  const isOfficialFanpage = fp => Boolean(fp && fp.verified && typeof fp.officialPlaceId === 'string' && fp.officialPlaceId.trim().length > 0);
+  const fanpageManagers = fpId => {
+    const fp = state.fanpages.find(p => p.id === fpId);
+    if (!fp) return [];
+    const admins = state.pageAdmins.filter(a => a.pageId === fpId).map(a => a.userId);
+    return [...new Set([fp.ownerId, ...admins].filter(Boolean))];
+  };
+  const isFanpageManager = (fpId, uid) => Boolean(fpId && uid) && fanpageManagers(fpId).includes(uid);
+  const parseFanpageDm = convId => {
+    if (typeof convId !== 'string' || !convId.startsWith('dm-page:')) return null;
+    const parts = convId.split(':');
+    if (parts.length !== 3 || !parts[1] || !parts[2]) return null;
+    return { fanpageId: parts[1], recipientId: parts[2] };
+  };
+  const redactChatRequest = (req, viewer) => (req.fanpageId != null && viewer !== req.senderId ? { ...req, senderId: null } : { ...req });
+  const hasAcceptedPersonalRequest = (a, b) =>
+    state.chatRequests.some(
+      r => r.fanpageId === null && r.status === 'ACCEPTED' && ((r.senderId === a && r.recipientId === b) || (r.senderId === b && r.recipientId === a)),
+    );
+  const sortConversationsNewest = list =>
+    list.toSorted(
+      (a, b) =>
+        compareStrings(String(b.lastMessageAt || b.createdAt || ''), String(a.lastMessageAt || a.createdAt || '')) ||
+        compareStrings(b.id, a.id),
+    );
+  const pushWsQueue = (targetActor, destination, payload) => {
+    for (const client of sockets) {
+      if (client.endpoint !== '/ws/websocket' || client.actor !== targetActor) continue;
+      for (const [subscription, dest] of client.subscriptions) {
+        if (dest === destination) {
+          client.send(`MESSAGE\nsubscription:${subscription}\ndestination:${destination}\nmessage-id:${id('msg')}\ncontent-type:application/json\n\n${JSON.stringify(payload)}\0`);
+        }
+      }
+    }
+  };
   reset();
   const page = (items, query) => {
     const p = Math.max(0, Number(query.get('page') || 0)), size = Math.max(1, Number(query.get('size') || 20));
@@ -958,20 +995,174 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
     }
     if (path === '/api/moderation/reports/mine' && method === 'GET') return page(state.reports.filter(r => r.reporterId === actor), query);
     if (path === '/api/moderation/reports' && method === 'POST') { valid(['SPAM', 'HARASSMENT', 'HATE_SPEECH', 'NUDITY', 'VIOLENCE', 'MISINFORMATION', 'OTHER'].includes(body.reason), 'Invalid report reason'); const r = { id: id('report'), ...body, reporterId: actor, status: 'PENDING', createdAt: stamp() }; state.reports.unshift(r); return r; }
-    if (path === '/api/chat/conversations' && method === 'GET') return state.conversations.filter(c => c.participantIds.includes(actor));
+    if (path === '/api/chat/conversations' && method === 'GET') {
+      const headerFp = typeof headers.fanpageId === 'string' ? headers.fanpageId.trim() : '';
+      const queryFp = (query.get('fanpageId') || '').trim();
+      if (headerFp && queryFp && headerFp !== queryFp) {
+        valid(false, 'X-Fanpage-Id does not match fanpageId query parameter', 400, 'INVALID_REQUEST');
+      }
+      const targetFp = queryFp || headerFp;
+      if (targetFp) {
+        const fp = state.fanpages.find(p => p.id === targetFp);
+        valid(fp && isOfficialFanpage(fp) && isFanpageManager(targetFp, actor), 'Fanpage inbox not accessible', 403, 'FANPAGE_CHAT_NOT_ALLOWED');
+        return sortConversationsNewest(state.conversations.filter(c => c.fanpageId === targetFp));
+      }
+      return sortConversationsNewest(state.conversations.filter(c => c.participantIds.includes(actor)));
+    }
     if (path === '/api/chat/conversations' && method === 'POST') {
       const participants = [...new Set([...(body.participantIds || []), actor])];
-      const existing = participants.length === 2 && state.conversations.find(c => c.type === 'PRIVATE' && c.participantIds.length === 2 && participants.every(p => c.participantIds.includes(p)));
+      const existing = participants.length === 2 && state.conversations.find(c => c.type === 'PRIVATE' && !c.fanpageId && c.participantIds.length === 2 && participants.every(p => c.participantIds.includes(p)));
       if (existing) return existing;
-      valid(participants.length !== 2 || !isBlockedEitherWay(actor, participants.find(id => id !== actor)), 'Không thể tạo cuộc trò chuyện: đang có chặn giữa hai bên', 403);
-      const c = { id: id('conversation'), type: participants.length === 2 ? 'PRIVATE' : 'GROUP', participantIds: participants, lastMessagePreview: null, lastMessageAt: null, createdAt: stamp() }; state.conversations.unshift(c); return c;
+      if (participants.length === 2) {
+        const other = participants.find(pid => pid !== actor);
+        valid(!isBlockedEitherWay(actor, other), 'Không thể tạo cuộc trò chuyện: đang có chặn giữa hai bên', 403, 'BLOCKED');
+        valid(friends(actor).includes(other) || hasAcceptedPersonalRequest(actor, other), 'Cần gửi yêu cầu tin nhắn trước khi trò chuyện với người lạ', 403, 'CHAT_REQUEST_REQUIRED');
+      }
+      const c = { id: id('conversation'), type: participants.length === 2 ? 'PRIVATE' : 'GROUP', fanpageId: null, participantIds: participants, lastMessagePreview: null, lastMessageAt: null, createdAt: stamp() };
+      state.conversations.unshift(c);
+      return c;
     }
     if ((match = path.match(/^\/api\/chat\/conversations\/([^/]+)\/(messages|read)$/))) {
-      const c = find('conversations', match[1]); valid(c.participantIds.includes(actor), 'Not a participant', 403);
+      const conversationId = decodeURIComponent(match[1]);
+      const c = find('conversations', conversationId);
+      const isParticipant = c.participantIds.includes(actor);
+      const isMgr = Boolean(c.fanpageId && isFanpageManager(c.fanpageId, actor));
+      valid(isParticipant || isMgr, 'Not a participant of this conversation', 403);
       if (match[2] === 'messages' && method === 'GET') return page(state.messages.filter(m => m.conversationId === c.id).toSorted((a, b) => b.sentAt.localeCompare(a.sentAt)), query);
-      if (match[2] === 'read' && method === 'POST') { for (const m of state.messages.filter(m => m.conversationId === c.id)) if (!m.readBy.includes(actor)) m.readBy.push(actor); return null; }
+      if (match[2] === 'read' && method === 'POST') {
+        const readerId = isMgr ? c.fanpageId : actor;
+        for (const m of state.messages.filter(m => m.conversationId === c.id)) if (!m.readBy.includes(readerId)) m.readBy.push(readerId);
+        return null;
+      }
     }
-    if ((match = path.match(/^\/api\/chat\/messages\/([^/]+)$/)) && method === 'DELETE') { const m = find('messages', match[1]); valid(m.senderId === actor, 'Only sender can delete', 403); m.deleted = true; m.content = null; m.mediaUrl = null; return m; }
+    if ((match = path.match(/^\/api\/chat\/messages\/([^/]+)$/)) && method === 'DELETE') {
+      const m = find('messages', decodeURIComponent(match[1]));
+      valid(m.senderId === actor, 'Only sender can delete', 403);
+      m.deleted = true; m.content = null; m.mediaUrl = null;
+      return m;
+    }
+    if (path === '/api/chat/requests' && method === 'POST') {
+      const recipientId = typeof body?.recipientId === 'string' ? body.recipientId.trim() : '';
+      valid(recipientId.length > 0 && recipientId.length <= 128, 'recipientId is required (max 128 chars)', 400, 'INVALID_REQUEST');
+      valid(recipientId !== actor, 'Cannot send chat request to yourself', 400, 'INVALID_REQUEST');
+      find('profiles', recipientId);
+      let note = null;
+      if (body.note !== undefined && body.note !== null) {
+        valid(typeof body.note === 'string', 'Invalid note', 400, 'INVALID_REQUEST');
+        const trimmed = body.note.trim();
+        valid(trimmed.length <= 500, 'Note must be <= 500 characters', 400, 'INVALID_REQUEST');
+        note = trimmed || null;
+      }
+      const fanpageId = typeof body.fanpageId === 'string' && body.fanpageId.trim() ? body.fanpageId.trim() : null;
+      if (fanpageId) {
+        const fp = state.fanpages.find(p => p.id === fanpageId);
+        valid(fp && isOfficialFanpage(fp) && isFanpageManager(fanpageId, actor), 'Fanpage cannot send official chat request', 403, 'FANPAGE_CHAT_NOT_ALLOWED');
+        valid(!isBlockedEitherWay(fp.ownerId, recipientId) && !isBlockedEitherWay(actor, recipientId), 'Không thể gửi yêu cầu: đang có chặn giữa hai bên', 403, 'BLOCKED');
+        const dmId = `dm-page:${fanpageId}:${recipientId}`;
+        valid(!state.conversations.some(c => c.id === dmId), 'Chat conversation is already open', 409, 'CHAT_ALREADY_OPEN');
+        const existing = state.chatRequests.find(r => r.fanpageId === fanpageId && r.recipientId === recipientId && r.status === 'PENDING');
+        if (existing) return redactChatRequest(existing, actor);
+        const record = { id: id('creq'), senderId: actor, fanpageId, recipientId, note, status: 'PENDING', conversationId: null, createdAt: stamp(), respondedAt: null };
+        state.chatRequests.unshift(record);
+        pushWsQueue(recipientId, '/user/queue/chat-requests', redactChatRequest(record, recipientId));
+        state.notifications.unshift({ id: id('notification'), recipientId, actorId: null, type: 'CHAT_REQUEST', targetType: 'FANPAGE', targetId: record.id, message: `${fp.name} muốn nhắn tin với bạn`, read: false, createdAt: stamp() });
+        const view = redactChatRequest(record, actor);
+        createdResponses.add(view);
+        return view;
+      }
+      valid(!isBlockedEitherWay(actor, recipientId), 'Không thể gửi yêu cầu: đang có chặn giữa hai bên', 403, 'BLOCKED');
+      valid(!friends(actor).includes(recipientId), 'Already friends', 409, 'ALREADY_FRIENDS');
+      const existingConv = state.conversations.find(c => c.type === 'PRIVATE' && !c.fanpageId && c.participantIds.includes(actor) && c.participantIds.includes(recipientId));
+      valid(!existingConv, 'Chat conversation is already open', 409, 'CHAT_ALREADY_OPEN');
+      const reversePending = state.chatRequests.find(r => r.fanpageId === null && r.senderId === recipientId && r.recipientId === actor && r.status === 'PENDING');
+      valid(!reversePending, 'Reverse chat request is already pending', 409, 'REVERSE_REQUEST_PENDING');
+      const existingPending = state.chatRequests.find(r => r.fanpageId === null && r.senderId === actor && r.recipientId === recipientId && r.status === 'PENDING');
+      if (existingPending) return redactChatRequest(existingPending, actor);
+      const record = { id: id('creq'), senderId: actor, fanpageId: null, recipientId, note, status: 'PENDING', conversationId: null, createdAt: stamp(), respondedAt: null };
+      state.chatRequests.unshift(record);
+      pushWsQueue(recipientId, '/user/queue/chat-requests', redactChatRequest(record, recipientId));
+      state.notifications.unshift({ id: id('notification'), recipientId, actorId: actor, type: 'CHAT_REQUEST', targetType: 'USER', targetId: record.id, message: 'đã gửi cho bạn yêu cầu tin nhắn', read: false, createdAt: stamp() });
+      const view = redactChatRequest(record, actor);
+      createdResponses.add(view);
+      return view;
+    }
+    if ((path === '/api/chat/requests' || path === '/api/chat/requests/incoming' || path === '/api/chat/requests/outgoing') && method === 'GET') {
+      const box = path.endsWith('/incoming') ? 'incoming' : path.endsWith('/outgoing') ? 'outgoing' : (query.get('box') || 'incoming').trim().toLowerCase();
+      valid(box === 'incoming' || box === 'outgoing', 'box must be incoming or outgoing', 400, 'INVALID_REQUEST');
+      const fpQuery = (query.get('fanpageId') || '').trim();
+      if (box === 'incoming') {
+        valid(!fpQuery, 'fanpageId is not allowed when listing incoming chat requests', 400, 'INVALID_REQUEST');
+        return state.chatRequests.filter(r => r.status === 'PENDING' && r.recipientId === actor).map(r => redactChatRequest(r, actor));
+      }
+      if (fpQuery) {
+        const fp = state.fanpages.find(p => p.id === fpQuery);
+        valid(fp && isOfficialFanpage(fp) && isFanpageManager(fpQuery, actor), 'Fanpage outgoing requests forbidden', 403, 'FANPAGE_CHAT_NOT_ALLOWED');
+        return state.chatRequests.filter(r => r.status === 'PENDING' && r.fanpageId === fpQuery).map(r => redactChatRequest(r, actor));
+      }
+      return state.chatRequests
+        .filter(r => {
+          if (r.status !== 'PENDING' || r.senderId !== actor) return false;
+          if (r.fanpageId === null) return true;
+          const fp = state.fanpages.find(p => p.id === r.fanpageId);
+          return Boolean(fp && isOfficialFanpage(fp) && isFanpageManager(r.fanpageId, actor));
+        })
+        .map(r => redactChatRequest(r, actor));
+    }
+    if ((match = path.match(/^\/api\/chat\/requests\/([^/]+)\/accept$/)) && method === 'POST') {
+      const reqId = decodeURIComponent(match[1]);
+      const req = state.chatRequests.find(r => r.id === reqId && r.recipientId === actor);
+      valid(req, 'Chat request not found', 404);
+      valid(req.status !== 'REJECTED', 'Chat request was already rejected', 409, 'CHAT_REQUEST_REJECTED');
+      if (req.status === 'ACCEPTED') return redactChatRequest(req, actor);
+      const now = stamp();
+      if (req.fanpageId) {
+        const fp = state.fanpages.find(p => p.id === req.fanpageId);
+        valid(fp && isOfficialFanpage(fp), 'Fanpage is no longer official', 403, 'FANPAGE_CHAT_NOT_ALLOWED');
+        valid(!isBlockedEitherWay(fp.ownerId, actor), 'Không thể chấp nhận: đang có chặn giữa hai bên', 403, 'BLOCKED');
+        const convId = `dm-page:${req.fanpageId}:${actor}`;
+        let conv = state.conversations.find(c => c.id === convId);
+        if (!conv) {
+          conv = { id: convId, type: 'PRIVATE', fanpageId: req.fanpageId, participantIds: [actor], lastMessagePreview: null, lastMessageAt: now, createdAt: now };
+          state.conversations.unshift(conv);
+        }
+        req.status = 'ACCEPTED'; req.conversationId = convId; req.respondedAt = now;
+        for (const mgrId of fanpageManagers(req.fanpageId)) {
+          pushWsQueue(mgrId, '/user/queue/chat-requests', redactChatRequest(req, mgrId));
+        }
+        state.notifications.unshift({ id: id('notification'), recipientId: req.senderId, actorId: actor, type: 'CHAT_REQUEST_ACCEPTED', targetType: 'FANPAGE', targetId: convId, message: 'đã chấp nhận yêu cầu tin nhắn từ Fanpage', read: false, createdAt: now });
+        return redactChatRequest(req, actor);
+      }
+      valid(!isBlockedEitherWay(req.senderId, actor), 'Không thể chấp nhận: đang có chặn giữa hai bên', 403, 'BLOCKED');
+      let conv = state.conversations.find(c => c.type === 'PRIVATE' && !c.fanpageId && c.participantIds.includes(req.senderId) && c.participantIds.includes(actor));
+      if (!conv) {
+        const pair = [req.senderId, actor].toSorted();
+        conv = { id: `dm:${pair[0]}:${pair[1]}`, type: 'PRIVATE', fanpageId: null, participantIds: [req.senderId, actor], lastMessagePreview: null, lastMessageAt: now, createdAt: now };
+        state.conversations.unshift(conv);
+      }
+      req.status = 'ACCEPTED'; req.conversationId = conv.id; req.respondedAt = now;
+      for (const rev of state.chatRequests.filter(r => r.fanpageId === null && r.status === 'PENDING' && r.senderId === actor && r.recipientId === req.senderId)) {
+        rev.status = 'ACCEPTED'; rev.conversationId = conv.id; rev.respondedAt = now;
+      }
+      pushWsQueue(req.senderId, '/user/queue/chat-requests', redactChatRequest(req, req.senderId));
+      state.notifications.unshift({ id: id('notification'), recipientId: req.senderId, actorId: actor, type: 'CHAT_REQUEST_ACCEPTED', targetType: 'CHAT', targetId: conv.id, message: 'đã chấp nhận yêu cầu tin nhắn', read: false, createdAt: now });
+      return redactChatRequest(req, actor);
+    }
+    if ((match = path.match(/^\/api\/chat\/requests\/([^/]+)\/reject$/)) && method === 'POST') {
+      const reqId = decodeURIComponent(match[1]);
+      const req = state.chatRequests.find(r => r.id === reqId && r.recipientId === actor);
+      valid(req, 'Chat request not found', 404);
+      valid(req.status !== 'ACCEPTED', 'Chat request was already accepted', 409, 'CHAT_REQUEST_ACCEPTED');
+      if (req.status === 'REJECTED') return redactChatRequest(req, actor);
+      req.status = 'REJECTED'; req.respondedAt = stamp();
+      return redactChatRequest(req, actor);
+    }
+    if ((match = path.match(/^\/api\/chat\/requests\/([^/]+)$/)) && method === 'GET') {
+      const reqId = decodeURIComponent(match[1]);
+      const req = state.chatRequests.find(r => r.id === reqId);
+      const canView = req && (req.recipientId === actor || (req.fanpageId === null && req.senderId === actor) || (req.fanpageId !== null && isFanpageManager(req.fanpageId, actor)));
+      valid(canView, 'Chat request not found', 404);
+      return redactChatRequest(req, actor);
+    }
     if (path === '/api/chat/presence/batch' && method === 'POST') return Object.fromEntries((body.userIds || []).map(uid => [uid, [...sockets].some(s => s.actor === uid)]));
     if ((match = path.match(/^\/api\/chat\/presence\/([^/]+)$/)) && method === 'GET') return { online: [...sockets].some(s => s.actor === match[1]) };
     if (path === '/api/notifications/me' && method === 'GET') return page(state.notifications.filter(n => n.recipientId === actor), query);
@@ -1455,7 +1646,7 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
   const server = createServer(async (req, res) => {
     const url = new URL(req.url, origin), path = url.pathname, method = req.method;
     res.setHeader('Access-Control-Allow-Origin', req.headers.origin || '*');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization,Idempotency-Key'); res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization,Idempotency-Key,X-Fanpage-Id'); res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
     if (method === 'OPTIONS') { res.writeHead(204); res.end(); return; }
     const reply = (status, data, success = true, code, details) => { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(success ? { success: true, message: 'OK', ...(data == null ? {} : { data }), timestamp: stamp() } : { success: false, ...(code ? { code } : {}), message: data, ...(details ? { details } : {}), timestamp: stamp() })); };
     let body = {}, entry, mediaBytes;
@@ -1519,6 +1710,19 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
         const message = find('messages', body.id), conversation = find('conversations', message.conversationId);
         for (const client of sockets) if (conversation.participantIds.includes(client.actor)) for (const [subscription, destination] of client.subscriptions) if (destination === '/user/queue/messages') frame(client, 'MESSAGE', { subscription, destination, 'message-id': message.id, 'content-type': 'application/json' }, JSON.stringify(message));
         state.wsEvents.push({ event: 'replayed', messageId: message.id, at: stamp() }); reply(200, { replayed: message.id }); return;
+      }
+      if (path === '/__test/drop-ws' && method === 'POST') {
+        const targetActor = body?.actor ? String(body.actor) : null;
+        let closed = 0;
+        for (const client of [...sockets]) {
+          if (client.endpoint === '/ws/websocket' && (!targetActor || client.actor === targetActor)) {
+            client.close(1012, 'Simulated WS drop');
+            closed += 1;
+          }
+        }
+        state.wsEvents.push({ event: 'dropped', actor: targetActor, closed, at: stamp() });
+        reply(200, { closed });
+        return;
       }
       if (path === '/__test/state' && method === 'GET') { res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(state)); return; }
       if (path.startsWith('/media/') && method === 'GET') { res.writeHead(200, { 'Content-Type': 'image/png' }); res.end(png); return; }
@@ -1706,7 +1910,7 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
         res.writeHead(200, { 'Content-Type': upload.contentType, 'Cache-Control': 'private, no-store' }); res.end(png); return;
       }
       if (path === '/api/auth/logout' && method === 'POST') { entry.status = 200; reply(200, null); return; }
-      const data = await dispatch(method, path, url.searchParams, body, actor, mediaBytes, { idempotencyKey: req.headers['idempotency-key'] });
+      const data = await dispatch(method, path, url.searchParams, body, actor, mediaBytes, { idempotencyKey: req.headers['idempotency-key'], fanpageId: req.headers['x-fanpage-id'] });
       if (failure?.phase === 'after-write') {
         entry.committed = true; entry.response = failure.response;
         if (failure.delayMs) await new Promise(resolve => setTimeout(resolve, failure.delayMs));
@@ -1714,10 +1918,10 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
         if (failure.response === 'invalid-json') { entry.status = 200; res.writeHead(200, { 'Content-Type': 'application/json' }); res.end('invalid JSON'); return; }
         entry.status = failure.status || 502; reply(entry.status, failure.message || 'Write committed; response failed', false); return;
       }
-      entry.status = method === 'POST' && (
+      entry.status = (createdResponses.has(data) || method === 'POST' && (
         ['/api/posts', '/api/comments', '/api/chat/conversations', '/api/moderation/reports', '/api/place-proposals', '/api/pages', '/api/fanpage-verifications'].includes(path) ||
         /^\/api\/pages\/[^/]+\/(follow|verifications)$/.test(path)
-      ) ? 201 : 200;
+      )) ? 201 : 200;
       if (/^\/api\/users\/[^/]+\/friend-ids$/.test(path)) { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(data)); } else reply(entry.status, data);
     } catch (error) { if (entry) entry.status = error.status || 500; reply(error.status || 500, error.message, false, error.code, error.details); }
   });
@@ -1743,23 +1947,74 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
         state.wsEvents.push({ event: 'frame', actor: socket.actor, endpoint: socket.endpoint, command, destination: headers.destination, at: stamp() });
         try {
           if (command === 'CONNECT' || command === 'STOMP') frame(socket, 'CONNECTED', { version: '1.2', 'heart-beat': '0,0', session: id('session') });
-          else if (command === 'SUBSCRIBE') { valid(headers.destination === (socket.endpoint.startsWith('/ws-notifications') ? '/user/queue/notifications' : '/user/queue/messages'), 'Unsupported subscription'); socket.subscriptions.set(headers.id, headers.destination); }
+          else if (command === 'SUBSCRIBE') {
+            const allowedSubs = socket.endpoint.startsWith('/ws-notifications')
+              ? ['/user/queue/notifications']
+              : ['/user/queue/messages', '/user/queue/errors', '/user/queue/chat-requests'];
+            valid(Boolean(headers.id), 'Missing subscription id');
+            valid(allowedSubs.includes(headers.destination), 'Unsupported subscription');
+            valid(![...socket.subscriptions.values()].includes(headers.destination), 'Duplicate destination subscription');
+            valid(socket.subscriptions.size < 5, 'Too many active subscriptions');
+            socket.subscriptions.set(headers.id, headers.destination);
+          }
           else if (command === 'UNSUBSCRIBE') socket.subscriptions.delete(headers.id);
           else if (command === 'DISCONNECT') { if (headers.receipt) frame(socket, 'RECEIPT', { 'receipt-id': headers.receipt }); socket.close(); continue; }
           else if (command === 'SEND') {
-            valid(socket.endpoint === '/ws/websocket' && headers.destination === '/app/chat.send', 'Unsupported SEND');
+            if (socket.endpoint !== '/ws/websocket' || headers.destination !== '/app/chat.send') {
+              throw Object.assign(new Error('Unsupported SEND'), { status: 400, forcedStompError: true });
+            }
             const body = JSON.parse(bodyParts.join('\n\n')), entry = { method: 'STOMP', path: headers.destination, query: {}, body, status: 200 }; state.requests.push(entry);
             const failIndex = failures.findIndex(f => ['STOMP', 'SEND'].includes(f.method) && f.path === headers.destination);
-            if (failIndex !== -1) { const failure = failures.splice(failIndex, 1)[0]; entry.status = failure.status || 500; throw new Error(failure.message || 'Lỗi gửi tin kiểm thử'); }
-            const conversation = find('conversations', body.conversationId); valid(conversation.participantIds.includes(socket.actor), 'Not a participant');
-            valid(!isBlockedEitherWay(socket.actor, conversation.participantIds.find(id => id !== socket.actor)), 'Không thể gửi tin nhắn: đang có chặn giữa hai bên', 403);
-            valid(body.content?.trim() || body.mediaUrl, 'Text or attachment required');
-            const message = { id: id('message'), conversationId: conversation.id, senderId: socket.actor, content: body.content || null, mediaUrl: body.mediaUrl || null, storyReplyId: null, storyReplyPreviewUrl: null, sentAt: stamp(), readBy: [], deleted: false };
+            if (failIndex !== -1) {
+              const failure = failures.splice(failIndex, 1)[0];
+              entry.status = failure.status || 500;
+              throw Object.assign(new Error(failure.message || 'Lỗi gửi tin kiểm thử'), { status: entry.status, forcedStompError: true });
+            }
+            const conversation = find('conversations', body.conversationId);
+            const isMgr = Boolean(conversation.fanpageId && isFanpageManager(conversation.fanpageId, socket.actor));
+            const isParticipant = conversation.participantIds.includes(socket.actor);
+            if (conversation.fanpageId) {
+              valid(isParticipant || isMgr, 'Not a participant of this conversation', 403);
+              const fp = state.fanpages.find(p => p.id === conversation.fanpageId);
+              valid(fp && isOfficialFanpage(fp), 'Fanpage is no longer official for messaging', 403, 'FANPAGE_CHAT_NOT_ALLOWED');
+              const custId = parseFanpageDm(conversation.id)?.recipientId || conversation.participantIds[0];
+              valid(!isBlockedEitherWay(isMgr ? socket.actor : fp.ownerId, custId), 'Không thể gửi tin nhắn: đang có chặn giữa hai bên', 403, 'BLOCKED');
+            } else if (conversation.type === 'PRIVATE') {
+              valid(isParticipant, 'Not a participant', 403);
+              const other = conversation.participantIds.find(uid => uid !== socket.actor);
+              valid(!isBlockedEitherWay(socket.actor, other), 'Không thể gửi tin nhắn: đang có chặn giữa hai bên', 403, 'BLOCKED');
+              valid(friends(socket.actor).includes(other) || hasAcceptedPersonalRequest(socket.actor, other), 'Cần gửi yêu cầu tin nhắn trước khi trò chuyện với người lạ', 403, 'CHAT_REQUEST_REQUIRED');
+            } else {
+              valid(isParticipant, 'Not a participant', 403);
+            }
+            valid(body.content?.trim() || body.mediaUrl, 'Text or attachment required', 400, 'INVALID_REQUEST');
+            const senderId = isMgr ? conversation.fanpageId : socket.actor;
+            const message = { id: id('message'), conversationId: conversation.id, senderId, content: body.content || null, mediaUrl: body.mediaUrl || null, storyReplyId: null, storyReplyPreviewUrl: null, sentAt: stamp(), readBy: [], deleted: false };
             state.messages.push(message); conversation.lastMessagePreview = message.content?.slice(0, 100) || 'Đã gửi tệp đính kèm'; conversation.lastMessageAt = message.sentAt;
-            for (const client of sockets) if (conversation.participantIds.includes(client.actor)) for (const [subscription, destination] of client.subscriptions) if (destination === '/user/queue/messages') frame(client, 'MESSAGE', { subscription, destination, 'message-id': message.id, 'content-type': 'application/json' }, JSON.stringify(message));
-          } else throw new Error(`Unsupported STOMP ${command}`);
+            const recipients = conversation.fanpageId
+              ? new Set([...conversation.participantIds, ...fanpageManagers(conversation.fanpageId)])
+              : new Set(conversation.participantIds);
+            for (const client of sockets) if (client.endpoint === '/ws/websocket' && recipients.has(client.actor)) for (const [subscription, destination] of client.subscriptions) if (destination === '/user/queue/messages') frame(client, 'MESSAGE', { subscription, destination, 'message-id': message.id, 'content-type': 'application/json' }, JSON.stringify(message));
+          } else throw Object.assign(new Error(`Unsupported STOMP ${command}`), { forcedStompError: true });
           if (headers.receipt) frame(socket, 'RECEIPT', { 'receipt-id': headers.receipt });
-        } catch (error) { state.wsEvents.push({ event: 'rejected', actor: socket.actor, endpoint: socket.endpoint, message: error.message, at: stamp() }); frame(socket, 'ERROR', { message: error.message, ...(headers.receipt ? { 'receipt-id': headers.receipt } : {}) }, error.message); }
+        } catch (error) {
+          state.wsEvents.push({ event: 'rejected', actor: socket.actor, endpoint: socket.endpoint, message: error.message, code: error.code ?? null, at: stamp() });
+          const errSub = [...socket.subscriptions.entries()].find(([, dest]) => dest === '/user/queue/errors');
+          if (!error.forcedStompError && command === 'SEND' && errSub) {
+            let parsed = {};
+            try { parsed = JSON.parse(bodyParts.join('\n\n')); } catch {}
+            const payload = {
+              conversationId: typeof parsed.conversationId === 'string' ? parsed.conversationId : '',
+              clientMessageId: typeof parsed.clientMessageId === 'string' ? parsed.clientMessageId : null,
+              status: error.status || 400,
+              code: error.code ?? null,
+              message: error.message,
+            };
+            frame(socket, 'MESSAGE', { subscription: errSub[0], destination: '/user/queue/errors', 'message-id': id('err'), 'content-type': 'application/json' }, JSON.stringify(payload));
+            continue;
+          }
+          frame(socket, 'ERROR', { message: error.message, ...(headers.receipt ? { 'receipt-id': headers.receipt } : {}) }, error.message);
+        }
       }
     });
   });
