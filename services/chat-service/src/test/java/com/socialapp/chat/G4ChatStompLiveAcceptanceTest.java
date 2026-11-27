@@ -266,6 +266,7 @@ class G4ChatStompLiveAcceptanceTest {
 
             s.send(convId, "Xin chào sau khi chấp nhận", "g4-s1");
             assertThat(r.messages.poll(5, TimeUnit.SECONDS)).containsEntry("content", "Xin chào sau khi chấp nhận");
+            assertThat(s.messages.poll(5, TimeUnit.SECONDS)).containsEntry("content", "Xin chào sau khi chấp nhận");
             r.send(convId, "Chào bạn nhé", "g4-r1");
             assertThat(s.messages.poll(5, TimeUnit.SECONDS)).containsEntry("content", "Chào bạn nhé");
         }
