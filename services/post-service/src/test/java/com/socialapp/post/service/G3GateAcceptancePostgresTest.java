@@ -472,10 +472,10 @@ class G3GateAcceptancePostgresTest {
     @Test
     void ac3_twelveAttributesOver50ThresholdNoDoubleCountFallbackAndPhase1Filter() throws Exception {
         // Verify all 12 official SRS §6.1 attributes seeded across the 3 categories.
-        assertThat(jdbc.queryForObject("select count(*) from place_attributes", Integer.class)).isEqualTo(12);
-        assertThat(jdbc.queryForObject("select count(*) from place_attributes where category_id = 'cafe'", Integer.class)).isEqualTo(4);
-        assertThat(jdbc.queryForObject("select count(*) from place_attributes where category_id = 'restaurant-food'", Integer.class)).isEqualTo(4);
-        assertThat(jdbc.queryForObject("select count(*) from place_attributes where category_id = 'fashion-store'", Integer.class)).isEqualTo(4);
+        assertThat(jdbc.queryForObject("select count(*) from attribute_definitions", Integer.class)).isEqualTo(12);
+        assertThat(jdbc.queryForObject("select count(*) from category_attributes where category_id = 'cafe'", Integer.class)).isEqualTo(4);
+        assertThat(jdbc.queryForObject("select count(*) from category_attributes where category_id = 'restaurant-food'", Integer.class)).isEqualTo(4);
+        assertThat(jdbc.queryForObject("select count(*) from category_attributes where category_id = 'fashion-store'", Integer.class)).isEqualTo(4);
 
         // Place P: drink-quality = [5,4,2,3] (50% positive -> hidden); quiet-space = [1,2,2,4] (75% negative -> Disadvantage).
         createReview("u1", PLACE_P, "PUBLIC", 4, Map.of("drink-quality", 5, "quiet-space", 1), List.of(), "ac3-u1");
