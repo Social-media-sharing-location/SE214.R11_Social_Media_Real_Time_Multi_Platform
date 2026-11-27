@@ -215,4 +215,70 @@ class FanpagePrivilegeEscalationTest {
         assertThat(result.getRole()).isEqualTo(AdminRole.EDITOR);
         verify(pageAdminRepository).save(any(PageAdmin.class));
     }
+
+    @Test
+    void ownerAttemptsToDemoteOwnerRowViaAddAdmin_throwsForbidden() {
+        CurrentUserContext.setForTests("owner-user", List.of("USER"));
+
+        when(pageAdminRepository.findByPageIdAndUserId("page-1", "owner-user"))
+                .thenReturn(Optional.of(adminRow("owner-user", AdminRole.OWNER)));
+        when(fanpageRepository.findById("page-1")).thenReturn(Optional.of(samplePage()));
+
+        assertThatThrownBy(() -> fanpageService.addOrUpdateAdmin(
+                "page-1", new AddAdminRequest("owner-user", AdminRole.EDITOR)))
+                .isInstanceOf(ForbiddenException.class)
+                .extracting("code").isEqualTo("OWNER_MODIFICATION_FORBIDDEN");
+
+        verify(pageAdminRepository, never()).save(any());
+    }
+
+    @Test
+    void nonOwnerManagerCanLeaveSelf_whileStrangerCannot() {
+        CurrentUserContext.setForTests("editor-user", List.of("USER"));
+        PageAdmin editor = adminRow("editor-user", AdminRole.EDITOR);
+        when(pageAdminRepository.findByPageIdAndUserId("page-1", "editor-user"))
+                .thenReturn(Optional.of(editor));
+
+        fanpageService.removeAdmin("page-1", "editor-user");
+        verify(pageAdminRepository).delete(editor);
+
+        CurrentUserContext.setForTests("stranger-user", List.of("USER"));
+        when(pageAdminRepository.findByPageIdAndUserId("page-1", "stranger-user"))
+                .thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> fanpageService.removeAdmin("page-1", "stranger-user"))
+                .isInstanceOf(ForbiddenException.class);
+    }
+
+    @Test
+    void transferOwnership_onlyPlatformAdminAllowed_andUpdatesOwnerAtomically() {
+        CurrentUserContext.setForTests("owner-user", List.of("USER"));
+        assertThatThrownBy(() -> fanpageService.transferOwnership(
+                "page-1",
+                new com.socialapp.fanpage.dto.TransferOwnerRequest("admin-user", AdminRole.ADMIN, "handover")))
+                .isInstanceOf(ForbiddenException.class)
+                .extracting("code").isEqualTo("PERMISSION_DENIED");
+        verify(fanpageRepository, never()).save(any());
+
+        CurrentUserContext.setForTests("platform-admin", List.of("ROLE_ADMIN"));
+        Fanpage page = samplePage();
+        PageAdmin oldOwner = adminRow("owner-user", AdminRole.OWNER);
+        PageAdmin existingAdmin = adminRow("admin-user", AdminRole.ADMIN);
+        when(fanpageRepository.findById("page-1")).thenReturn(Optional.of(page));
+        when(pageAdminRepository.findByPageIdAndRole("page-1", AdminRole.OWNER)).thenReturn(List.of(oldOwner));
+        when(pageAdminRepository.findByPageIdAndUserId("page-1", "admin-user")).thenReturn(Optional.of(existingAdmin));
+        when(pageAdminRepository.save(any(PageAdmin.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(fanpageRepository.save(any(Fanpage.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        var res = fanpageService.transferOwnership(
+                "page-1",
+                new com.socialapp.fanpage.dto.TransferOwnerRequest("admin-user", AdminRole.ADMIN, "handover"));
+
+        assertThat(res.previousOwnerId()).isEqualTo("owner-user");
+        assertThat(res.newOwnerId()).isEqualTo("admin-user");
+        assertThat(res.previousOwnerNewRole()).isEqualTo(AdminRole.ADMIN);
+        assertThat(oldOwner.getRole()).isEqualTo(AdminRole.ADMIN);
+        assertThat(existingAdmin.getRole()).isEqualTo(AdminRole.OWNER);
+        assertThat(page.getOwnerId()).isEqualTo("admin-user");
+    }
 }

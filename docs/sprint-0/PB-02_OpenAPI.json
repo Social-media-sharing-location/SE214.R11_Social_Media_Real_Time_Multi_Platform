@@ -34,6 +34,10 @@
     },
     {
       "name": "Rating"
+    },
+    {
+      "name": "Fanpage",
+      "description": "Quản trị phân quyền Fanpage, phản hồi REVIEW chính thức và thông tin tự khai chi nhánh (SE214-42)."
     }
   ],
   "paths": {
@@ -2037,6 +2041,587 @@
           }
         }
       }
+    },
+    "/api/reviews/{id}/fanpage-reply": {
+      "post": {
+        "tags": [
+          "Review",
+          "Fanpage"
+        ],
+        "operationId": "createFanpageReviewReply",
+        "summary": "Official Fanpage gửi phản hồi chính thức cho bài REVIEW tại đúng chi nhánh",
+        "description": "Chỉ quản trị viên (OWNER/ADMIN/EDITOR) của Official Fanpage đã xác minh cho đúng placeId của bài REVIEW mới được phép phản hồi (BR-10, BR-17, AT-09, AT-34). Kế thừa quy tắc đóng cửa Place (409 PLACE_CLOSED khi PERMANENTLY_CLOSED/RELOCATED), kiểm tra chặn hai chiều và hỗ trợ chống trùng bằng Idempotency-Key.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "name": "X-Fanpage-Id",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Id"
+            },
+            "description": "Mã Fanpage thực hiện phản hồi (có thể truyền qua body.fanpageId hoặc query actingFanpageId; nếu truyền nhiều nơi thì phải khớp nhau)."
+          },
+          {
+            "name": "actingFanpageId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FanpageReviewReplyCreate"
+              }
+            }
+          }
+        },
+        "x-srs-references": [
+          "FR-18",
+          "BR-10",
+          "BR-17",
+          "BR-37",
+          "AT-09",
+          "AT-34",
+          "AT-49",
+          "SE214-42"
+        ],
+        "x-implementation-status": "implemented",
+        "responses": {
+          "201": {
+            "description": "Đã tạo phản hồi chính thức của Fanpage.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FanpageReviewReplyEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        }
+      }
+    },
+    "/api/reviews/{id}/fanpage-replies": {
+      "get": {
+        "tags": [
+          "Review",
+          "Fanpage"
+        ],
+        "operationId": "listFanpageReviewReplies",
+        "summary": "Xem danh sách phản hồi chính thức của Official Fanpage trên một bài REVIEW",
+        "description": "Đọc công khai có kiểm tra chặn hai chiều. Trả về danh sách phản hồi chính thức của Official Fanpage mà tuyệt đối không lộ authorId của bài REVIEW hay tài khoản cá nhân của người quản lý Fanpage (AT-34).",
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          }
+        ],
+        "x-srs-references": [
+          "FR-18",
+          "BR-09",
+          "BR-10",
+          "AT-34",
+          "SE214-42"
+        ],
+        "x-implementation-status": "implemented",
+        "responses": {
+          "200": {
+            "description": "Danh sách phản hồi chính thức của Fanpage.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FanpageReviewReplyListEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        }
+      }
+    },
+    "/api/amenities": {
+      "get": {
+        "tags": [
+          "Fanpage",
+          "Place"
+        ],
+        "operationId": "listAmenities",
+        "summary": "Danh mục tiện ích chuẩn hóa dành cho Official Fanpage tự khai báo (BR-28)",
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-srs-references": [
+          "BR-18",
+          "BR-28",
+          "SE214-42"
+        ],
+        "x-implementation-status": "implemented",
+        "responses": {
+          "200": {
+            "description": "Danh mục tiện ích chuẩn hóa.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AmenityDefinitionListEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        }
+      }
+    },
+    "/api/pages/{id}/place-profile": {
+      "get": {
+        "tags": [
+          "Fanpage"
+        ],
+        "operationId": "getFanpagePlaceProfile",
+        "summary": "Xem thông tin chi nhánh tự khai của Official Fanpage",
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          }
+        ],
+        "x-srs-references": [
+          "BR-18",
+          "BR-28",
+          "SE214-42"
+        ],
+        "x-implementation-status": "implemented",
+        "responses": {
+          "200": {
+            "description": "Hồ sơ thông tin tự khai của Official Fanpage.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FanpagePlaceProfileEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Fanpage"
+        ],
+        "operationId": "updateFanpagePlaceProfile",
+        "summary": "Official Fanpage cập nhật giờ mở cửa, ảnh, menu/catalog và tiện ích tự khai",
+        "description": "Chỉ quản trị viên của Official Fanpage đã xác minh mới được cập nhật (BR-18, BR-28). Từ chối mọi trường dữ liệu chuẩn của Place (name, address, location, latitude, longitude, primaryCategoryId, businessStatus) và điểm/thuộc tính cộng đồng (rating, attributes) với 403 CANONICAL_PLACE_FIELD_FORBIDDEN.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FanpagePlaceProfileUpdate"
+              }
+            }
+          }
+        },
+        "x-srs-references": [
+          "BR-18",
+          "BR-28",
+          "SE214-42"
+        ],
+        "x-implementation-status": "implemented",
+        "responses": {
+          "200": {
+            "description": "Đã lưu thông tin tự khai của Official Fanpage.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FanpagePlaceProfileEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        }
+      }
+    },
+    "/api/places/{id}/fanpage-profile": {
+      "get": {
+        "tags": [
+          "Place",
+          "Fanpage"
+        ],
+        "operationId": "getOfficialFanpageProfileByPlace",
+        "summary": "Xem thông tin tự khai của Official Fanpage gắn với chi nhánh Place",
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          }
+        ],
+        "x-srs-references": [
+          "BR-18",
+          "BR-28",
+          "SE214-42"
+        ],
+        "x-implementation-status": "implemented",
+        "responses": {
+          "200": {
+            "description": "Hồ sơ thông tin tự khai của Official Fanpage cho Place.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FanpagePlaceProfileEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        }
+      }
+    },
+    "/api/pages/{id}/admins": {
+      "get": {
+        "tags": [
+          "Fanpage"
+        ],
+        "operationId": "listFanpageAdmins",
+        "summary": "Danh sách quản trị viên của Fanpage (chỉ quản trị viên Fanpage hoặc Admin nền tảng)",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          }
+        ],
+        "x-srs-references": [
+          "FR-17",
+          "BR-16",
+          "SE214-42"
+        ],
+        "x-implementation-status": "implemented",
+        "responses": {
+          "200": {
+            "description": "Danh sách quản trị viên Fanpage.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageAdminListEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Fanpage"
+        ],
+        "operationId": "upsertFanpageAdmin",
+        "summary": "OWNER thêm hoặc cập nhật vai trò ADMIN/EDITOR cho Fanpage (chặn nâng quyền OWNER - F03)",
+        "description": "Chỉ OWNER của Fanpage mới được gán hoặc đổi vai trò ADMIN/EDITOR. Mọi nỗ lực tự nâng quyền lên OWNER hoặc thay đổi vai trò của OWNER đều bị từ chối 403 (AT-31, F03).",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PageAdminUpsert"
+              }
+            }
+          }
+        },
+        "x-srs-references": [
+          "FR-17",
+          "BR-16",
+          "AT-31",
+          "SE214-42"
+        ],
+        "x-implementation-status": "implemented",
+        "responses": {
+          "200": {
+            "description": "Đã cập nhật phân quyền Fanpage.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageAdminEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        }
+      }
+    },
+    "/api/pages/{id}/admins/{userId}": {
+      "delete": {
+        "tags": [
+          "Fanpage"
+        ],
+        "operationId": "removeFanpageAdmin",
+        "summary": "OWNER gỡ ADMIN/EDITOR hoặc quản trị viên không phải OWNER tự rời Fanpage",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          },
+          {
+            "name": "userId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Id"
+            }
+          }
+        ],
+        "x-srs-references": [
+          "FR-17",
+          "BR-16",
+          "AT-31",
+          "SE214-42"
+        ],
+        "x-implementation-status": "implemented",
+        "responses": {
+          "200": {
+            "description": "Đã gỡ quyền quản trị.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmptySuccess"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        }
+      }
+    },
+    "/api/pages/{id}/owner-transfer": {
+      "post": {
+        "tags": [
+          "Fanpage"
+        ],
+        "operationId": "transferFanpageOwner",
+        "summary": "Admin nền tảng chuyển quyền OWNER chính thức của Fanpage",
+        "description": "Chỉ Admin nền tảng (ADMIN / ROLE_ADMIN) mới có quyền chuyển giao OWNER của Fanpage; cập nhật nguyên tử cả fanpages.ownerId và page_admins.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FanpageOwnerTransferRequest"
+              }
+            }
+          }
+        },
+        "x-srs-references": [
+          "FR-17",
+          "BR-16",
+          "AT-31",
+          "SE214-42"
+        ],
+        "x-implementation-status": "implemented",
+        "responses": {
+          "200": {
+            "description": "Đã chuyển quyền OWNER của Fanpage.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FanpageOwnerTransferEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -3239,6 +3824,10 @@
           },
           "canRate": {
             "type": "boolean"
+          },
+          "canFanpageReply": {
+            "type": "boolean",
+            "description": "True khi người xem đang hành động dưới ngữ cảnh Official Fanpage hợp lệ của đúng Place và Place đang mở tương tác."
           }
         },
         "additionalProperties": false
@@ -3299,6 +3888,13 @@
           },
           "review": {
             "$ref": "#/components/schemas/ReviewInput"
+          },
+          "fanpageReplies": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FanpageReviewReply"
+            },
+            "description": "Danh sách phản hồi chính thức từ Official Fanpage của chi nhánh (chỉ áp dụng cho REVIEW)."
           }
         },
         "additionalProperties": false,
@@ -3390,6 +3986,13 @@
               }
             },
             "additionalProperties": false
+          },
+          "fanpageReplies": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FanpageReviewReply"
+            },
+            "description": "Phản hồi chính thức của Official Fanpage hiển thị cùng REVIEW FRIENDS ẩn danh (AT-34); không chứa bất kỳ định danh tác giả hay quản trị viên cá nhân."
           }
         },
         "additionalProperties": false,
@@ -4536,6 +5139,691 @@
           "message",
           "timestamp"
         ]
+      },
+      "FanpageReviewReplyCreate": {
+        "type": "object",
+        "required": [
+          "content"
+        ],
+        "properties": {
+          "fanpageId": {
+            "$ref": "#/components/schemas/Id",
+            "description": "Mã Official Fanpage (có thể truyền tại đây hoặc qua header X-Fanpage-Id / query actingFanpageId)."
+          },
+          "content": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000,
+            "pattern": "\\S"
+          }
+        },
+        "additionalProperties": false
+      },
+      "FanpageReviewReply": {
+        "type": "object",
+        "required": [
+          "id",
+          "reviewId",
+          "placeId",
+          "fanpageId",
+          "official",
+          "content",
+          "createdAt",
+          "updatedAt"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "reviewId": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "placeId": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "fanpageId": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "fanpageName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "official": {
+            "const": true
+          },
+          "content": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Projection công khai của phản hồi Fanpage; tuyệt đối không lộ responderUserId hay authorId."
+      },
+      "FanpageReviewReplyEnvelope": {
+        "type": "object",
+        "required": [
+          "success",
+          "message",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "const": true
+          },
+          "message": {
+            "type": "string"
+          },
+          "data": {
+            "$ref": "#/components/schemas/FanpageReviewReply"
+          },
+          "timestamp": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "FanpageReviewReplyListEnvelope": {
+        "type": "object",
+        "required": [
+          "success",
+          "message",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "const": true
+          },
+          "message": {
+            "type": "string"
+          },
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FanpageReviewReply"
+            }
+          },
+          "timestamp": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "AmenityDefinition": {
+        "type": "object",
+        "required": [
+          "id",
+          "name"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "AmenityDefinitionListEnvelope": {
+        "type": "object",
+        "required": [
+          "success",
+          "message",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "const": true
+          },
+          "message": {
+            "type": "string"
+          },
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AmenityDefinition"
+            }
+          },
+          "timestamp": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "FanpageProfileImage": {
+        "type": "object",
+        "required": [
+          "mediaId",
+          "url"
+        ],
+        "properties": {
+          "mediaId": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "FanpageCatalogItemInput": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "price": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "currency": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 10
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 500
+          },
+          "mediaId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "FanpageCatalogItem": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "price": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "currency": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mediaId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "imageUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "FanpagePlaceProfileUpdate": {
+        "type": "object",
+        "properties": {
+          "openingHours": {
+            "type": "object",
+            "description": "Giờ mở cửa theo ngày (mon, tue, wed, thu, fri, sat, sun, note).",
+            "properties": {
+              "mon": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "maxLength": 120
+              },
+              "tue": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "maxLength": 120
+              },
+              "wed": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "maxLength": 120
+              },
+              "thu": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "maxLength": 120
+              },
+              "fri": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "maxLength": 120
+              },
+              "sat": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "maxLength": 120
+              },
+              "sun": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "maxLength": 120
+              },
+              "note": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "maxLength": 120
+              }
+            },
+            "additionalProperties": false
+          },
+          "galleryImageIds": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "$ref": "#/components/schemas/Id"
+            }
+          },
+          "menuImageIds": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "$ref": "#/components/schemas/Id"
+            }
+          },
+          "catalogImageIds": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "$ref": "#/components/schemas/Id"
+            }
+          },
+          "menuItems": {
+            "type": "array",
+            "maxItems": 100,
+            "items": {
+              "$ref": "#/components/schemas/FanpageCatalogItemInput"
+            }
+          },
+          "catalogItems": {
+            "type": "array",
+            "maxItems": 100,
+            "items": {
+              "$ref": "#/components/schemas/FanpageCatalogItemInput"
+            }
+          },
+          "amenityIds": {
+            "type": "array",
+            "maxItems": 20,
+            "uniqueItems": true,
+            "items": {
+              "$ref": "#/components/schemas/Id"
+            }
+          }
+        },
+        "additionalProperties": false,
+        "description": "Chỉ chấp nhận thông tin tự khai của Official Fanpage (BR-18, BR-28). Trường dữ liệu chuẩn Place hoặc điểm/thuộc tính cộng đồng bị từ chối với 403 CANONICAL_PLACE_FIELD_FORBIDDEN."
+      },
+      "FanpagePlaceProfile": {
+        "type": "object",
+        "required": [
+          "fanpageId",
+          "placeId",
+          "officialVerified",
+          "dataSource",
+          "openingHours",
+          "galleryImages",
+          "menuImages",
+          "catalogImages",
+          "menuItems",
+          "catalogItems",
+          "amenities",
+          "amenityIds"
+        ],
+        "properties": {
+          "fanpageId": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "fanpageName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "placeId": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "officialVerified": {
+            "const": true
+          },
+          "dataSource": {
+            "const": "FANPAGE_SELF_DECLARED"
+          },
+          "openingHours": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "galleryImages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FanpageProfileImage"
+            }
+          },
+          "menuImages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FanpageProfileImage"
+            }
+          },
+          "catalogImages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FanpageProfileImage"
+            }
+          },
+          "menuItems": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FanpageCatalogItem"
+            }
+          },
+          "catalogItems": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FanpageCatalogItem"
+            }
+          },
+          "amenities": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AmenityDefinition"
+            }
+          },
+          "amenityIds": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Id"
+            }
+          },
+          "updatedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        },
+        "additionalProperties": false
+      },
+      "FanpagePlaceProfileEnvelope": {
+        "type": "object",
+        "required": [
+          "success",
+          "message",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "const": true
+          },
+          "message": {
+            "type": "string"
+          },
+          "data": {
+            "$ref": "#/components/schemas/FanpagePlaceProfile"
+          },
+          "timestamp": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "FanpageAdminRole": {
+        "type": "string",
+        "enum": [
+          "OWNER",
+          "ADMIN",
+          "EDITOR"
+        ]
+      },
+      "FanpageAdminAssignableRole": {
+        "type": "string",
+        "enum": [
+          "ADMIN",
+          "EDITOR"
+        ],
+        "description": "Vai trò được phép gán qua API quản trị Fanpage thường. Vai trò OWNER bị chặn 403 (AT-31) và chỉ được chuyển qua POST /api/pages/{id}/owner-transfer bởi Admin nền tảng."
+      },
+      "PageAdmin": {
+        "type": "object",
+        "required": [
+          "id",
+          "pageId",
+          "userId",
+          "role"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "pageId": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "userId": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "role": {
+            "$ref": "#/components/schemas/FanpageAdminRole"
+          },
+          "addedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        }
+      },
+      "PageAdminEnvelope": {
+        "type": "object",
+        "required": [
+          "success",
+          "message",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "const": true
+          },
+          "message": {
+            "type": "string"
+          },
+          "data": {
+            "$ref": "#/components/schemas/PageAdmin"
+          },
+          "timestamp": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "PageAdminListEnvelope": {
+        "type": "object",
+        "required": [
+          "success",
+          "message",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "const": true
+          },
+          "message": {
+            "type": "string"
+          },
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PageAdmin"
+            }
+          },
+          "timestamp": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "PageAdminUpsert": {
+        "type": "object",
+        "required": [
+          "userId",
+          "role"
+        ],
+        "properties": {
+          "userId": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "role": {
+            "$ref": "#/components/schemas/FanpageAdminRole"
+          }
+        },
+        "additionalProperties": false
+      },
+      "FanpageOwnerTransferRequest": {
+        "type": "object",
+        "required": [
+          "newOwnerUserId"
+        ],
+        "properties": {
+          "newOwnerUserId": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "demotePreviousOwnerTo": {
+            "$ref": "#/components/schemas/FanpageAdminAssignableRole",
+            "description": "Vai trò mới của OWNER cũ sau khi chuyển quyền (mặc định ADMIN)."
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 500
+          }
+        },
+        "additionalProperties": false
+      },
+      "FanpageOwnerTransferResult": {
+        "type": "object",
+        "required": [
+          "pageId",
+          "previousOwnerId",
+          "newOwnerId",
+          "previousOwnerNewRole",
+          "transferredBy",
+          "transferredAt"
+        ],
+        "properties": {
+          "pageId": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "previousOwnerId": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "newOwnerId": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "previousOwnerNewRole": {
+            "$ref": "#/components/schemas/FanpageAdminAssignableRole"
+          },
+          "transferredBy": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "transferredAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "additionalProperties": false
+      },
+      "FanpageOwnerTransferEnvelope": {
+        "type": "object",
+        "required": [
+          "success",
+          "message",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "const": true
+          },
+          "message": {
+            "type": "string"
+          },
+          "data": {
+            "$ref": "#/components/schemas/FanpageOwnerTransferResult"
+          },
+          "timestamp": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
       }
     }
   },

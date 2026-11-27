@@ -6,11 +6,16 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 
+import java.util.List;
 import java.util.Optional;
 
 public interface PageAdminRepository extends JpaRepository<PageAdmin, String> {
 
     Optional<PageAdmin> findByPageIdAndUserId(String pageId, String userId);
+
+    List<PageAdmin> findByPageIdOrderByAddedAtAsc(String pageId);
+
+    List<PageAdmin> findByPageIdAndRole(String pageId, AdminRole role);
 
     long countByPageIdAndRole(String pageId, AdminRole role);
 

@@ -1,15 +1,20 @@
 package com.socialapp.fanpage.controller;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.socialapp.common.dto.ApiResponse;
 import com.socialapp.common.dto.PageResponse;
+import com.socialapp.common.exception.BadRequestException;
 import com.socialapp.fanpage.dto.AddAdminRequest;
 import com.socialapp.fanpage.dto.CreateFanpageRequest;
+import com.socialapp.fanpage.dto.FanpageOwnerTransferResponse;
+import com.socialapp.fanpage.dto.TransferOwnerRequest;
 import com.socialapp.fanpage.entity.Fanpage;
 import com.socialapp.fanpage.entity.PageAdmin;
 import com.socialapp.fanpage.entity.PageFollower;
 import com.socialapp.fanpage.service.FanpageService;
 import jakarta.validation.Valid;
-import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.web.PageableDefault;
 import org.springframework.http.HttpStatus;
@@ -23,12 +28,24 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.List;
+
 @RestController
 @RequestMapping("/api/pages")
-@RequiredArgsConstructor
 public class FanpageController {
 
     private final FanpageService fanpageService;
+    private final ObjectMapper objectMapper;
+
+    public FanpageController(FanpageService fanpageService) {
+        this(fanpageService, new ObjectMapper().findAndRegisterModules());
+    }
+
+    @Autowired
+    public FanpageController(FanpageService fanpageService, ObjectMapper objectMapper) {
+        this.fanpageService = fanpageService;
+        this.objectMapper = objectMapper;
+    }
 
     @PostMapping
     public ResponseEntity<ApiResponse<Fanpage>> create(@Valid @RequestBody CreateFanpageRequest request) {
@@ -59,6 +76,11 @@ public class FanpageController {
         return ResponseEntity.ok(ApiResponse.success("Unfollowed page", null));
     }
 
+    @GetMapping("/{id}/admins")
+    public ResponseEntity<ApiResponse<List<PageAdmin>>> listAdmins(@PathVariable String id) {
+        return ResponseEntity.ok(ApiResponse.success(fanpageService.listAdmins(id)));
+    }
+
     @PostMapping("/{id}/admins")
     public ResponseEntity<ApiResponse<PageAdmin>> addAdmin(@PathVariable String id, @Valid @RequestBody AddAdminRequest request) {
         return ResponseEntity.ok(ApiResponse.success("Admin added", fanpageService.addOrUpdateAdmin(id, request)));
@@ -68,6 +90,25 @@ public class FanpageController {
     public ResponseEntity<ApiResponse<Void>> removeAdmin(@PathVariable String id, @PathVariable String userId) {
         fanpageService.removeAdmin(id, userId);
         return ResponseEntity.ok(ApiResponse.success("Admin removed", null));
+    }
+
+    @PostMapping("/{id}/owner-transfer")
+    public ResponseEntity<ApiResponse<FanpageOwnerTransferResponse>> transferOwner(
+            @PathVariable String id,
+            @RequestBody(required = false) String rawBody) {
+        fanpageService.requirePlatformAdmin();
+        if (rawBody == null || rawBody.isBlank()) {
+            throw new BadRequestException("Request JSON body is required");
+        }
+        final TransferOwnerRequest request;
+        try {
+            request = objectMapper.readValue(rawBody, TransferOwnerRequest.class);
+        } catch (JsonProcessingException ex) {
+            throw new BadRequestException("Invalid JSON body");
+        }
+        return ResponseEntity.ok(ApiResponse.success(
+                "Fanpage ownership transferred",
+                fanpageService.transferOwnership(id, request)));
     }
 
     @GetMapping("/{id}/followers")

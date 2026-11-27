@@ -11,14 +11,19 @@ import com.socialapp.common.moderation.ProfanityFilter;
 import com.socialapp.common.security.CurrentUserContext;
 import com.socialapp.fanpage.dto.AddAdminRequest;
 import com.socialapp.fanpage.dto.CreateFanpageRequest;
+import com.socialapp.fanpage.dto.FanpageOwnerTransferResponse;
+import com.socialapp.fanpage.dto.TransferOwnerRequest;
 import com.socialapp.fanpage.entity.AdminRole;
 import com.socialapp.fanpage.entity.Fanpage;
 import com.socialapp.fanpage.entity.PageAdmin;
 import com.socialapp.fanpage.entity.PageFollower;
+import com.socialapp.fanpage.repository.FanpageDeclaredAmenityRepository;
 import com.socialapp.fanpage.repository.FanpageRepository;
+import com.socialapp.fanpage.repository.FanpageSelfDeclaredProfileRepository;
 import com.socialapp.fanpage.repository.PageAdminRepository;
 import com.socialapp.fanpage.repository.PageFollowerRepository;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.Pageable;
@@ -30,6 +35,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.stream.Collectors;
 
 @Service
@@ -40,6 +46,12 @@ public class FanpageService {
     private final PageFollowerRepository pageFollowerRepository;
     private final PageAdminRepository pageAdminRepository;
     private final KafkaTemplate<String, Object> kafkaTemplate;
+
+    @Autowired(required = false)
+    private FanpageSelfDeclaredProfileRepository selfDeclaredProfileRepository;
+
+    @Autowired(required = false)
+    private FanpageDeclaredAmenityRepository declaredAmenityRepository;
 
     @Transactional
     public Fanpage createPage(CreateFanpageRequest request) {
@@ -131,13 +143,24 @@ public class FanpageService {
     public PageAdmin addOrUpdateAdmin(String pageId, AddAdminRequest request) {
         String currentUserId = requireUserId();
         requireOwner(pageId, currentUserId);
-        getPage(pageId);
+        Fanpage page = getPage(pageId);
 
+        // SE214-42 / F03 (AT-31, BR-16): Regular admin management can NEVER assign or modify OWNER.
         if (request.role() == AdminRole.OWNER) {
-            throw new ForbiddenException("Cannot assign OWNER role via regular admin management; ownership transfer is restricted");
+            throw new ForbiddenException(
+                    "Cannot assign OWNER role via regular admin management; ownership transfer is restricted",
+                    "OWNER_ESCALATION_FORBIDDEN");
         }
 
-        PageAdmin admin = pageAdminRepository.findByPageIdAndUserId(pageId, request.userId())
+        Optional<PageAdmin> existing = pageAdminRepository.findByPageIdAndUserId(pageId, request.userId());
+        if ((existing.isPresent() && existing.get().getRole() == AdminRole.OWNER)
+                || Objects.equals(page.getOwnerId(), request.userId())) {
+            throw new ForbiddenException(
+                    "Cannot modify page owner role via regular admin management; ownership transfer is restricted",
+                    "OWNER_MODIFICATION_FORBIDDEN");
+        }
+
+        PageAdmin admin = existing
                 .orElseGet(() -> PageAdmin.builder()
                         .pageId(pageId)
                         .userId(request.userId())
@@ -150,16 +173,110 @@ public class FanpageService {
     @Transactional
     public void removeAdmin(String pageId, String userId) {
         String currentUserId = requireUserId();
-        requireOwner(pageId, currentUserId);
+        boolean selfLeave = currentUserId.equals(userId);
+        if (!selfLeave) {
+            requireOwner(pageId, currentUserId);
+        }
 
         PageAdmin admin = pageAdminRepository.findByPageIdAndUserId(pageId, userId)
-                .orElseThrow(() -> new ResourceNotFoundException("User is not an admin of this page"));
+                .orElseThrow(() -> selfLeave
+                        ? new ForbiddenException("Only page owner may perform this action", "PERMISSION_DENIED")
+                        : new ResourceNotFoundException("User is not an admin of this page"));
 
         if (admin.getRole() == AdminRole.OWNER) {
             throw new BadRequestException("Cannot remove page owner; ownership transfer is restricted");
         }
 
         pageAdminRepository.delete(admin);
+    }
+
+    @Transactional(readOnly = true)
+    public List<PageAdmin> listAdmins(String pageId) {
+        String currentUserId = requireUserId();
+        getPage(pageId);
+        if (!isPlatformAdmin()) {
+            pageAdminRepository.findByPageIdAndUserId(pageId, currentUserId)
+                    .orElseThrow(() -> new ForbiddenException(
+                            "Only page managers or platform admins may view the admin list",
+                            "PERMISSION_DENIED"));
+        }
+        return pageAdminRepository.findByPageIdOrderByAddedAtAsc(pageId);
+    }
+
+    /**
+     * Platform-Admin-only OWNER transfer flow (SE214-42, SRS §8.2 & §10.1 F03).
+     * Atomically updates {@code fanpages.owner_id} and {@code page_admins} roles.
+     */
+    @Transactional
+    public FanpageOwnerTransferResponse transferOwnership(String pageId, TransferOwnerRequest request) {
+        String platformAdminId = requirePlatformAdmin();
+        if (request == null || request.newOwnerUserId() == null || request.newOwnerUserId().isBlank()) {
+            throw new BadRequestException("newOwnerUserId is required");
+        }
+        String newOwnerId = request.newOwnerUserId().trim();
+        AdminRole previousOwnerNewRole = request.demotePreviousOwnerTo() == null
+                ? AdminRole.ADMIN
+                : request.demotePreviousOwnerTo();
+        if (previousOwnerNewRole == AdminRole.OWNER) {
+            throw new BadRequestException("demotePreviousOwnerTo cannot be OWNER");
+        }
+
+        Fanpage page = getPage(pageId);
+        String previousOwnerId = page.getOwnerId();
+        if (newOwnerId.equals(previousOwnerId)) {
+            throw new BadRequestException("User is already the OWNER of this fanpage");
+        }
+
+        Instant now = Instant.now();
+        List<PageAdmin> currentOwners = pageAdminRepository.findByPageIdAndRole(pageId, AdminRole.OWNER);
+        for (PageAdmin ownerRow : currentOwners) {
+            if (!ownerRow.getUserId().equals(newOwnerId)) {
+                ownerRow.setRole(previousOwnerNewRole);
+                pageAdminRepository.save(ownerRow);
+            }
+        }
+
+        PageAdmin newOwnerRow = pageAdminRepository.findByPageIdAndUserId(pageId, newOwnerId)
+                .orElseGet(() -> PageAdmin.builder()
+                        .pageId(pageId)
+                        .userId(newOwnerId)
+                        .addedAt(now)
+                        .build());
+        newOwnerRow.setRole(AdminRole.OWNER);
+        pageAdminRepository.save(newOwnerRow);
+
+        page.setOwnerId(newOwnerId);
+        fanpageRepository.save(page);
+
+        publish(pageId, platformAdminId, "OWNER_TRANSFERRED");
+        String normalizedReason = request.reason() == null || request.reason().isBlank() ? null : request.reason().trim();
+        return new FanpageOwnerTransferResponse(
+                pageId,
+                previousOwnerId,
+                newOwnerId,
+                previousOwnerNewRole,
+                platformAdminId,
+                normalizedReason,
+                now
+        );
+    }
+
+    public String requirePlatformAdmin() {
+        String userId = requireUserId();
+        if (!isPlatformAdmin()) {
+            throw new ForbiddenException(
+                    "Only platform admins may transfer Fanpage ownership",
+                    "PERMISSION_DENIED");
+        }
+        return userId;
+    }
+
+    private boolean isPlatformAdmin() {
+        List<String> roles = CurrentUserContext.getRoles();
+        if (roles == null || roles.isEmpty()) {
+            return false;
+        }
+        return roles.stream().anyMatch(role -> "ADMIN".equalsIgnoreCase(role) || "ROLE_ADMIN".equalsIgnoreCase(role));
     }
 
     public Page<PageFollower> listFollowers(String pageId, Pageable pageable) {
@@ -232,6 +349,12 @@ public class FanpageService {
     @Transactional
     public void removeForModeration(String pageId) {
         fanpageRepository.findById(pageId).ifPresent(page -> {
+            if (declaredAmenityRepository != null) {
+                declaredAmenityRepository.deleteByFanpageId(pageId);
+            }
+            if (selfDeclaredProfileRepository != null) {
+                selfDeclaredProfileRepository.deleteByFanpageId(pageId);
+            }
             pageFollowerRepository.deleteByPageId(pageId);
             pageAdminRepository.deleteByPageId(pageId);
             fanpageRepository.delete(page);

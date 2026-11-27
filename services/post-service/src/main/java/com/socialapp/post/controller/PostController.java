@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.socialapp.common.dto.ApiResponse;
 import com.socialapp.common.dto.PageResponse;
 import com.socialapp.common.exception.BadRequestException;
+import com.socialapp.common.exception.ForbiddenException;
 import com.socialapp.common.exception.UnauthorizedException;
 import com.socialapp.common.security.CurrentUserContext;
 import com.socialapp.post.dto.CreatePostRequest;
@@ -13,8 +14,8 @@ import com.socialapp.post.dto.PlaceLinkedPostPayload;
 import com.socialapp.post.dto.ShareRequest;
 import com.socialapp.post.dto.UpdatePostRequest;
 import com.socialapp.post.entity.Post;
-import com.socialapp.post.service.PostService;
 import com.socialapp.post.service.PlaceLinkedPostService;
+import com.socialapp.post.service.PostService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -32,8 +33,8 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
-import java.util.Arrays;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.List;
 
 @RestController
@@ -46,10 +47,34 @@ public class PostController {
     private final PlaceLinkedPostService placeLinkedPosts;
 
     @PostMapping
-    public ResponseEntity<?> createPost(@RequestBody JsonNode body,
-                                       @RequestHeader(name = "Idempotency-Key", required = false) String key) {
+    public ResponseEntity<?> createPost(
+            @RequestBody JsonNode body,
+            @RequestHeader(name = "Idempotency-Key", required = false) String key,
+            @RequestHeader(name = "X-Fanpage-Id", required = false) String fanpageHeader,
+            @RequestParam(required = false) String actingFanpageId) {
+        String effectiveFanpage = resolveNonBlankFanpage(actingFanpageId, fanpageHeader);
+        boolean hasBodyPageId = body != null && body.has("pageId") && !body.get("pageId").isNull()
+                && !body.get("pageId").asText().isBlank();
+        if ((effectiveFanpage != null || hasBodyPageId)
+                && body != null && "REVIEW".equals(body.path("postType").textValue())) {
+            if (!CurrentUserContext.isAuthenticated()) throw new UnauthorizedException("Authentication required");
+            return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                    .body(new PostPayloadError(
+                            false,
+                            "Fanpage identity cannot create REVIEW posts (BR-10, AT-48)",
+                            "FANPAGE_REVIEW_FORBIDDEN",
+                            Instant.now()));
+        }
         if (PlaceLinkedPostPayload.isTyped(body)) {
             if (!CurrentUserContext.isAuthenticated()) throw new UnauthorizedException("Authentication required");
+            if (effectiveFanpage != null) {
+                return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                        .body(new PostPayloadError(
+                                false,
+                                "Fanpage identity cannot create place-linked user posts (BR-10)",
+                                "PERMISSION_DENIED",
+                                Instant.now()));
+            }
             var error = PlaceLinkedPostPayload.validationError(body);
             if (error.isPresent()) {
                 return ResponseEntity.unprocessableEntity()
@@ -67,10 +92,17 @@ public class PostController {
     }
 
     @GetMapping("/{id}")
-    public ResponseEntity<?> getPost(@PathVariable String id, @RequestParam(required = false) String actingFanpageId) {
-        var typed = placeLinkedPosts.read(id, CurrentUserContext.getUserId(), actingFanpageId);
-        if (typed.isPresent()) return ResponseEntity.ok().cacheControl(org.springframework.http.CacheControl.noStore().cachePrivate())
-                .body(ApiResponse.success(typed.get()));
+    public ResponseEntity<?> getPost(
+            @PathVariable String id,
+            @RequestParam(required = false) String actingFanpageId,
+            @RequestHeader(name = "X-Fanpage-Id", required = false) String fanpageHeader) {
+        String effectiveFanpage = PostAudienceController.resolveFanpageContext(actingFanpageId, fanpageHeader);
+        var typed = placeLinkedPosts.read(id, CurrentUserContext.getUserId(), effectiveFanpage);
+        if (typed.isPresent()) {
+            return ResponseEntity.ok()
+                    .cacheControl(org.springframework.http.CacheControl.noStore().cachePrivate())
+                    .body(ApiResponse.success(typed.get()));
+        }
         if (!CurrentUserContext.isAuthenticated()) throw new UnauthorizedException("Authentication required for legacy Posts");
         return ResponseEntity.ok(ApiResponse.success(postService.getVisiblePost(id, CurrentUserContext.getUserId())));
     }
@@ -88,17 +120,38 @@ public class PostController {
     public ResponseEntity<?> updatePost(
             @PathVariable String id,
             @RequestBody JsonNode body,
-            @RequestHeader(name = "Idempotency-Key", required = false) String key) {
+            @RequestHeader(name = "Idempotency-Key", required = false) String key,
+            @RequestHeader(name = "X-Fanpage-Id", required = false) String fanpageHeader,
+            @RequestParam(required = false) String actingFanpageId) {
+        if (resolveNonBlankFanpage(actingFanpageId, fanpageHeader) != null) {
+            throw new ForbiddenException("Fanpage cannot edit user posts", "PERMISSION_DENIED");
+        }
         rejectActorFields(body);
         if (placeLinkedPosts != null && placeLinkedPosts.isTyped(id)) {
-            if ("REVIEW".equals(placeLinkedPosts.postType(id)) && key != null && PlaceLinkedPostPayload.isTyped(body)) {
+            String storedType = placeLinkedPosts.postType(id);
+            if ("REVIEW".equals(storedType) && key != null && PlaceLinkedPostPayload.isTyped(body)) {
                 if (!CurrentUserContext.isAuthenticated()) throw new UnauthorizedException("Authentication required");
                 return ResponseEntity.ok(ApiResponse.success("Post updated", placeLinkedPosts.updateReview(id, body, key)));
             }
-            throw new com.socialapp.post.service.PostPayloadFailure(409, "USE_TYPED_PATCH", "Place-linked Posts must be updated through their typed PATCH endpoint");
+            String currentUser = CurrentUserContext.getUserId();
+            if ("REVIEW".equals(storedType) && currentUser != null && !currentUser.isBlank()
+                    && placeLinkedPosts.postAuthor(id).map(author -> !author.equals(currentUser)).orElse(false)) {
+                throw new ForbiddenException("Only the author can update this review", "PERMISSION_DENIED");
+            }
+            throw new com.socialapp.post.service.PostPayloadFailure(
+                    409, "USE_TYPED_PATCH", "Place-linked Posts must be updated through their typed PATCH endpoint");
         }
         if (PlaceLinkedPostPayload.isTyped(body)) throw new BadRequestException("Legacy PUT cannot change place-linked Post fields");
         return ResponseEntity.ok(ApiResponse.success("Post updated", postService.updatePost(id, bindLegacy(body, UpdatePostRequest.class))));
+    }
+
+    private static String resolveNonBlankFanpage(String query, String header) {
+        String a = query == null || query.isBlank() ? null : query.trim();
+        String b = header == null || header.isBlank() ? null : header.trim();
+        if (a != null && b != null && !a.equals(b)) {
+            throw new BadRequestException("Conflicting actingFanpageId and X-Fanpage-Id");
+        }
+        return a != null ? a : b;
     }
 
     private static void rejectActorFields(JsonNode body) {
@@ -117,7 +170,13 @@ public class PostController {
     private record PostPayloadError(boolean success, String message, String code, Instant timestamp) {}
 
     @DeleteMapping("/{id}")
-    public ResponseEntity<ApiResponse<Void>> deletePost(@PathVariable String id) {
+    public ResponseEntity<ApiResponse<Void>> deletePost(
+            @PathVariable String id,
+            @RequestHeader(name = "X-Fanpage-Id", required = false) String fanpageHeader,
+            @RequestParam(required = false) String actingFanpageId) {
+        if (resolveNonBlankFanpage(actingFanpageId, fanpageHeader) != null) {
+            throw new ForbiddenException("Fanpage cannot delete user posts", "PERMISSION_DENIED");
+        }
         postService.deletePost(id);
         return ResponseEntity.ok(ApiResponse.success("Post deleted", null));
     }
