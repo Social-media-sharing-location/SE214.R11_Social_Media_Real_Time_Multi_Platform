@@ -282,6 +282,13 @@ class PlaceAttributesPostgresTest {
 
         // Removing R_new via PostService.deletePost falls back to R_old (drink-quality = 1 -> disadvantage)
         deleteViaPostService(rNew, "author-x", false);
+        var fallbackSummary = jdbc.queryForMap(
+                "select respondents, average_score, positive_count, negative_count from place_attribute_summary where place_id='cafe-1' and attribute_id='drink-quality'");
+        assertThat(fallbackSummary.get("respondents")).isEqualTo(1);
+        assertThat((BigDecimal) fallbackSummary.get("average_score")).isEqualByComparingTo("1");
+        assertThat(fallbackSummary.get("positive_count")).isEqualTo(0);
+        assertThat(fallbackSummary.get("negative_count")).isEqualTo(1);
+
         JsonNode afterDeleteNew = data(mvc.perform(get("/api/places/cafe-1/attributes")).andExpect(status().isOk()));
         assertThat(afterDeleteNew.path("advantages")).isEmpty();
         assertThat(afterDeleteNew.path("disadvantages")).hasSize(1);
@@ -409,19 +416,23 @@ class PlaceAttributesPostgresTest {
                     .setProperty("hibernate.default_schema", schema)
                     .setProperty("hibernate.hbm2ddl.auto", "validate");
             cfg.getProperties().put(org.hibernate.cfg.AvailableSettings.DATASOURCE, singleDs);
-            try (SessionFactory factory = cfg.buildSessionFactory(); var session = factory.openSession()) {
-                var hTx = session.beginTransaction();
-                var repository = new JpaRepositoryFactory(session).getRepository(PostRepository.class);
-                var sharedPostRepo = new PlaceLinkedPostRepository(new JdbcTemplate(singleDs), schema);
-                var postService = new PostService(repository, null, null, null);
-                ReflectionTestUtils.setField(postService, "placeLinkedPosts", sharedPostRepo);
+            try (SessionFactory factory = cfg.buildSessionFactory()) {
+                var jpaTxManager = new org.springframework.orm.jpa.JpaTransactionManager(factory);
+                jpaTxManager.setDataSource(singleDs);
+                jpaTxManager.afterPropertiesSet();
+                var jpaTxInterceptor = new TransactionInterceptor(jpaTxManager, new AnnotationTransactionAttributeSource());
+                var sharedEm = org.springframework.orm.jpa.SharedEntityManagerCreator.createSharedEntityManager(factory);
+                var repository = new JpaRepositoryFactory(sharedEm).getRepository(PostRepository.class);
+                var sharedPostRepo = proxy(new PlaceLinkedPostRepository(new JdbcTemplate(singleDs), schema), jpaTxInterceptor);
+                var rawPostService = new PostService(repository, null, null, null);
+                ReflectionTestUtils.setField(rawPostService, "placeLinkedPosts", sharedPostRepo);
+                var postService = proxy(rawPostService, jpaTxInterceptor);
                 if (moderation) {
                     postService.removeForModeration(postId);
                 } else {
                     actor(actorId);
                     postService.deletePost(postId);
                 }
-                hTx.commit();
             }
         } finally {
             singleDs.destroy();
