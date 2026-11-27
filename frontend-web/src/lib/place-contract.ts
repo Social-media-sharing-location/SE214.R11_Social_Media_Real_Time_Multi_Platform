@@ -15,6 +15,11 @@ export type PlaceLocation = {
   longitude: number | null;
 };
 
+export type PlaceCategorySummary = {
+  id: string;
+  name: string;
+};
+
 export type PlaceDetail = {
   id: string;
   name: string;
@@ -23,6 +28,10 @@ export type PlaceDetail = {
   businessStatus: PlaceBusinessStatus;
   recordStatus: PlaceRecordStatus;
   location: PlaceLocation;
+  primaryCategory?: PlaceCategorySummary;
+  secondaryCategories?: PlaceCategorySummary[];
+  rating?: number | null;
+  reviewCount?: number;
 };
 
 export type PlaceRating = {
@@ -227,8 +236,24 @@ export function buildGoogleMapsDirectionsUrl(
   return `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(destination)}`;
 }
 
+const CATEGORY_LABELS_VI: Record<string, string> = {
+  cafe: "Cà phê",
+  "restaurant-food": "Nhà hàng / Ẩm thực",
+  "fashion-store": "Cửa hàng thời trang",
+};
+
 export function categoryLabel(categoryId: string): string {
   return PROPOSAL_CATEGORIES.find(item => item.id === categoryId)?.label ?? categoryId;
+}
+
+export function categoryDisplayName(categoryId: string, locale: Locale = "vi", serverName?: string): string {
+  if (locale === "en") {
+    const knownEn = PROPOSAL_CATEGORIES.find(item => item.id === categoryId)?.label;
+    if (knownEn) return knownEn;
+  } else if (categoryId in CATEGORY_LABELS_VI) {
+    return CATEGORY_LABELS_VI[categoryId];
+  }
+  return isNonBlankString(serverName) ? serverName.trim() : categoryId;
 }
 
 export function businessStatusLabel(status: PlaceBusinessStatus, locale: Locale = "vi"): string {
@@ -279,6 +304,11 @@ export function parseReviewRatingSummary(value: unknown): ReviewRatingSummary | 
   return parsed;
 }
 
+function parseCategorySummary(value: unknown): PlaceCategorySummary | null {
+  if (!isPlainObject(value) || !isNonBlankString(value.id) || !isNonBlankString(value.name)) return null;
+  return { id: value.id, name: value.name };
+}
+
 export function parsePlaceDetail(value: unknown): PlaceDetail | null {
   if (!isPlainObject(value)) return null;
   const {
@@ -289,6 +319,10 @@ export function parsePlaceDetail(value: unknown): PlaceDetail | null {
     businessStatus,
     recordStatus,
     location,
+    primaryCategory,
+    secondaryCategories,
+    rating,
+    reviewCount,
   } = value;
   if (!isNonBlankString(id) || !isNonBlankString(name) || !isNonBlankString(primaryCategoryId)) {
     return null;
@@ -310,7 +344,8 @@ export function parsePlaceDetail(value: unknown): PlaceDetail | null {
   if (!bothNull && !isValidCoordinatePair(latitude, longitude)) {
     return null;
   }
-  return {
+
+  const parsed: PlaceDetail = {
     id,
     name,
     primaryCategoryId,
@@ -323,6 +358,49 @@ export function parsePlaceDetail(value: unknown): PlaceDetail | null {
       longitude: bothNull ? null : (longitude as number),
     },
   };
+
+  if (primaryCategory !== undefined) {
+    const parsedPrimary = parseCategorySummary(primaryCategory);
+    if (!parsedPrimary || parsedPrimary.id !== primaryCategoryId) return null;
+    parsed.primaryCategory = parsedPrimary;
+  }
+
+  if (secondaryCategories !== undefined) {
+    if (!Array.isArray(secondaryCategories) || secondaryCategories.length !== secondaryCategoryIds.length) {
+      return null;
+    }
+    const parsedSecondary: PlaceCategorySummary[] = [];
+    const seenIds = new Set<string>();
+    const expectedIds = new Set(secondaryCategoryIds);
+    for (const item of secondaryCategories) {
+      const cat = parseCategorySummary(item);
+      if (!cat || !expectedIds.has(cat.id) || seenIds.has(cat.id)) return null;
+      seenIds.add(cat.id);
+      parsedSecondary.push(cat);
+    }
+    parsed.secondaryCategories = parsedSecondary;
+  }
+
+  if (reviewCount !== undefined && !isNonNegativeInt(reviewCount)) {
+    return null;
+  }
+  if (rating !== undefined) {
+    if (rating === null) {
+      if (reviewCount !== undefined && reviewCount !== 0) return null;
+    } else if (typeof rating !== "number" || !Number.isFinite(rating) || rating < 1 || rating > 5) {
+      return null;
+    } else if (reviewCount === 0) {
+      return null;
+    }
+    parsed.rating = rating;
+  }
+  if (reviewCount !== undefined) {
+    if (reviewCount === 0 && rating !== undefined && rating !== null) return null;
+    if (reviewCount > 0 && rating === null) return null;
+    parsed.reviewCount = reviewCount;
+  }
+
+  return parsed;
 }
 
 export function parsePlaceRating(value: unknown): PlaceRating | null {

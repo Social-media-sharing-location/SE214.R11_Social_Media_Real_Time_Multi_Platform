@@ -30,13 +30,25 @@ public class PlaceQueryService {
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public PageResponse<PlaceResponse> search(String query, String categoryId, int page, int size) {
+        return search(query, categoryId, null, page, size);
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public PageResponse<PlaceResponse> search(String query, String categoryId, Double minRating, int page, int size) {
         if (page < 0 || size < 1 || size > 100 || (query != null && query.codePointCount(0, query.length()) > 200)) {
             throw new BadRequestException("Invalid Place search parameters");
         }
         if (categoryId != null && (categoryId.isBlank() || categoryId.length() > 255)) {
             throw new BadRequestException("Invalid category ID");
         }
-        return PageResponse.from(places.searchVisible(keywords(query), categoryId, PageRequest.of(page, size)));
+        if (minRating != null && (!Double.isFinite(minRating) || minRating < 1.0 || minRating > 5.0)) {
+            throw new BadRequestException("Invalid minRating");
+        }
+        var pageRequest = PageRequest.of(page, size);
+        var result = minRating == null
+                ? places.searchVisible(keywords(query), categoryId, pageRequest)
+                : places.searchVisible(keywords(query), categoryId, minRating, pageRequest);
+        return PageResponse.from(result);
     }
 
     /** Tách từ khóa theo mọi loại khoảng trắng Unicode; từ trùng chỉ giữ một lần. */
