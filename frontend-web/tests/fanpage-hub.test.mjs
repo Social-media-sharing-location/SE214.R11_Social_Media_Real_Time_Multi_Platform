@@ -323,3 +323,94 @@ test('Finding #1: FanpageHub does not refetch on VI->EN toggle and dynamically t
     assert.equal(deps.includes('vi') || deps.includes('en'), false, 'fetch useEffect deps must not include locale');
   }
 });
+
+test('PR109-1 & PR109-2: FanpageHub localizes verification card metadata and FanpageCreateDialog clears error on close and reopen', async () => {
+  const sampleVerification = {
+    id: 'ver-9',
+    fanpageId: 'pg-1',
+    placeId: 'pl-1',
+    applicantId: 'u1',
+    status: 'PENDING',
+    evidenceMediaIds: ['m1', 'm2'],
+    rejectionReason: null,
+    createdAt: '2026-11-25T00:00:00Z',
+  };
+  const renderVerifications = locale => {
+    const harness = makeStateHarness([
+      'verifications', '', '', [], [], [], [sampleVerification], false, '', false,
+    ]);
+    const mod = loadTsx('../src/components/fanpage-hub.tsx', {
+      react: harness.react,
+      'next/link': { __esModule: true, default: 'a' },
+      'lucide-react': new Proxy({}, { get: (_, k) => String(k) }),
+      './social-provider': { useSocial: () => ({ locale, setLocale() {}, self: { id: 'u1' } }) },
+      '@/lib/i18n': i18n,
+      '@/lib/fanpage-contract': contract,
+      '@/lib/fanpage-api': {},
+      '@/lib/place-contract': { categoryLabel: c => c },
+      './system-admin-access': { useSystemAdminAccess: () => ({ authorized: false }) },
+      './fanpage-create-dialog': { FanpageCreateDialog: 'fanpage-create-dialog' },
+      '@/components/ui/button': { Button: 'button' },
+      '@/components/ui/input': { Input: 'input' },
+    });
+    harness.reset();
+    return textOf(mod.FanpageHub());
+  };
+
+  const viText = renderVerifications('vi');
+  assert.match(viText, /Mã địa điểm: pl-1 · 2 tệp/);
+  assert.doesNotMatch(viText, /Place ID:/);
+  assert.doesNotMatch(viText, /2 files/);
+  assert.match(renderVerifications('en'), /Place ID: pl-1 · 2 files/);
+
+  // PR109-2: FanpageCreateDialog clears error on Cancel / onOpenChange(false) and on false -> true reopen while preserving name
+  const closedCalls = [];
+  const harness = makeEffectHarness(['Keep My Name', 'cafe', '', false, 'Stale error']);
+  const mod = loadTsx('../src/components/fanpage-create-dialog.tsx', {
+    react: harness.react,
+    'next/navigation': { useRouter: () => ({ push() {} }) },
+    './social-provider': { useSocial: () => ({ locale: 'vi', setLocale() {} }) },
+    '@/lib/i18n': i18n,
+    '@/lib/fanpage-contract': contract,
+    '@/lib/fanpage-api': { createFanpage: async () => ({ id: 'pg-2' }) },
+    '@/lib/proposal-contract': proposalContract,
+    '@/components/ui/dialog': {
+      Dialog: 'dialog-root',
+      DialogContent: 'dialog-content',
+      DialogHeader: 'dialog-header',
+      DialogTitle: 'h2',
+      DialogDescription: 'p',
+      DialogFooter: 'footer',
+    },
+    '@/components/ui/button': { Button: 'button' },
+    '@/components/ui/input': { Input: 'input' },
+    '@/components/ui/textarea': { Textarea: 'textarea' },
+  });
+
+  harness.reset();
+  const openTree = mod.FanpageCreateDialog({ open: true, onOpenChange: v => closedCalls.push(v) });
+  await harness.flushEffects();
+  const nodes = flatten(openTree);
+  const dialogRoot = nodes.find(n => n.type === 'dialog-root');
+  dialogRoot.props.onOpenChange(false);
+  assert.equal(harness.states[4], '', 'onOpenChange(false) clears stale error');
+  assert.deepEqual(closedCalls, [false]);
+
+  harness.states[4] = 'Another error';
+  harness.reset();
+  const openTree2 = mod.FanpageCreateDialog({ open: true, onOpenChange: v => closedCalls.push(v) });
+  const cancelBtn = flatten(openTree2).find(n => n.type === 'button' && n.props?.type === 'button');
+  cancelBtn.props.onClick();
+  assert.equal(harness.states[4], '', 'Cancel clears stale error');
+
+  // Reopen transition false -> true clears stale error via effect while keeping typed name
+  harness.states[4] = 'Old error before reopen';
+  harness.reset();
+  mod.FanpageCreateDialog({ open: false, onOpenChange() {} });
+  await harness.flushEffects();
+  harness.reset();
+  mod.FanpageCreateDialog({ open: true, onOpenChange() {} });
+  await harness.flushEffects();
+  assert.equal(harness.states[4], '', 'reopening dialog clears stale error');
+  assert.equal(harness.states[0], 'Keep My Name', 'reopening dialog preserves user draft name');
+});

@@ -456,3 +456,54 @@ test('Finding #1: FanpageVerificationQueue does not refetch on VI->EN toggle, tr
   assert.equal(errListCalls, 1, 'error locale toggle must not refetch queue');
   assert.match(textOf(enErrTree), /System ADMIN permission is required/);
 });
+
+test('PR109-1: FanpageVerificationQueue translates queue item, request metadata, and evidence alt in VI and EN', () => {
+  const renderQueue = locale => {
+    const harness = makeStateHarness([
+      'PENDING',
+      [samplePending],
+      samplePending,
+      null,
+      null,
+      [{ id: 'm-1', url: '/api/media/m-1/content/a.png' }],
+      '',
+      '',
+      false,
+      false,
+      '',
+      '',
+    ]);
+    const mod = loadTsx('../src/components/fanpage-verification-admin.tsx', {
+      react: harness.react,
+      'next/link': { __esModule: true, default: 'a' },
+      'lucide-react': new Proxy({}, { get: (_, k) => String(k) }),
+      './social-provider': { useSocial: () => ({ locale, setLocale() {} }) },
+      './system-admin-access': {
+        useSystemAdminAccess: () => ({ version: 1, authorized: true, loading: false, error: '', retry() {} }),
+      },
+      '@/lib/api-client': { api: { getVersion: () => 1 } },
+      '@/lib/i18n': i18n,
+      '@/lib/fanpage-contract': contract,
+      '@/lib/fanpage-api': {},
+      './secure-media': { SecureImage: 'img' },
+      '@/components/ui/button': { Button: 'button' },
+      '@/components/ui/textarea': { Textarea: 'textarea' },
+    });
+    harness.reset();
+    return flatten(mod.FanpageVerificationQueue({ version: 1 }));
+  };
+
+  const viNodes = renderQueue('vi');
+  const viText = textOf(viNodes);
+  assert.match(viText, /Hồ sơ ver-1 · Người nộp u-2/);
+  assert.match(viText, /Fanpage: pg-2 · Địa điểm: place-cafe-1/);
+  assert.doesNotMatch(viText, /Request /);
+  assert.doesNotMatch(viText, /Applicant /);
+  assert.equal(viNodes.find(n => n.type === 'img')?.props?.alt, 'Ảnh minh chứng m-1');
+
+  const enNodes = renderQueue('en');
+  const enText = textOf(enNodes);
+  assert.match(enText, /Request ver-1 · Applicant u-2/);
+  assert.match(enText, /Fanpage: pg-2 · Place: place-cafe-1/);
+  assert.equal(enNodes.find(n => n.type === 'img')?.props?.alt, 'Evidence m-1');
+});

@@ -378,6 +378,12 @@ const VI_DICTIONARY = {
   "fanpage.statusApproved": "Đã duyệt",
   "fanpage.statusRejected": "Từ chối",
   "fanpage.statusConflict": "Xung đột (CONFLICT)",
+  "fanpage.verifyCardMeta": "Mã địa điểm: {placeId} · {count} tệp",
+  "fanpage.verifyHistoryPlace": "Địa điểm: {placeId}",
+  "fanpage.adminQueueItemMeta": "Fanpage: {fanpageId} · Địa điểm: {placeId}",
+  "fanpage.adminRequestMeta": "Hồ sơ {id} · Người nộp {applicantId}",
+  "fanpage.adminPlaceHeading": "Địa điểm",
+  "fanpage.adminEvidenceAlt": "Ảnh minh chứng {id}",
 
   // Sprint 2 UI wiring: rating, edit, closure
   "rating.effectiveLabel": "Điểm hiệu lực",
@@ -818,6 +824,12 @@ const EN_DICTIONARY: Record<CopyKey, string> = {
   "fanpage.statusApproved": "Approved",
   "fanpage.statusRejected": "Rejected",
   "fanpage.statusConflict": "Conflict",
+  "fanpage.verifyCardMeta": "Place ID: {placeId} · {count} files",
+  "fanpage.verifyHistoryPlace": "Place: {placeId}",
+  "fanpage.adminQueueItemMeta": "Fanpage: {fanpageId} · Place: {placeId}",
+  "fanpage.adminRequestMeta": "Request {id} · Applicant {applicantId}",
+  "fanpage.adminPlaceHeading": "Place",
+  "fanpage.adminEvidenceAlt": "Evidence {id}",
 
   // Sprint 2 UI wiring: rating, edit, closure
   "rating.effectiveLabel": "Effective score",

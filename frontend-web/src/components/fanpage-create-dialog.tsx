@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import {
   Dialog,
@@ -66,6 +66,22 @@ export function FanpageCreateDialog({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
 
+  function handleOpenChange(nextOpen: boolean) {
+    setError("");
+    onOpenChange(nextOpen);
+  }
+
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) setError("");
+    });
+    return () => {
+      active = false;
+    };
+  }, [open]);
+
   async function handleSubmit(event: FormEvent) {
     event.preventDefault();
     setError("");
@@ -98,7 +114,7 @@ export function FanpageCreateDialog({
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent
         data-testid="fanpage-create-dialog"
         className="sm:max-w-lg rounded-[24px] border"
@@ -198,7 +214,7 @@ export function FanpageCreateDialog({
             <Button
               type="button"
               variant="ghost"
-              onClick={() => onOpenChange(false)}
+              onClick={() => handleOpenChange(false)}
               disabled={submitting}
             >
               {t("fanpage.cancel")}

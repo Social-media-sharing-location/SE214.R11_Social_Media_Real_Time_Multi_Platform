@@ -8,10 +8,10 @@ const WebSocket = require('next/dist/compiled/ws');
 let fixture;
 let origin;
 
-async function call(path, { body, token, method = 'GET' } = {}) {
+async function call(path, { body, token, method = 'GET', headers = {} } = {}) {
   const response = await fetch(origin + path, {
     method,
-    headers: { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...(token === undefined ? {} : { Authorization: token }) },
+    headers: { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...(token === undefined ? {} : { Authorization: token }), ...headers },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
   return { response, payload: await response.json() };
@@ -129,4 +129,69 @@ test('rejects unknown tokens on both websocket endpoints', async () => {
   const events = (await call('/__test/state')).payload.wsEvents;
   assert.ok(events.some(e => e.event === 'upgrade' && e.endpoint === '/ws/websocket' && !e.tokenValid));
   assert.ok(events.some(e => e.event === 'upgrade' && e.endpoint === '/ws-notifications/websocket' && !e.tokenValid));
+});
+
+test('SE214-31 & PR108-5: computePlaceRating keeps only each author latest PUBLISHED review and falls back when none exist', async () => {
+  await call('/__test/seed-place', {
+    method: 'POST',
+    body: {
+      place: {
+        id: 'place-dedup',
+        name: 'Dedup Cafe',
+        primaryCategoryId: 'cafe',
+        secondaryCategoryIds: [],
+        businessStatus: 'ACTIVE',
+        recordStatus: 'ACTIVE',
+        location: { address: '123 Test', latitude: 10.77, longitude: 106.66 },
+      },
+    },
+  });
+  await call('/__test/seed-place', {
+    method: 'POST',
+    body: {
+      place: {
+        id: 'place-empty',
+        name: 'Empty Cafe',
+        primaryCategoryId: 'cafe',
+        secondaryCategoryIds: [],
+        businessStatus: 'ACTIVE',
+        recordStatus: 'ACTIVE',
+        location: { address: '456 Test', latitude: 10.77, longitude: 106.66 },
+      },
+      rating: { placeId: 'place-empty', rating: 4.5, nReview: 9, summaryVersion: 2 },
+    },
+  });
+
+  const first = await call('/api/posts', {
+    method: 'POST',
+    token: 'Bearer access-user-1',
+    headers: { 'Idempotency-Key': 'dedup-r1' },
+    body: { postType: 'REVIEW', placeId: 'place-dedup', visibility: 'PUBLIC', content: 'First review', review: { authorScore: 1 } },
+  });
+  assert.equal(first.response.status, 201);
+  await new Promise(resolve => setTimeout(resolve, 15));
+  const second = await call('/api/posts', {
+    method: 'POST',
+    token: 'Bearer access-user-1',
+    headers: { 'Idempotency-Key': 'dedup-r2' },
+    body: { postType: 'REVIEW', placeId: 'place-dedup', visibility: 'PUBLIC', content: 'Latest review', review: { authorScore: 5 } },
+  });
+  assert.equal(second.response.status, 201);
+  const other = await call('/api/posts', {
+    method: 'POST',
+    token: 'Bearer access-user-2',
+    headers: { 'Idempotency-Key': 'dedup-r3' },
+    body: { postType: 'REVIEW', placeId: 'place-dedup', visibility: 'PUBLIC', content: 'Other author', review: { authorScore: 3 } },
+  });
+  assert.equal(other.response.status, 201);
+
+  const rating = await call('/api/places/place-dedup/rating');
+  assert.equal(rating.response.status, 200);
+  assert.equal(rating.payload.data.nReview, 2, 'same author must only count once');
+  assert.equal(rating.payload.data.rating, 4, 'only latest review (5) and user-2 (3) contribute');
+
+  const fallback = await call('/api/places/place-empty/rating');
+  assert.equal(fallback.response.status, 200);
+  assert.equal(fallback.payload.data.nReview, 9);
+  assert.equal(fallback.payload.data.rating, 4.5);
 });

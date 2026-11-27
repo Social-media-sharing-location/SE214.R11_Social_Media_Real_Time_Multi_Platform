@@ -403,7 +403,7 @@ export function FanpageHub() {
                   className="m-0 text-xs fanpage-wrap tabular-nums"
                   style={{ color: "var(--text-sub)" }}
                 >
-                  Place ID: {item.placeId} · {item.evidenceMediaIds.length} files
+                  {t("fanpage.verifyCardMeta", { placeId: item.placeId, count: item.evidenceMediaIds.length })}
                 </p>
                 {item.rejectionReason && (
                   <p className="m-0 text-xs fanpage-wrap" style={{ color: "var(--danger)" }}>

@@ -11,6 +11,7 @@ import {
   UserCheck,
   UserPlus,
   Users,
+  X,
 } from "lucide-react";
 import "@/app/pages/fanpage.css";
 import { Button } from "@/components/ui/button";
@@ -53,6 +54,13 @@ import { useSocial } from "./social-provider";
 
 type DetailTab = "posts" | "info" | "verification" | "admins" | "followers";
 type DetailError = { cause: unknown; context: FanpageErrorContext };
+
+function formatFanpageTimestamp(value: string | null | undefined, locale: Locale): string {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return date.toLocaleString(locale === "en" ? "en-US" : "vi-VN");
+}
 
 function safeLocale(social: unknown): {
   locale: Locale;
@@ -457,13 +465,31 @@ export function FanpageDetail({ id }: { id: string }) {
 
                 {postMediaUrls.length > 0 && (
                   <div className="fanpage-evidence-grid">
-                    {postMediaUrls.map((url) => (
-                      <SecureImage
-                        key={url}
-                        src={url}
-                        alt={page.name}
-                        className="w-full h-24 object-cover rounded-xl block"
-                      />
+                    {postMediaUrls.map((url, index) => (
+                      <div key={`${url}-${index}`} className="relative">
+                        <SecureImage
+                          src={url}
+                          alt={page.name}
+                          className="w-full h-24 object-cover rounded-xl block"
+                        />
+                        <button
+                          type="button"
+                          data-testid={`fanpage-post-media-remove-${index}`}
+                          aria-label={t("fanpage.verifyEvidenceRemove")}
+                          disabled={postPending}
+                          onClick={() =>
+                            setPostMediaUrls((prev) => prev.filter((_, idx) => idx !== index))
+                          }
+                          className="absolute top-1.5 right-1.5 inline-flex items-center justify-center size-6 rounded-full border cursor-pointer"
+                          style={{
+                            backgroundColor: "var(--surface-card)",
+                            borderColor: "var(--border-subtle)",
+                            color: "var(--danger)",
+                          }}
+                        >
+                          <X size={12} aria-hidden="true" />
+                        </button>
+                      </div>
                     ))}
                   </div>
                 )}
@@ -525,6 +551,7 @@ export function FanpageDetail({ id }: { id: string }) {
             <div className="flex flex-col gap-3 min-w-0">
               {posts.map((post) => {
                 const postId = post.id || post.postId || "";
+                const rawPostTime = post.createdAt || post.publishedAt || "";
                 const safeMedia = (post.mediaUrls ?? []).filter((url) =>
                   isSafeMediaUrl(url),
                 );
@@ -538,7 +565,11 @@ export function FanpageDetail({ id }: { id: string }) {
                         <span className="font-bold" style={{ color: "var(--text-main)" }}>
                           {page.name}
                         </span>
-                        <span>{post.createdAt || post.publishedAt || ""}</span>
+                        {rawPostTime && (
+                          <time dateTime={rawPostTime} className="tabular-nums">
+                            {formatFanpageTimestamp(rawPostTime, locale)}
+                          </time>
+                        )}
                       </div>
                       {post.content && (
                         <p className="m-0 text-sm whitespace-pre-wrap fanpage-wrap">
@@ -625,12 +656,13 @@ export function FanpageDetail({ id }: { id: string }) {
                       {follower.userId}
                     </Link>
                     {follower.createdAt && (
-                      <span
+                      <time
+                        dateTime={follower.createdAt}
                         className="text-xs tabular-nums"
                         style={{ color: "var(--text-sub)" }}
                       >
-                        {follower.createdAt}
-                      </span>
+                        {formatFanpageTimestamp(follower.createdAt, locale)}
+                      </time>
                     )}
                   </li>
                 ))}

@@ -85,6 +85,12 @@ test('Sprint 2 UI wiring keys exist in both vi and en dictionaries', () => {
     'composer.closureTempNotice',
     'composer.closurePermNotice',
     'composer.closureRelocatedNotice',
+    'fanpage.verifyCardMeta',
+    'fanpage.verifyHistoryPlace',
+    'fanpage.adminQueueItemMeta',
+    'fanpage.adminRequestMeta',
+    'fanpage.adminPlaceHeading',
+    'fanpage.adminEvidenceAlt',
   ];
   for (const key of required) {
     assert.ok(DICTIONARY.vi[key]?.trim(), `vi missing ${key}`);
