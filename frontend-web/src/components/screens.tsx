@@ -11,10 +11,13 @@ import {
   type FormEvent,
   type ReactNode,
 } from "react";
+import { BadgeCheck, Building2, RefreshCw, Send } from "lucide-react";
 import { useSocial } from "@/components/social-provider";
 import { motion, useAnimationControls } from "motion/react";
 import { PostCard } from "@/components/post-card";
 import { MediaGrid } from "@/components/viewers";
+import { ChatRequestGate } from "@/components/chat-request-gate";
+import { ChatRequestInbox } from "@/components/chat-request-inbox";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -26,6 +29,19 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { RelationshipActions } from "@/components/relationship-actions";
+import {
+  CHAT_REQUEST_NOTE_MAX_LENGTH,
+  filterPersonalOutgoingRequests,
+  isFanpageRevokedError,
+  mapChatRequestError,
+  parseFanpageConversationId,
+  resolveFanpageThreadState,
+  resolvePersonalThreadState,
+  validateChatRequestNote,
+  type ChatRequestView,
+} from "@/lib/chat-request-contract";
+import { listManagedOfficialFanpages } from "@/lib/chat-request-api";
+import type { FanpageDto } from "@/lib/fanpage-contract";
 import { mapRelationshipError, type RelationshipActionContext } from "@/lib/social-relationship-contract";
 import {
   PROFILE_GENDERS,
@@ -63,7 +79,10 @@ const matches = (text: string, query: string) =>
   text.toLowerCase().includes(query.trim().toLowerCase());
 
 /** `context` turns a Backend block rejection into the copy that belongs to that surface (AT-37). */
-function useAsyncAction(context?: RelationshipActionContext) {
+function useAsyncAction(
+  context?: RelationshipActionContext,
+  formatError?: (cause: unknown, override?: RelationshipActionContext) => string,
+) {
   const [pending, setPending] = useState("");
   const [error, setError] = useState("");
   // `override` covers a screen whose row mixes contexts (friend, follow, block) behind one hook.
@@ -72,9 +91,15 @@ function useAsyncAction(context?: RelationshipActionContext) {
     setError("");
     const forError = override ?? context;
     try { await action(); }
-    catch (cause) { setError(forError ? mapRelationshipError(cause, forError) : cause instanceof Error ? cause.message : "Please try again."); }
+    catch (cause) {
+      if (formatError) {
+        setError(formatError(cause, forError));
+      } else {
+        setError(forError ? mapRelationshipError(cause, forError) : cause instanceof Error ? cause.message : "Please try again.");
+      }
+    }
     finally { setPending(""); }
-  }, [context]);
+  }, [context, formatError]);
   return { pending, error, run };
 }
 
@@ -271,7 +296,26 @@ function Tabs({
   );
 }
 
-export function MessagesScreen({ name = "" }: { name?: string }) {
+const CHAT_REQUEST_CODES = new Set([
+  "CHAT_REQUEST_REQUIRED",
+  "BLOCKED",
+  "FANPAGE_CHAT_NOT_ALLOWED",
+  "ALREADY_FRIENDS",
+  "CHAT_ALREADY_OPEN",
+  "REVERSE_REQUEST_PENDING",
+  "CHAT_REQUEST_REJECTED",
+  "CHAT_REQUEST_ACCEPTED",
+]);
+
+export function MessagesScreen({
+  name = "",
+  initialTab = "chats",
+  initialFanpageId = "",
+}: {
+  name?: string;
+  initialTab?: "chats" | "requests";
+  initialFanpageId?: string;
+}) {
   const router = useRouter();
   const social = useSocial();
   const { locale, t } = safeLocale(social);
@@ -279,6 +323,7 @@ export function MessagesScreen({ name = "" }: { name?: string }) {
   const {
     people,
     self,
+    friends = [],
     conversations,
     openConversation,
     sendMessage,
@@ -288,243 +333,765 @@ export function MessagesScreen({ name = "" }: { name?: string }) {
     searchPeople,
     blocked,
     unblockUser,
+    chatConnected = false,
+    chatConnectionState,
+    incomingChatRequests = [],
+    outgoingChatRequests = [],
+    fanpageOutgoingChatRequests = {},
+    threadLocks = {},
+    fanpageProfiles = {},
+    fanpageConversations = {},
+    refreshChatRequests,
+    sendChatRequest,
+    acceptChatRequest,
+    rejectChatRequest,
+    loadFanpageInbox,
+    reconnectChat,
+    ensureFanpageProfile,
   } = social;
-  const action = useAsyncAction("message");
+
+  const formatChatError = useCallback((cause: unknown, override?: RelationshipActionContext) => {
+    if (override === "block") return mapRelationshipError(cause, "block");
+    const rec = typeof cause === "object" && cause !== null ? (cause as { code?: unknown; status?: unknown }) : {};
+    const code = typeof rec.code === "string" ? rec.code.trim().toUpperCase() : "";
+    const status = typeof rec.status === "number" ? rec.status : 0;
+    if (isFanpageRevokedError(cause, name) || CHAT_REQUEST_CODES.has(code) || status === 503) {
+      return mapChatRequestError(cause, "send_message", locale, name || null);
+    }
+    return mapRelationshipError(cause, override ?? "message");
+  }, [locale, name]);
+
+  const action = useAsyncAction("message", formatChatError);
   const { run } = action;
   const [query, setQuery] = useState("");
   const message = messageDrafts[name] ?? "";
   const setMessage = (text: string) => setMessageDrafts((drafts) => ({ ...drafts, [name]: text }));
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerQuery, setPickerQuery] = useState("");
+  const [sidebarTab, setSidebarTab] = useState<"chats" | "requests">(initialTab);
+  const [activeFanpageId, setActiveFanpageId] = useState(initialFanpageId);
+  const [managedOfficialPages, setManagedOfficialPages] = useState<FanpageDto[]>([]);
+  const [managedPagesLoaded, setManagedPagesLoaded] = useState(false);
+  const [sessionDecided, setSessionDecided] = useState<ChatRequestView[]>([]);
+  const [requestPendingId, setRequestPendingId] = useState("");
+  const [fanpagePickerOpen, setFanpagePickerOpen] = useState(false);
+  const [fanpagePickerRecipient, setFanpagePickerRecipient] = useState("");
+  const [fanpagePickerNote, setFanpagePickerNote] = useState("");
+  const [fanpagePickerQuery, setFanpagePickerQuery] = useState("");
+  const [fanpagePickerError, setFanpagePickerError] = useState("");
   const history = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const pickerTrigger = useRef<HTMLButtonElement>(null);
-  const person = people.find(
-    (person) => person.id === name && person.id !== self.id,
-  );
-  const chat = person ? conversations[person.id] : undefined;
-  const isBlocked = !!person && blocked.includes(person.id);
+  const fanpagePickerTrigger = useRef<HTMLButtonElement>(null);
+
+  const connectionState = chatConnectionState ?? (chatConnected ? "connected" : "disconnected");
+  const fanpageTarget = parseFanpageConversationId(name);
+  const effectiveFanpageId =
+    activeFanpageId ||
+    (fanpageTarget && fanpageTarget.recipientId !== self.id ? fanpageTarget.fanpageId : "");
+
+  useEffect(() => {
+    setSidebarTab(initialTab);
+  }, [initialTab]);
+
+  useEffect(() => {
+    setActiveFanpageId(initialFanpageId);
+  }, [initialFanpageId]);
+
+  useEffect(() => {
+    let alive = true;
+    if (typeof listManagedOfficialFanpages !== "function") return;
+    void listManagedOfficialFanpages()
+      .then((list) => {
+        if (!alive) return;
+        setManagedOfficialPages(list);
+        setManagedPagesLoaded(true);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [self.id]);
+
+  useEffect(() => {
+    if (!effectiveFanpageId) return;
+    void ensureFanpageProfile?.(effectiveFanpageId).catch(() => {});
+    if (loadFanpageInbox) {
+      void run("fanpage", () => loadFanpageInbox(effectiveFanpageId));
+    }
+  }, [effectiveFanpageId, ensureFanpageProfile, loadFanpageInbox, run]);
 
   useEffect(() => {
     if (!name || name === self.id) return;
+    if (fanpageTarget) {
+      void run("conversation", async () => {
+        await ensureFanpageProfile?.(fanpageTarget.fanpageId);
+        await openConversation(name);
+      });
+      return;
+    }
     void run("conversation", async () => {
       await loadProfile(name);
       await openConversation(name);
     });
-  }, [name, self.id, loadProfile, openConversation, run]);
+  }, [
+    name,
+    self.id,
+    fanpageTarget?.fanpageId,
+    fanpageTarget?.recipientId,
+    loadProfile,
+    openConversation,
+    ensureFanpageProfile,
+    run,
+  ]);
+
   useEffect(() => {
-    if (!pickerOpen || !pickerQuery.trim()) return;
-    const timer = setTimeout(() => { void searchPeople(pickerQuery).catch(() => {}); }, 300);
+    if ((!pickerOpen || !pickerQuery.trim()) && (!fanpagePickerOpen || !fanpagePickerQuery.trim())) return;
+    const term = pickerOpen ? pickerQuery : fanpagePickerQuery;
+    const timer = setTimeout(() => { void searchPeople(term).catch(() => {}); }, 300);
     return () => clearTimeout(timer);
-  }, [pickerOpen, pickerQuery, searchPeople]);
+  }, [pickerOpen, pickerQuery, fanpagePickerOpen, fanpagePickerQuery, searchPeople]);
+
+  const person = !fanpageTarget
+    ? people.find((item) => item.id === name && item.id !== self.id)
+    : undefined;
+  const fanpageProfile = fanpageTarget ? fanpageProfiles[fanpageTarget.fanpageId] : undefined;
+  const customerProfile = fanpageTarget
+    ? people.find((item) => item.id === fanpageTarget.recipientId)
+    : undefined;
+  const viewerRole: "customer" | "manager" =
+    fanpageTarget && fanpageTarget.recipientId === self.id ? "customer" : "manager";
+  const chat = fanpageTarget
+    ? (viewerRole === "customer"
+        ? conversations[name]
+        : fanpageConversations[fanpageTarget.fanpageId]?.[name])
+    : (person ? conversations[person.id] : undefined);
+
   useEffect(() => {
     if (history.current)
       history.current.scrollTop = history.current.scrollHeight;
   }, [name, chat?.messages.length]);
 
-  const visible = Object.entries(conversations).filter(([id, conversation]) =>
-    matches(`${people.find((person) => person.id === id)?.name || ""} ${conversation.messages.at(-1)?.text || ""}`, query),
+  const blockTargetId = fanpageTarget ? fanpageTarget.recipientId : (person?.id || name);
+  const isBlocked = Boolean(blockTargetId && blocked.includes(blockTargetId));
+  const personalIncoming = !fanpageTarget
+    ? incomingChatRequests.find(
+        (req) => req.status === "PENDING" && req.fanpageId === null && req.senderId === name,
+      ) ?? null
+    : null;
+  const personalOutgoing = !fanpageTarget
+    ? filterPersonalOutgoingRequests(outgoingChatRequests).find(
+        (req) => req.status === "PENDING" && req.recipientId === name,
+      ) ?? null
+    : null;
+  const recentRejected = !fanpageTarget
+    ? sessionDecided.find(
+        (req) =>
+          req.status === "REJECTED" &&
+          req.fanpageId === null &&
+          (req.recipientId === name || req.senderId === name),
+      ) ?? null
+    : null;
+
+  const threadState = fanpageTarget
+    ? resolveFanpageThreadState({
+        hasConversation: Boolean(chat),
+        viewerRole,
+        isOfficialManager: managedOfficialPages.some((p) => p.id === fanpageTarget.fanpageId),
+        managerAccessKnown: managedPagesLoaded,
+        lockedReason: threadLocks[name],
+        isBlockedBySelf: isBlocked,
+      })
+    : (name && name !== self.id
+        ? resolvePersonalThreadState({
+            hasConversation: Boolean(chat),
+            isFriend: friends.includes(name),
+            isBlockedBySelf: isBlocked,
+            lockedReason: threadLocks[name],
+            incomingRequest: personalIncoming,
+            outgoingRequest: personalOutgoing,
+            recentRejected,
+          })
+        : ({ kind: "active" } as const));
+
+  const hasPanelTarget = Boolean(
+    fanpageTarget || person || (name && name !== self.id && threadState.kind !== "active"),
   );
+  const showBlockedBar = threadState.kind === "blocked";
+  const isComposerActive = threadState.kind === "active" || threadState.kind === "blocked";
+
+  const activeFanpage =
+    managedOfficialPages.find((page) => page.id === effectiveFanpageId) ??
+    (effectiveFanpageId ? (fanpageProfiles[effectiveFanpageId] ?? null) : null);
+  const sidebarMap = effectiveFanpageId
+    ? (fanpageConversations[effectiveFanpageId] ?? {})
+    : conversations;
+  const visible = Object.entries(sidebarMap).filter(([id, conversation]) => {
+    const fpParsed = parseFanpageConversationId(id);
+    const displayName = fpParsed
+      ? (effectiveFanpageId
+          ? (people.find((item) => item.id === fpParsed.recipientId)?.name || fpParsed.recipientId)
+          : (fanpageProfiles[fpParsed.fanpageId]?.name || fpParsed.fanpageId))
+      : (people.find((item) => item.id === id)?.name || "");
+    return matches(`${displayName} ${conversation.messages.at(-1)?.text || ""}`, query);
+  });
+
   // AT-37: a blocked user cannot start a new conversation; the existing one stays readable above.
   const choices = people.filter(
-    (person) =>
-      person.id !== self.id &&
-      !blocked.includes(person.id) &&
-      matches(`${person.name} ${person.location}`, pickerQuery),
+    (item) =>
+      item.id !== self.id &&
+      !blocked.includes(item.id) &&
+      matches(`${item.name} ${item.location}`, pickerQuery),
   );
+  const fanpageChoices = people.filter(
+    (item) =>
+      item.id !== self.id &&
+      !blocked.includes(item.id) &&
+      matches(`${item.name} ${item.id} ${item.location}`, fanpagePickerQuery),
+  );
+
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!person || !message.trim() || isBlocked) return;
+    const targetKey = fanpageTarget ? name : person?.id;
+    if (!targetKey || !message.trim() || threadState.kind !== "active") return;
     void run("send", async () => {
-      await sendMessage(person.id, message.slice(0, 2000));
+      await sendMessage(targetKey, message.slice(0, 2000));
       setMessage("");
       input.current?.focus();
     });
   }
 
+  async function handleAcceptRequest(req: ChatRequestView) {
+    if (!acceptChatRequest || requestPendingId) return;
+    setRequestPendingId(req.id);
+    try {
+      await run("accept-request", async () => {
+        const accepted = await acceptChatRequest(req.id);
+        setSessionDecided((current) => [accepted, ...current.filter((item) => item.id !== accepted.id)]);
+      });
+    } finally {
+      setRequestPendingId("");
+    }
+  }
+
+  async function handleRejectRequest(req: ChatRequestView) {
+    if (!rejectChatRequest || requestPendingId) return;
+    setRequestPendingId(req.id);
+    try {
+      await run("reject-request", async () => {
+        const rejected = await rejectChatRequest(req.id);
+        setSessionDecided((current) => [rejected, ...current.filter((item) => item.id !== rejected.id)]);
+      });
+    } finally {
+      setRequestPendingId("");
+    }
+  }
+
+  async function handleSendThreadRequest(note: string) {
+    if (!sendChatRequest || !name || fanpageTarget) return;
+    await run("send-request", async () => {
+      try {
+        await sendChatRequest({ recipientId: name, note: note || undefined });
+      } catch (failure) {
+        const code = typeof failure === "object" && failure !== null ? (failure as { code?: unknown }).code : "";
+        if (code === "REVERSE_REQUEST_PENDING") {
+          await refreshChatRequests?.();
+          return;
+        }
+        if (code === "ALREADY_FRIENDS" || code === "CHAT_ALREADY_OPEN") {
+          await openConversation(name);
+          return;
+        }
+        throw failure;
+      }
+    });
+  }
+
+  async function handleSendFanpageRequest(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!sendChatRequest || !effectiveFanpageId) return;
+    const recipient = fanpagePickerRecipient.trim();
+    if (!recipient) {
+      setFanpagePickerError(isEn ? "Please choose a recipient." : "Vui lòng chọn người nhận.");
+      return;
+    }
+    const noteErr = validateChatRequestNote(fanpagePickerNote, locale);
+    if (noteErr) {
+      setFanpagePickerError(noteErr);
+      return;
+    }
+    setFanpagePickerError("");
+    try {
+      const created = await sendChatRequest({
+        recipientId: recipient,
+        fanpageId: effectiveFanpageId,
+        note: fanpagePickerNote.trim() || undefined,
+      });
+      setFanpagePickerOpen(false);
+      setFanpagePickerNote("");
+      setFanpagePickerRecipient("");
+      if (created.conversationId) {
+        router.push(`${path("messages", created.conversationId)}?fanpage=${encodeURIComponent(effectiveFanpageId)}`);
+      }
+    } catch (failure) {
+      const code = typeof failure === "object" && failure !== null ? (failure as { code?: unknown }).code : "";
+      if (code === "CHAT_ALREADY_OPEN") {
+        setFanpagePickerOpen(false);
+        const convId = `dm-page:${effectiveFanpageId}:${recipient}`;
+        router.push(`${path("messages", convId)}?fanpage=${encodeURIComponent(effectiveFanpageId)}`);
+        return;
+      }
+      setFanpagePickerError(mapChatRequestError(failure, "send_request", locale));
+    }
+  }
+
+  function handleInboxSelect(nextFanpageId: string) {
+    setActiveFanpageId(nextFanpageId);
+    if (nextFanpageId) {
+      router.push(`/messages?fanpage=${encodeURIComponent(nextFanpageId)}`);
+    } else if (name && fanpageTarget && fanpageTarget.recipientId !== self.id) {
+      router.push("/messages");
+    } else {
+      router.push("/messages");
+    }
+  }
+
+  const fanpageHeaderName = fanpageProfile?.name || t("fanpage.officialBadge");
+  const panelAriaLabel = fanpageTarget
+    ? (viewerRole === "customer"
+        ? `Conversation with ${fanpageHeaderName}`
+        : `Conversation with ${customerProfile?.name || fanpageTarget.recipientId}`)
+    : (person ? `Conversation with ${person.name}` : t("messages.conversations"));
+  const activeHeaderTitle = fanpageTarget
+    ? (viewerRole === "customer"
+        ? fanpageHeaderName
+        : (customerProfile?.name || fanpageTarget.recipientId))
+    : (person?.name || name);
+  const requestBadgeCount = effectiveFanpageId
+    ? (fanpageOutgoingChatRequests[effectiveFanpageId] ?? []).length
+    : incomingChatRequests.length;
+  const switcherOptions = [
+    ...managedOfficialPages,
+    ...(effectiveFanpageId && !managedOfficialPages.some((p) => p.id === effectiveFanpageId) && fanpageProfiles[effectiveFanpageId]
+      ? [fanpageProfiles[effectiveFanpageId]]
+      : []),
+  ];
+
   return (
     <Screen>
-      <p className="page-intro">
-        {isEn ? "A little closer, wherever you are." : "Trò chuyện thời gian thực cùng bạn bè."}
-      </p>
-      <div className="bento-shell">
-        <div className={`bento-core overflow-hidden !border-0 messenger${person ? " chat-open" : ""}`}>
-          <section className="conversation-list" aria-label={t("messages.conversations")}>
-            <Search
-              label={isEn ? "Search conversations" : "Tìm cuộc trò chuyện"}
-              value={query}
-              onChange={setQuery}
-            />
-            {visible.map(([id, conversation]) => {
-              const contact = people.find((item) => item.id === id);
-              const isSelected = id === person?.id;
-              return (
-                <Link
-                  key={id}
-                  data-search-item
-                  className={`conversation rounded-2xl border border-transparent transition-colors hover:bg-[var(--surface-subtle)]${isSelected ? " selected" : ""}`}
-                  style={isSelected ? { backgroundColor: "var(--accent-soft)", borderColor: "var(--border-accent)" } : undefined}
-                  aria-current={isSelected ? "page" : undefined}
-                  href={path("messages", id)}
-                >
-                  {contact && <Avatar person={contact} />}
-                  <div className="row-copy">
-                    <strong>{contact?.name || (isEn ? "Conversation" : "Cuộc trò chuyện")}</strong>
-                    <p>
-                      {conversation.messages.at(-1)?.text ||
-                        (isEn ? "Start a conversation" : "Bắt đầu cuộc trò chuyện")}
-                    </p>
-                  </div>
-                  {conversation.unread > 0 ? (
-                    <span
-                      className="count-badge tabular-nums"
-                      aria-label={`${conversation.unread} unread messages`}
-                    >
-                      {conversation.unread}
-                    </span>
-                  ) : (
-                    <span className="muted" aria-hidden="true">
-                      ↗
-                    </span>
-                  )}
-                </Link>
-              );
-            })}
-            {!visible.length && <NoMatches isEn={isEn} />}
-            <Button
+      <div className="messages-toolbar">
+        <p className="messages-toolbar-copy">
+          {isEn ? "A little closer, wherever you are." : "Trò chuyện thời gian thực cùng bạn bè."}
+        </p>
+        <div
+          className="chat-connection-pill"
+          data-testid="chat-connection-status"
+          data-state={connectionState}
+          role="status"
+        >
+          <span className="chat-connection-dot" aria-hidden="true" />
+          <span>
+            {connectionState === "connected"
+              ? t("messages.connected")
+              : connectionState === "connecting"
+                ? t("messages.reconnecting")
+                : t("messages.disconnected")}
+          </span>
+          {connectionState !== "connected" && reconnectChat && (
+            <button
               type="button"
-              data-action="new-chat"
-              className="primary-btn full-width h-auto rounded-full"
-              onClick={(event) => {
-                pickerTrigger.current = event.currentTarget;
-                setPickerQuery("");
-                setPickerOpen(true);
-              }}
+              data-action="reconnect-chat"
+              className="chat-reconnect-btn"
+              onClick={() => void reconnectChat()}
             >
-              {isEn ? "+ New message" : "+ Tin nhắn mới"}
-            </Button>
+              <RefreshCw size={11} aria-hidden="true" />
+              <span>{t("messages.reconnectAction")}</span>
+            </button>
+          )}
+        </div>
+      </div>
+      <div className="bento-shell">
+        <div className={`bento-core overflow-hidden !border-0 messenger${hasPanelTarget ? " chat-open" : ""}`}>
+          <section className="conversation-list" aria-label={t("messages.conversations")}>
+            {switcherOptions.length > 0 && (
+              <div className="chat-inbox-switcher">
+                <label className="chat-inbox-label" htmlFor="chat-inbox-select">
+                  {t("messages.inboxSwitcherLabel")}
+                </label>
+                <select
+                  id="chat-inbox-select"
+                  data-testid="chat-inbox-switcher"
+                  className="chat-inbox-select"
+                  value={effectiveFanpageId}
+                  onChange={(event) => handleInboxSelect(event.target.value)}
+                >
+                  <option value="">{t("messages.inboxPersonal")}</option>
+                  {switcherOptions.map((page) => (
+                    <option key={page.id} value={page.id}>
+                      {page.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            <div className="chat-primary-tabs" role="tablist" aria-label={t("messages.title")}>
+              <button
+                type="button"
+                role="tab"
+                data-tab="chats"
+                aria-selected={sidebarTab === "chats"}
+                className="chat-tab-btn"
+                onClick={() => setSidebarTab("chats")}
+              >
+                {t("messages.tabChats")}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                data-tab="requests"
+                aria-selected={sidebarTab === "requests"}
+                className="chat-tab-btn"
+                onClick={() => setSidebarTab("requests")}
+              >
+                <span>{t("messages.tabRequests")}</span>
+                {requestBadgeCount > 0 && (
+                  <span className="chat-tab-count">{requestBadgeCount}</span>
+                )}
+              </button>
+            </div>
+
+            {sidebarTab === "requests" ? (
+              <>
+                <ChatRequestInbox
+                  mode={effectiveFanpageId ? "fanpage" : "personal"}
+                  activeFanpage={activeFanpage}
+                  incoming={incomingChatRequests}
+                  outgoing={
+                    effectiveFanpageId
+                      ? (fanpageOutgoingChatRequests[effectiveFanpageId] ?? [])
+                      : outgoingChatRequests
+                  }
+                  sessionDecided={sessionDecided}
+                  people={people}
+                  fanpageProfiles={fanpageProfiles}
+                  locale={locale}
+                  pendingId={requestPendingId}
+                  onAccept={handleAcceptRequest}
+                  onReject={handleRejectRequest}
+                  onOpenConversation={(convKey) => {
+                    const href = effectiveFanpageId
+                      ? `${path("messages", convKey)}?fanpage=${encodeURIComponent(effectiveFanpageId)}`
+                      : path("messages", convKey);
+                    router.push(href);
+                  }}
+                  onRetry={(recipientId) => {
+                    if (effectiveFanpageId) {
+                      setFanpagePickerRecipient(recipientId);
+                      setFanpagePickerError("");
+                      setFanpagePickerOpen(true);
+                    } else {
+                      router.push(path("messages", recipientId));
+                    }
+                  }}
+                />
+                {effectiveFanpageId && (
+                  <Button
+                    type="button"
+                    data-action="new-fanpage-request"
+                    className="primary-btn full-width h-auto rounded-full"
+                    onClick={(event) => {
+                      fanpagePickerTrigger.current = event.currentTarget;
+                      setFanpagePickerQuery("");
+                      setFanpagePickerError("");
+                      setFanpagePickerOpen(true);
+                    }}
+                  >
+                    <Building2 size={14} aria-hidden="true" />
+                    <span>{t("messages.sendFromFanpage")}</span>
+                  </Button>
+                )}
+              </>
+            ) : (
+              <>
+                <Search
+                  label={isEn ? "Search conversations" : "Tìm cuộc trò chuyện"}
+                  value={query}
+                  onChange={setQuery}
+                />
+                {visible.map(([id, conversation]) => {
+                  const fpParsed = parseFanpageConversationId(id);
+                  const contact = fpParsed
+                    ? (effectiveFanpageId
+                        ? people.find((item) => item.id === fpParsed.recipientId)
+                        : undefined)
+                    : people.find((item) => item.id === id);
+                  const fpProfile = fpParsed ? fanpageProfiles[fpParsed.fanpageId] : undefined;
+                  const rowTitle = fpParsed
+                    ? (effectiveFanpageId
+                        ? (contact?.name || fpParsed.recipientId)
+                        : (fpProfile?.name || t("fanpage.officialBadge")))
+                    : (contact?.name || (isEn ? "Conversation" : "Cuộc trò chuyện"));
+                  const isSelected = id === (fanpageTarget ? name : (person?.id || name));
+                  const rowHref = effectiveFanpageId
+                    ? `${path("messages", id)}?fanpage=${encodeURIComponent(effectiveFanpageId)}`
+                    : path("messages", id);
+                  return (
+                    <Link
+                      key={id}
+                      data-search-item
+                      className={`conversation rounded-2xl border border-transparent transition-colors hover:bg-[var(--surface-subtle)]${isSelected ? " selected" : ""}`}
+                      style={isSelected ? { backgroundColor: "var(--accent-soft)", borderColor: "var(--border-accent)" } : undefined}
+                      aria-current={isSelected ? "page" : undefined}
+                      href={rowHref}
+                    >
+                      {contact && <Avatar person={contact} />}
+                      <div className="row-copy">
+                        <strong>{rowTitle}</strong>
+                        <p>
+                          {conversation.messages.at(-1)?.text ||
+                            (isEn ? "Start a conversation" : "Bắt đầu cuộc trò chuyện")}
+                        </p>
+                      </div>
+                      {conversation.unread > 0 ? (
+                        <span
+                          className="count-badge tabular-nums"
+                          aria-label={`${conversation.unread} unread messages`}
+                        >
+                          {conversation.unread}
+                        </span>
+                      ) : (
+                        <span className="muted" aria-hidden="true">
+                          ↗
+                        </span>
+                      )}
+                    </Link>
+                  );
+                })}
+                {!visible.length && <NoMatches isEn={isEn} />}
+                {effectiveFanpageId ? (
+                  <Button
+                    type="button"
+                    data-action="new-fanpage-request"
+                    className="primary-btn full-width h-auto rounded-full"
+                    onClick={(event) => {
+                      fanpagePickerTrigger.current = event.currentTarget;
+                      setFanpagePickerQuery("");
+                      setFanpagePickerError("");
+                      setFanpagePickerOpen(true);
+                    }}
+                  >
+                    <Building2 size={14} aria-hidden="true" />
+                    <span>{t("messages.sendFromFanpage")}</span>
+                  </Button>
+                ) : (
+                  <Button
+                    type="button"
+                    data-action="new-chat"
+                    className="primary-btn full-width h-auto rounded-full"
+                    onClick={(event) => {
+                      pickerTrigger.current = event.currentTarget;
+                      setPickerQuery("");
+                      setPickerOpen(true);
+                    }}
+                  >
+                    {isEn ? "+ New message" : "+ Tin nhắn mới"}
+                  </Button>
+                )}
+              </>
+            )}
           </section>
-          <section
-            className="chat-panel"
-            aria-label={
-              person ? `Conversation with ${person.name}` : t("messages.conversations")
-            }
-          >
-            {person ? (
+          <section className="chat-panel" aria-label={panelAriaLabel}>
+            {hasPanelTarget ? (
               <>
                 <header className="chat-header">
                   <Link
-                    href="/messages"
+                    href={
+                      effectiveFanpageId
+                        ? `/messages?fanpage=${encodeURIComponent(effectiveFanpageId)}`
+                        : "/messages"
+                    }
                     className="icon-btn chat-back"
                     aria-label={isEn ? "Back to conversations" : "Quay lại danh sách"}
                   >
                     ←
                   </Link>
-                  <Avatar person={person} />
-                  <div>
-                    <Link
-                      className="text-link"
-                      href={path("profile", person.id)}
-                    >
-                      {person.name}
-                    </Link>
-                    <p className="muted">{isEn ? "Personal conversation" : "Cuộc trò chuyện riêng"}</p>
-                  </div>
-                </header>
-                <div
-                  ref={history}
-                  className="chat-history"
-                  role="log"
-                  aria-label="Message history"
-                  aria-live="polite"
-                  aria-relevant="additions text"
-                >
-                  {chat?.messages.length ? (
-                    chat.messages.map((messageItem, index) => (
-                      <div
-                        key={messageItem.id || index}
-                        className={`message-bubble border border-[var(--border-subtle)]${messageItem.own ? " outgoing border-transparent" : ""}${messageItem.sharedPost ? " shared-post-message" : ""}`}
-                        data-testid={messageItem.sharedPost ? "shared-post-message" : undefined}
-                      >
-                        <MessageText text={messageItem.text} />
-                        {messageItem.sharedPost && (
-                          <Link
-                            className="shared-post-link"
-                            data-testid="shared-post-link"
-                            href={`/post/${encodeURIComponent(messageItem.sharedPost.id)}`}
-                          >
-                            <strong>{isEn ? `Post by ${messageItem.sharedPost.author}` : `Bài viết của ${messageItem.sharedPost.author}`}</strong>
-                            <span>
-                              {messageItem.sharedPost.text || (isEn ? "Open the shared post" : "Mở bài viết được chia sẻ")}
-                            </span>
-                          </Link>
-                        )}
-                        <span>
-                          {messageItem.own
-                            ? (isEn ? "You · sent" : "Bạn · đã gửi")
-                            : person.name}
-                        </span>
-                      </div>
-                    ))
-                  ) : (
-                    <Empty title={isEn ? "Say hello" : "Gửi lời chào"}>
-                      {isEn ? "Your first message starts here." : "Tin nhắn đầu tiên bắt đầu tại đây."}
-                    </Empty>
+                  {person && <Avatar person={person} />}
+                  {fanpageTarget && viewerRole === "manager" && customerProfile && (
+                    <Avatar person={customerProfile} />
                   )}
-                </div>
-                {isBlocked && (
-                  <div className="chat-blocked" role="status">
-                    <p>
-                      {isEn ? (
+                  <div>
+                    <div className="chat-header-meta">
+                      {fanpageTarget ? (
                         <>
-                          <strong>You blocked {person.name}.</strong> Previous messages remain preserved and readable;
-                          unblock to resume messaging.
+                          <Link
+                            className="text-link"
+                            href={
+                              viewerRole === "customer"
+                                ? path("pages", fanpageTarget.fanpageId)
+                                : path("profile", fanpageTarget.recipientId)
+                            }
+                          >
+                            {activeHeaderTitle}
+                          </Link>
+                          <span className="chat-official-badge">
+                            <BadgeCheck size={12} aria-hidden="true" />
+                            <span>
+                              {viewerRole === "manager" && fanpageProfile?.name
+                                ? fanpageProfile.name
+                                : t("fanpage.officialBadge")}
+                            </span>
+                          </span>
                         </>
                       ) : (
-                        <>
-                          <strong>Bạn đã chặn {person.name}.</strong> Tin nhắn cũ vẫn được giữ lại và vẫn đọc được;
-                          hãy bỏ chặn để nhắn tiếp.
-                        </>
+                        <Link
+                          className="text-link"
+                          href={path("profile", person?.id || name)}
+                        >
+                          {activeHeaderTitle}
+                        </Link>
                       )}
+                    </div>
+                    <p className="muted">
+                      {fanpageTarget
+                        ? (viewerRole === "customer"
+                            ? t("messages.fanpageThreadSubtitle")
+                            : t("messages.customerThreadSubtitle"))
+                        : (isEn ? "Personal conversation" : "Cuộc trò chuyện riêng")}
                     </p>
-                    <Button
-                      type="button"
-                      data-action="unblock"
-                      data-value={person.id}
-                      className="secondary-btn h-auto rounded-full"
-                      disabled={!!action.pending}
-                      onClick={() => void run("unblock", () => unblockUser(person.id), "block")}
-                    >
-                      {t("friends.unblock")}
-                    </Button>
+                  </div>
+                </header>
+                {(isComposerActive ||
+                  threadState.kind === "fanpage_revoked" ||
+                  Boolean(chat?.messages.length)) && (
+                  <div
+                    ref={history}
+                    className="chat-history"
+                    role="log"
+                    aria-label="Message history"
+                    aria-live="polite"
+                    aria-relevant="additions text"
+                  >
+                    {chat?.messages.length ? (
+                      chat.messages.map((messageItem, index) => {
+                        const senderLabel = fanpageTarget
+                          ? (viewerRole === "customer"
+                              ? (messageItem.own
+                                  ? (isEn ? "You · sent" : "Bạn · đã gửi")
+                                  : fanpageHeaderName)
+                              : (messageItem.own
+                                  ? `${fanpageHeaderName} · ${isEn ? "sent" : "đã gửi"}`
+                                  : (customerProfile?.name || (isEn ? "Customer" : "Khách hàng"))))
+                          : (messageItem.own
+                              ? (isEn ? "You · sent" : "Bạn · đã gửi")
+                              : (person?.name || name));
+                        return (
+                          <div
+                            key={messageItem.id || index}
+                            className={`message-bubble border border-[var(--border-subtle)]${messageItem.own ? " outgoing border-transparent" : ""}${messageItem.sharedPost ? " shared-post-message" : ""}`}
+                            data-testid={messageItem.sharedPost ? "shared-post-message" : undefined}
+                          >
+                            <MessageText text={messageItem.text} />
+                            {messageItem.sharedPost && (
+                              <Link
+                                className="shared-post-link"
+                                data-testid="shared-post-link"
+                                href={`/post/${encodeURIComponent(messageItem.sharedPost.id)}`}
+                              >
+                                <strong>{isEn ? `Post by ${messageItem.sharedPost.author}` : `Bài viết của ${messageItem.sharedPost.author}`}</strong>
+                                <span>
+                                  {messageItem.sharedPost.text || (isEn ? "Open the shared post" : "Mở bài viết được chia sẻ")}
+                                </span>
+                              </Link>
+                            )}
+                            <span>{senderLabel}</span>
+                          </div>
+                        );
+                      })
+                    ) : (
+                      <Empty title={isEn ? "Say hello" : "Gửi lời chào"}>
+                        {isEn ? "Your first message starts here." : "Tin nhắn đầu tiên bắt đầu tại đây."}
+                      </Empty>
+                    )}
                   </div>
                 )}
-                <form
-                  data-form="message"
-                  className="message-form"
-                  onSubmit={submit}
-                >
-                  <Input
-                    ref={input}
-                    className="h-auto"
-                    name="message"
-                    disabled={!!action.pending || isBlocked}
-                    aria-label={t("messages.title")}
-                    placeholder={isBlocked ? (isEn ? "This user is blocked" : "Đang chặn người dùng này") : t("messages.placeholder")}
-                    required
-                    maxLength={2000}
-                    autoComplete="off"
-                    value={message}
-                    onChange={(event) => setMessage(event.target.value)}
-                  />
-                  <Button
-                    type="submit"
-                    className="primary-btn h-auto rounded-full"
-                    disabled={!message.trim() || !!action.pending || isBlocked}
+                {showBlockedBar && (
+                  <div className="chat-blocked" role="status">
+                    <p>
+                      {threadState.kind === "blocked" && threadState.bySelf ? (
+                        isEn ? (
+                          <>
+                            <strong>You blocked {activeHeaderTitle}.</strong> Previous messages remain preserved and readable;
+                            unblock to resume messaging.
+                          </>
+                        ) : (
+                          <>
+                            <strong>Bạn đã chặn {activeHeaderTitle}.</strong> Tin nhắn cũ vẫn được giữ lại và vẫn đọc được;
+                            hãy bỏ chặn để nhắn tiếp.
+                          </>
+                        )
+                      ) : (
+                        t("messages.blockedNotice")
+                      )}
+                    </p>
+                    {threadState.kind === "blocked" && threadState.bySelf && blockTargetId && (
+                      <Button
+                        type="button"
+                        data-action="unblock"
+                        data-value={blockTargetId}
+                        className="secondary-btn h-auto rounded-full"
+                        disabled={!!action.pending}
+                        onClick={() => void run("unblock", () => unblockUser(blockTargetId), "block")}
+                      >
+                        {t("friends.unblock")}
+                      </Button>
+                    )}
+                  </div>
+                )}
+                {isComposerActive ? (
+                  <form
+                    data-form="message"
+                    className="message-form"
+                    onSubmit={submit}
                   >
-                    {t("messages.send")}
-                  </Button>
-                </form>
+                    <Input
+                      ref={input}
+                      className="h-auto"
+                      name="message"
+                      disabled={!!action.pending || threadState.kind === "blocked"}
+                      aria-label={t("messages.title")}
+                      placeholder={
+                        threadState.kind === "blocked"
+                          ? (isEn ? "This user is blocked" : "Đang chặn người dùng này")
+                          : t("messages.placeholder")
+                      }
+                      required
+                      maxLength={2000}
+                      autoComplete="off"
+                      value={message}
+                      onChange={(event) => setMessage(event.target.value)}
+                    />
+                    <Button
+                      type="submit"
+                      className="primary-btn h-auto rounded-full"
+                      disabled={!message.trim() || !!action.pending || threadState.kind === "blocked"}
+                    >
+                      {t("messages.send")}
+                    </Button>
+                  </form>
+                ) : (
+                  <ChatRequestGate
+                    state={threadState}
+                    targetName={activeHeaderTitle}
+                    isFanpage={Boolean(fanpageTarget)}
+                    locale={locale}
+                    pending={!!action.pending || !!requestPendingId}
+                    error={action.error}
+                    onSendRequest={handleSendThreadRequest}
+                    onAccept={handleAcceptRequest}
+                    onReject={handleRejectRequest}
+                  />
+                )}
               </>
             ) : (
               <div className="chat-placeholder">
@@ -573,26 +1140,89 @@ export function MessagesScreen({ name = "" }: { name?: string }) {
             onChange={setPickerQuery}
           />
           <div className="new-chat-list">
-            {choices.map((person) => (
-              <Link
-                key={person.id}
-                className="person-choice"
-                href={path("messages", person.id)}
-                onClick={(event) => {
-                  event.preventDefault();
-                  void run("conversation", async () => {
-                    await openConversation(person.id);
+            {pickerOpen &&
+              choices.map((choice) => (
+                <Link
+                  key={choice.id}
+                  className="person-choice"
+                  href={path("messages", choice.id)}
+                  onClick={(event) => {
+                    event.preventDefault();
                     setPickerOpen(false);
-                    router.push(path("messages", person.id));
-                  });
-                }}
-              >
-                <Avatar person={person} />
-                <span className="min-w-0 truncate font-medium">{person.name}</span>
-              </Link>
-            ))}
-            {!choices.length && <NoMatches isEn={isEn} />}
+                    router.push(path("messages", choice.id));
+                  }}
+                >
+                  <Avatar person={choice} />
+                  <span className="min-w-0 truncate font-medium">{choice.name}</span>
+                </Link>
+              ))}
+            {pickerOpen && !choices.length && <NoMatches isEn={isEn} />}
           </div>
+        </DialogContent>
+      </Dialog>
+      <Dialog open={fanpagePickerOpen} onOpenChange={setFanpagePickerOpen}>
+        <DialogContent
+          className="platform-dialog chat-fanpage-picker !m-0 overflow-y-auto"
+          onCloseAutoFocus={(event) => {
+            if (fanpagePickerTrigger.current?.isConnected) {
+              event.preventDefault();
+              fanpagePickerTrigger.current.focus();
+            }
+          }}
+        >
+          <DialogHeader className="dialog-heading">
+            <DialogTitle>{t("messages.fanpagePickerTitle")}</DialogTitle>
+          </DialogHeader>
+          <DialogDescription>
+            {activeFanpage?.name || t("fanpage.officialBadge")}
+          </DialogDescription>
+          {fanpagePickerOpen && (
+            <form className="chat-gate-form" onSubmit={(e) => void handleSendFanpageRequest(e)}>
+              <Search
+                label={t("messages.fanpageRecipientPlaceholder")}
+                value={fanpagePickerQuery}
+                onChange={setFanpagePickerQuery}
+              />
+              <label htmlFor="fanpage-req-recipient">{t("messages.fanpageRecipientLabel")}</label>
+              <select
+                id="fanpage-req-recipient"
+                data-testid="fanpage-request-recipient"
+                className="chat-inbox-select"
+                value={fanpagePickerRecipient}
+                onChange={(event) => setFanpagePickerRecipient(event.target.value)}
+              >
+                <option value="">{t("messages.fanpageRecipientPlaceholder")}</option>
+                {fanpageChoices.map((choice) => (
+                  <option key={choice.id} value={choice.id}>
+                    {choice.name} ({choice.id})
+                  </option>
+                ))}
+              </select>
+              <label htmlFor="fanpage-req-note">{t("messages.noteLabel")}</label>
+              <Textarea
+                id="fanpage-req-note"
+                rows={3}
+                maxLength={CHAT_REQUEST_NOTE_MAX_LENGTH}
+                value={fanpagePickerNote}
+                placeholder={t("messages.notePlaceholder")}
+                onChange={(event) => setFanpagePickerNote(event.target.value)}
+              />
+              {fanpagePickerError && (
+                <p role="alert" className="chat-gate-error">
+                  {fanpagePickerError}
+                </p>
+              )}
+              <div className="chat-gate-footer">
+                <span className="chat-gate-counter">
+                  {t("messages.noteLimit", { count: fanpagePickerNote.trim().length })}
+                </span>
+                <Button type="submit" data-action="submit-fanpage-request" className="primary-btn h-auto rounded-full">
+                  <Send size={14} aria-hidden="true" />
+                  <span>{t("messages.sendRequest")}</span>
+                </Button>
+              </div>
+            </form>
+          )}
         </DialogContent>
       </Dialog>
     </Screen>
