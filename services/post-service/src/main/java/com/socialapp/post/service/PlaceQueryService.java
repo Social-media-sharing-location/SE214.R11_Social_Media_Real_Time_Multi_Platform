@@ -5,6 +5,7 @@ import com.socialapp.common.exception.BadRequestException;
 import com.socialapp.common.exception.ForbiddenException;
 import com.socialapp.common.dto.PageResponse;
 import com.socialapp.common.security.CurrentUserContext;
+import com.socialapp.post.dto.PlaceAttributesResponse;
 import com.socialapp.post.dto.PlaceResponse;
 import com.socialapp.post.dto.PlacePatchRequest;
 import com.socialapp.post.repository.PlaceReadRepository;
@@ -26,6 +27,12 @@ public class PlaceQueryService {
 
     public PlaceResponse getPlace(String id) {
         return places.findVisibleById(id).orElseThrow(() -> new ResourceNotFoundException("Place not found"));
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public PlaceAttributesResponse attributes(String id, boolean expanded) {
+        getPlace(id);
+        return places.attributes(id, expanded);
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)

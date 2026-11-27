@@ -270,4 +270,43 @@ class JwtAuthenticationFilterTest {
                 .anyMatch(value -> value.equalsIgnoreCase("idempotency-key"));
         assertThat(exchange.getResponse().getStatusCode()).isNotEqualTo(HttpStatus.FORBIDDEN);
     }
+
+    @Test
+    void placeAttributesRouteAndOptionalAuthSupportGuestAndAuthenticatedReads() throws Exception {
+        String config;
+        try (var in = JwtAuthenticationFilter.class.getResourceAsStream("/application.yml")) {
+            assertThat(in).isNotNull();
+            config = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+        }
+        assertThat(config).contains("/api/places/{id}/attributes");
+
+        var guest = MockServerWebExchange.from(MockServerHttpRequest.get("/api/places/place-25/attributes?expanded=true")
+                .header("X-User-Id", "forged")
+                .header("X-User-Roles", "ADMIN")
+                .build());
+        filter.filter(guest, chain).block();
+        var guestForwarded = org.mockito.ArgumentCaptor.forClass(ServerWebExchange.class);
+        verify(chain).filter(guestForwarded.capture());
+        assertThat(guestForwarded.getValue().getRequest().getHeaders()).doesNotContainKeys("X-User-Id", "X-User-Roles");
+
+        String token = tokenProvider.generateAccessToken("alice", List.of("USER"));
+        var authenticated = MockServerWebExchange.from(MockServerHttpRequest.get("/api/places/place-25/attributes?expanded=false")
+                .header("Authorization", "Bearer " + token)
+                .header("X-User-Id", "forged")
+                .build());
+        filter.filter(authenticated, chain).block();
+        var authForwarded = org.mockito.ArgumentCaptor.forClass(ServerWebExchange.class);
+        verify(chain, org.mockito.Mockito.times(2)).filter(authForwarded.capture());
+        assertThat(authForwarded.getValue().getRequest().getHeaders().getFirst("X-User-Id")).isEqualTo("alice");
+        assertThat(authForwarded.getValue().getRequest().getHeaders().getFirst("X-User-Roles")).isEqualTo("USER");
+
+        var invalid = MockServerWebExchange.from(MockServerHttpRequest.get("/api/places/place-25/attributes")
+                .header("Authorization", "Bearer invalid-token")
+                .build());
+        var mutate = MockServerWebExchange.from(MockServerHttpRequest.post("/api/places/place-25/attributes").build());
+        filter.filter(invalid, chain).block();
+        filter.filter(mutate, chain).block();
+        assertThat(invalid.getResponse().getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(mutate.getResponse().getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+    }
 }
