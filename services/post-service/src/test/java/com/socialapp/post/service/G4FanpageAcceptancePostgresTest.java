@@ -280,7 +280,8 @@ class G4FanpageAcceptancePostgresTest {
                         .header("Idempotency-Key", "g4-rep-no-fp")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"content\":\"Thiếu fanpageId\"}"))
-                .andExpect(status().isBadRequest());
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("PERMISSION_DENIED"));
 
         assertThat(jdbc.queryForObject("select count(*) from fanpage_review_replies", Integer.class)).isZero();
 
@@ -348,6 +349,7 @@ class G4FanpageAcceptancePostgresTest {
     @Test
     void ac1_at33_ownerManagerAndRegularUserCannotModifyCustomerReviewOrCanonicalPlace() throws Exception {
         String reviewId = createFriendsReviewAtPlaceA();
+        String customerPublicReviewId = createPublicReviewAtPlaceA();
 
         // OWNER, ADMIN, EDITOR, and REGULAR_USER are all refused on edit, visibility change, delete, and canonical PATCH
         for (String actor : List.of(OWNER_A, ADMIN_A, EDITOR_A, REGULAR_USER)) {
@@ -359,11 +361,19 @@ class G4FanpageAcceptancePostgresTest {
                     .andExpect(status().isForbidden())
                     .andExpect(jsonPath("$.code").value("PERMISSION_DENIED"));
 
+            // Anti-enumeration on FRIENDS review returns 404; on PUBLIC review returns 403 PERMISSION_DENIED
             mvc.perform(patch("/api/posts/" + reviewId + "/visibility")
                             .header("X-User-Id", actor).header("X-User-Roles", "USER")
-                            .header("Idempotency-Key", "g4-vis-" + actor)
+                            .header("Idempotency-Key", "g4-vis-friends-" + actor)
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("{\"expectedVersion\":1,\"visibility\":\"PUBLIC\"}"))
+                    .andExpect(status().isNotFound());
+
+            mvc.perform(patch("/api/posts/" + customerPublicReviewId + "/visibility")
+                            .header("X-User-Id", actor).header("X-User-Roles", "USER")
+                            .header("Idempotency-Key", "g4-vis-pub-" + actor)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"expectedVersion\":1,\"visibility\":\"FRIENDS\"}"))
                     .andExpect(status().isForbidden())
                     .andExpect(jsonPath("$.code").value("PERMISSION_DENIED"));
 
@@ -394,7 +404,6 @@ class G4FanpageAcceptancePostgresTest {
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.code").value("FANPAGE_REVIEW_FORBIDDEN"));
 
-        String customerPublicReviewId = createPublicReviewAtPlaceA();
         mvc.perform(put("/api/reviews/" + customerPublicReviewId + "/community-rating")
                         .header("X-User-Id", OWNER_A).header("X-User-Roles", "USER")
                         .header("X-Fanpage-Id", PAGE_A_OFFICIAL)
