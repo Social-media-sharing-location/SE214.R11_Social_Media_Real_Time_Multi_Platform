@@ -43,6 +43,9 @@ public class PostService {
     @org.springframework.beans.factory.annotation.Autowired
     private com.socialapp.post.client.PostRelationshipClient typedRelationships;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.socialapp.post.repository.PlaceLinkedPostRepository placeLinkedPosts;
+
     public Post createPost(CreatePostRequest request) {
         String authorId = CurrentUserContext.getUserId();
         if (authorId == null || authorId.isBlank()) {
@@ -248,7 +251,14 @@ public class PostService {
         if (!post.getAuthorId().equals(currentUserId)) {
             throw new ForbiddenException("Only the author can delete this post");
         }
+        java.util.Optional<String> reviewPlaceId = placeLinkedPosts == null
+                ? java.util.Optional.empty()
+                : placeLinkedPosts.reviewPlaceId(id);
         postRepository.delete(post);
+        if (reviewPlaceId.isPresent()) {
+            postRepository.flush();
+            placeLinkedPosts.recalculateAttributeSummary(reviewPlaceId.get());
+        }
     }
 
     public Page<Post> getPostsByAuthor(String authorId, Pageable pageable) {
@@ -411,7 +421,16 @@ public class PostService {
 
     /** Driven by moderation-service's ContentRemovedEvent — idempotent, a no-op if already gone. */
     public void removeForModeration(String postId) {
-        postRepository.findById(postId).ifPresent(postRepository::delete);
+        postRepository.findById(postId).ifPresent(post -> {
+            java.util.Optional<String> reviewPlaceId = placeLinkedPosts == null
+                    ? java.util.Optional.empty()
+                    : placeLinkedPosts.reviewPlaceId(postId);
+            postRepository.delete(post);
+            if (reviewPlaceId.isPresent()) {
+                postRepository.flush();
+                placeLinkedPosts.recalculateAttributeSummary(reviewPlaceId.get());
+            }
+        });
     }
 
     private void rejectIfProfane(String content) {
