@@ -188,6 +188,8 @@ test('Review Focus #3 & #4: FanpageDetail renders verified badge, follow toggle,
   const owner = renderDetail({ selfId: 'u-owner', isManager: false, following: false, locale: 'vi' });
   const verifiedLink = owner.nodes.find(n => n.props?.href === '/places/place-cafe-1');
   assert.ok(verifiedLink, 'Official Verified badge links to /places/place-cafe-1');
+  const ownerInboxLink = owner.nodes.find(n => n.props?.['data-testid'] === 'fanpage-inbox-link');
+  assert.equal(ownerInboxLink?.props?.href, '/messages?fanpage=pg-1', 'Official owner sees Fanpage inbox shortcut');
   assert.match(textOf(owner.tree), /18/);
   assert.match(textOf(owner.tree), /Theo dõi/);
 
@@ -212,15 +214,42 @@ test('Review Focus #3 & #4: FanpageDetail renders verified badge, follow toggle,
     assert.equal(forbidden in createdPayloads[0], false);
   }
 
-  // Non-owner Manager (ADMIN/EDITOR) also sees post composer
+  // Non-owner Manager (ADMIN/EDITOR) also sees post composer and Official Fanpage inbox shortcut
   const manager = renderDetail({ selfId: 'u-editor', isManager: true, following: true, locale: 'en' });
   assert.ok(manager.nodes.some(n => n.props?.['data-form'] === 'fanpage-post'), 'Manager sees post composer');
+  assert.equal(manager.nodes.find(n => n.props?.['data-testid'] === 'fanpage-inbox-link')?.props?.href, '/messages?fanpage=pg-1');
   assert.match(textOf(manager.tree), /Following/);
 
-  // Plain Viewer does NOT see post composer
+  // Plain Viewer does NOT see post composer or Fanpage inbox shortcut
   const viewer = renderDetail({ selfId: 'u-viewer', isManager: false, following: false, locale: 'en' });
   assert.equal(viewer.nodes.some(n => n.props?.['data-form'] === 'fanpage-post'), false, 'Viewer cannot see post composer');
+  assert.equal(viewer.nodes.some(n => n.props?.['data-testid'] === 'fanpage-inbox-link'), false, 'Viewer cannot see Fanpage inbox shortcut');
   assert.match(textOf(viewer.tree), /Follow/);
+
+  // Unverified / blank officialPlaceId page hides Fanpage inbox shortcut even for owner
+  const unverifiedHarness = makeStateHarness([
+    { ...samplePage, verified: false, officialPlaceId: '   ' },
+    null, false, true, [], [], 'posts', false, '', false, '', 'PUBLIC', [], false, '',
+  ]);
+  const unverifiedMod = loadTsx('../src/components/fanpage-detail.tsx', {
+    react: unverifiedHarness.react,
+    'next/link': { __esModule: true, default: 'a' },
+    'lucide-react': new Proxy({}, { get: (_, k) => String(k) }),
+    './social-provider': { useSocial: () => ({ self: { id: 'u-owner' }, locale: 'vi', setLocale() {} }) },
+    '@/lib/i18n': i18n,
+    '@/lib/fanpage-contract': contract,
+    '@/lib/place-contract': placeContract,
+    '@/lib/fanpage-api': {},
+    './fanpage-info-panel': { FanpageInfoPanel: 'fanpage-info-panel' },
+    './fanpage-verification-panel': { FanpageVerificationPanel: 'fanpage-verification-panel' },
+    './fanpage-admins-panel': { FanpageAdminsPanel: 'fanpage-admins-panel' },
+    './secure-media': { SecureImage: 'img' },
+    '@/components/ui/button': { Button: 'button' },
+    '@/components/ui/textarea': { Textarea: 'textarea' },
+  });
+  unverifiedHarness.reset();
+  const unverifiedNodes = flatten(unverifiedMod.FanpageDetail({ id: 'pg-1' }));
+  assert.equal(unverifiedNodes.some(n => n.props?.['data-testid'] === 'fanpage-inbox-link'), false);
 });
 
 function makeEffectHarness(initialStates = []) {
