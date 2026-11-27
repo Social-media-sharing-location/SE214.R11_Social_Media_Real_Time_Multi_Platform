@@ -1,0 +1,339 @@
+"""Connected Chrome E2E tests for SE214-36 /places discovery & filters."""
+import json
+
+from run_connected import control
+from test_connected_places import GEO_COUNTER_SCRIPT, block_maps, login
+from test_next import BASE_URL, check, click, input_text, poll, submit, viewport
+
+
+async def authed_post(browser, path, body):
+    return await browser.evaluate(
+        '''(async () => {
+          const session = JSON.parse(sessionStorage.getItem('vibesocial.session.v1'));
+          const response = await fetch(%s, {
+            method: 'POST',
+            headers: {
+              Authorization: 'Bearer ' + session.accessToken,
+              'Content-Type': 'application/json',
+              'Idempotency-Key': 'e2e-' + Math.random().toString(36).slice(2),
+            },
+            body: %s,
+          });
+          return { status: response.status, payload: await response.json() };
+        })()''' % (json.dumps(path), json.dumps(json.dumps(body)))
+    )
+
+
+async def check_viewport_theme_locale(browser, width, height, theme, locale_btn):
+    await viewport(browser, width, height)
+    await click(browser, f'[data-testid="{locale_btn}"]')
+    expected_lang = "en" if locale_btn == "locale-en" else "vi"
+    await poll(browser, f'document.documentElement.lang === "{expected_lang}"', f"locale {expected_lang} at {width}x{height}")
+    current_theme = await browser.evaluate('document.documentElement.getAttribute("data-theme") || "light"')
+    if current_theme != theme:
+        await click(browser, ".theme-toggle")
+        await poll(browser, f'document.documentElement.getAttribute("data-theme") === "{theme}"', f"theme {theme} at {width}x{height}")
+    expected_label = "Discover places" if expected_lang == "en" else "Khám phá địa điểm"
+    expected_cat = "All" if expected_lang == "en" else "Tất cả"
+    await poll(browser, f'document.body.textContent.includes({json.dumps(expected_label)}) && document.querySelector(\'[data-testid="place-filter-category-all"]\')?.textContent?.includes({json.dumps(expected_cat)})', f"localized filter UI ({expected_lang}) at {width}x{height}")
+    await check(
+        browser,
+        'document.documentElement.scrollWidth <= window.innerWidth',
+        f"zero horizontal overflow on /places at {width}x{height} ({theme}/{expected_lang})",
+    )
+
+
+def seed_discovery_places():
+    places = [
+        {
+            "place": {
+                "id": "hl-loi",
+                "name": "Highlands Coffee",
+                "primaryCategoryId": "cafe",
+                "secondaryCategoryIds": ["bakery", "study"],
+                "businessStatus": "ACTIVE",
+                "recordStatus": "ACTIVE",
+                "location": {
+                    "address": "86 Lê Lợi, Quận 1, TP.HCM",
+                    "latitude": 10.77,
+                    "longitude": 106.7,
+                },
+            },
+            "posts": [],
+            "rating": {"placeId": "hl-loi", "rating": 4.0, "nReview": 2, "summaryVersion": 1},
+        },
+        {
+            "place": {
+                "id": "hl-hue",
+                "name": "Highlands Coffee",
+                "primaryCategoryId": "cafe",
+                "secondaryCategoryIds": [],
+                "businessStatus": "ACTIVE",
+                "recordStatus": "ACTIVE",
+                "location": {
+                    "address": "12 Nguyễn Huệ, Quận 1, TP.HCM",
+                    "latitude": 10.774,
+                    "longitude": 106.703,
+                },
+            },
+            "posts": [],
+            "rating": {"placeId": "hl-hue", "rating": 4.25, "nReview": 2, "summaryVersion": 1},
+        },
+        {
+            "place": {
+                "id": "muoi",
+                "name": "Cà Phê Muối Chú Long",
+                "primaryCategoryId": "cafe",
+                "secondaryCategoryIds": [],
+                "businessStatus": "TEMPORARILY_CLOSED",
+                "recordStatus": "ACTIVE",
+                "location": {
+                    "address": "25 Đường 3 Tháng 2, Đà Lạt",
+                    "latitude": None,
+                    "longitude": None,
+                },
+            },
+            "posts": [],
+            "rating": {"placeId": "muoi", "rating": 4.6, "nReview": 5, "summaryVersion": 1},
+        },
+        {
+            "place": {
+                "id": "pho",
+                "name": "Phở Thìn 13 Lò Đúc",
+                "primaryCategoryId": "restaurant-food",
+                "secondaryCategoryIds": [],
+                "businessStatus": "ACTIVE",
+                "recordStatus": "ACTIVE",
+                "location": {
+                    "address": "13 Lò Đúc, Hai Bà Trưng, Hà Nội",
+                    "latitude": None,
+                    "longitude": None,
+                },
+            },
+            "posts": [],
+            "rating": {"placeId": "pho", "rating": 3.4, "nReview": 3, "summaryVersion": 1},
+        },
+        {
+            "place": {
+                "id": "archived",
+                "name": "Cà Phê Muối lưu trữ",
+                "primaryCategoryId": "cafe",
+                "secondaryCategoryIds": [],
+                "businessStatus": "ACTIVE",
+                "recordStatus": "ARCHIVED",
+                "location": {
+                    "address": "Đà Lạt",
+                    "latitude": None,
+                    "longitude": None,
+                },
+            },
+            "posts": [],
+            "rating": {"placeId": "archived", "rating": 5.0, "nReview": 4, "summaryVersion": 1},
+        },
+    ]
+    for payload in places:
+        res = control("/__test/seed-place", payload)
+        assert res["data"]["seeded"] == payload["place"]["id"]
+
+
+async def run(browser):
+    seed_discovery_places()
+
+    # Guest access to /places (list route, unlike /places/:id) must redirect to /login.
+    await browser.send("Page.addScriptToEvaluateOnNewDocument", {"source": GEO_COUNTER_SCRIPT})
+    await block_maps(browser)
+    await browser.send("Page.navigate", {"url": f"{BASE_URL}/places"})
+    await poll(browser, 'location.pathname === "/login" && document.querySelector("#login-email") !== null', "guest on /places redirects to /login", timeout=15)
+    await check(browser, "window.__geoCalls === 0", "guest redirect makes zero geolocation calls")
+
+    # Authenticated E2E journey starting on browser passed into run().
+    await viewport(browser, 1440, 900)
+    await login(browser, "son@example.test")
+
+    # Seed a PUBLIC SHARE post on `pho` containing "yên tĩnh" to prove post content never leaks into place search.
+    post_res = await authed_post(
+        browser,
+        "/api/posts",
+        {
+            "postType": "SHARE",
+            "visibility": "PUBLIC",
+            "placeId": "pho",
+            "content": "Không gian yên tĩnh bí mật trong bài viết",
+        },
+    )
+    assert post_res["status"] == 201, f"expected 201 for share post, got {post_res}"
+
+    await poll(
+        browser,
+        'document.querySelector(\'[data-testid="spatial-explore-places-link"]\')?.getAttribute("href") === "/places"',
+        "SpatialMapRail renders /places CTA link on /",
+    )
+    await click(browser, 'nav#navMenu a[href="/places"]')
+    await poll(
+        browser,
+        'location.pathname === "/places" && document.querySelector(\'[data-testid="place-discovery-summary"]\') !== null',
+        "navigated to /places via AppShell nav",
+        timeout=15,
+    )
+
+    await poll(
+        browser,
+        '''(() => {
+          const cards = [...document.querySelectorAll('[data-testid^="place-card-"]:not([data-testid^="place-card-view-"]):not([data-testid^="place-card-rating-"]):not([data-testid^="place-card-status-"]):not([data-testid^="place-card-directions-"])')];
+          return cards.length === 4
+            && document.querySelector('[data-testid="place-card-hl-loi"]') !== null
+            && document.querySelector('[data-testid="place-card-hl-hue"]') !== null
+            && document.querySelector('[data-testid="place-card-muoi"]') !== null
+            && document.querySelector('[data-testid="place-card-pho"]') !== null
+            && document.querySelector('[data-testid="place-card-archived"]') === null;
+        })()''',
+        "initial /places shows 4 ACTIVE places and excludes ARCHIVED",
+    )
+    await check(
+        browser,
+        'document.querySelectorAll(\'script[src*="maps.googleapis.com"]\').length === 0 && window.__geoCalls === 0',
+        "zero Google Maps script tags or geolocation calls on /places",
+    )
+    await check(
+        browser,
+        '''(() => {
+          const attrChip = document.querySelector('[data-testid="place-seam-attr-drink-quality"]');
+          const amenityChip = document.querySelector('[data-testid="place-seam-amenity-wifi"]');
+          return Boolean(attrChip?.disabled && amenityChip?.disabled)
+            && document.querySelectorAll('[data-testid^="place-filter-price-"]').length === 0
+            && document.querySelectorAll('[data-testid^="place-filter-area-"]').length === 0;
+        })()''',
+        "disabled Phase-2 attribute/amenity seams rendered without out-of-scope price/area filters",
+    )
+
+    # Category filter (`cafe`) -> 3 places (`pho` excluded)
+    await click(browser, '[data-testid="place-filter-category-cafe"]')
+    await poll(
+        browser,
+        '''document.querySelector('[data-testid="place-filter-category-cafe"]')?.getAttribute('aria-pressed') === 'true'
+           && document.querySelector('[data-testid="place-card-pho"]') === null
+           && document.querySelector('[data-testid="place-card-muoi"]') !== null
+           && document.querySelector('[data-testid="place-discovery-summary"]')?.innerText.includes('3')''',
+        "category=cafe narrows list to 3 cafe places",
+    )
+
+    # MinRating filter (`>= 4.5`) -> only `muoi` (4.6)
+    await click(browser, '[data-testid="place-filter-rating-4.5"]')
+    await poll(
+        browser,
+        '''document.querySelector('[data-testid="place-filter-rating-4.5"]')?.getAttribute('aria-pressed') === 'true'
+           && document.querySelector('[data-testid="place-card-muoi"]') !== null
+           && document.querySelector('[data-testid="place-card-hl-loi"]') === null
+           && document.querySelector('[data-testid="place-card-hl-hue"]') === null
+           && document.querySelector('[data-testid="place-discovery-summary"]')?.innerText.includes('1')''',
+        "category=cafe + minRating=4.5 narrows list to muoi",
+    )
+
+    # Clear all filters
+    await click(browser, '[data-testid="place-filter-clear"]')
+    await poll(
+        browser,
+        'document.querySelector(\'[data-testid="place-card-pho"]\') !== null && document.querySelector(\'[data-testid="place-discovery-summary"]\')?.innerText.includes("4")',
+        "clear all restores all 4 ACTIVE places",
+    )
+
+    # Keyword query from post content ("yên tĩnh") must return empty state (zero post-content leakage)
+    await input_text(browser, '[data-testid="place-filter-search"]', 'yên tĩnh')
+    await submit(browser, '[data-testid="place-filter-form"]')
+    await poll(
+        browser,
+        'document.querySelector(\'[data-testid="place-discovery-empty"]\') !== null && document.querySelector(\'[data-testid="place-discovery-empty-clear"]\') !== null',
+        "post-content keyword yields empty discovery state",
+    )
+    await click(browser, '[data-testid="place-discovery-empty-clear"]')
+    await poll(
+        browser,
+        'document.querySelector(\'[data-testid="place-card-pho"]\') !== null && document.querySelector(\'[data-testid="place-discovery-summary"]\')?.innerText.includes("4")',
+        "empty-state clear button restores 4 places",
+    )
+
+    # Vietnamese folded query ("da lat") returns ONLY active `muoi`, never `archived`
+    await input_text(browser, '[data-testid="place-filter-search"]', 'da lat')
+    await submit(browser, '[data-testid="place-filter-form"]')
+    await poll(
+        browser,
+        '''document.querySelector('[data-testid="place-card-muoi"]') !== null
+           && document.querySelector('[data-testid="place-card-archived"]') === null
+           && document.querySelector('[data-testid="place-card-hl-loi"]') === null
+           && document.querySelector('[data-testid="place-discovery-summary"]')?.innerText.includes('1')''',
+        "folded Vietnamese keyword 'da lat' finds only active muoi",
+    )
+    await click(browser, '[data-testid="place-filter-search-clear"]')
+    await poll(
+        browser,
+        'document.querySelector(\'[data-testid="place-discovery-summary"]\')?.innerText.includes("4")',
+        "search input clear button restores 4 places",
+    )
+
+    # Client-side validation guard (>10 unique keywords)
+    await input_text(browser, '[data-testid="place-filter-search"]', 'w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11')
+    await poll(
+        browser,
+        'document.querySelector(\'[data-testid="place-filter-validation"]\') !== null && document.querySelector(\'[data-testid="place-filter-submit"]\')?.disabled === true',
+        "client validation blocks >10 keyword submission",
+    )
+    await click(browser, '[data-testid="place-filter-search-clear"]')
+    await poll(
+        browser,
+        'document.querySelector(\'[data-testid="place-filter-validation"]\') === null && document.querySelector(\'[data-testid="place-discovery-summary"]\')?.innerText.includes("4")',
+        "clearing invalid input clears alert and restores results",
+    )
+
+    # Error & retry recovery path
+    control("/__test/fail-next", {"method": "GET", "path": "/api/places", "status": 502, "message": "Temporary places outage"})
+    await click(browser, '[data-testid="place-filter-rating-4"]')
+    await poll(
+        browser,
+        'document.querySelector(\'[data-testid="place-discovery-retry"]\') !== null && document.body.innerText.includes("Temporary places outage")',
+        "failed /api/places request shows alert and retry button",
+    )
+    await click(browser, '[data-testid="place-discovery-retry"]')
+    await poll(
+        browser,
+        '''document.querySelector('[data-testid="place-discovery-retry"]') === null
+           && document.querySelector('[data-testid="place-card-muoi"]') !== null
+           && document.querySelector('[data-testid="place-card-hl-hue"]') !== null
+           && document.querySelector('[data-testid="place-card-hl-loi"]') !== null
+           && document.querySelector('[data-testid="place-discovery-summary"]')?.innerText.includes('3')''',
+        "retry recovers /api/places with 3 matching places",
+    )
+    await click(browser, '[data-testid="place-filter-clear"]')
+    await poll(
+        browser,
+        'document.querySelector(\'[data-testid="place-discovery-summary"]\')?.innerText.includes("4")',
+        "clear after retry restores 4 places",
+    )
+
+    # Navigate to /places/hl-loi and back via detail-back-link
+    await click(browser, '[data-testid="place-card-view-hl-loi"]')
+    await poll(
+        browser,
+        'location.pathname === "/places/hl-loi" && document.querySelector(\'[data-testid="detail-back-link"]\')?.getAttribute("href") === "/places"',
+        "card click opens /places/hl-loi with backHref=/places",
+        timeout=15,
+    )
+    await click(browser, '[data-testid="detail-back-link"]')
+    await poll(
+        browser,
+        'location.pathname === "/places" && document.querySelector(\'[data-testid="place-discovery-summary"]\') !== null',
+        "detail-back-link returns to /places",
+        timeout=15,
+    )
+
+    # Responsive & bilingual / theme verification across desktop, mobile, and narrow 320px viewports
+    await check_viewport_theme_locale(browser, 1440, 900, "dark", "locale-en")
+    await check_viewport_theme_locale(browser, 375, 812, "light", "locale-vi")
+    await check_viewport_theme_locale(browser, 320, 640, "dark", "locale-en")
+
+    # Verify zero Phase-2 params were ever sent and geolocation was untouched.
+    state = control("/__test/state")
+    place_queries = [req["query"] for req in state["requests"] if req["method"] == "GET" and req["path"] == "/api/places"]
+    assert place_queries, "expected recorded GET /api/places requests"
+    assert all("attributeIds" not in q and "amenityIds" not in q for q in place_queries), f"deferred params leaked: {place_queries}"
+    assert any(q.get("q") == "da lat" for q in place_queries), f"expected q=da lat request: {place_queries}"
+    await check(browser, "window.__geoCalls === 0", "entire discovery journey made zero geolocation calls")

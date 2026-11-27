@@ -11,7 +11,7 @@ function storage() {
   const values = new Map();
   return { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value), removeItem: key => values.delete(key) };
 }
-async function fixture(t, handler) {
+async function fixture(t, handler, clientOptions = {}) {
   const calls = [];
   const server = createServer(async (req, res) => {
     let raw = '';
@@ -24,7 +24,7 @@ async function fixture(t, handler) {
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => { server.closeAllConnections(); server.close(); });
-  return { calls, client: new ApiClient({ baseUrl: `http://127.0.0.1:${server.address().port}`, storage: storage() }) };
+  return { calls, client: new ApiClient({ baseUrl: `http://127.0.0.1:${server.address().port}`, storage: storage(), ...clientOptions }) };
 }
 const available = { skip: !ApiClient };
 test('login sends credentials, unwraps data and attaches Bearer to subsequent requests', available, async t => {
@@ -60,22 +60,100 @@ test('failed refresh clears the session without retry loops', available, async t
   assert.equal(calls.length, 2);
 });
 test('temporary refresh server failure preserves the session for retry', available, async t => {
+  let clock = 10_000;
   let refreshFails = true;
-  const { client } = await fixture(t, c => {
-    if (c.path === '/api/auth/refresh' && refreshFails) return { status: 503, body: { success: false, message: 'temporarily unavailable' } };
-    if (c.path === '/api/auth/refresh') return { body: { success: true, data: { accessToken: 'access-new' } } };
-    return c.authorization === 'Bearer access-new'
-      ? { body: { success: true, data: 'loaded' } }
-      : { status: 401, body: { success: false, message: 'expired' } };
-  });
+  const { client } = await fixture(
+    t,
+    c => {
+      if (c.path === '/api/auth/refresh' && refreshFails) return { status: 503, body: { success: false, message: 'temporarily unavailable' } };
+      if (c.path === '/api/auth/refresh') return { body: { success: true, data: { accessToken: 'access-new' } } };
+      return c.authorization === 'Bearer access-new'
+        ? { body: { success: true, data: 'loaded' } }
+        : { status: 401, body: { success: false, message: 'expired' } };
+    },
+    { now: () => clock, refreshBackoffMs: 1_000 },
+  );
   client.setSession(session);
 
   await assert.rejects(client.request('/api/feed/me'), error => error instanceof ApiError && error.status === 503);
   assert.deepEqual(client.getSession(), session);
 
+  clock += 1_000;
   refreshFails = false;
   assert.equal(await client.request('/api/feed/me'), 'loaded');
   assert.equal(client.getSession().accessToken, 'access-new');
+});
+test('JSON and HTML 403 on /api/auth/refresh preserve session while 401 clears it', available, async t => {
+  for (const response of [
+    { status: 403, body: { success: false, message: 'WAF blocked' } },
+    { status: 403, raw: '<html>403 Forbidden</html>', type: 'text/html' },
+  ]) {
+    const { client, calls } = await fixture(t, c =>
+      c.path === '/api/auth/refresh' ? response : { status: 401, body: { success: false, message: 'expired' } },
+    );
+    client.setSession(session);
+    await assert.rejects(client.request('/api/feed/me'), err => err instanceof ApiError && err.status === 403);
+    assert.deepEqual(client.getSession(), session, 'transient 403 on refresh must not log out');
+    assert.equal(calls.filter(c => c.path === '/api/auth/refresh').length, 1);
+  }
+  const { client: client401 } = await fixture(t, () => ({ status: 401, body: { success: false, message: 'expired' } }));
+  client401.setSession(session);
+  await assert.rejects(client401.request('/api/feed/me'), err => err instanceof ApiError && err.status === 401);
+  assert.equal(client401.getSession(), null);
+});
+test('transient refresh failures apply exponential backoff (1s, 2s, 4s, capped) and reset on success or setSession', available, async t => {
+  let clock = 10_000;
+  let refreshMode = '503';
+  const { client, calls } = await fixture(
+    t,
+    c => {
+      if (c.path === '/api/auth/refresh') {
+        if (refreshMode === '503') return { status: 503, body: { success: false, message: 'outage' } };
+        return { body: { success: true, data: { accessToken: 'access-recovered' } } };
+      }
+      return c.authorization === 'Bearer access-recovered'
+        ? { body: { success: true, data: 'ok' } }
+        : { status: 401, body: { success: false, message: 'expired' } };
+    },
+    { now: () => clock, refreshBackoffMs: 1_000, maxRefreshBackoffMs: 4_000 },
+  );
+  client.setSession(session);
+  const refreshCount = () => calls.filter(c => c.path === '/api/auth/refresh').length;
+
+  await assert.rejects(client.request('/api/feed/me'), err => err instanceof ApiError && err.status === 503);
+  assert.equal(refreshCount(), 1);
+  clock += 999;
+  await assert.rejects(client.request('/api/feed/me'), err => err instanceof ApiError && err.status === 503);
+  assert.equal(refreshCount(), 1, 'suppressed inside 1s backoff window');
+
+  clock += 1;
+  await assert.rejects(client.request('/api/feed/me'), err => err instanceof ApiError && err.status === 503);
+  assert.equal(refreshCount(), 2);
+  clock += 1_999;
+  await assert.rejects(client.request('/api/feed/me'), err => err instanceof ApiError && err.status === 503);
+  assert.equal(refreshCount(), 2, 'suppressed inside 2s backoff window');
+
+  clock += 1;
+  await assert.rejects(client.request('/api/feed/me'), err => err instanceof ApiError && err.status === 503);
+  assert.equal(refreshCount(), 3);
+  clock += 3_999;
+  await assert.rejects(client.request('/api/feed/me'), err => err instanceof ApiError && err.status === 503);
+  assert.equal(refreshCount(), 3, 'suppressed inside capped 4s backoff window');
+
+  clock += 1;
+  refreshMode = 'ok';
+  assert.equal(await client.request('/api/feed/me'), 'ok');
+  assert.equal(refreshCount(), 4);
+
+  // Backoff counter reset to 0 on recovery -> next failure waits 1s, not 4s
+  refreshMode = '503';
+  client.setSession(session);
+  await assert.rejects(client.request('/api/feed/me'), err => err instanceof ApiError && err.status === 503);
+  assert.equal(refreshCount(), 5);
+  refreshMode = 'ok';
+  client.setSession({ ...session, accessToken: 'access-stale-2' });
+  assert.equal(await client.request('/api/feed/me'), 'ok');
+  assert.equal(refreshCount(), 6, 'setSession resets backoff immediately without waiting 1s');
 });
 test('a delayed 401 for an old token uses the token already refreshed by another request', available, async t => {
   let refreshes = 0;

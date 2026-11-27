@@ -26,9 +26,31 @@ export class ApiClient {
   private refreshPromise: Promise<void> | null = null;
   private listeners = new Set<() => void>();
   private storage?: SessionStorage;
-  constructor(options: { baseUrl?: string; storage?: SessionStorage } = {}) {
+  private now: () => number;
+  private refreshBackoffMs: number;
+  private maxRefreshBackoffMs: number;
+  private refreshFailures = 0;
+  private refreshRetryAt = 0;
+  private lastRefreshError: unknown = null;
+  constructor(
+    options: {
+      baseUrl?: string;
+      storage?: SessionStorage;
+      now?: () => number;
+      refreshBackoffMs?: number;
+      maxRefreshBackoffMs?: number;
+    } = {},
+  ) {
     this.baseUrl = (options.baseUrl ?? "").replace(/\/$/, "");
     this.storage = options.storage;
+    this.now = options.now ?? (() => Date.now());
+    this.refreshBackoffMs = Math.max(0, options.refreshBackoffMs ?? 1_000);
+    this.maxRefreshBackoffMs = Math.max(this.refreshBackoffMs, options.maxRefreshBackoffMs ?? 30_000);
+  }
+  private resetRefreshBackoff() {
+    this.refreshFailures = 0;
+    this.refreshRetryAt = 0;
+    this.lastRefreshError = null;
   }
   getSession() { return this.session; }
   getVersion() { return this.epoch; }
@@ -48,6 +70,7 @@ export class ApiClient {
     this.epoch++;
     this.session = session;
     this.refreshPromise = null;
+    this.resetRefreshBackoff();
     this.persist();
   }
   restoreSession() {
@@ -162,6 +185,9 @@ export class ApiClient {
   }
   private async refresh() {
     if (!this.refreshPromise) {
+      if (this.refreshRetryAt > 0 && this.now() < this.refreshRetryAt) {
+        throw this.lastRefreshError ?? new ApiError("Máy chủ xác thực đang bận. Vui lòng thử lại sau.", 503);
+      }
       const epoch = this.epoch;
       const refreshToken = this.session?.refreshToken;
       this.refreshPromise = (async () => {
@@ -172,9 +198,19 @@ export class ApiClient {
           });
           if (epoch !== this.epoch || !this.session) throw new SessionChangedError();
           this.session = { ...this.session, ...tokens };
+          this.resetRefreshBackoff();
           this.persist();
         } catch (error) {
-          if (epoch === this.epoch && error instanceof ApiError && (error.status === 401 || error.status === 403)) this.setSession(null);
+          if (epoch === this.epoch) {
+            if (error instanceof ApiError && error.status === 401) {
+              this.setSession(null);
+            } else if (!(error instanceof SessionChangedError)) {
+              this.refreshFailures += 1;
+              this.lastRefreshError = error;
+              const delay = Math.min(this.maxRefreshBackoffMs, this.refreshBackoffMs * 2 ** (this.refreshFailures - 1));
+              this.refreshRetryAt = this.now() + delay;
+            }
+          }
           throw error;
         } finally {
           if (epoch === this.epoch) this.refreshPromise = null;

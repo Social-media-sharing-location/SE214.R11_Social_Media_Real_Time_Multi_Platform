@@ -3,6 +3,7 @@ package com.socialapp.post.service;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.socialapp.common.exception.GlobalExceptionHandler;
+import com.socialapp.common.security.CurrentUserContext;
 import com.socialapp.post.controller.PlaceController;
 import com.socialapp.post.repository.PlaceReadRepository;
 import org.flywaydb.core.Flyway;
@@ -12,18 +13,21 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import java.text.Normalizer;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -206,6 +210,117 @@ class PlaceSearchPostgresTest {
     void placeDetailCarriesCategoryNamesToo() throws Exception {
         mvc.perform(get("/api/places/hl-loi")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.primaryCategory.name").value("Café"))
-                .andExpect(jsonPath("$.data.secondaryCategories[1].id").value("study"));
+                .andExpect(jsonPath("$.data.secondaryCategories[1].id").value("study"))
+                .andExpect(jsonPath("$.data.rating").value(org.hamcrest.Matchers.nullValue()))
+                .andExpect(jsonPath("$.data.reviewCount").value(0));
+    }
+
+    @Test
+    void filtersByMinRatingUsingLiveReviewScoringAndCommunityWeights() throws Exception {
+        Instant t1 = Instant.parse("2026-11-20T10:00:00Z");
+        Instant t2 = Instant.parse("2026-11-21T10:00:00Z");
+        // hl-loi: alice's older score=2 is superseded by newer score=5 with 1 community rating of 3 => P=4.0, w=2.0 -> 4.0
+        jdbc.update("""
+                insert into posts(id, author_id, content, privacy, post_type, place_id, publish_status, published_at, edit_count, version)
+                values ('rev-loi-old', 'alice', 'Cũ', 'PUBLIC', 'REVIEW', 'hl-loi', 'PUBLISHED', '2026-11-20T10:00:00Z', null, 1),
+                       ('rev-loi-new', 'alice', 'Mới', 'PUBLIC', 'REVIEW', 'hl-loi', 'PUBLISHED', '2026-11-21T10:00:00Z', null, 1),
+                       ('rev-hue-a', 'alice', 'Tốt', 'PUBLIC', 'REVIEW', 'hl-hue', 'PUBLISHED', '2026-11-20T10:00:00Z', null, 1),
+                       ('rev-hue-b', 'bob', 'Ổn', 'PUBLIC', 'REVIEW', 'hl-hue', 'PUBLISHED', '2026-11-21T10:00:00Z', null, 1),
+                       ('rev-closed', 'carol', 'Từng ngon', 'PUBLIC', 'REVIEW', 'closed', 'PUBLISHED', '2026-11-21T10:00:00Z', null, 1),
+                       ('share-unrated', 'alice', 'Quán 5 sao xuất sắc', 'PUBLIC', 'SHARE', 'no-address', 'PUBLISHED', '2026-11-21T10:00:00Z', 0, 1),
+                       ('rev-deleted', 'bob', 'Đã xóa', 'PUBLIC', 'REVIEW', 'no-address', 'DELETED', null, null, 1)
+                """);
+        jdbc.update("""
+                insert into review_data(post_id, author_score)
+                values ('rev-loi-old', 2), ('rev-loi-new', 5), ('rev-hue-a', 5), ('rev-hue-b', 4), ('rev-closed', 3), ('rev-deleted', 5)
+                """);
+        jdbc.update("""
+                insert into community_ratings(review_post_id, rater_id, score)
+                values ('rev-loi-new', 'rater-1', 3),
+                       ('rev-hue-b', 'rater-1', 4), ('rev-hue-b', 'rater-2', 4), ('rev-hue-b', 'rater-3', 4)
+                """);
+        // muoi has no REVIEW post history -> falls back to place_rating_summary; merged is non-ACTIVE -> excluded;
+        // no-address has a DELETED REVIEW in posts -> stale summary row must be ignored.
+        jdbc.update("""
+                insert into place_rating_summary(place_id, rating, review_count)
+                values ('muoi', 4.6000, 5), ('merged', 5.0000, 9), ('no-address', 5.0000, 1)
+                """);
+
+        var expectedHue = ReviewScoring.placeScore(List.of(
+                new ReviewScoring.ReviewInput("rev-hue-a", "alice", t1, "PUBLISHED", 5, 0, null),
+                new ReviewScoring.ReviewInput("rev-hue-b", "bob", t2, "PUBLISHED", 4, 3, 4.0)
+        ));
+        assertThat(expectedHue.rating()).isEqualTo(4.25);
+
+        var min4 = search("minRating", "4");
+        assertThat(min4.get("totalElements").asLong()).isEqualTo(3);
+        var items = min4.get("content");
+        assertThat(items.get(0).get("id").asText()).isEqualTo("muoi");
+        assertThat(items.get(0).get("rating").asDouble()).isEqualTo(4.6);
+        assertThat(items.get(0).get("reviewCount").asInt()).isEqualTo(5);
+        assertThat(items.get(1).get("id").asText()).isEqualTo("hl-hue");
+        assertThat(items.get(1).get("rating").asDouble()).isEqualTo(expectedHue.rating());
+        assertThat(items.get(1).get("reviewCount").asInt()).isEqualTo(expectedHue.reviewCount());
+        assertThat(items.get(2).get("id").asText()).isEqualTo("hl-loi");
+        assertThat(items.get(2).get("rating").asDouble()).isEqualTo(4.0);
+        assertThat(items.get(2).get("reviewCount").asInt()).isEqualTo(1);
+
+        // Permanently closed ACTIVE place with score 3 is discoverable at minRating=1; unrated/merged are excluded.
+        var min1Ids = new ArrayList<String>();
+        search("minRating", "1").get("content").forEach(node -> min1Ids.add(node.get("id").asText()));
+        assertThat(min1Ids).containsExactly("muoi", "hl-hue", "hl-loi", "closed");
+
+        // Combined q + categoryId + minRating
+        var combined = search("q", "highlands", "categoryId", "study", "minRating", "4");
+        assertThat(combined.get("totalElements").asLong()).isEqualTo(1);
+        assertThat(combined.at("/content/0/id").asText()).isEqualTo("hl-loi");
+
+        // Empty result above max rating and zero SHARE content match
+        var empty = search("categoryId", "cafe", "minRating", "4.8");
+        assertThat(empty.get("content")).isEmpty();
+        assertThat(empty.get("totalElements").asLong()).isZero();
+        assertThat(ids("5 sao")).isEmpty();
+
+        // Unrated place preserves rating: null, reviewCount: 0
+        mvc.perform(get("/api/places/no-address")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.rating").value(org.hamcrest.Matchers.nullValue()))
+                .andExpect(jsonPath("$.data.reviewCount").value(0));
+    }
+
+    @Test
+    void rejectsInvalidMinRatingDuplicatesAndDeferredFilters() throws Exception {
+        for (String bad : new String[]{"", " ", "abc", "NaN", "Infinity", "-Infinity", "0", "0.99", "5.01"}) {
+            mvc.perform(get("/api/places").param("minRating", bad))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.success").value(false));
+        }
+        for (String ok : new String[]{"1", "1.0", "5", "5.0"}) {
+            mvc.perform(get("/api/places").param("minRating", ok)).andExpect(status().isOk());
+        }
+        mvc.perform(get("/api/places").param("minRating", "3").param("minRating", "4"))
+                .andExpect(status().isBadRequest());
+        mvc.perform(get("/api/places").param("attributeIds", "quiet-space"))
+                .andExpect(status().isBadRequest());
+        mvc.perform(get("/api/places").param("amenityIds", "wifi"))
+                .andExpect(status().isBadRequest());
+
+        jdbc.update("""
+                insert into posts(id, author_id, content, privacy, post_type, place_id, publish_status, published_at, edit_count, version)
+                values ('rev-patch', 'alice', 'Đáng thử', 'PUBLIC', 'REVIEW', 'hl-loi', 'PUBLISHED', '2026-11-21T10:00:00Z', null, 1)
+                """);
+        jdbc.update("insert into review_data(post_id, author_score) values ('rev-patch', 4)");
+        jdbc.update("insert into community_ratings(review_post_id, rater_id, score) values ('rev-patch', 'bob', 5)");
+        try {
+            CurrentUserContext.setForTests("operator", List.of("ADMIN"));
+            mvc.perform(patch("/api/places/hl-loi")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"name\":\"Highlands Coffee Flagship\"}"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.name").value("Highlands Coffee Flagship"))
+                    .andExpect(jsonPath("$.data.rating").value(4.5))
+                    .andExpect(jsonPath("$.data.reviewCount").value(1));
+        } finally {
+            CurrentUserContext.clearForTests();
+        }
     }
 }

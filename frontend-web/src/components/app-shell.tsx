@@ -16,6 +16,7 @@ import {
   LogOut,
   MapPin,
   Plus,
+  Store,
 } from "lucide-react";
 import { Button } from "./ui/button";
 import { useSocial } from "./social-provider";
@@ -27,6 +28,7 @@ import { assetUrl } from "@/lib/adapters";
 import { monogramAvatarDataUrl, resolveAvatarSrc } from "@/lib/avatar";
 import { DEFAULT_LOCALE, resolveLocaleTools, translate, type CopyKey, type Locale } from "@/lib/i18n";
 import { useProposalAdminAccess } from "./proposal-admin-access";
+import { FanpageAdminNavItem } from "./fanpage-admin-nav";
 
 export type SpatialFocusValue = {
   activePlaceId: string | null;
@@ -94,13 +96,16 @@ function detailRoute(path: string) {
   return (
     section === "post" ||
     section === "profile" ||
-    section === "places" ||
+    (section === "places" && !!segment) ||
+    (section === "pages" && !!segment) ||
     (section === "messages" && !!segment)
   );
 }
 
 const destinations: readonly (readonly [string, CopyKey, typeof Compass])[] = [
   ["", "nav.feed", Compass],
+  ["places", "nav.places", MapPin],
+  ["pages", "nav.pages", Store],
   ["messages", "nav.messages", Mail],
   ["friends", "nav.friends", Users],
   ["notifications", "nav.notifications", Bell],
@@ -297,14 +302,18 @@ export function AppShell({ children }: { children: ReactNode }) {
   const backHref = (() => {
     if (section === "post")
       return returnSource && !returnSource.startsWith("/post/") ? returnSource : "/";
-    if (section === "places")
-      return returnSource && !returnSource.startsWith("/places") ? returnSource : "/";
+    if (section === "places" && pathname !== "/places")
+      return returnSource && !returnSource.startsWith("/places/") ? returnSource : "/places";
     if (section === "profile")
       return isSelf
         ? null
         : returnSource && !returnSource.startsWith("/profile")
           ? returnSource
           : "/friends";
+    if (section === "pages" && pathname !== "/pages")
+      return returnSource && !returnSource.startsWith("/pages/")
+        ? returnSource
+        : "/pages";
     if (section === "messages" && pathname !== "/messages") return "/messages";
     return null;
   })();
@@ -317,7 +326,9 @@ export function AppShell({ children }: { children: ReactNode }) {
         ? "friends"
         : pathname === "/proposals/admin"
           ? "proposals/admin"
-          : section;
+          : pathname === "/pages/verifications/admin"
+            ? "pages/verifications/admin"
+            : section;
 
   const title =
     (
@@ -328,7 +339,8 @@ export function AppShell({ children }: { children: ReactNode }) {
         settings: t("settings.title"),
         profile: isSelf ? (locale === "en" ? "My profile" : "Trang cá nhân") : (locale === "en" ? "Profile" : "Hồ sơ"),
         post: t("nav.feed"),
-        places: t("shell.guestPlaceHeading"),
+        places: pathname === "/places" ? t("nav.places") : t("shell.guestPlaceHeading"),
+        pages: pathname === "/pages/verifications/admin" ? t("fanpage.adminQueueTitle") : t("nav.pages"),
         proposals: pathname === "/proposals/admin" ? t("proposals.adminTitle") : t("proposals.pageTitle"),
       } as Record<string, string>
     )[section] || t("post.notFound");
@@ -634,6 +646,10 @@ export function AppShell({ children }: { children: ReactNode }) {
                   </Link>
                 );
               })}
+              <FanpageAdminNavItem
+                active={pathname === "/pages/verifications/admin"}
+                label={t("nav.fanpageAdmin")}
+              />
               {process.env.NEXT_PUBLIC_PROPOSALS_FIXTURE_PREVIEW === "1" && proposalAdmin.authorized && (
                 <Link
                   className={`nav-item inline-flex items-center gap-1.5 rounded-full px-2.5 sm:px-3 h-8 lg:h-9 text-xs lg:text-[12.5px] font-semibold shrink-0 no-underline ${pathname === "/proposals/admin" ? "active" : ""}`}

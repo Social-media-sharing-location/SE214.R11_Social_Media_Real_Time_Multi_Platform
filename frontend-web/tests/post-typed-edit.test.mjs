@@ -392,3 +392,74 @@ test('handles 409 CONCURRENT_MODIFICATION & SHARE_EDIT_LIMIT_REACHED and locks c
     'PERMANENTLY_CLOSED place hides visibility upgrade',
   );
 });
+
+test('PR108-1 & PR108-3: omitted publishStatus hydrates via loadPost, aborts if non-PUBLISHED, and SHARE prechecks before uploading media', async () => {
+  // 1. Feed post with publishStatus omitted allows edit, hydrates via loadPost even when version/editCount present, and saves
+  const feedShare = sharePost({ publishStatus: undefined, version: 2, editCount: 0 });
+  const hydratedShare = sharePost({ publishStatus: 'PUBLISHED', version: 3, editCount: 1, text: 'Hydrated from server' });
+  const okH = typedEditHarness({
+    post: feedShare,
+    placesById: { 'place-1': activePlace },
+    loadPost: async () => hydratedShare,
+  });
+  const okMenuLabel = okH.find(n => n.type === 'dropdown-item' && n.props?.['data-menu-action'] === 'edit');
+  assert.ok(okMenuLabel, 'edit menu item shown when publishStatus is omitted');
+  assert.equal(Boolean(okMenuLabel.props.disabled), false);
+  await okH.openEdit();
+  assert.deepEqual(okH.loadedPosts, ['share-1'], 'omitted publishStatus triggers loadPost hydration');
+  assert.equal(okH.find(n => n.props?.['data-testid'] === 'edit-post-textarea')?.props?.value, 'Hydrated from server');
+  okH.find(n => n.props?.['data-testid'] === 'edit-post-textarea').props.onChange({ target: { value: 'Edited after hydration' } });
+  okH.render();
+  await okH.submitEdit();
+  assert.equal(okH.shareEdits.length, 1);
+  assert.equal(okH.shareEdits[0].body.expectedVersion, 3);
+
+  // 2. Feed post with publishStatus omitted that hydrates as PENDING_PLACE closes edit dialog and shows error toast
+  const pendingHydrateH = typedEditHarness({
+    post: sharePost({ publishStatus: undefined }),
+    placesById: { 'place-1': activePlace },
+    loadPost: async () => sharePost({ publishStatus: 'PENDING_PLACE' }),
+  });
+  await pendingHydrateH.openEdit();
+  assert.equal(pendingHydrateH.find(n => n.props?.['data-testid'] === 'typed-edit-dialog'), undefined, 'non-PUBLISHED hydration closes edit dialog');
+  assert.ok(pendingHydrateH.toasts.length >= 1, 'non-PUBLISHED hydration emits error toast');
+
+  // 3. Invalid SHARE edit draft (cleared text or kept external URL) with pending file upload fails precheck with ZERO uploadMedia calls
+  let uploadCalls = 0;
+  const precheckH = typedEditHarness({
+    post: sharePost(),
+    placesById: { 'place-1': activePlace },
+    uploadMedia: async file => {
+      uploadCalls++;
+      return { url: `/api/media/u-${uploadCalls}/content/${file.name}`, mediaId: `u-${uploadCalls}`, name: file.name, type: 'image' };
+    },
+  });
+  await precheckH.openEdit();
+  precheckH.find(n => n.props?.['data-testid'] === 'edit-post-textarea').props.onChange({ target: { value: '   ' } });
+  precheckH.render();
+  precheckH.find(n => n.props?.['data-testid'] === 'edit-media-input').props.onChange({
+    target: { files: [{ name: 'wasted.png', type: 'image/png', size: 100 }], value: '' },
+  });
+  precheckH.render();
+  await precheckH.submitEdit();
+  assert.equal(uploadCalls, 0, 'invalid SHARE draft must not upload pending media');
+  assert.equal(precheckH.shareEdits.length, 0);
+  assert.equal(precheckH.alerts().length, 1);
+
+  const extPrecheckH = typedEditHarness({
+    post: sharePost({ media: [{ url: 'https://cdn.example/legacy.jpg', type: 'image', name: 'legacy.jpg' }] }),
+    placesById: { 'place-1': activePlace },
+    uploadMedia: async file => {
+      uploadCalls++;
+      return { url: `/api/media/u-${uploadCalls}/content/${file.name}`, mediaId: `u-${uploadCalls}`, name: file.name, type: 'image' };
+    },
+  });
+  await extPrecheckH.openEdit();
+  extPrecheckH.find(n => n.props?.['data-testid'] === 'edit-media-input').props.onChange({
+    target: { files: [{ name: 'ext-blocked.png', type: 'image/png', size: 100 }], value: '' },
+  });
+  extPrecheckH.render();
+  await extPrecheckH.submitEdit();
+  assert.equal(uploadCalls, 0, 'external URL guard must reject before uploading pending media');
+  assert.equal(extPrecheckH.alerts().length, 1);
+});

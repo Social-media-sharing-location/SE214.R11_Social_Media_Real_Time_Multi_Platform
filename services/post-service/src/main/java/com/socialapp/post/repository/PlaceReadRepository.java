@@ -27,6 +27,7 @@ public class PlaceReadRepository {
     private final String secondaryCategories;
     private final String categoriesTable;
     private final String placesTable;
+    private final String ratingLateral;
     private final NamedParameterJdbcTemplate namedJdbc;
 
     public PlaceReadRepository(JdbcTemplate jdbc, @Value("${spring.flyway.default-schema}") String schema) {
@@ -36,6 +37,58 @@ public class PlaceReadRepository {
         categoriesTable = quotedSchema + ".categories";
         placesTable = quotedSchema + ".places";
         secondaryCategories = quotedSchema + ".place_secondary_categories";
+        String postsTable = quotedSchema + ".posts";
+        String reviewDataTable = quotedSchema + ".review_data";
+        String communityRatingsTable = quotedSchema + ".community_ratings";
+        String ratingSummaryTable = quotedSchema + ".place_rating_summary";
+        ratingLateral = " " + """
+                cross join lateral (
+                    with live_reviews as (
+                        select distinct on (rp.author_id collate "C")
+                               rp.id, rd.author_score
+                        from %1$s rp
+                        join %2$s rd on rd.post_id = rp.id
+                        where rp.place_id = p.id
+                          and rp.post_type = 'REVIEW'
+                          and rp.publish_status = 'PUBLISHED'
+                          and rp.published_at is not null
+                        order by rp.author_id collate "C", rp.published_at desc, rp.id collate "C" desc
+                    ),
+                    scored as (
+                        select (1.0::float8 + ln(1.0::float8 + cr.n::float8) / ln(2.0::float8)) as w,
+                               case when cr.n = 0 or cr.avg_score is null
+                                    then lr.author_score::float8
+                                    else 0.5::float8 * lr.author_score::float8 + 0.5::float8 * cr.avg_score
+                               end as p_score
+                        from live_reviews lr
+                        cross join lateral (
+                            select count(*) as n, avg(c.score)::float8 as avg_score
+                            from %3$s c
+                            where c.review_post_id = lr.id
+                        ) cr
+                    ),
+                    live_agg as (
+                        select count(*)::int as review_count,
+                               case when count(*) = 0 then null::float8
+                                    else (floor(((sum(w * p_score) / sum(w)) * 10000.0::float8) + 0.5::float8) / 10000.0::float8)::float8
+                               end as rating
+                        from scored
+                    )
+                    select case
+                               when la.review_count > 0 then la.rating
+                               when exists (select 1 from %1$s rp2 where rp2.place_id = p.id and rp2.post_type = 'REVIEW') then null::float8
+                               when prs.review_count > 0 and prs.rating is not null then prs.rating::float8
+                               else null::float8
+                           end as effective_rating,
+                           case
+                               when la.review_count > 0 then la.review_count
+                               when exists (select 1 from %1$s rp2 where rp2.place_id = p.id and rp2.post_type = 'REVIEW') then 0
+                               when prs.review_count > 0 and prs.rating is not null then prs.review_count
+                               else 0
+                           end as effective_review_count
+                    from live_agg la
+                    left join %4$s prs on prs.place_id = p.id
+                ) rs\s""".formatted(postsTable, reviewDataTable, communityRatingsTable, ratingSummaryTable);
         projection = """
                 select p.id, p.name, p.primary_category_id, p.business_status, p.record_status,
                        p.address, p.latitude, p.longitude,
@@ -43,26 +96,33 @@ public class PlaceReadRepository {
                        array(select sc.category_id from %2$s sc
                              where sc.place_id = p.id order by sc.category_id) as secondary_ids,
                        array(select c.name from %2$s sc join %1$s c on c.id = sc.category_id
-                             where sc.place_id = p.id order by sc.category_id) as secondary_names
+                             where sc.place_id = p.id order by sc.category_id) as secondary_names,
+                       rs.effective_rating, rs.effective_review_count
                 """.formatted(categoriesTable, secondaryCategories);
         visiblePlaces = " from " + placesTable + " p where p.record_status = 'ACTIVE'";
-        byId = projection + visiblePlaces + " and p.id = ?";
+        byId = projection + " from " + placesTable + " p" + ratingLateral + " where p.record_status = 'ACTIVE' and p.id = ?";
     }
 
     public Optional<PlaceResponse> findVisibleById(String id) {
         return jdbc.query(byId, PLACE_MAPPER, id).stream().findFirst();
     }
 
-    /**
-     * Tìm Place đang hiển thị theo TÊN hoặc ĐỊA CHỈ. Mỗi từ khóa phải xuất hiện trong tên hoặc địa chỉ,
-     * không phân biệt hoa/thường và dấu tiếng Việt. Không đọc nội dung SHARE/REVIEW.
-     */
     public Page<PlaceResponse> searchVisible(List<String> keywords, String categoryId, PageRequest page) {
+        return searchVisible(keywords, categoryId, null, page);
+    }
+
+    /**
+     * Tìm Place đang hiển thị theo TÊN, ĐỊA CHỈ, danh mục hoặc điểm tối thiểu. Mỗi từ khóa phải xuất hiện
+     * trong tên hoặc địa chỉ, không phân biệt hoa/thường và dấu tiếng Việt. Không đọc nội dung SHARE/REVIEW.
+     */
+    public Page<PlaceResponse> searchVisible(List<String> keywords, String categoryId, Double minRating, PageRequest page) {
         var parameters = new MapSqlParameterSource().addValue("limit", page.getPageSize())
                 .addValue("offset", page.getOffset());
-        var from = new StringBuilder(" from ").append(placesTable).append(" p");
+        var from = new StringBuilder(" from ").append(placesTable).append(" p").append(ratingLateral);
         var where = new StringBuilder(" where p.record_status = 'ACTIVE'");
-        String order = " order by lower(p.name), p.id";
+        String order = minRating != null
+                ? " order by rs.effective_rating desc, lower(p.name), p.id"
+                : " order by lower(p.name), p.id";
         if (!keywords.isEmpty()) {
             from.append(" cross join lateral (select ").append(fold("p.name")).append(" as folded_name, ")
                     .append(fold("coalesce(p.address, '')")).append(" as folded_address) f");
@@ -84,6 +144,10 @@ public class PlaceReadRepository {
                     .append(secondaryCategories)
                     .append(" pc where pc.place_id = p.id and pc.category_id = :categoryId))");
             parameters.addValue("categoryId", categoryId);
+        }
+        if (minRating != null) {
+            where.append(" and rs.effective_rating is not null and rs.effective_rating >= :minRating");
+            parameters.addValue("minRating", minRating);
         }
         long total = namedJdbc.queryForObject("select count(*)" + from + where, parameters, Long.class);
         var content = namedJdbc.query(projection + from + where + order + " limit :limit offset :offset",
@@ -176,7 +240,8 @@ public class PlaceReadRepository {
                 return new PlaceResponse(rs.getString("id"), rs.getString("name"), primaryId, secondaryIds,
                         rs.getString("business_status"), rs.getString("record_status"),
                         new PlaceResponse.Location(rs.getString("address"), hasPin ? latitude : null, hasPin ? longitude : null),
-                        new PlaceResponse.Category(primaryId, rs.getString("primary_category_name")), List.copyOf(secondary));
+                        new PlaceResponse.Category(primaryId, rs.getString("primary_category_name")), List.copyOf(secondary),
+                        rs.getObject("effective_rating", Double.class), rs.getInt("effective_review_count"));
             } finally {
                 categories.free();
                 categoryNames.free();

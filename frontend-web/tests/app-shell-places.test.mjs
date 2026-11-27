@@ -4,6 +4,8 @@ import { runInNewContext } from 'node:vm';
 import { test } from 'node:test';
 import ts from 'typescript';
 import * as i18n from '../src/lib/i18n.ts';
+import * as placeContract from '../src/lib/place-contract.ts';
+import * as placePostContract from '../src/lib/place-post-contract.ts';
 
 const jsx = (type, props) => ({ type, props });
 const flatten = tree => Array.isArray(tree) ? tree.flatMap(flatten) : tree && typeof tree === 'object' ? [tree, ...flatten(tree.props?.children)] : [];
@@ -111,4 +113,83 @@ test('Authenticated AppShell renders Floating Pill Dock, #navMenu, messages shar
   assert.ok(nodes.some(n => n.props?.['data-testid'] === 'locale-vi') && nodes.some(n => n.props?.['data-testid'] === 'locale-en'));
   assert.ok(nodes.some(n => n.type === 'spatial-map-rail'), 'mounts SpatialMapRail on feed route');
   assert.equal(nodes.some(n => typeof n.props?.className === 'string' && n.props.className.includes('name-line')), false);
+});
+
+test('SE214-36: authenticated AppShell on /places highlights /places nav, renders localized h1, omits back link and Composer, and defaults /places/place-1 backHref to /places', () => {
+  const hubVi = renderShell({
+    pathname: '/places',
+    session: { accountId: 'u1', accessToken: 'tok' },
+    ready: true,
+    selfId: 'u1',
+    locale: 'vi',
+  });
+  const placesNav = hubVi.nodes.find(n => n.props?.href === '/places' && String(n.props?.className ?? '').includes('nav-item'));
+  assert.ok(placesNav, '#navMenu contains /places nav link');
+  assert.equal(placesNav.props['aria-current'], 'page');
+  assert.equal(hubVi.nodes.find(n => n.type === 'h1')?.props?.children, 'Địa điểm');
+  assert.equal(hubVi.nodes.some(n => n.props?.['data-testid'] === 'detail-back-link'), false);
+  assert.equal(hubVi.nodes.some(n => n.type === 'Composer'), false);
+
+  const hubEn = renderShell({
+    pathname: '/places',
+    session: { accountId: 'u1', accessToken: 'tok' },
+    ready: true,
+    selfId: 'u1',
+    locale: 'en',
+  });
+  assert.equal(hubEn.nodes.find(n => n.type === 'h1')?.props?.children, 'Places');
+
+  const detail = renderShell({
+    pathname: '/places/place-1',
+    session: { accountId: 'u1', accessToken: 'tok' },
+    ready: true,
+    selfId: 'u1',
+  });
+  const backLink = detail.nodes.find(n => n.props?.['data-testid'] === 'detail-back-link');
+  assert.equal(backLink?.props?.href, '/places');
+  const placesNavOnDetail = detail.nodes.find(n => n.props?.href === '/places' && String(n.props?.className ?? '').includes('nav-item'));
+  assert.equal(placesNavOnDetail?.props?.['aria-current'], 'page');
+});
+
+test('SE214-36: SpatialMapRail exposes /places discovery CTA link in vi and en', () => {
+  for (const [locale, expected] of [['vi', 'Khám phá địa điểm'], ['en', 'Explore places']]) {
+    const social = {
+      self: { id: 'u1', name: 'Sơn', avatar: 'a.png' },
+      feedPosts: [],
+      placesById: {},
+      people: [],
+      following: [],
+      blocked: [],
+      locale,
+      setLocale() {},
+      openComposerForPlace() {},
+      toggleFollow: async () => {},
+      setToast() {},
+    };
+    const exports = {};
+    runInNewContext(
+      ts.transpileModule(readFileSync(new URL('../src/components/spatial-map-rail.tsx', import.meta.url), 'utf8'), {
+        compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
+      }).outputText,
+      {
+        exports,
+        require: name => {
+          if (name === 'react') return { useState: v => [v, () => {}], useRef: v => ({ current: v }) };
+          if (name === 'react/jsx-runtime') return { jsx, jsxs: jsx, Fragment: 'fragment' };
+          if (name === 'next/link') return { default: 'a' };
+          if (name === './social-provider') return { useSocial: () => social };
+          if (name === '@/lib/i18n') return i18n;
+          if (name === '@/lib/place-contract') return placeContract;
+          if (name === '@/lib/place-post-contract') return placePostContract;
+          if (name === '@/lib/adapters') return { assetUrl: v => v };
+          if (name === './ui/button') return { Button: 'button' };
+          return new Proxy({}, { get: (_, key) => key });
+        },
+      },
+    );
+    const nodes = flatten(exports.SpatialMapRail({ activePlaceId: null, onSelectPlace() {} }));
+    const exploreLink = nodes.find(n => n.props?.['data-testid'] === 'spatial-explore-places-link');
+    assert.equal(exploreLink?.props?.href, '/places');
+    assert.ok(JSON.stringify(exploreLink).includes(expected));
+  }
 });
