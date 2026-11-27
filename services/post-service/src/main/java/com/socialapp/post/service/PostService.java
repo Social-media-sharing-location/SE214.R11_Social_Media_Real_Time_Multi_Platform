@@ -210,7 +210,7 @@ public class PostService {
         Post post = getPost(id);
         String currentUserId = CurrentUserContext.getUserId();
         if (!post.getAuthorId().equals(currentUserId)) {
-            throw new ForbiddenException("Only the author can update this post");
+            throw new ForbiddenException("PERMISSION_DENIED", "Only the author can update this post");
         }
         if (postRepository.isPlaceLinked(id)) {
             throw new PostPayloadFailure(409, "USE_TYPED_PATCH", "Place-linked Posts must be updated through their typed PATCH endpoint");
@@ -250,7 +250,7 @@ public class PostService {
         Post post = getPost(id);
         String currentUserId = CurrentUserContext.getUserId();
         if (!post.getAuthorId().equals(currentUserId)) {
-            throw new ForbiddenException("Only the author can delete this post");
+            throw new ForbiddenException("PERMISSION_DENIED", "Only the author can delete this post");
         }
         java.util.Optional<String> reviewPlaceId = placeLinkedPosts == null
                 ? java.util.Optional.empty()

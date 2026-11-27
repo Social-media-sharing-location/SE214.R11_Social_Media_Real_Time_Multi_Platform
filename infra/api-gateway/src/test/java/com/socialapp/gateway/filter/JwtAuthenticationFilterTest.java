@@ -271,6 +271,75 @@ class JwtAuthenticationFilterTest {
         assertThat(exchange.getResponse().getStatusCode()).isNotEqualTo(HttpStatus.FORBIDDEN);
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {
+            "/api/amenities",
+            "/api/places/place-x/fanpage-profile",
+            "/api/pages/fp-1/place-profile",
+            "/api/reviews/rev-1/fanpage-replies"
+    })
+    void permitsGuestReadForFanpageProfilesAmenitiesAndReviewRepliesWhileStrippingForgedHeaders(String path) {
+        var guest = MockServerWebExchange.from(MockServerHttpRequest.get(path)
+                .header("X-User-Id", "admin").header("X-User-Roles", "ADMIN").build());
+        filter.filter(guest, chain).block();
+        var forwarded = org.mockito.ArgumentCaptor.forClass(ServerWebExchange.class);
+        verify(chain).filter(forwarded.capture());
+        assertThat(forwarded.getValue().getRequest().getHeaders()).doesNotContainKeys("X-User-Id", "X-User-Roles");
+
+        var invalidToken = MockServerWebExchange.from(MockServerHttpRequest.get(path)
+                .header("Authorization", "Bearer invalid-token").build());
+        filter.filter(invalidToken, chain).block();
+        assertThat(invalidToken.getResponse().getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+    }
+
+    @Test
+    void fanpageReplyProfileWriteAndAdminManagementRoutesStrictlyRequireJwt() {
+        var replyPost = MockServerWebExchange.from(MockServerHttpRequest.post("/api/reviews/rev-1/fanpage-reply")
+                .header("X-User-Id", "forged").build());
+        var profilePut = MockServerWebExchange.from(MockServerHttpRequest.put("/api/pages/fp-1/place-profile")
+                .header("X-User-Id", "forged").build());
+        var adminsList = MockServerWebExchange.from(MockServerHttpRequest.get("/api/pages/fp-1/admins")
+                .header("X-User-Id", "forged").build());
+        var adminAdd = MockServerWebExchange.from(MockServerHttpRequest.post("/api/pages/fp-1/admins")
+                .header("X-User-Id", "forged").build());
+        var adminRemove = MockServerWebExchange.from(MockServerHttpRequest.delete("/api/pages/fp-1/admins/u-1")
+                .header("X-User-Id", "forged").build());
+        var ownerTransfer = MockServerWebExchange.from(MockServerHttpRequest.post("/api/pages/fp-1/owner-transfer")
+                .header("X-User-Id", "admin").header("X-User-Roles", "ADMIN").build());
+
+        for (var ex : List.of(replyPost, profilePut, adminsList, adminAdd, adminRemove, ownerTransfer)) {
+            filter.filter(ex, chain).block();
+            assertThat(ex.getResponse().getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        }
+        verify(chain, never()).filter(any());
+
+        String token = tokenProvider.generateAccessToken("alice", List.of("USER"));
+        var authReply = MockServerWebExchange.from(MockServerHttpRequest.post("/api/reviews/rev-1/fanpage-reply")
+                .header("Authorization", "Bearer " + token)
+                .header("Idempotency-Key", "reply-k1")
+                .header("X-Fanpage-Id", "fp-1")
+                .build());
+        filter.filter(authReply, chain).block();
+        var forwarded = org.mockito.ArgumentCaptor.forClass(ServerWebExchange.class);
+        verify(chain).filter(forwarded.capture());
+        assertThat(forwarded.getValue().getRequest().getHeaders().getFirst("X-User-Id")).isEqualTo("alice");
+        assertThat(forwarded.getValue().getRequest().getHeaders().getFirst("X-Fanpage-Id")).isEqualTo("fp-1");
+        assertThat(forwarded.getValue().getRequest().getHeaders().getFirst("Idempotency-Key")).isEqualTo("reply-k1");
+    }
+
+    @Test
+    void corsPreflightAllowsFanpageHeaderAndIdempotencyKey() {
+        var exchange = MockServerWebExchange.from(MockServerHttpRequest.options("http://localhost/api/reviews/rev-1/fanpage-reply")
+                .header("Origin", "http://localhost:3000")
+                .header("Access-Control-Request-Method", "POST")
+                .header("Access-Control-Request-Headers", "authorization,content-type,idempotency-key,x-fanpage-id").build());
+        new com.socialapp.gateway.config.GatewayConfig().corsWebFilter("http://localhost:3000")
+                .filter(exchange, ignored -> Mono.empty()).block();
+        assertThat(exchange.getResponse().getHeaders().getAccessControlAllowHeaders())
+                .anyMatch(value -> value.equalsIgnoreCase("x-fanpage-id"));
+        assertThat(exchange.getResponse().getStatusCode()).isNotEqualTo(HttpStatus.FORBIDDEN);
+    }
+
     @Test
     void placeAttributesRouteAndOptionalAuthSupportGuestAndAuthenticatedReads() throws Exception {
         String config;

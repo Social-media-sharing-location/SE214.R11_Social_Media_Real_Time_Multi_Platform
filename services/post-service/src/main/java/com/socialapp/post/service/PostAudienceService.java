@@ -82,11 +82,21 @@ public class PostAudienceService {
         }
         int from = (int) Math.min(request.getOffset(), visible.size());
         int to = Math.min(from + size, visible.size());
+        var anonymousReviewIds = new ArrayList<String>();
+        for (int i = from; i < to; i++) {
+            if (modes.get(i) == PlaceLinkedPostAccess.Mode.ANONYMOUS) {
+                anonymousReviewIds.add((String) visible.get(i).get("id"));
+            }
+        }
+        var repliesByReview = anonymousReviewIds.isEmpty()
+                ? Map.<String, java.util.List<com.socialapp.post.dto.FanpageReviewReplyResponse>>of()
+                : posts.fanpageRepliesByReviewIds(anonymousReviewIds);
         var items = new ArrayList<JsonNode>();
         for (int i = from; i < to; i++) {
             var row = visible.get(i);
             if (modes.get(i) == PlaceLinkedPostAccess.Mode.ANONYMOUS) {
-                items.add(anonymous(row));
+                var replies = repliesByReview.getOrDefault((String) row.get("id"), java.util.List.of());
+                items.add(anonymous(row, replies));
                 continue;
             }
             try {
@@ -100,6 +110,10 @@ public class PostAudienceService {
 
     /** AnonymousReview: no author id, media URLs or other identity, all interactions off. */
     ObjectNode anonymous(Map<String, Object> row) {
+        return anonymous(row, java.util.List.of());
+    }
+
+    ObjectNode anonymous(Map<String, Object> row, java.util.List<com.socialapp.post.dto.FanpageReviewReplyResponse> replies) {
         var node = mapper.createObjectNode().put("postId", (String) row.get("id")).put("postType", "REVIEW")
                 .put("visibility", "FRIENDS").put("placeId", (String) row.get("place_id"))
                 .put("accessMode", "ANONYMOUS_READ_ONLY");
@@ -109,6 +123,9 @@ public class PostAudienceService {
         node.put("publishStatus", "PUBLISHED");
         node.putObject("permissions").put("canViewAuthor", false).put("canReact", false)
                 .put("canComment", false).put("canRate", false);
+        if (replies != null && !replies.isEmpty()) {
+            node.set("fanpageReplies", mapper.valueToTree(PlaceLinkedPostService.toReplyMaps(replies)));
+        }
         return node;
     }
 
