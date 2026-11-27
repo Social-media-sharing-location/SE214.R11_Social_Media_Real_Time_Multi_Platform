@@ -96,7 +96,7 @@ function detailRoute(path: string) {
   return (
     section === "post" ||
     section === "profile" ||
-    section === "places" ||
+    (section === "places" && !!segment) ||
     (section === "pages" && !!segment) ||
     (section === "messages" && !!segment)
   );
@@ -104,6 +104,7 @@ function detailRoute(path: string) {
 
 const destinations: readonly (readonly [string, CopyKey, typeof Compass])[] = [
   ["", "nav.feed", Compass],
+  ["places", "nav.places", MapPin],
   ["pages", "nav.pages", Store],
   ["messages", "nav.messages", Mail],
   ["friends", "nav.friends", Users],
@@ -301,8 +302,8 @@ export function AppShell({ children }: { children: ReactNode }) {
   const backHref = (() => {
     if (section === "post")
       return returnSource && !returnSource.startsWith("/post/") ? returnSource : "/";
-    if (section === "places")
-      return returnSource && !returnSource.startsWith("/places") ? returnSource : "/";
+    if (section === "places" && pathname !== "/places")
+      return returnSource && !returnSource.startsWith("/places/") ? returnSource : "/places";
     if (section === "profile")
       return isSelf
         ? null
@@ -338,7 +339,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         settings: t("settings.title"),
         profile: isSelf ? (locale === "en" ? "My profile" : "Trang cá nhân") : (locale === "en" ? "Profile" : "Hồ sơ"),
         post: t("nav.feed"),
-        places: t("shell.guestPlaceHeading"),
+        places: pathname === "/places" ? t("nav.places") : t("shell.guestPlaceHeading"),
         pages: pathname === "/pages/verifications/admin" ? t("fanpage.adminQueueTitle") : t("nav.pages"),
         proposals: pathname === "/proposals/admin" ? t("proposals.adminTitle") : t("proposals.pageTitle"),
       } as Record<string, string>

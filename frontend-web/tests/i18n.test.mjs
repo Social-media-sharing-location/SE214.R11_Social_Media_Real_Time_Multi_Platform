@@ -92,6 +92,47 @@ test('Sprint 2 UI wiring keys exist in both vi and en dictionaries', () => {
   }
 });
 
+test('SE214-36 Place discovery & filter keys exist in both vi and en dictionaries and interpolate parameters', () => {
+  const required = [
+    'places.discoverTitle',
+    'places.discoverSubtitle',
+    'places.discoverCta',
+    'places.searchLabel',
+    'places.searchPlaceholder',
+    'places.searchSubmit',
+    'places.searchClearInput',
+    'places.filterCategoryLabel',
+    'places.filterCategoryAll',
+    'places.filterRatingLabel',
+    'places.filterRatingAny',
+    'places.filterRatingAtLeast',
+    'places.filterClearAll',
+    'places.resultsSummary',
+    'places.discoveryLoading',
+    'places.discoveryEmpty',
+    'places.discoveryEmptyHint',
+    'places.unratedBadge',
+    'places.viewDetail',
+    'places.pagePrev',
+    'places.pageNext',
+    'places.pageIndicator',
+    'places.seamAttributesTitle',
+    'places.seamAttributesHint',
+    'places.seamAmenitiesTitle',
+    'places.seamAmenitiesHint',
+  ];
+  for (const key of required) {
+    assert.ok(DICTIONARY.vi[key]?.trim(), `vi missing ${key}`);
+    assert.ok(DICTIONARY.en[key]?.trim(), `en missing ${key}`);
+  }
+  assert.match(translate('vi', 'places.filterRatingAtLeast', { score: '4.5' }), /4\.5/);
+  assert.match(translate('en', 'places.filterRatingAtLeast', { score: '4.5' }), /4\.5/);
+  assert.match(translate('vi', 'places.resultsSummary', { total: 12 }), /12/);
+  assert.match(translate('en', 'places.resultsSummary', { total: 12 }), /12/);
+  assert.match(translate('vi', 'places.pageIndicator', { page: 2, total: 5 }), /2.*5/);
+  assert.match(translate('en', 'places.pageIndicator', { page: 2, total: 5 }), /2.*5/);
+});
+
 test('SE214-76 Saved UI keys exist in both vi and en dictionaries', () => {
   const required = [
     'saved.buttonSave',

@@ -1,0 +1,635 @@
+"use client";
+
+import Link from "next/link";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { ExternalLink, MapPin, RotateCcw, Search, SlidersHorizontal, Star, X } from "lucide-react";
+import { api, SessionChangedError } from "@/lib/api-client";
+import { DEFAULT_LOCALE, resolveLocaleTools, translate, type CopyKey, type Locale } from "@/lib/i18n";
+import {
+  buildGoogleMapsDirectionsUrl,
+  businessStatusLabel,
+  categoryDisplayName,
+  parsePlacePage,
+  type PlaceDetail,
+  type PlacePage,
+} from "@/lib/place-contract";
+import {
+  AMENITY_SEAM_OPTIONS,
+  attributeSeamOptionsForCategory,
+  buildPlaceSearchPath,
+  DEFAULT_PLACE_FILTER_CAPABILITIES,
+  hasActivePlaceFilters,
+  PLACE_RATING_THRESHOLDS,
+  validatePlaceSearchQuery,
+} from "@/lib/place-filter-contract";
+import { PROPOSAL_CATEGORIES } from "@/lib/proposal-contract";
+import { useSocial } from "./social-provider";
+import { Button } from "./ui/button";
+import { Input } from "./ui/input";
+
+type ResultState =
+  | { key: string; status: "ready"; data: PlacePage }
+  | { key: string; status: "error"; message: string | null };
+
+const PAGE_SIZE = 12;
+
+function isAbortError(error: unknown): boolean {
+  return error instanceof Error && error.name === "AbortError";
+}
+
+function safeLocale(social: unknown): {
+  locale: Locale;
+  t: (key: CopyKey, params?: Record<string, string | number>) => string;
+} {
+  if (typeof resolveLocaleTools === "function") {
+    const tools = resolveLocaleTools(social as { locale?: unknown; setLocale?: (next: Locale) => void });
+    return { locale: tools.locale, t: tools.t };
+  }
+  return {
+    locale: DEFAULT_LOCALE,
+    t: (key, params) => (typeof translate === "function" ? translate(DEFAULT_LOCALE, key, params) : String(key)),
+  };
+}
+
+function renderPlaceCard(place: PlaceDetail, locale: Locale, t: (key: CopyKey, params?: Record<string, string | number>) => string) {
+  const directionsUrl = buildGoogleMapsDirectionsUrl(place.location.latitude, place.location.longitude);
+  const primaryLabel = categoryDisplayName(place.primaryCategoryId, locale, place.primaryCategory?.name);
+  const secondaryItems = place.secondaryCategoryIds.map(id => {
+    const serverName = place.secondaryCategories?.find(cat => cat.id === id)?.name;
+    return { id, label: categoryDisplayName(id, locale, serverName) };
+  });
+  const hasScore = typeof place.rating === "number" && Number.isFinite(place.rating);
+  const isClosed = place.businessStatus !== "ACTIVE";
+
+  return (
+    <div key={place.id} className="bento-shell">
+      <article
+        data-testid={`place-card-${place.id}`}
+        className="bento-core p-4 flex flex-col justify-between gap-3 h-full min-w-0"
+      >
+        <div className="flex items-start justify-between gap-3 min-w-0">
+          <div className="min-w-0 flex-1 space-y-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span
+                className="inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
+                style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent-ink)" }}
+              >
+                {primaryLabel}
+              </span>
+              {secondaryItems.map(cat => (
+                <span
+                  key={cat.id}
+                  className="inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-medium border"
+                  style={{
+                    backgroundColor: "var(--surface-subtle)",
+                    borderColor: "var(--border-subtle)",
+                    color: "var(--text-sub)",
+                  }}
+                >
+                  {cat.label}
+                </span>
+              ))}
+              {isClosed && (
+                <span
+                  data-testid={`place-card-status-${place.id}`}
+                  className="inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
+                  style={
+                    place.businessStatus === "TEMPORARILY_CLOSED"
+                      ? { backgroundColor: "var(--score-amber-soft)", color: "var(--score-amber)" }
+                      : { backgroundColor: "rgba(204, 61, 83, 0.14)", color: "var(--danger)" }
+                  }
+                >
+                  {businessStatusLabel(place.businessStatus, locale)}
+                </span>
+              )}
+            </div>
+
+            <h2 className="m-0 text-base font-bold leading-snug break-words [overflow-wrap:anywhere]" style={{ color: "var(--text-main)" }}>
+              <Link
+                href={`/places/${encodeURIComponent(place.id)}`}
+                className="no-underline hover:underline"
+                style={{ color: "inherit" }}
+              >
+                {place.name}
+              </Link>
+            </h2>
+
+            <p className="m-0 flex items-start gap-1.5 text-xs leading-relaxed break-words [overflow-wrap:anywhere]" style={{ color: "var(--text-sub)" }}>
+              <MapPin size={13} className="mt-0.5 shrink-0" style={{ color: "var(--accent)" }} aria-hidden="true" />
+              <span>{place.location.address}</span>
+            </p>
+          </div>
+
+          <div
+            data-testid={`place-card-rating-${place.id}`}
+            className="shrink-0 rounded-2xl border px-2.5 py-1.5 text-right tabular-nums"
+            style={{
+              backgroundColor: hasScore ? "var(--score-amber-soft)" : "var(--surface-subtle)",
+              borderColor: "var(--border-subtle)",
+              color: hasScore ? "var(--score-amber)" : "var(--text-sub)",
+            }}
+          >
+            {hasScore ? (
+              <div className="flex flex-col items-end gap-0.5">
+                <span className="inline-flex items-center gap-1 text-xs font-bold">
+                  <Star size={12} fill="currentColor" aria-hidden="true" />
+                  <span>{(place.rating as number).toFixed(1)}</span>
+                </span>
+                {typeof place.reviewCount === "number" && (
+                  <span className="text-[10.5px] font-medium opacity-90">
+                    {t("places.reviewsCount", { count: place.reviewCount })}
+                  </span>
+                )}
+              </div>
+            ) : (
+              <span className="text-[11px] font-semibold">{t("places.unratedBadge")}</span>
+            )}
+          </div>
+        </div>
+
+        <div
+          className="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t"
+          style={{ borderColor: "var(--border-subtle)" }}
+        >
+          <Link
+            href={`/places/${encodeURIComponent(place.id)}`}
+            data-testid={`place-card-view-${place.id}`}
+            className="inline-flex items-center rounded-full px-3 py-1.5 text-xs font-semibold no-underline"
+            style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent-ink)" }}
+          >
+            {t("places.viewDetail")}
+          </Link>
+
+          {directionsUrl && (
+            <a
+              href={directionsUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              data-testid={`place-card-directions-${place.id}`}
+              className="inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-semibold border no-underline"
+              style={{
+                backgroundColor: "var(--surface-subtle)",
+                borderColor: "var(--border-subtle)",
+                color: "var(--text-main)",
+              }}
+            >
+              <span>{t("places.directions")}</span>
+              <ExternalLink size={11} aria-hidden="true" />
+            </a>
+          )}
+        </div>
+      </article>
+    </div>
+  );
+}
+
+export function PlaceDiscovery({
+  requestPlaces,
+}: {
+  requestPlaces?: (path: string, options?: { signal?: AbortSignal }) => Promise<unknown>;
+}) {
+  const social = useSocial();
+  const { locale, t } = safeLocale(social);
+
+  const [searchInput, setSearchInput] = useState("");
+  const [appliedQuery, setAppliedQuery] = useState("");
+  const [categoryId, setCategoryId] = useState<string>("all");
+  const [minRating, setMinRating] = useState<number | null>(null);
+  const [page, setPage] = useState(0);
+  const [reloadToken, setReloadToken] = useState(0);
+  const [resultState, setResultState] = useState<ResultState | null>(null);
+
+  const requestSeq = useRef(0);
+  const fetcherRef = useRef(requestPlaces);
+  useEffect(() => {
+    fetcherRef.current = requestPlaces;
+  }, [requestPlaces]);
+
+  const queryValidationError = validatePlaceSearchQuery(searchInput, locale);
+
+  useEffect(() => {
+    if (searchInput === appliedQuery) return;
+    if (validatePlaceSearchQuery(searchInput, locale) !== null) return;
+    const timer = setTimeout(() => {
+      setAppliedQuery(searchInput);
+      setPage(0);
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [searchInput, appliedQuery, locale]);
+
+  const requestKey = `${appliedQuery}\0${categoryId}\0${minRating ?? ""}\0${page}\0${reloadToken}`;
+  const queryPath = buildPlaceSearchPath(
+    { q: appliedQuery, categoryId, minRating, page, size: PAGE_SIZE },
+    DEFAULT_PLACE_FILTER_CAPABILITIES,
+  );
+
+  useEffect(() => {
+    let active = true;
+    const seq = ++requestSeq.current;
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    const call = fetcherRef.current ?? ((path: string, options?: { signal?: AbortSignal }) => api.request<unknown>(path, options));
+
+    void call(queryPath, controller ? { signal: controller.signal } : undefined)
+      .then(raw => {
+        if (!active || seq !== requestSeq.current) return;
+        const parsed = parsePlacePage(raw);
+        if (!parsed) {
+          setResultState({ key: requestKey, status: "error", message: null });
+          return;
+        }
+        setResultState({ key: requestKey, status: "ready", data: parsed });
+      })
+      .catch(cause => {
+        if (!active || seq !== requestSeq.current) return;
+        if (cause instanceof SessionChangedError || isAbortError(cause)) return;
+        const message = cause instanceof Error && cause.message.trim() ? cause.message : null;
+        setResultState({ key: requestKey, status: "error", message });
+      });
+
+    return () => {
+      active = false;
+      controller?.abort();
+    };
+  }, [requestKey, queryPath]);
+
+  const loading = resultState === null || resultState.key !== requestKey;
+  const filtersActive = hasActivePlaceFilters({ q: searchInput || appliedQuery, categoryId, minRating });
+  const attributeSeams = attributeSeamOptionsForCategory(categoryId, locale);
+
+  function handleSearchSubmit(event: FormEvent) {
+    event.preventDefault();
+    if (queryValidationError !== null) return;
+    setAppliedQuery(searchInput);
+    setPage(0);
+  }
+
+  function handleSelectCategory(nextCategory: string) {
+    setCategoryId(nextCategory);
+    setPage(0);
+  }
+
+  function handleSelectRating(nextRating: number | null) {
+    setMinRating(nextRating);
+    setPage(0);
+  }
+
+  function handleClearAll() {
+    setSearchInput("");
+    setAppliedQuery("");
+    setCategoryId("all");
+    setMinRating(null);
+    setPage(0);
+  }
+
+  const readyData = resultState?.status === "ready" ? resultState.data : null;
+
+  return (
+    <div className="flex flex-col gap-4 min-w-0 pb-8">
+      <div className="bento-shell">
+        <section className="bento-core p-4 sm:p-5 flex flex-col gap-4 min-w-0">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="min-w-0 flex-1 space-y-1">
+              <div className="flex items-center gap-2">
+                <SlidersHorizontal size={16} style={{ color: "var(--accent)" }} aria-hidden="true" />
+                <span className="text-xs font-bold uppercase tracking-wider" style={{ color: "var(--accent-ink)" }}>
+                  {t("places.discoverTitle")}
+                </span>
+              </div>
+              <p className="m-0 text-sm break-words" style={{ color: "var(--text-sub)" }}>
+                {t("places.discoverSubtitle")}
+              </p>
+            </div>
+            {filtersActive && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                data-testid="place-filter-clear"
+                onClick={handleClearAll}
+                className="rounded-full shrink-0"
+              >
+                <RotateCcw size={13} aria-hidden="true" />
+                <span>{t("places.filterClearAll")}</span>
+              </Button>
+            )}
+          </div>
+
+          <form
+            data-testid="place-filter-form"
+            onSubmit={handleSearchSubmit}
+            className="flex flex-wrap sm:flex-nowrap items-center gap-2 min-w-0"
+          >
+            <label htmlFor="place-filter-search-input" className="sr-only">
+              {t("places.searchLabel")}
+            </label>
+            <div className="relative flex-1 min-w-[180px]">
+              <Input
+                id="place-filter-search-input"
+                type="search"
+                data-testid="place-filter-search"
+                value={searchInput}
+                onChange={event => setSearchInput(event.target.value)}
+                placeholder={t("places.searchPlaceholder")}
+                aria-invalid={queryValidationError !== null}
+                className="rounded-full pr-9"
+              />
+              {searchInput && (
+                <button
+                  type="button"
+                  data-testid="place-filter-search-clear"
+                  aria-label={t("places.searchClearInput")}
+                  onClick={() => {
+                    setSearchInput("");
+                    setAppliedQuery("");
+                    setPage(0);
+                  }}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 inline-flex items-center justify-center w-6 h-6 rounded-full border-0 cursor-pointer"
+                  style={{ backgroundColor: "var(--surface-subtle)", color: "var(--text-sub)" }}
+                >
+                  <X size={12} aria-hidden="true" />
+                </button>
+              )}
+            </div>
+            <Button
+              type="submit"
+              variant="secondary"
+              data-testid="place-filter-submit"
+              disabled={queryValidationError !== null}
+              className="rounded-full shrink-0"
+            >
+              <Search size={14} aria-hidden="true" />
+              <span>{t("places.searchSubmit")}</span>
+            </Button>
+          </form>
+
+          {queryValidationError && (
+            <p
+              role="alert"
+              data-testid="place-filter-validation"
+              className="m-0 text-xs font-medium break-words"
+              style={{ color: "var(--danger)" }}
+            >
+              {queryValidationError}
+            </p>
+          )}
+
+          {/* Category filter pills */}
+          <div className="flex flex-col gap-2 min-w-0">
+            <span className="text-xs font-bold uppercase tracking-wider" style={{ color: "var(--text-sub)" }}>
+              {t("places.filterCategoryLabel")}
+            </span>
+            <div role="group" aria-label={t("places.filterCategoryLabel")} className="flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                data-testid="place-filter-category-all"
+                aria-pressed={categoryId === "all"}
+                onClick={() => handleSelectCategory("all")}
+                className="rounded-full px-3 py-1.5 text-xs font-semibold border cursor-pointer"
+                style={{
+                  backgroundColor: categoryId === "all" ? "var(--accent)" : "var(--surface-subtle)",
+                  borderColor: categoryId === "all" ? "var(--accent)" : "var(--border-subtle)",
+                  color: categoryId === "all" ? "var(--accent-fg)" : "var(--text-main)",
+                }}
+              >
+                {t("places.filterCategoryAll")}
+              </button>
+              {PROPOSAL_CATEGORIES.map(category => {
+                const active = categoryId === category.id;
+                return (
+                  <button
+                    key={category.id}
+                    type="button"
+                    data-testid={`place-filter-category-${category.id}`}
+                    aria-pressed={active}
+                    onClick={() => handleSelectCategory(category.id)}
+                    className="rounded-full px-3 py-1.5 text-xs font-semibold border cursor-pointer"
+                    style={{
+                      backgroundColor: active ? "var(--accent)" : "var(--surface-subtle)",
+                      borderColor: active ? "var(--accent)" : "var(--border-subtle)",
+                      color: active ? "var(--accent-fg)" : "var(--text-main)",
+                    }}
+                  >
+                    {categoryDisplayName(category.id, locale, category.label)}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Minimum rating filter pills */}
+          <div className="flex flex-col gap-2 min-w-0">
+            <span className="text-xs font-bold uppercase tracking-wider" style={{ color: "var(--text-sub)" }}>
+              {t("places.filterRatingLabel")}
+            </span>
+            <div role="group" aria-label={t("places.filterRatingLabel")} className="flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                data-testid="place-filter-rating-any"
+                aria-pressed={minRating === null}
+                onClick={() => handleSelectRating(null)}
+                className="rounded-full px-3 py-1.5 text-xs font-semibold border cursor-pointer"
+                style={{
+                  backgroundColor: minRating === null ? "var(--accent)" : "var(--surface-subtle)",
+                  borderColor: minRating === null ? "var(--accent)" : "var(--border-subtle)",
+                  color: minRating === null ? "var(--accent-fg)" : "var(--text-main)",
+                }}
+              >
+                {t("places.filterRatingAny")}
+              </button>
+              {PLACE_RATING_THRESHOLDS.map(threshold => {
+                const active = minRating === threshold;
+                return (
+                  <button
+                    key={threshold}
+                    type="button"
+                    data-testid={`place-filter-rating-${threshold}`}
+                    aria-pressed={active}
+                    onClick={() => handleSelectRating(threshold)}
+                    className="inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-semibold tabular-nums border cursor-pointer"
+                    style={{
+                      backgroundColor: active ? "var(--score-amber)" : "var(--surface-subtle)",
+                      borderColor: active ? "var(--score-amber)" : "var(--border-subtle)",
+                      color: active ? "#ffffff" : "var(--text-main)",
+                    }}
+                  >
+                    <Star size={11} fill={active ? "currentColor" : "none"} aria-hidden="true" />
+                    <span>{t("places.filterRatingAtLeast", { score: String(threshold) })}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Honest capability-gated Phase 2 seams (#78 Attributes & #82 Amenities) */}
+          <div
+            data-testid="place-filter-upcoming-seams"
+            className="rounded-2xl border p-3 flex flex-col gap-3 min-w-0"
+            style={{ backgroundColor: "var(--surface-subtle)", borderColor: "var(--border-subtle)" }}
+          >
+            <div className="flex flex-col gap-1.5 min-w-0">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <span className="text-xs font-semibold" style={{ color: "var(--text-main)" }}>
+                  {t("places.seamAttributesTitle")}
+                </span>
+                <p id="place-seam-attributes-hint" className="m-0 text-[11px] break-words" style={{ color: "var(--text-sub)" }}>
+                  {t("places.seamAttributesHint")}
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {attributeSeams.map(attr => (
+                  <button
+                    key={attr.id}
+                    type="button"
+                    disabled
+                    data-testid={`place-seam-attr-${attr.id}`}
+                    aria-describedby="place-seam-attributes-hint"
+                    className="rounded-full px-2.5 py-1 text-[11px] font-medium border opacity-55 cursor-not-allowed"
+                    style={{
+                      backgroundColor: "var(--surface-card)",
+                      borderColor: "var(--border-subtle)",
+                      color: "var(--text-sub)",
+                    }}
+                  >
+                    {attr.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-1.5 min-w-0">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <span className="text-xs font-semibold" style={{ color: "var(--text-main)" }}>
+                  {t("places.seamAmenitiesTitle")}
+                </span>
+                <p id="place-seam-amenities-hint" className="m-0 text-[11px] break-words" style={{ color: "var(--text-sub)" }}>
+                  {t("places.seamAmenitiesHint")}
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {AMENITY_SEAM_OPTIONS.map(amenity => (
+                  <button
+                    key={amenity.id}
+                    type="button"
+                    disabled
+                    data-testid={`place-seam-amenity-${amenity.id}`}
+                    aria-describedby="place-seam-amenities-hint"
+                    className="rounded-full px-2.5 py-1 text-[11px] font-medium border opacity-55 cursor-not-allowed"
+                    style={{
+                      backgroundColor: "var(--surface-card)",
+                      borderColor: "var(--border-subtle)",
+                      color: "var(--text-sub)",
+                    }}
+                  >
+                    {locale === "en" ? amenity.labelEn : amenity.labelVi}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      {/* Status strip & results summary */}
+      <div className="flex flex-wrap items-center justify-between gap-2 min-w-0 px-1">
+        {readyData ? (
+          <p data-testid="place-discovery-summary" className="m-0 text-xs font-semibold tabular-nums" style={{ color: "var(--text-sub)" }}>
+            {t("places.resultsSummary", { total: readyData.totalElements })}
+          </p>
+        ) : (
+          <span />
+        )}
+        {loading && (
+          <p
+            role="status"
+            data-testid="place-discovery-loading"
+            className="m-0 text-xs px-3 py-1 rounded-full inline-flex"
+            style={{ backgroundColor: "var(--surface-subtle)", color: "var(--text-sub)" }}
+          >
+            {t("places.discoveryLoading")}
+          </p>
+        )}
+      </div>
+
+      {resultState?.status === "error" && (
+        <div className="bento-shell">
+          <div role="alert" className="bento-core p-4 flex flex-wrap items-center justify-between gap-3">
+            <p className="m-0 text-sm break-words" style={{ color: "var(--danger)" }}>
+              {resultState.message ?? t("shell.loadFailed")}
+            </p>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              data-testid="place-discovery-retry"
+              onClick={() => setReloadToken(current => current + 1)}
+              className="rounded-full shrink-0"
+            >
+              {t("shell.retry")}
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {!loading && readyData && readyData.content.length === 0 && (
+        <div className="bento-shell">
+          <div data-testid="place-discovery-empty" className="bento-core p-6 text-center flex flex-col items-center gap-2">
+            <p className="m-0 text-sm font-semibold" style={{ color: "var(--text-main)" }}>
+              {t("places.discoveryEmpty")}
+            </p>
+            <p className="m-0 text-xs" style={{ color: "var(--text-sub)" }}>
+              {t("places.discoveryEmptyHint")}
+            </p>
+            {filtersActive && (
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                data-testid="place-discovery-empty-clear"
+                onClick={handleClearAll}
+                className="mt-1 rounded-full"
+              >
+                {t("places.filterClearAll")}
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {readyData && readyData.content.length > 0 && (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 min-w-0">
+          {readyData.content.map(place => renderPlaceCard(place, locale, t))}
+        </div>
+      )}
+
+      {readyData && readyData.totalPages > 1 && (
+        <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            data-testid="place-discovery-prev"
+            disabled={page <= 0 || loading}
+            onClick={() => setPage(current => Math.max(0, current - 1))}
+            className="rounded-full"
+          >
+            {t("places.pagePrev")}
+          </Button>
+          <span data-testid="place-discovery-page-indicator" className="text-xs font-semibold tabular-nums" style={{ color: "var(--text-sub)" }}>
+            {t("places.pageIndicator", { page: readyData.page + 1, total: readyData.totalPages })}
+          </span>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            data-testid="place-discovery-next"
+            disabled={readyData.last || loading}
+            onClick={() => setPage(current => current + 1)}
+            className="rounded-full"
+          >
+            {t("places.pageNext")}
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+}
