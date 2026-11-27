@@ -48,6 +48,13 @@ import java.time.Instant;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import org.slf4j.LoggerFactory;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -567,9 +574,55 @@ class FanpageVerificationServiceTest {
         when(kafkaTemplate.send(eq(KafkaTopics.FANPAGE_PLACE_VERIFIED), eq("place-1"), any()))
                 .thenThrow(new IllegalStateException("Kafka unreachable"));
 
-        VerificationResponse response = verificationService.reviewDecision("verif-1", new VerificationDecisionRequest("APPROVE", null));
+        ListAppender<ILoggingEvent> logs = captureServiceLogs();
+        try {
+            VerificationResponse response = verificationService.reviewDecision("verif-1", new VerificationDecisionRequest("APPROVE", null));
 
-        assertThat(response.status()).isEqualTo(VerificationStatus.APPROVED);
+            assertThat(response.status()).isEqualTo(VerificationStatus.APPROVED);
+            assertTakeoverSendFailureLogged(logs, "Kafka unreachable");
+        } finally {
+            releaseServiceLogs(logs);
+        }
+    }
+
+    /** SE214-66: broker/metadata errors (e.g. a missing topic) arrive through the future and are still logged. */
+    @Test
+    void reviewDecision_approve_asyncSendFailureIsLoggedAndStillReturnsApproved() {
+        CurrentUserContext.setForTests("admin-user", List.of("ADMIN"));
+        stubApprovablePending(createPage("page-1", "owner-1"));
+        when(kafkaTemplate.send(eq(KafkaTopics.FANPAGE_PLACE_VERIFIED), eq("place-1"), any()))
+                .thenReturn(CompletableFuture.failedFuture(new IllegalStateException("UNKNOWN_TOPIC_OR_PARTITION")));
+
+        ListAppender<ILoggingEvent> logs = captureServiceLogs();
+        try {
+            VerificationResponse response = verificationService.reviewDecision("verif-1", new VerificationDecisionRequest("APPROVE", null));
+
+            assertThat(response.status()).isEqualTo(VerificationStatus.APPROVED);
+            assertTakeoverSendFailureLogged(logs, "UNKNOWN_TOPIC_OR_PARTITION");
+        } finally {
+            releaseServiceLogs(logs);
+        }
+    }
+
+    private static ListAppender<ILoggingEvent> captureServiceLogs() {
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        ((Logger) LoggerFactory.getLogger(FanpageVerificationService.class)).addAppender(appender);
+        return appender;
+    }
+
+    private static void releaseServiceLogs(ListAppender<ILoggingEvent> appender) {
+        ((Logger) LoggerFactory.getLogger(FanpageVerificationService.class)).detachAppender(appender);
+        appender.stop();
+    }
+
+    private static void assertTakeoverSendFailureLogged(ListAppender<ILoggingEvent> logs, String cause) {
+        assertThat(logs.list).anySatisfy(entry -> {
+            assertThat(entry.getLevel()).isEqualTo(Level.ERROR);
+            assertThat(entry.getFormattedMessage()).contains("Fanpage takeover event for verification verif-1");
+            assertThat(entry.getThrowableProxy()).isNotNull();
+            assertThat(entry.getThrowableProxy().getMessage()).isEqualTo(cause);
+        });
     }
 
     /** SE214-66: a rolled-back approval tells no REVIEW author anything. */

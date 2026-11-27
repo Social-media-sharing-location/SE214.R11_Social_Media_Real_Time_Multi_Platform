@@ -1,17 +1,25 @@
 package com.socialapp.notification.event;
 
 import com.socialapp.common.event.FanpagePlaceVerifiedEvent;
+import com.socialapp.notification.client.CommentReadAccessClient;
 import com.socialapp.notification.client.PlaceReviewAuthorsClient;
+import com.socialapp.notification.client.PostReadAccessClient;
+import com.socialapp.notification.client.UserRelationshipClient;
 import com.socialapp.notification.document.Notification;
 import com.socialapp.notification.document.NotificationType;
 import com.socialapp.notification.dto.NotificationResponse;
 import com.socialapp.notification.repository.NotificationRepository;
+import com.socialapp.notification.service.NotificationAccessPolicy;
 import com.socialapp.notification.service.NotificationService;
 import com.socialapp.notification.service.TestAccess;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.stubbing.Answer;
 import org.springframework.dao.DuplicateKeyException;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 
 import java.time.Instant;
@@ -76,6 +84,36 @@ class FanpageTakeoverListenerTest {
         assertThat(pushed.getValue().restricted()).isFalse();
         assertThat(pushed.getValue().targetId()).isEqualTo("place-1");
         verify(messaging).convertAndSendToUser(eq("binh"), eq("/queue/notifications"), any(NotificationResponse.class));
+    }
+
+    /** FANPAGE_TAKEOVER is a SYSTEM notification: the real policy must not fail closed when lookups fail. */
+    @Test
+    void takeoverStaysFullWithRealPolicyWhenPostAndUserServicesFail() {
+        Answer<Object> down = call -> {
+            throw new IllegalStateException("service unavailable");
+        };
+        NotificationAccessPolicy policy = new NotificationAccessPolicy(mock(PostReadAccessClient.class, down),
+                mock(CommentReadAccessClient.class, down), mock(UserRelationshipClient.class, down));
+        NotificationService service = new NotificationService(repository, messaging, policy);
+        FanpageTakeoverListener realPolicyListener = new FanpageTakeoverListener(authors, service);
+        when(authors.reviewAuthors("place-1", "2026-12-01T03:00:00Z")).thenReturn(List.of("an"));
+
+        realPolicyListener.onFanpagePlaceVerified(event());
+
+        ArgumentCaptor<Notification> saved = ArgumentCaptor.forClass(Notification.class);
+        verify(repository).insert(saved.capture());
+        ArgumentCaptor<NotificationResponse> pushed = ArgumentCaptor.forClass(NotificationResponse.class);
+        verify(messaging).convertAndSendToUser(eq("an"), eq("/queue/notifications"), pushed.capture());
+        assertThat(pushed.getValue().restricted()).isFalse();
+        assertThat(pushed.getValue().targetId()).isEqualTo("place-1");
+
+        Pageable pageable = PageRequest.of(0, 20);
+        when(repository.findByRecipientIdOrderByCreatedAtDesc("an", pageable))
+                .thenReturn(new PageImpl<>(List.of(saved.getValue()), pageable, 1));
+        NotificationResponse listed = service.getMyNotifications("an", pageable).getContent().get(0);
+        assertThat(listed.restricted()).isFalse();
+        assertThat(listed.targetId()).isEqualTo("place-1");
+        assertThat(listed.message()).contains("vẫn thuộc về bạn");
     }
 
     @Test

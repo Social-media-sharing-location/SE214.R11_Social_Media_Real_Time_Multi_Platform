@@ -12,7 +12,7 @@
 
 **fanpage-service**
 
-- Khi Admin duyệt (APPROVE) đơn xác minh và Fanpage trở thành Official Fanpage của Place, gửi `FanpagePlaceVerifiedEvent(verificationId, fanpageId, placeId, reviewedBy, verifiedAt)` lên topic `fanpage-place-verified-events`, **chỉ sau khi transaction commit**. Thời điểm tiếp quản lấy sau lock và bước kiểm tra Place. Nếu gửi Kafka lỗi sau commit thì ghi log; lần duyệt vẫn trả APPROVED.
+- Khi Admin duyệt (APPROVE) đơn xác minh và Fanpage trở thành Official Fanpage của Place, gửi `FanpagePlaceVerifiedEvent(verificationId, fanpageId, placeId, reviewedBy, verifiedAt)` lên topic `fanpage-place-verified-events`, **chỉ sau khi transaction commit**. Thời điểm tiếp quản lấy sau lock và bước kiểm tra Place. Nếu gửi Kafka lỗi sau commit (lỗi ném ra ngay hoặc lỗi broker/metadata trả về qua `CompletableFuture`, ví dụ thiếu topic) thì ghi log `ERROR` kèm verificationId; lần duyệt vẫn trả APPROVED.
 - Không gửi gì khi: nộp đơn (PENDING), từ chối, đơn bị đánh dấu xung đột (Place đã có Fanpage chính thức), duyệt lặp lại một đơn đã duyệt, hoặc transaction duyệt bị rollback.
 
 **post-service**
@@ -39,8 +39,8 @@ REVIEW cũ không bị đụng tới: không service nào đổi `author_id` hay
 
 Môi trường: JDK 17, PostgreSQL 16 thật, MongoDB 7 thật.
 
-- Backend `mvn -o clean install -pl '!services/auth-service'`: BUILD SUCCESS, 908 test, 0 lỗi, 1 bỏ qua (`LegacyPostMediaMigrationMinioTest`, thiếu MinIO).
-- Test riêng của ticket: fanpage-service `FanpageVerificationServiceTest` 34/34, notification-service `FanpageTakeoverListenerTest` 5/5, post-service `InternalPlaceReviewPostgresTest` 3/3.
+- Backend `mvn -o clean install -pl '!services/auth-service'`: BUILD SUCCESS, 908 test, 0 lỗi, 1 bỏ qua (`LegacyPostMediaMigrationMinioTest`, thiếu MinIO) — trước khi thêm 3 test ở lượt sửa review cuối.
+- Test riêng của ticket: fanpage-service `FanpageVerificationServiceTest` 35/35 (lỗi gửi đồng bộ và bất đồng bộ đều được ghi log), notification-service `FanpageTakeoverListenerTest` 6/6 (có test với `NotificationAccessPolicy` thật khi post-service/user-service lỗi), post-service `InternalPlaceReviewPostgresTest` 3/3.
 
 ## Còn lại ngoài ticket
 

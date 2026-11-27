@@ -3,6 +3,7 @@ package com.socialapp.fanpage.service;
 import com.socialapp.common.event.FanpagePlaceVerifiedEvent;
 import com.socialapp.common.event.KafkaTopics;
 import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.kafka.support.SendResult;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import com.socialapp.common.dto.ApiResponse;
@@ -40,6 +41,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 
 @Service
 @RequiredArgsConstructor
@@ -221,7 +223,7 @@ public class FanpageVerificationService {
             // Only this first approval announces the takeover; replays returned earlier above.
             FanpagePlaceVerifiedEvent event = new FanpagePlaceVerifiedEvent(verification.getId(), page.getId(),
                     verification.getPlaceId(), adminId, approvedAt);
-            afterCommit(() -> kafkaTemplate.send(KafkaTopics.FANPAGE_PLACE_VERIFIED, event.placeId(), event));
+            afterCommit(() -> sendTakeover(event));
 
             return VerificationResponse.from(verification);
         } else {
@@ -295,28 +297,45 @@ public class FanpageVerificationService {
     }
 
     /**
-     * A rolled-back approval must not tell anyone that the Fanpage took over the Place. Once committed,
-     * a failing send is logged rather than turning the saved approval into an error response.
+     * A rolled-back approval must not tell anyone that the Fanpage took over the Place.
      */
     private static void afterCommit(Runnable action) {
         if (TransactionSynchronizationManager.isSynchronizationActive()) {
             TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
                 @Override
                 public void afterCommit() {
-                    runSafely(action);
+                    action.run();
                 }
             });
         } else {
-            runSafely(action);
+            action.run();
         }
     }
 
-    private static void runSafely(Runnable action) {
+    /**
+     * Runs after the approval committed, so a failing send is logged rather than turning the saved
+     * approval into an error response. {@code send} usually reports broker or metadata errors (such as
+     * a missing topic) through the returned future, not by throwing, so both paths are logged.
+     */
+    private void sendTakeover(FanpagePlaceVerifiedEvent event) {
         try {
-            action.run();
+            CompletableFuture<SendResult<String, Object>> result =
+                    kafkaTemplate.send(KafkaTopics.FANPAGE_PLACE_VERIFIED, event.placeId(), event);
+            if (result != null) {
+                result.whenComplete((sent, failure) -> {
+                    if (failure != null) {
+                        logTakeoverSendFailure(event, failure);
+                    }
+                });
+            }
         } catch (RuntimeException failure) {
-            log.error("Fanpage takeover event could not be sent after the approval committed", failure);
+            logTakeoverSendFailure(event, failure);
         }
+    }
+
+    private static void logTakeoverSendFailure(FanpagePlaceVerifiedEvent event, Throwable failure) {
+        log.error("Fanpage takeover event for verification {} (place {}) could not be sent after the approval committed",
+                event.verificationId(), event.placeId(), failure);
     }
 
     private boolean isFood(String category) {
