@@ -92,6 +92,7 @@ class G4FanpageAcceptancePostgresTest {
     private static final String PAGE_B_OFFICIAL = "page-b-official";
 
     private static final String CUSTOMER = "customer-g4";
+    private static final String CUSTOMER_PUBLIC = "customer-public-g4";
     private static final String OWNER_A = "owner-a-g4";
     private static final String ADMIN_A = "admin-a-g4";
     private static final String EDITOR_A = "editor-a-g4";
@@ -310,7 +311,7 @@ class G4FanpageAcceptancePostgresTest {
                         .content(replyPayload))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.data.id").value(replyId));
-        assertThat(jdbc.queryForObject("select count(*) from fanpage_review_replies where review_id = ?",
+        assertThat(jdbc.queryForObject("select count(*) from fanpage_review_replies where review_post_id = ?",
                 Integer.class, reviewId)).isEqualTo(1);
 
         // 5. Public GET /api/reviews/{id}/fanpage-replies and Guest/Stranger Place read expose official reply
@@ -436,10 +437,10 @@ class G4FanpageAcceptancePostgresTest {
                 .containsEntry("author_id", CUSTOMER)
                 .containsEntry("content", "Không gian yên tĩnh, cà phê rất ngon")
                 .containsEntry("privacy", "FRIENDS")
-                .containsEntry("publish_status", "PUBLISHED")
-                .containsEntry("version", 1L)
-                .containsEntry("author_score", 4)
-                .containsEntry("edit_count", 0);
+                .containsEntry("publish_status", "PUBLISHED");
+        assertThat(((Number) reviewRow.get("version")).longValue()).isEqualTo(1L);
+        assertThat(((Number) reviewRow.get("author_score")).intValue()).isEqualTo(4);
+        assertThat(((Number) reviewRow.get("edit_count")).intValue()).isZero();
 
         Map<String, Object> placeRow = jdbc.queryForMap("select name, address from places where id = ?", PLACE_A);
         assertThat(placeRow)
@@ -476,7 +477,7 @@ class G4FanpageAcceptancePostgresTest {
 
     private String createPublicReviewAtPlaceA() throws Exception {
         JsonNode created = mapper.readTree(mvc.perform(post("/api/posts")
-                        .header("X-User-Id", CUSTOMER).header("X-User-Roles", "USER")
+                        .header("X-User-Id", CUSTOMER_PUBLIC).header("X-User-Roles", "USER")
                         .header("Idempotency-Key", "g4-create-public-rev-" + UUID.randomUUID())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
