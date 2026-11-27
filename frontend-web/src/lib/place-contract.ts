@@ -41,6 +41,32 @@ export type PlaceRating = {
   summaryVersion: number;
 };
 
+export type PlaceAttributeAdvantage = {
+  attributeId: string;
+  name: string;
+  averageScore: number;
+  respondents: number;
+  positiveRatio: number;
+};
+
+export type PlaceAttributeDisadvantage = {
+  attributeId: string;
+  name: string;
+  averageScore: number;
+  respondents: number;
+  negativeRatio: number;
+};
+
+export type PlaceAttributesSummary = {
+  placeId: string;
+  advantages: PlaceAttributeAdvantage[];
+  disadvantages: PlaceAttributeDisadvantage[];
+  hasMore: boolean;
+};
+
+export const DEFAULT_MAX_ADVANTAGES = 5;
+export const DEFAULT_MAX_DISADVANTAGES = 2;
+
 export type ReviewRatingSummary = {
   reviewId: string;
   authorScore: number;
@@ -136,6 +162,21 @@ const BUSINESS_STATUS_LABELS_EN: Record<PlaceBusinessStatus, string> = {
 
 const RECORD_STATUSES = new Set<PlaceRecordStatus>(["ACTIVE", "MERGED", "ARCHIVED"]);
 
+const ATTRIBUTE_LABELS_EN: Record<string, string> = {
+  "drink-quality": "Drink quality",
+  "quiet-space": "Quiet space",
+  "study-work-friendly": "Study / work friendly",
+  "service-quality": "Service quality",
+  "food-quality": "Food quality",
+  hygiene: "Hygiene",
+  "comfortable-space": "Comfortable space",
+  "staff-attitude": "Staff attitude",
+  "style-variety": "Style variety",
+  "value-for-money": "Value for money",
+  "fitting-room": "Fitting room experience",
+  "fashion-staff-attitude": "Staff attitude",
+};
+
 const ANONYMOUS_ALLOWED_KEYS = new Set([
   "postId",
   "postType",
@@ -217,6 +258,10 @@ export function categoryDisplayName(categoryId: string, locale: Locale = "vi", s
 
 export function businessStatusLabel(status: PlaceBusinessStatus, locale: Locale = "vi"): string {
   return locale === "en" ? BUSINESS_STATUS_LABELS_EN[status] : BUSINESS_STATUS_LABELS[status];
+}
+
+export function attributeLabel(attributeId: string, fallbackName: string, locale: Locale = "vi"): string {
+  return locale === "en" ? (ATTRIBUTE_LABELS_EN[attributeId] ?? fallbackName) : fallbackName;
 }
 
 export function isPlaceInteractionClosed(
@@ -371,6 +416,83 @@ export function parsePlaceRating(value: unknown): PlaceRating | null {
     return null;
   }
   return { placeId, rating, nReview, summaryVersion };
+}
+
+function parseAttributeItem(
+  value: unknown,
+  ratioKey: "positiveRatio" | "negativeRatio",
+  seenIds: Set<string>,
+):
+  | { valid: false }
+  | { valid: true; keep: false }
+  | { valid: true; keep: true; item: { attributeId: string; name: string; averageScore: number; respondents: number; ratio: number } } {
+  if (!isPlainObject(value)) return { valid: false };
+  const { attributeId, name, averageScore, respondents, positiveRatio, negativeRatio } = value;
+  if (!isNonBlankString(attributeId) || !isNonBlankString(name) || seenIds.has(attributeId)) {
+    return { valid: false };
+  }
+  seenIds.add(attributeId);
+  if (typeof averageScore !== "number" || !Number.isFinite(averageScore) || averageScore < 1 || averageScore > 5) {
+    return { valid: false };
+  }
+  if (!isNonNegativeInt(respondents) || respondents < 1) {
+    return { valid: false };
+  }
+  const ratio = ratioKey === "positiveRatio" ? positiveRatio : negativeRatio;
+  const other = ratioKey === "positiveRatio" ? negativeRatio : positiveRatio;
+  if (other !== undefined || typeof ratio !== "number" || !Number.isFinite(ratio) || ratio < 0 || ratio > 1) {
+    return { valid: false };
+  }
+  // AT-27 defense-in-depth: strictly > 50% positive or negative; exact 0.5 ties stay excluded.
+  if (ratio <= 0.5) return { valid: true, keep: false };
+  return { valid: true, keep: true, item: { attributeId, name, averageScore, respondents, ratio } };
+}
+
+export function parsePlaceAttributes(
+  value: unknown,
+  options?: { expanded?: boolean },
+): PlaceAttributesSummary | null {
+  if (!isPlainObject(value)) return null;
+  const { placeId, advantages: rawAdvantages, disadvantages: rawDisadvantages, hasMore } = value;
+  if (
+    !isNonBlankString(placeId) ||
+    !Array.isArray(rawAdvantages) ||
+    !Array.isArray(rawDisadvantages) ||
+    typeof hasMore !== "boolean"
+  ) {
+    return null;
+  }
+
+  const seenIds = new Set<string>();
+  const advantages: PlaceAttributeAdvantage[] = [];
+  for (const entry of rawAdvantages) {
+    const parsed = parseAttributeItem(entry, "positiveRatio", seenIds);
+    if (!parsed.valid) return null;
+    if (parsed.keep) {
+      const { attributeId, name, averageScore, respondents, ratio } = parsed.item;
+      advantages.push({ attributeId, name, averageScore, respondents, positiveRatio: ratio });
+    }
+  }
+
+  const disadvantages: PlaceAttributeDisadvantage[] = [];
+  for (const entry of rawDisadvantages) {
+    const parsed = parseAttributeItem(entry, "negativeRatio", seenIds);
+    if (!parsed.valid) return null;
+    if (parsed.keep) {
+      const { attributeId, name, averageScore, respondents, ratio } = parsed.item;
+      disadvantages.push({ attributeId, name, averageScore, respondents, negativeRatio: ratio });
+    }
+  }
+
+  const expanded = Boolean(options?.expanded);
+  const overflowed =
+    !expanded && (advantages.length > DEFAULT_MAX_ADVANTAGES || disadvantages.length > DEFAULT_MAX_DISADVANTAGES);
+  return {
+    placeId,
+    advantages: expanded ? advantages : advantages.slice(0, DEFAULT_MAX_ADVANTAGES),
+    disadvantages: expanded ? disadvantages : disadvantages.slice(0, DEFAULT_MAX_DISADVANTAGES),
+    hasMore: expanded ? false : hasMore || overflowed,
+  };
 }
 
 function parsePermissions(value: unknown): PostPermissions | null {
