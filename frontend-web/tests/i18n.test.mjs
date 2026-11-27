@@ -166,3 +166,28 @@ test('SE214-34 place pros/cons keys exist in both vi and en dictionaries and int
   assert.equal(translate('en', 'place.attributesPositivePct', { pct: 75 }), '75% positive');
   assert.equal(translate('vi', 'place.attributesNegativePct', { pct: 67 }), '67% tiêu cực');
 });
+
+test('SE214-76 Saved UI keys exist in both vi and en dictionaries', () => {
+  const required = [
+    'saved.buttonSave',
+    'saved.buttonSaved',
+    'saved.toastAdded',
+    'saved.toastRemoved',
+    'saved.closedPlaceDisabled',
+    'saved.loading',
+    'saved.loadError',
+    'saved.retry',
+    'saved.emptyTitle',
+    'saved.emptyBody',
+    'saved.statLabel',
+    'saved.errorUnauthorized',
+    'saved.errorForbidden',
+    'saved.errorNotFound',
+    'saved.errorPlaceClosed',
+    'saved.errorGeneric',
+  ];
+  for (const key of required) {
+    assert.ok(DICTIONARY.vi[key]?.trim(), `vi missing ${key}`);
+    assert.ok(DICTIONARY.en[key]?.trim(), `en missing ${key}`);
+  }
+});

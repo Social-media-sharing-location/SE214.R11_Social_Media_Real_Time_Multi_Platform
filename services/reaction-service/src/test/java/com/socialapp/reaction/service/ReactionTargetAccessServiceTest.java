@@ -120,4 +120,42 @@ class ReactionTargetAccessServiceTest {
                 .isEqualTo("post-owner");
         verify(posts, never()).checkRead(any(), any());
     }
+
+    @Test
+    void isVisibleForSaved_activeReadablePost_returnsTrue() {
+        when(posts.check("post-1", "viewer-1")).thenReturn(new ContentAccessResponse(true, true, "post-owner"));
+
+        assertThat(service.isVisibleForSaved(TargetType.POST, "post-1", "viewer-1")).isTrue();
+        verify(posts, never()).checkRead(any(), any());
+    }
+
+    @Test
+    void isVisibleForSaved_permanentlyClosedPlacePost_returnsTrueForHistory() {
+        when(posts.check("closed-post-1", "viewer-1")).thenReturn(
+                new ContentAccessResponse(true, false, "post-owner", ContentAccessResponse.DENIAL_PLACE_CLOSED));
+
+        assertThat(service.isVisibleForSaved(TargetType.POST, "closed-post-1", "viewer-1")).isTrue();
+    }
+
+    @Test
+    void isVisibleForSaved_blockedLegacyPost_returnsFalse() {
+        when(posts.check("legacy-post-1", "blocked-viewer"))
+                .thenReturn(new ContentAccessResponse(true, false, "post-owner"));
+
+        assertThat(service.isVisibleForSaved(TargetType.POST, "legacy-post-1", "blocked-viewer")).isFalse();
+    }
+
+    @Test
+    void isVisibleForSaved_unfriendedOrHiddenOrFriendsReviewOutsider_returnsFalse() {
+        when(posts.check("friends-review-1", "outsider")).thenReturn(MISSING);
+
+        assertThat(service.isVisibleForSaved(TargetType.POST, "friends-review-1", "outsider")).isFalse();
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = TargetType.class, names = {"REEL", "STORY"})
+    void isVisibleForSaved_legacyReelAndStory_returnsFalseWithoutRpc(TargetType type) {
+        assertThat(service.isVisibleForSaved(type, "legacy-1", "viewer-1")).isFalse();
+        verifyNoInteractions(posts, comments);
+    }
 }

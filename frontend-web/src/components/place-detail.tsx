@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { AlertTriangle, ExternalLink, Lock, MapPin, Star } from "lucide-react";
+import { AlertTriangle, Bookmark, ExternalLink, Lock, MapPin, Star } from "lucide-react";
 import { api, ApiError, SessionChangedError } from "@/lib/api-client";
 import { useSocial } from "@/components/social-provider";
 import { PlaceMap } from "@/components/place-map";
@@ -28,6 +28,7 @@ import {
   type ReviewRatingSummary,
 } from "@/lib/place-contract";
 import { canPostToTarget } from "@/lib/place-post-contract";
+import { canSavePost, mapSavedError } from "@/lib/saved-contract";
 
 type PrimaryState =
   | { key: string; status: "loading" }
@@ -98,6 +99,10 @@ function renderPlacePostCard(
     currentAccountId?: string;
     placeClosed: boolean;
     locale: Locale;
+    t: (key: CopyKey, params?: Record<string, string | number>) => string;
+    savedIds: readonly string[];
+    savingPostId: string | null;
+    onToggleSave?: (postId: string) => void;
     submitRating?: (
       reviewId: string,
       score: number,
@@ -107,7 +112,18 @@ function renderPlacePostCard(
     onRated: () => void;
   },
 ) {
-  const { authenticated, currentAccountId, placeClosed, locale, submitRating, onRated } = options;
+  const {
+    authenticated,
+    currentAccountId,
+    placeClosed,
+    locale,
+    t,
+    savedIds,
+    savingPostId,
+    onToggleSave,
+    submitRating,
+    onRated,
+  } = options;
   const isEn = locale === "en";
   if (post.accessMode === "ANONYMOUS_READ_ONLY") {
     const anonLabel = isEn ? "Anonymous user" : post.authorDisplay;
@@ -217,7 +233,7 @@ function renderPlacePostCard(
         )}
 
         {authenticated && (
-          <div>
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
             <Link
               href={`/post/${encodeURIComponent(post.postId)}`}
               className="text-xs font-semibold hover:underline"
@@ -225,6 +241,44 @@ function renderPlacePostCard(
             >
               {isEn ? "View details" : "Xem chi tiết"}
             </Link>
+            {onToggleSave && (() => {
+              const isSaved = savedIds.includes(post.postId);
+              const saveEligibility = canSavePost({
+                authenticated,
+                isSaved,
+                placeClosed,
+              });
+              return (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  data-testid="place-post-save-btn"
+                  data-post-id={post.postId}
+                  data-saved={isSaved ? "true" : "false"}
+                  aria-pressed={isSaved}
+                  aria-label={isSaved ? t("post.unsave") : t("post.save")}
+                  title={
+                    saveEligibility.reasonCode === "PLACE_CLOSED"
+                      ? t("saved.closedPlaceDisabled")
+                      : isSaved
+                        ? t("post.unsave")
+                        : t("post.save")
+                  }
+                  disabled={savingPostId === post.postId || !saveEligibility.allowed}
+                  onClick={() => onToggleSave(post.postId)}
+                  className="h-7 rounded-full px-2.5 gap-1.5 text-xs font-semibold"
+                  style={isSaved ? { backgroundColor: "var(--accent-soft)", color: "var(--accent-ink)" } : undefined}
+                >
+                  <Bookmark
+                    size={14}
+                    fill={isSaved ? "currentColor" : "none"}
+                    aria-hidden="true"
+                  />
+                  <span>{isSaved ? t("saved.buttonSaved") : t("saved.buttonSave")}</span>
+                </Button>
+              );
+            })()}
           </div>
         )}
       </div>
@@ -255,6 +309,9 @@ export function PlaceDetail({ id }: { id: string }) {
   const [primaryReload, setPrimaryReload] = useState(0);
   const [ratingReload, setRatingReload] = useState(0);
   const [postsReload, setPostsReload] = useState(0);
+  const [savingPostId, setSavingPostId] = useState<string | null>(null);
+  const savedIds = Array.isArray(social.saved) ? social.saved : [];
+  const canToggleSave = typeof social.toggleSave === "function";
   const placeRevision = social.placeRevisions?.[id] ?? 0;
   const [rawMapPhase, setRawMapPhase] = useState<{ id: string; phase: "loading" | "ready" | "unconfigured" | "error" }>({
     id,
@@ -766,6 +823,47 @@ export function PlaceDetail({ id }: { id: string }) {
                 currentAccountId: session?.accountId,
                 placeClosed,
                 locale,
+                t,
+                savedIds,
+                savingPostId,
+                onToggleSave:
+                  authenticated && canToggleSave
+                    ? (postId: string) => {
+                        if (savingPostId === postId) return;
+                        const wasSaved = savedIds.includes(postId);
+                        const eligibility = canSavePost({
+                          authenticated,
+                          isSaved: wasSaved,
+                          placeClosed,
+                        });
+                        if (!eligibility.allowed) return;
+                        setSavingPostId(postId);
+                        void Promise.resolve(social.toggleSave(postId))
+                          .then(res => {
+                            const nextSaved =
+                              res &&
+                              typeof res === "object" &&
+                              "saved" in res &&
+                              typeof (res as { saved?: unknown }).saved === "boolean"
+                                ? (res as { saved: boolean }).saved
+                                : !wasSaved;
+                            if (typeof social.setToast === "function") {
+                              social.setToast(nextSaved ? t("saved.toastAdded") : t("saved.toastRemoved"));
+                            }
+                          })
+                          .catch(cause => {
+                            if ((cause as ApiError)?.code === "PLACE_CLOSED") {
+                              setPrimaryReload(c => c + 1);
+                            }
+                            if (typeof social.setToast === "function") {
+                              social.setToast(mapSavedError(cause, locale), true);
+                            }
+                          })
+                          .finally(() => {
+                            setSavingPostId(current => (current === postId ? null : current));
+                          });
+                      }
+                    : undefined,
                 submitRating: social.submitCommunityRating,
                 onRated: () => setRatingReload(c => c + 1),
               }),

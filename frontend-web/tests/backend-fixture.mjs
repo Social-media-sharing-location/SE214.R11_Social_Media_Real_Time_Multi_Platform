@@ -558,7 +558,10 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
     if ((match = path.match(/^\/api\/users\/([^/]+)$/)) && method === 'GET') return find('profiles', match[1]);
     if (path === '/api/feed/me' && method === 'GET') return page(state.posts.filter(p => !p.groupId && !p.pageId && visibleTo(p, actor)), query).content.map(withPostPermissions);
     if (path === '/api/feed/seen' && method === 'POST') return null;
-    if (path === '/api/posts/batch' && method === 'GET') return state.posts.filter(p => (query.get('ids') || '').split(',').includes(p.id)).map(withPostPermissions);
+    if (path === '/api/posts/batch' && method === 'GET') {
+      const wanted = new Set((query.get('ids') || '').split(',').map(s => s.trim()).filter(Boolean));
+      return state.posts.filter(p => wanted.has(p.id) && (p.publishStatus || 'PUBLISHED') === 'PUBLISHED' && visibleTo(p, actor)).map(withPostPermissions);
+    }
     if (path === '/api/posts/search' && method === 'GET') return page(state.posts.filter(p => p.privacy === 'PUBLIC' && p.content.toLowerCase().includes((query.get('q') || '').toLowerCase())).map(withPostPermissions), query);
     if ((match = path.match(/^\/api\/posts\/(author|page)\/([^/]+)$/)) && method === 'GET') return page(state.posts.filter(p => p[`${match[1]}Id`] === match[2] && visibleTo(p, actor)).map(withPostPermissions), query);
     if (
@@ -860,19 +863,97 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
       if (method === 'DELETE') { comment.deleted = true; comment.updatedAt = stamp(); return null; }
     }
     if (path === '/api/reactions/summary' && method === 'GET') { const result = {}; for (const r of state.reactions.filter(r => r.targetType === query.get('targetType') && r.targetId === query.get('targetId'))) result[r.type] = (result[r.type] || 0) + 1; return { counts: result, total: Object.values(result).reduce((a, b) => a + b, 0) }; }
-    if (['/api/reactions', '/api/reactions/me', '/api/saved', '/api/saved/me', '/api/saved/mine'].includes(path)) {
-      const collection = path.startsWith('/api/reactions') ? 'reactions' : 'saved';
-      if (path.endsWith('/mine') && method === 'GET') return page(state[collection].filter(r => r.userId === actor), query);
-      const existing = state[collection].find(pair);
+    if (['/api/reactions', '/api/reactions/me'].includes(path)) {
+      const existing = state.reactions.find(pair);
       if (path.endsWith('/me') && method === 'GET') return existing || null;
-      if (method === 'DELETE') { state[collection] = state[collection].filter(r => !pair(r)); if (collection === 'reactions') counts(query.get('targetType'), query.get('targetId')); return null; }
+      if (method === 'DELETE') { state.reactions = state.reactions.filter(r => !pair(r)); counts(query.get('targetType'), query.get('targetId')); return null; }
       if (method === 'PUT') {
-        const content = target(body.targetType, body.targetId); if (collection === 'reactions') valid(['LIKE', 'LOVE', 'HAHA', 'WOW', 'SAD', 'ANGRY'].includes(body.type), 'Invalid reaction');
-        if (collection === 'reactions') valid(!(body.targetType === 'POST' && isPlaceInteractionLocked(content.placeId)), 'Không thể bày tỏ cảm xúc: địa điểm đã đóng cửa', 409, 'PLACE_CLOSED');
-        if (collection === 'reactions') valid(!isBlockedEitherWay(actor, content.authorId), 'Không thể bày tỏ cảm xúc: đang có chặn giữa hai bên', 403);
-        if (existing) { if (collection === 'reactions') existing.type = body.type; return existing; }
-        const row = { id: id(collection === 'saved' ? 'saved' : 'reaction'), ...body, targetOwnerId: content.authorId, userId: actor, createdAt: stamp() };
-        state[collection].unshift(row); if (collection === 'reactions') counts(body.targetType, body.targetId); return row;
+        const content = target(body.targetType, body.targetId);
+        valid(['LIKE', 'LOVE', 'HAHA', 'WOW', 'SAD', 'ANGRY'].includes(body.type), 'Invalid reaction');
+        valid(!(body.targetType === 'POST' && isPlaceInteractionLocked(content.placeId)), 'Không thể bày tỏ cảm xúc: địa điểm đã đóng cửa', 409, 'PLACE_CLOSED');
+        valid(!isBlockedEitherWay(actor, content.authorId), 'Không thể bày tỏ cảm xúc: đang có chặn giữa hai bên', 403);
+        if (existing) { existing.type = body.type; return existing; }
+        const row = { id: id('reaction'), ...body, targetOwnerId: content.authorId, userId: actor, createdAt: stamp() };
+        state.reactions.unshift(row); counts(body.targetType, body.targetId); return row;
+      }
+    }
+    if (['/api/saved', '/api/saved/me', '/api/saved/mine'].includes(path)) {
+      const validSavedTypes = ['POST', 'COMMENT', 'REEL', 'STORY'];
+      const resolveSavedAccess = (tType, tId) => {
+        if (tType === 'REEL' || tType === 'STORY') return { exists: false, accessible: false, denialCode: null, ownerId: null };
+        if (tType === 'POST') {
+          const post = state.posts.find(p => p.id === tId && (p.publishStatus || 'PUBLISHED') === 'PUBLISHED');
+          if (!post) return { exists: false, accessible: false, denialCode: null, ownerId: null };
+          const blocked = isBlockedEitherWay(actor, post.authorId);
+          if (post.postType !== undefined) {
+            if (blocked || !visibleTo(post, actor)) return { exists: false, accessible: false, denialCode: null, ownerId: null };
+          } else {
+            const readableIgnoringBlock = post.authorId === actor || post.privacy === 'PUBLIC' || (post.privacy === 'FRIENDS' && friends(actor).includes(post.authorId)) || (post.privacy === 'CUSTOM' && post.customAudienceUserIds.includes(actor));
+            if (!readableIgnoringBlock) return { exists: false, accessible: false, denialCode: null, ownerId: null };
+            if (blocked) return { exists: true, accessible: false, denialCode: null, ownerId: post.authorId };
+          }
+          if (post.placeId && isPlaceInteractionLocked(post.placeId)) {
+            return { exists: true, accessible: false, denialCode: 'PLACE_CLOSED', ownerId: post.authorId };
+          }
+          return { exists: true, accessible: true, denialCode: null, ownerId: post.authorId };
+        }
+        if (tType === 'COMMENT') {
+          const comment = state.comments.find(c => c.id === tId && !c.deleted);
+          if (!comment) return { exists: false, accessible: false, denialCode: null, ownerId: null };
+          if (comment.targetType === 'POST') {
+            const parentAccess = resolveSavedAccess('POST', comment.targetId);
+            if (!parentAccess.exists) return { exists: false, accessible: false, denialCode: null, ownerId: null };
+            if (!parentAccess.accessible && parentAccess.denialCode !== 'PLACE_CLOSED') return { exists: true, accessible: false, denialCode: null, ownerId: comment.authorId };
+            if (isBlockedEitherWay(actor, comment.authorId)) return { exists: true, accessible: false, denialCode: null, ownerId: comment.authorId };
+            if (parentAccess.denialCode === 'PLACE_CLOSED') return { exists: true, accessible: false, denialCode: 'PLACE_CLOSED', ownerId: comment.authorId };
+          }
+          if (isBlockedEitherWay(actor, comment.authorId)) return { exists: true, accessible: false, denialCode: null, ownerId: comment.authorId };
+          return { exists: true, accessible: true, denialCode: null, ownerId: comment.authorId };
+        }
+        return { exists: false, accessible: false, denialCode: null, ownerId: null };
+      };
+      const requireSavedParams = (tType, tId) => {
+        valid(validSavedTypes.includes(tType) && typeof tId === 'string' && tId.trim().length > 0, 'targetType and targetId are required', 400);
+        return [tType, tId];
+      };
+      if (path === '/api/saved/mine' && method === 'GET') {
+        const visibleRows = state.saved.filter(r => {
+          if (r.userId !== actor || !validSavedTypes.includes(r.targetType) || typeof r.targetId !== 'string' || !r.targetId.trim()) return false;
+          const access = resolveSavedAccess(r.targetType, r.targetId);
+          return access.exists && (access.accessible || access.denialCode === 'PLACE_CLOSED');
+        });
+        return page(visibleRows, query);
+      }
+      if (path === '/api/saved/me' && method === 'GET') {
+        const [tType, tId] = requireSavedParams(query.get('targetType'), query.get('targetId'));
+        const access = resolveSavedAccess(tType, tId);
+        valid(access.exists && (access.accessible || access.denialCode === 'PLACE_CLOSED'), 'Reaction target not found', 404);
+        return state.saved.find(r => r.userId === actor && r.targetType === tType && r.targetId === tId) || null;
+      }
+      if (path === '/api/saved' && method === 'DELETE') {
+        const [tType, tId] = requireSavedParams(query.get('targetType'), query.get('targetId'));
+        state.saved = state.saved.filter(r => !(r.userId === actor && r.targetType === tType && r.targetId === tId));
+        return null;
+      }
+      if (path === '/api/saved' && method === 'PUT') {
+        valid(body && typeof body === 'object' && !Array.isArray(body), 'targetType and targetId are required', 400);
+        const [tType, tId] = requireSavedParams(body.targetType, body.targetId);
+        const access = resolveSavedAccess(tType, tId);
+        valid(access.exists, 'Reaction target not found', 404);
+        if (!access.accessible) {
+          if (access.denialCode === 'PLACE_CLOSED') {
+            valid(false, 'Place is closed and no longer accepts new interactions', 409, 'PLACE_CLOSED');
+          }
+          valid(false, 'You do not have permission to interact with this content', 403);
+        }
+        const existing = state.saved.find(r => r.userId === actor && r.targetType === tType && r.targetId === tId);
+        if (existing) {
+          existing.targetOwnerId = access.ownerId;
+          return existing;
+        }
+        const row = { id: id('saved'), targetType: tType, targetId: tId, targetOwnerId: access.ownerId, userId: actor, createdAt: stamp() };
+        state.saved.unshift(row);
+        return row;
       }
     }
     if (path === '/api/moderation/reports/mine' && method === 'GET') return page(state.reports.filter(r => r.reporterId === actor), query);

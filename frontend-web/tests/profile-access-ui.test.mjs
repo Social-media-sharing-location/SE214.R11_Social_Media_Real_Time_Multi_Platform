@@ -7,6 +7,7 @@ import { ApiError, SessionChangedError } from '../src/lib/api-client.ts';
 import * as adapters from '../src/lib/adapters.ts';
 import * as i18n from '../src/lib/i18n.ts';
 import * as profileContract from '../src/lib/profile-contract.ts';
+import * as savedContract from '../src/lib/saved-contract.ts';
 import * as socialContract from '../src/lib/social-relationship-contract.ts';
 
 const settle = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); };
@@ -63,6 +64,7 @@ function render(component, props, social) {
       : name.includes('api-client') ? { ApiError, SessionChangedError }
       : name.includes('social-relationship-contract') ? socialContract
       : name.includes('profile-contract') ? profileContract
+      : name.includes('saved-contract') ? savedContract
       : any,
   });
   // Each module keeps its own top-level scope but shares the exports bag.
