@@ -7,6 +7,7 @@ import com.socialapp.chat.dto.PresenceBatchRequest;
 import com.socialapp.chat.service.ChatService;
 import com.socialapp.common.dto.ApiResponse;
 import com.socialapp.common.dto.PageResponse;
+import com.socialapp.common.exception.BadRequestException;
 import com.socialapp.common.security.CurrentUserContext;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.PageRequest;
@@ -18,6 +19,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -38,9 +40,19 @@ public class ChatController {
         return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.success(conversation));
     }
 
+    /** The caller's conversations, or with {@code fanpageId} the inbox of a Fanpage the caller manages now (SE214-44). */
     @GetMapping("/conversations")
-    public ResponseEntity<ApiResponse<List<Conversation>>> getConversations() {
-        return ResponseEntity.ok(ApiResponse.success(chatService.getConversations(CurrentUserContext.getUserId())));
+    public ResponseEntity<ApiResponse<List<Conversation>>> getConversations(
+            @RequestParam(required = false) String fanpageId,
+            @RequestHeader(value = "X-Fanpage-Id", required = false) String fanpageHeader) {
+        if (!isBlank(fanpageId) && !isBlank(fanpageHeader) && !fanpageId.trim().equals(fanpageHeader.trim())) {
+            throw new BadRequestException("fanpageId query parameter and X-Fanpage-Id header must match");
+        }
+        String resolvedFanpage = isBlank(fanpageId) ? fanpageHeader : fanpageId;
+        String userId = CurrentUserContext.getUserId();
+        return ResponseEntity.ok(ApiResponse.success(isBlank(resolvedFanpage)
+                ? chatService.getConversations(userId)
+                : chatService.getFanpageConversations(resolvedFanpage.trim(), userId)));
     }
 
     @GetMapping("/conversations/{id}/messages")
@@ -61,7 +73,8 @@ public class ChatController {
 
     @DeleteMapping("/messages/{id}")
     public ResponseEntity<ApiResponse<Message>> deleteMessage(@PathVariable String id) {
-        return ResponseEntity.ok(ApiResponse.success("Message deleted", chatService.deleteMessage(id, CurrentUserContext.getUserId())));
+        return ResponseEntity.ok(ApiResponse.success(
+                "Message deleted", chatService.deleteMessage(id, CurrentUserContext.getUserId())));
     }
 
     @GetMapping("/presence/{userId}")
@@ -73,5 +86,9 @@ public class ChatController {
     public ResponseEntity<ApiResponse<Map<String, Boolean>>> getPresenceBatch(@RequestBody PresenceBatchRequest request) {
         List<String> userIds = request.userIds() != null ? request.userIds() : List.of();
         return ResponseEntity.ok(ApiResponse.success(chatService.onlineStatuses(userIds)));
+    }
+
+    private static boolean isBlank(String value) {
+        return value == null || value.isBlank();
     }
 }

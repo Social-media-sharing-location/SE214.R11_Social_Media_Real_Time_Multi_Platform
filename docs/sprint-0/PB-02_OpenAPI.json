@@ -38,6 +38,9 @@
     {
       "name": "Fanpage",
       "description": "Quản trị phân quyền Fanpage, phản hồi REVIEW chính thức và thông tin tự khai chi nhánh (SE214-42)."
+    },
+    {
+      "name": "Chat"
     }
   ],
   "paths": {
@@ -2622,6 +2625,386 @@
           }
         }
       }
+    },
+    "/api/chat/conversations": {
+      "get": {
+        "tags": [
+          "Chat"
+        ],
+        "operationId": "listChatConversations",
+        "summary": "Danh sách hội thoại cá nhân hoặc hộp thư Official Fanpage",
+        "description": "Không truyền fanpageId/X-Fanpage-Id: trả về các hội thoại của tài khoản hiện tại. Truyền fanpageId (query) hoặc X-Fanpage-Id (header): kiểm tra quyền quản trị hiện hành trên Official Fanpage và trả về hộp thư của Fanpage đó; nếu cả hai cùng xuất hiện và khác nhau trả 400. Sắp xếp theo lastMessageAt/createdAt giảm dần (SE214-44).",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/FanpageIdQuery"
+          },
+          {
+            "$ref": "#/components/parameters/XFanpageId"
+          }
+        ],
+        "x-srs-references": [
+          "FR-28",
+          "AT-35",
+          "AT-36",
+          "AT-37"
+        ],
+        "responses": {
+          "200": {
+            "description": "Danh sách hội thoại.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatConversationListEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        }
+      }
+    },
+    "/api/chat/requests": {
+      "post": {
+        "tags": [
+          "Chat"
+        ],
+        "operationId": "sendChatRequest",
+        "summary": "Gửi yêu cầu nhắn tin từ người lạ hoặc Official Fanpage",
+        "description": "Tạo yêu cầu nhắn tin trạng thái PENDING (201) hoặc trả lại yêu cầu PENDING đang có (200, idempotent theo cặp gửi-nhận). Hỗ trợ gửi đại diện Official Fanpage qua body.fanpageId hoặc header X-Fanpage-Id (nếu cả hai cùng có phải khớp). Không mở hội thoại khi chưa ACCEPTED; từ chối 403 BLOCKED/FANPAGE_CHAT_NOT_ALLOWED hoặc 409 ALREADY_FRIENDS/CHAT_ALREADY_OPEN/REVERSE_REQUEST_PENDING (SE214-44).",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XFanpageId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SendChatRequest"
+              }
+            }
+          }
+        },
+        "x-srs-references": [
+          "FR-28",
+          "AT-35",
+          "AT-36"
+        ],
+        "responses": {
+          "200": {
+            "description": "Yêu cầu PENDING tương ứng đã tồn tại (idempotent retry).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatRequestViewEnvelope"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Đã tạo yêu cầu PENDING mới và đẩy sự kiện STOMP/Kafka cho người nhận.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatRequestViewEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "Chat"
+        ],
+        "operationId": "listChatRequests",
+        "summary": "Danh sách yêu cầu nhắn tin PENDING theo hộp thư incoming/outgoing",
+        "description": "Mặc định box=incoming trả về các yêu cầu gửi tới người dùng hiện tại. Với box=outgoing, nếu không truyền fanpageId/X-Fanpage-Id thì trả về yêu cầu cá nhân và yêu cầu Fanpage mà người gọi vẫn đang quản trị; nếu truyền fanpageId hoặc X-Fanpage-Id thì kiểm tra quyền quản trị hiện hành của Official Fanpage và trả về yêu cầu outgoing của Fanpage đó. Không hỗ trợ fanpageId với box=incoming.",
+        "parameters": [
+          {
+            "name": "box",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "incoming",
+                "outgoing"
+              ],
+              "default": "incoming"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/FanpageIdQuery"
+          },
+          {
+            "$ref": "#/components/parameters/XFanpageId"
+          }
+        ],
+        "x-srs-references": [
+          "FR-28",
+          "AT-35"
+        ],
+        "responses": {
+          "200": {
+            "description": "Danh sách yêu cầu PENDING.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatRequestListEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        }
+      }
+    },
+    "/api/chat/requests/incoming": {
+      "get": {
+        "tags": [
+          "Chat"
+        ],
+        "operationId": "listIncomingChatRequests",
+        "summary": "Danh sách yêu cầu nhắn tin PENDING gửi đến tôi",
+        "description": "Alias cho GET /api/chat/requests?box=incoming. Yêu cầu từ Official Fanpage ẩn senderId của quản trị viên cá nhân (senderId=null).",
+        "x-srs-references": [
+          "FR-28",
+          "AT-35"
+        ],
+        "responses": {
+          "200": {
+            "description": "Danh sách yêu cầu đến đang PENDING.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatRequestListEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        }
+      }
+    },
+    "/api/chat/requests/outgoing": {
+      "get": {
+        "tags": [
+          "Chat"
+        ],
+        "operationId": "listOutgoingChatRequests",
+        "summary": "Danh sách yêu cầu nhắn tin PENDING đã gửi (cá nhân hoặc Official Fanpage)",
+        "description": "Alias cho GET /api/chat/requests?box=outgoing. Cựu quản trị viên đã mất quyền không còn thấy yêu cầu Fanpage; quản trị viên hiện hành có thể truyền fanpageId hoặc X-Fanpage-Id để xem toàn bộ yêu cầu outgoing của Fanpage.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/FanpageIdQuery"
+          },
+          {
+            "$ref": "#/components/parameters/XFanpageId"
+          }
+        ],
+        "x-srs-references": [
+          "FR-28",
+          "AT-35"
+        ],
+        "responses": {
+          "200": {
+            "description": "Danh sách yêu cầu đi đang PENDING.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatRequestListEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        }
+      }
+    },
+    "/api/chat/requests/{id}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/Id"
+        }
+      ],
+      "get": {
+        "tags": [
+          "Chat"
+        ],
+        "operationId": "getChatRequest",
+        "summary": "Xem chi tiết một yêu cầu nhắn tin",
+        "description": "Chỉ người nhận, người gửi (yêu cầu cá nhân) hoặc quản trị viên hiện hành của Official Fanpage (yêu cầu Fanpage) được xem; người khác và cựu quản trị viên nhận 404 để tránh dò ID.",
+        "x-srs-references": [
+          "FR-28",
+          "AT-35"
+        ],
+        "responses": {
+          "200": {
+            "description": "Chi tiết yêu cầu nhắn tin.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatRequestViewEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        }
+      }
+    },
+    "/api/chat/requests/{id}/accept": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/Id"
+        }
+      ],
+      "post": {
+        "tags": [
+          "Chat"
+        ],
+        "operationId": "acceptChatRequest",
+        "summary": "Chấp nhận yêu cầu nhắn tin và mở hội thoại",
+        "description": "Chỉ người nhận mới được chấp nhận. Chuyển trạng thái nguyên tử PENDING->ACCEPTED, mở/gắn đúng 1 hội thoại (dm:<u1>:<u2> hoặc dm-page:<fanpageId>:<recipientId>), kiểm tra lại Block (yêu cầu cá nhân) hoặc trạng thái Official (yêu cầu Fanpage), và gửi cập nhật STOMP/thông báo cho người gửi hoặc danh sách quản trị viên hiện hành của Fanpage. Gọi lại khi đã ACCEPTED trả 200 idempotent; đã REJECTED trả 409 CHAT_REQUEST_REJECTED.",
+        "x-srs-references": [
+          "FR-28",
+          "AT-35",
+          "AT-36"
+        ],
+        "responses": {
+          "200": {
+            "description": "Đã chấp nhận và trả về conversationId.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatRequestViewEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        }
+      }
+    },
+    "/api/chat/requests/{id}/reject": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/Id"
+        }
+      ],
+      "post": {
+        "tags": [
+          "Chat"
+        ],
+        "operationId": "rejectChatRequest",
+        "summary": "Từ chối yêu cầu nhắn tin",
+        "description": "Chỉ người nhận mới được từ chối. Chuyển trạng thái nguyên tử PENDING->REJECTED, không tạo hội thoại và không báo về phía gửi. Gọi lại khi đã REJECTED trả 200 idempotent; đã ACCEPTED trả 409 CHAT_REQUEST_ACCEPTED.",
+        "x-srs-references": [
+          "FR-28",
+          "AT-35"
+        ],
+        "responses": {
+          "200": {
+            "description": "Đã từ chối yêu cầu nhắn tin.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatRequestViewEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -2671,6 +3054,28 @@
           "maxLength": 128
         },
         "description": "Cùng actor/method/đích/key và payload thì replay kết quả trước. Cùng key khác payload trả 409. Backend cần đưa header vào CORS."
+      },
+      "XFanpageId": {
+        "name": "X-Fanpage-Id",
+        "in": "header",
+        "required": false,
+        "schema": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "description": "Ngữ cảnh Official Fanpage khi quản trị viên gửi yêu cầu nhắn tin hoặc xem hộp thư/yêu cầu của Fanpage. Đã cho phép trong CORS Gateway."
+      },
+      "FanpageIdQuery": {
+        "name": "fanpageId",
+        "in": "query",
+        "required": false,
+        "schema": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "description": "Mã Official Fanpage khi liệt kê hộp thư hội thoại hoặc yêu cầu outgoing của Fanpage (tương đương X-Fanpage-Id; nếu gửi cả hai phải khớp)."
       }
     },
     "responses": {
@@ -5824,6 +6229,236 @@
             "format": "date-time"
           }
         }
+      },
+      "SendChatRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "recipientId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "fanpageId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 500
+          }
+        },
+        "required": [
+          "recipientId"
+        ]
+      },
+      "ChatRequestStatus": {
+        "type": "string",
+        "enum": [
+          "PENDING",
+          "ACCEPTED",
+          "REJECTED"
+        ]
+      },
+      "ChatRequestView": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "senderId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Ẩn (null) với yêu cầu từ Official Fanpage khi người xem không phải tài khoản đã gửi."
+          },
+          "fanpageId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "recipientId": {
+            "type": "string"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/ChatRequestStatus"
+          },
+          "conversationId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "respondedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "recipientId",
+          "status",
+          "createdAt"
+        ]
+      },
+      "ChatRequestViewEnvelope": {
+        "type": "object",
+        "properties": {
+          "success": {
+            "const": true
+          },
+          "message": {
+            "type": "string"
+          },
+          "data": {
+            "$ref": "#/components/schemas/ChatRequestView"
+          },
+          "timestamp": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "success",
+          "message",
+          "data",
+          "timestamp"
+        ]
+      },
+      "ChatRequestListEnvelope": {
+        "type": "object",
+        "properties": {
+          "success": {
+            "const": true
+          },
+          "message": {
+            "type": "string"
+          },
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChatRequestView"
+            }
+          },
+          "timestamp": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "success",
+          "message",
+          "data",
+          "timestamp"
+        ]
+      },
+      "ChatConversationType": {
+        "type": "string",
+        "enum": [
+          "PRIVATE",
+          "GROUP"
+        ]
+      },
+      "ChatConversation": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "type": {
+            "$ref": "#/components/schemas/ChatConversationType"
+          },
+          "participantIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "fanpageId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "chatRequestId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "lastMessagePreview": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "lastMessageAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "participantIds",
+          "createdAt"
+        ]
+      },
+      "ChatConversationListEnvelope": {
+        "type": "object",
+        "properties": {
+          "success": {
+            "const": true
+          },
+          "message": {
+            "type": "string"
+          },
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChatConversation"
+            }
+          },
+          "timestamp": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "success",
+          "message",
+          "data",
+          "timestamp"
+        ]
       }
     }
   },

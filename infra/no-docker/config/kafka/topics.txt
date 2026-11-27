@@ -11,3 +11,4 @@ follow-events
 post-discarded-events
 place-moderation-events
 admin-audit-events
+chat-request-events

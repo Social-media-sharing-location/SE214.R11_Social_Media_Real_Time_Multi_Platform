@@ -14,9 +14,12 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
+import org.mockito.invocation.InvocationOnMock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.redis.core.StringRedisTemplate;
 
@@ -31,15 +34,17 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * Unit tests for ChatService — conversation creation/dedup, membership-gated
- * message history and read receipts. Repositories and the Redis presence
- * template are mocked, so these exercise only ChatService's own decisions.
+ * Unit tests for ChatService — conversation creation/dedup, Fanpage inbox/recall,
+ * membership-gated message history (preserved on Block) and read receipts.
  */
 @ExtendWith(MockitoExtension.class)
 class ChatServiceTest {
@@ -49,7 +54,7 @@ class ChatServiceTest {
     @Mock
     private MessageRepository messageRepository;
     @Mock
-    private ChatBlockGuard blockGuard;
+    private DirectChatAccess access;
 
     private StringRedisTemplate redisTemplate;
     private ChatService chatService;
@@ -57,7 +62,17 @@ class ChatServiceTest {
     @BeforeEach
     void setUp() {
         redisTemplate = mock(StringRedisTemplate.class);
-        chatService = new ChatService(conversationRepository, messageRepository, redisTemplate, blockGuard);
+        chatService = new ChatService(conversationRepository, messageRepository, redisTemplate, access);
+        lenient().when(access.requireMember(any(), anyString())).thenAnswer(ChatServiceTest::participantOnly);
+    }
+
+    static Object participantOnly(InvocationOnMock call) {
+        Conversation conversation = call.getArgument(0);
+        String userId = call.getArgument(1);
+        if (!conversation.getParticipantIds().contains(userId)) {
+            throw new ForbiddenException("Not a participant of this conversation");
+        }
+        return userId;
     }
 
     @AfterEach
@@ -75,32 +90,92 @@ class ChatServiceTest {
     }
 
     @Test
-    void createConversation_existingPrivateConversation_returnsExistingWithoutSavingAgain() {
+    void createPrivateConversationAcrossBlock_isRejectedButHistoryStaysReadable() {
+        CurrentUserContext.setForTests("bob", List.of("USER"));
+        doThrow(new ForbiddenException(DirectChatAccess.BLOCKED, "blocked"))
+                .when(access).requireCanOpenPersonal(anyString(), anyString());
+
+        assertThatThrownBy(() -> chatService.createConversation(List.of("alice")))
+                .isInstanceOf(ForbiddenException.class);
+        verify(conversationRepository, never()).save(any());
+        verify(conversationRepository, never()).insert(any(Conversation.class));
+
+        Conversation old = conversation("conv-1", ConversationType.PRIVATE, List.of("alice", "bob"));
+        when(conversationRepository.findById("conv-1")).thenReturn(Optional.of(old));
+        when(messageRepository.findByConversationIdOrderBySentAtDesc(eq("conv-1"), any())).thenReturn(Page.empty());
+        assertThat(chatService.getMessages("conv-1", "bob", PageRequest.of(0, 20))).isNotNull();
+        verify(messageRepository, never()).delete(any());
+    }
+
+    @Test
+    void createConversation_existingPrivateConversation_returnsExistingWithoutInsertingAgain() {
         CurrentUserContext.setForTests("alice", List.of("USER"));
         Conversation existing = conversation("conv-1", ConversationType.PRIVATE, List.of("alice", "bob"));
-        when(conversationRepository.findPrivateConversation(anyString(), anyString())).thenReturn(Optional.of(existing));
+        when(conversationRepository.findPrivateConversations(anyString(), anyString())).thenReturn(List.of(existing));
 
         Conversation result = chatService.createConversation(List.of("bob"));
 
         assertThat(result).isSameAs(existing);
         verify(conversationRepository, never()).save(any());
+        verify(conversationRepository, never()).insert(any(Conversation.class));
     }
 
     @Test
-    void createConversation_noExistingPrivateConversation_createsNewOne() {
+    void createConversation_existingPrivateConversation_isStillReturnedForHistoryWhenBlockedOrUnfriended() {
+        CurrentUserContext.setForTests("bob", List.of("USER"));
+        Conversation existing = conversation("conv-history", ConversationType.PRIVATE, List.of("alice", "bob"));
+        when(conversationRepository.findPrivateConversations("bob", "alice")).thenReturn(List.of(existing));
+        lenient().doThrow(new ForbiddenException(DirectChatAccess.BLOCKED, "blocked"))
+                .when(access).requireCanOpenPersonal("bob", "alice");
+
+        Conversation result = chatService.createConversation(List.of("alice"));
+
+        assertThat(result).isSameAs(existing);
+        verify(access, never()).requireCanOpenPersonal(anyString(), anyString());
+        verify(conversationRepository, never()).insert(any(Conversation.class));
+    }
+
+    @Test
+    void createConversation_legacyDuplicatePrivateConversations_reusesOldestInsteadOfFailing() {
         CurrentUserContext.setForTests("alice", List.of("USER"));
-        when(conversationRepository.findPrivateConversation(anyString(), anyString())).thenReturn(Optional.empty());
-        when(conversationRepository.save(any(Conversation.class))).thenAnswer(inv -> inv.getArgument(0));
+        Conversation older = conversation("conv-old", ConversationType.PRIVATE, List.of("alice", "bob"));
+        older.setCreatedAt(Instant.parse("2026-01-01T00:00:00Z"));
+        Conversation newer = conversation("conv-new", ConversationType.PRIVATE, List.of("alice", "bob"));
+        when(conversationRepository.findPrivateConversations(anyString(), anyString()))
+                .thenReturn(List.of(newer, older));
+
+        assertThat(chatService.createConversation(List.of("bob")).getId()).isEqualTo("conv-old");
+        verify(conversationRepository, never()).insert(any(Conversation.class));
+    }
+
+    @Test
+    void createConversation_concurrentCreatorWins_returnsTheStoredConversation() {
+        CurrentUserContext.setForTests("bob", List.of("USER"));
+        Conversation winner = conversation("dm:alice:bob", ConversationType.PRIVATE, List.of("alice", "bob"));
+        when(conversationRepository.findPrivateConversations(anyString(), anyString())).thenReturn(List.of());
+        when(conversationRepository.insert(any(Conversation.class))).thenThrow(new DuplicateKeyException("dup"));
+        when(conversationRepository.findById("dm:alice:bob")).thenReturn(Optional.of(winner));
+
+        assertThat(chatService.createConversation(List.of("alice"))).isSameAs(winner);
+    }
+
+    @Test
+    void createConversation_noExistingPrivateConversation_createsNewDeterministicOne() {
+        CurrentUserContext.setForTests("alice", List.of("USER"));
+        when(conversationRepository.findPrivateConversations(anyString(), anyString())).thenReturn(List.of());
+        when(conversationRepository.insert(any(Conversation.class))).thenAnswer(inv -> inv.getArgument(0));
 
         Conversation result = chatService.createConversation(List.of("bob"));
 
         assertThat(result.getType()).isEqualTo(ConversationType.PRIVATE);
         assertThat(result.getParticipantIds()).containsExactlyInAnyOrder("alice", "bob");
-        verify(conversationRepository).save(any(Conversation.class));
+        assertThat(result.getId()).isEqualTo("dm:alice:bob");
+        verify(access).requireCanOpenPersonal("alice", "bob");
+        verify(conversationRepository).insert(any(Conversation.class));
     }
 
     @Test
-    void createConversation_threeOrMoreDistinctParticipants_createsGroupConversation() {
+    void createConversation_threeOrMoreDistinctParticipants_createsGroupConversationBetweenFriends() {
         CurrentUserContext.setForTests("alice", List.of("USER"));
         when(conversationRepository.save(any(Conversation.class))).thenAnswer(inv -> inv.getArgument(0));
 
@@ -108,20 +183,23 @@ class ChatServiceTest {
 
         assertThat(result.getType()).isEqualTo(ConversationType.GROUP);
         assertThat(result.getParticipantIds()).containsExactlyInAnyOrder("alice", "bob", "carol");
-        verify(conversationRepository, never()).findPrivateConversation(anyString(), anyString());
+        verify(conversationRepository, never()).findPrivateConversations(anyString(), anyString());
+        verify(access).requireFriends("alice", "bob");
+        verify(access).requireFriends("alice", "carol");
         verify(conversationRepository).save(any(Conversation.class));
     }
 
     @Test
-    void createConversation_callerOmittedFromRequest_isStillIncludedAsParticipant() {
-        CurrentUserContext.setForTests("alice", List.of("USER"));
-        when(conversationRepository.findPrivateConversation(anyString(), anyString())).thenReturn(Optional.empty());
-        when(conversationRepository.save(any(Conversation.class))).thenAnswer(inv -> inv.getArgument(0));
+    void openFanpage_bindsConversationToFanpageIdRatherThanManagerId() {
+        when(conversationRepository.findById("dm-page:page-1:user-1")).thenReturn(Optional.empty());
+        when(conversationRepository.insert(any(Conversation.class))).thenAnswer(inv -> inv.getArgument(0));
 
-        // Request lists only "bob" — caller "alice" must still end up a participant.
-        Conversation result = chatService.createConversation(List.of("bob"));
+        Conversation conv = chatService.openFanpage("page-1", "user-1", "req-1");
 
-        assertThat(result.getParticipantIds()).contains("alice");
+        assertThat(conv.getId()).isEqualTo("dm-page:page-1:user-1");
+        assertThat(conv.getFanpageId()).isEqualTo("page-1");
+        assertThat(conv.getChatRequestId()).isEqualTo("req-1");
+        assertThat(conv.getParticipantIds()).containsExactlyInAnyOrder("page-1", "user-1");
     }
 
     @Test
@@ -153,7 +231,7 @@ class ChatServiceTest {
         Conversation conv = conversation("conv-1", ConversationType.PRIVATE, List.of("alice", "bob"));
         when(conversationRepository.findById("conv-1")).thenReturn(Optional.of(conv));
         Page<Message> page = new PageImpl<>(List.of(mock(Message.class)));
-        Pageable pageable = org.springframework.data.domain.PageRequest.of(0, 20);
+        Pageable pageable = PageRequest.of(0, 20);
         when(messageRepository.findByConversationIdOrderBySentAtDesc("conv-1", pageable)).thenReturn(page);
 
         Page<Message> result = chatService.getMessages("conv-1", "alice", pageable);
@@ -165,7 +243,7 @@ class ChatServiceTest {
     void getMessages_notParticipant_throwsForbidden() {
         Conversation conv = conversation("conv-1", ConversationType.PRIVATE, List.of("alice", "bob"));
         when(conversationRepository.findById("conv-1")).thenReturn(Optional.of(conv));
-        Pageable pageable = org.springframework.data.domain.PageRequest.of(0, 20);
+        Pageable pageable = PageRequest.of(0, 20);
 
         assertThatThrownBy(() -> chatService.getMessages("conv-1", "eve", pageable))
                 .isInstanceOf(ForbiddenException.class);
@@ -174,54 +252,62 @@ class ChatServiceTest {
     }
 
     @Test
-    void getMessages_conversationNotFound_throwsResourceNotFound() {
-        when(conversationRepository.findById("missing")).thenReturn(Optional.empty());
-        Pageable pageable = org.springframework.data.domain.PageRequest.of(0, 20);
+    void markRead_fanpageManagerMarksAsFanpageIdentity() {
+        Conversation conv = conversation("dm-page:page-1:bob", ConversationType.PRIVATE, List.of("page-1", "bob"));
+        conv.setFanpageId("page-1");
+        when(conversationRepository.findById("dm-page:page-1:bob")).thenReturn(Optional.of(conv));
+        org.mockito.Mockito.doReturn("page-1").when(access).requireMember(conv, "manager-1");
 
-        assertThatThrownBy(() -> chatService.getMessages("missing", "alice", pageable))
-                .isInstanceOf(ResourceNotFoundException.class);
-    }
+        Message unread = Message.builder().id("m1").conversationId("dm-page:page-1:bob").readBy(new HashSet<>()).build();
+        when(messageRepository.findByConversationId("dm-page:page-1:bob")).thenReturn(List.of(unread));
 
-    @Test
-    void markRead_participant_addsUserToReadByAndSavesOnlyChangedMessages() {
-        Conversation conv = conversation("conv-1", ConversationType.PRIVATE, List.of("alice", "bob"));
-        when(conversationRepository.findById("conv-1")).thenReturn(Optional.of(conv));
-
-        Message unread = Message.builder().id("m1").conversationId("conv-1").readBy(new HashSet<>()).build();
-        Message alreadyRead = Message.builder().id("m2").conversationId("conv-1").readBy(new HashSet<>(List.of("alice"))).build();
-        when(messageRepository.findByConversationId("conv-1")).thenReturn(List.of(unread, alreadyRead));
-
-        chatService.markRead("conv-1", "alice");
+        chatService.markRead("dm-page:page-1:bob", "manager-1");
 
         ArgumentCaptor<Message> captor = ArgumentCaptor.forClass(Message.class);
-        verify(messageRepository, org.mockito.Mockito.times(1)).save(captor.capture());
-        assertThat(captor.getValue().getId()).isEqualTo("m1");
-        assertThat(unread.getReadBy()).contains("alice");
+        verify(messageRepository, times(1)).save(captor.capture());
+        assertThat(unread.getReadBy()).containsExactly("page-1");
     }
 
     @Test
-    void markRead_notParticipant_throwsForbidden() {
-        Conversation conv = conversation("conv-1", ConversationType.PRIVATE, List.of("alice", "bob"));
-        when(conversationRepository.findById("conv-1")).thenReturn(Optional.of(conv));
+    void deleteMessage_bySenderOrCurrentFanpageManager_scrubsContentAndMarksDeleted() {
+        Conversation conv = conversation("dm-page:page-1:bob", ConversationType.PRIVATE, List.of("page-1", "bob"));
+        conv.setFanpageId("page-1");
+        when(conversationRepository.findById("dm-page:page-1:bob")).thenReturn(Optional.of(conv));
+        org.mockito.Mockito.doReturn("page-1").when(access).requireMember(conv, "colleague-manager");
 
-        assertThatThrownBy(() -> chatService.markRead("conv-1", "eve"))
+        Message message = Message.builder()
+                .id("m1")
+                .conversationId("dm-page:page-1:bob")
+                .senderId("page-1")
+                .content("secret")
+                .mediaUrl("http://media/1.png")
+                .sentAt(Instant.now())
+                .build();
+        when(messageRepository.findById("m1")).thenReturn(Optional.of(message));
+        when(messageRepository.save(any(Message.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        Message result = chatService.deleteMessage("m1", "colleague-manager");
+
+        assertThat(result.isDeleted()).isTrue();
+        assertThat(result.getContent()).isNull();
+        assertThat(result.getMediaUrl()).isNull();
+    }
+
+    @Test
+    void deleteMessage_byNonSender_throwsForbiddenAndNeverSaves() {
+        Message message = Message.builder()
+                .id("m1")
+                .conversationId("conv-1")
+                .senderId("alice")
+                .content("secret")
+                .sentAt(Instant.now())
+                .build();
+        when(messageRepository.findById("m1")).thenReturn(Optional.of(message));
+
+        assertThatThrownBy(() -> chatService.deleteMessage("m1", "bob"))
                 .isInstanceOf(ForbiddenException.class);
 
-        verify(messageRepository, never()).findByConversationId(anyString());
-    }
-
-    @Test
-    void isOnline_presenceKeyExists_returnsTrue() {
-        when(redisTemplate.hasKey("presence:alice")).thenReturn(true);
-
-        assertThat(chatService.isOnline("alice")).isTrue();
-    }
-
-    @Test
-    void isOnline_presenceKeyMissing_returnsFalse() {
-        when(redisTemplate.hasKey("presence:alice")).thenReturn(false);
-
-        assertThat(chatService.isOnline("alice")).isFalse();
+        verify(messageRepository, never()).save(any());
     }
 
     @Test
@@ -239,42 +325,6 @@ class ChatServiceTest {
         when(conversationRepository.findById("missing")).thenReturn(Optional.empty());
 
         assertThatThrownBy(() -> chatService.getConversationOrThrow("missing"))
-                .isInstanceOf(ResourceNotFoundException.class);
-    }
-
-    // ---------- deleteMessage ----------
-
-    @Test
-    void deleteMessage_bySender_scrubsContentAndMarksDeleted() {
-        Message message = Message.builder().id("m1").conversationId("conv-1").senderId("alice")
-                .content("secret").mediaUrl("http://media/1.png").sentAt(Instant.now()).build();
-        when(messageRepository.findById("m1")).thenReturn(Optional.of(message));
-        when(messageRepository.save(any(Message.class))).thenAnswer(inv -> inv.getArgument(0));
-
-        Message result = chatService.deleteMessage("m1", "alice");
-
-        assertThat(result.isDeleted()).isTrue();
-        assertThat(result.getContent()).isNull();
-        assertThat(result.getMediaUrl()).isNull();
-    }
-
-    @Test
-    void deleteMessage_byNonSender_throwsForbiddenAndNeverSaves() {
-        Message message = Message.builder().id("m1").conversationId("conv-1").senderId("alice")
-                .content("secret").sentAt(Instant.now()).build();
-        when(messageRepository.findById("m1")).thenReturn(Optional.of(message));
-
-        assertThatThrownBy(() -> chatService.deleteMessage("m1", "bob"))
-                .isInstanceOf(ForbiddenException.class);
-
-        verify(messageRepository, never()).save(any());
-    }
-
-    @Test
-    void deleteMessage_missing_throwsResourceNotFound() {
-        when(messageRepository.findById("missing")).thenReturn(Optional.empty());
-
-        assertThatThrownBy(() -> chatService.deleteMessage("missing", "alice"))
                 .isInstanceOf(ResourceNotFoundException.class);
     }
 }

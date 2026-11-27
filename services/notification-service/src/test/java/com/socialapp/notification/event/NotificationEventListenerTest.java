@@ -1,5 +1,6 @@
 package com.socialapp.notification.event;
 
+import com.socialapp.common.event.ChatRequestEvent;
 import com.socialapp.common.event.CommentCreatedEvent;
 import com.socialapp.common.event.FollowEvent;
 import com.socialapp.common.event.FriendRequestEvent;
@@ -386,5 +387,70 @@ class NotificationEventListenerTest {
                 " ", "admin", "POST", "p", "APPROVED", null, at));
 
         verify(notificationRepository, never()).insert(any(Notification.class));
+    }
+
+    // ---- ChatRequestEvent (SE214-44) ----
+
+    @Test
+    void onChatRequest_pendingPersonalAndFanpage_hidesFanpageManagerAndNotifiesRecipient() {
+        stubSaveEcho();
+        Instant at = Instant.parse("2026-11-28T01:02:03Z");
+        listener.onChatRequest(new ChatRequestEvent("req-1:PENDING", "req-1", "stranger", null, "bob", "PENDING", null, at));
+        listener.onChatRequest(new ChatRequestEvent("req-2:PENDING", "req-2", "manager-1", "page-1", "bob", "PENDING", null, at));
+
+        ArgumentCaptor<Notification> captor = ArgumentCaptor.forClass(Notification.class);
+        verify(notificationRepository, times(2)).insert(captor.capture());
+
+        Notification personal = captor.getAllValues().get(0);
+        assertThat(personal.getId()).isEqualTo("chat-request:req-1:PENDING");
+        assertThat(personal.getRecipientId()).isEqualTo("bob");
+        assertThat(personal.getActorId()).isEqualTo("stranger");
+        assertThat(personal.getType()).isEqualTo(NotificationType.CHAT_REQUEST);
+        assertThat(personal.getTargetType()).isEqualTo("CHAT_REQUEST");
+        assertThat(personal.getTargetId()).isEqualTo("req-1");
+
+        Notification fanpage = captor.getAllValues().get(1);
+        assertThat(fanpage.getId()).isEqualTo("chat-request:req-2:PENDING");
+        assertThat(fanpage.getRecipientId()).isEqualTo("bob");
+        assertThat(fanpage.getActorId()).isNull();
+        assertThat(fanpage.getType()).isEqualTo(NotificationType.CHAT_REQUEST);
+    }
+
+    @Test
+    void onChatRequest_acceptedNotifiesSenderAndRejectedIsIgnored() {
+        stubSaveEcho();
+        Instant at = Instant.parse("2026-11-28T01:02:03Z");
+        listener.onChatRequest(new ChatRequestEvent("req-1:ACCEPTED", "req-1", "stranger", null, "bob", "ACCEPTED", "dm:bob:stranger", at));
+        listener.onChatRequest(new ChatRequestEvent("req-3:REJECTED", "req-3", "stranger", null, "bob", "REJECTED", null, at));
+
+        ArgumentCaptor<Notification> captor = ArgumentCaptor.forClass(Notification.class);
+        verify(notificationRepository, times(1)).insert(captor.capture());
+        assertThat(captor.getValue().getRecipientId()).isEqualTo("stranger");
+        assertThat(captor.getValue().getActorId()).isEqualTo("bob");
+        assertThat(captor.getValue().getType()).isEqualTo(NotificationType.CHAT_REQUEST_ACCEPTED);
+        assertThat(captor.getValue().getTargetId()).isEqualTo("dm:bob:stranger");
+    }
+
+    @Test
+    void onChatRequest_acceptedFanpage_notifiesOnlyCurrentManagersAndNeverFormerSender() {
+        stubSaveEcho();
+        Instant at = Instant.parse("2026-11-28T01:02:03Z");
+        listener.onChatRequest(new ChatRequestEvent(
+                "req-fp:ACCEPTED", "req-fp", "former-manager", "page-1", "bob", "ACCEPTED",
+                "dm-page:page-1:bob", java.util.List.of("m2", "m3", "m2"), at));
+        // Even if a legacy Fanpage event has no notifyUserIds, it must never fall back to senderId.
+        listener.onChatRequest(new ChatRequestEvent(
+                "req-fp-legacy:ACCEPTED", "req-fp-legacy", "former-manager", "page-1", "bob", "ACCEPTED",
+                "dm-page:page-1:bob", null, at));
+
+        ArgumentCaptor<Notification> captor = ArgumentCaptor.forClass(Notification.class);
+        verify(notificationRepository, times(2)).insert(captor.capture());
+        assertThat(captor.getAllValues()).extracting(Notification::getRecipientId).containsExactly("m2", "m3");
+        assertThat(captor.getAllValues()).extracting(Notification::getId)
+                .containsExactly("chat-request:req-fp:ACCEPTED:m2", "chat-request:req-fp:ACCEPTED:m3");
+        assertThat(captor.getAllValues()).extracting(Notification::getActorId).containsOnly("bob");
+        assertThat(captor.getAllValues()).extracting(Notification::getType)
+                .containsOnly(NotificationType.CHAT_REQUEST_ACCEPTED);
+        assertThat(captor.getAllValues()).extracting(Notification::getTargetId).containsOnly("dm-page:page-1:bob");
     }
 }
