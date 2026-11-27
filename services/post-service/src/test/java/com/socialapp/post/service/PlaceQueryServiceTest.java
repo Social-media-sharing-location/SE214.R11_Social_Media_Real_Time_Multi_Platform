@@ -54,4 +54,27 @@ class PlaceQueryServiceTest {
         assertThatThrownBy(() -> service.search("a", " ", 0, 20)).isInstanceOf(BadRequestException.class);
         verify(repository, never()).searchVisible(anyList(), eq(null), any());
     }
+
+    @Test
+    void passesMinRatingAndKeywordsToRepository() {
+        when(repository.searchVisible(anyList(), any(), any(), any())).thenReturn(new PageImpl<>(List.of()));
+        service.search("cà phê", "cafe", 4.5, 0, 10);
+        verify(repository).searchVisible(List.of("cà", "phê"), "cafe", 4.5, PageRequest.of(0, 10));
+    }
+
+    @Test
+    void rejectsOutOfBoundsAndNonFiniteMinRating() {
+        for (double bad : new double[]{0.99, 0.0, -1.0, 5.01, Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY}) {
+            assertThatThrownBy(() -> service.search(null, null, bad, 0, 20))
+                    .isInstanceOf(BadRequestException.class);
+        }
+        verify(repository, never()).searchVisible(anyList(), any(), any(), any());
+        verify(repository, never()).searchVisible(anyList(), any(), any());
+
+        when(repository.searchVisible(anyList(), any(), any(), any())).thenReturn(new PageImpl<>(List.of()));
+        service.search(null, null, 1.0, 0, 20);
+        service.search(null, null, 5.0, 0, 20);
+        verify(repository).searchVisible(List.of(), null, 1.0, PageRequest.of(0, 20));
+        verify(repository).searchVisible(List.of(), null, 5.0, PageRequest.of(0, 20));
+    }
 }

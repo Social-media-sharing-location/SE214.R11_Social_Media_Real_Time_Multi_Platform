@@ -49,14 +49,23 @@ export function ReviewCommunityRating({
   const t = (key: Parameters<typeof translate>[1], params?: Record<string, string | number>) =>
     translate(locale, key, params);
 
-  const [summary, setSummary] = useState<ReviewRatingSummary | null>(null);
-  const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState("");
-  const [savedNotice, setSavedNotice] = useState("");
+  const [summaryState, setSummaryState] = useState<{ reviewId: string; summary: ReviewRatingSummary } | null>(null);
+  const [uiState, setUiState] = useState<{
+    reviewId: string;
+    submitting: boolean;
+    error: string;
+    savedNotice: string;
+  }>({ reviewId, submitting: false, error: "", savedNotice: "" });
+
+  const summary = summaryState?.reviewId === reviewId ? summaryState.summary : null;
+  const submitting = uiState.reviewId === reviewId ? uiState.submitting : false;
+  const error = uiState.reviewId === reviewId ? uiState.error : "";
+  const savedNotice = uiState.reviewId === reviewId ? uiState.savedNotice : "";
 
   const onSummaryChangeRef = useRef(onSummaryChange);
   const onRatedRef = useRef(onRated);
-  const pendingKeyRef = useRef<{ score: number; key: string } | null>(null);
+  const latestReviewIdRef = useRef(reviewId);
+  const pendingKeyRef = useRef<{ reviewId: string; score: number; key: string } | null>(null);
   const fetchSeqRef = useRef(0);
 
   useEffect(() => {
@@ -65,6 +74,7 @@ export function ReviewCommunityRating({
   }, [onSummaryChange, onRated]);
 
   useEffect(() => {
+    latestReviewIdRef.current = reviewId;
     if (!reviewId || typeof api?.request !== "function") return;
     let active = true;
     const seq = ++fetchSeqRef.current;
@@ -76,7 +86,7 @@ export function ReviewCommunityRating({
         if (!active || seq !== fetchSeqRef.current) return;
         const parsed = parseReviewRatingSummary(raw);
         if (parsed) {
-          setSummary(parsed);
+          setSummaryState({ reviewId, summary: parsed });
           onSummaryChangeRef.current?.(parsed);
         }
       })
@@ -104,38 +114,51 @@ export function ReviewCommunityRating({
 
   async function handleRate(score: number) {
     if (!interactive || submitting) return;
-    setError("");
-    setSavedNotice("");
+    const targetReviewId = reviewId;
+    setUiState({ reviewId: targetReviewId, submitting: true, error: "", savedNotice: "" });
     const key =
-      pendingKeyRef.current && pendingKeyRef.current.score === score
+      pendingKeyRef.current?.reviewId === targetReviewId && pendingKeyRef.current.score === score
         ? pendingKeyRef.current.key
         : createIdempotencyKey();
-    pendingKeyRef.current = { score, key };
-    setSubmitting(true);
+    pendingKeyRef.current = { reviewId: targetReviewId, score, key };
     try {
       const next = submitRating
-        ? await submitRating(reviewId, score, key, placeId)
+        ? await submitRating(targetReviewId, score, key, placeId)
         : parseReviewRatingSummary(
-            await api.request<unknown>(`/api/reviews/${encodeURIComponent(reviewId)}/community-rating`, {
+            await api.request<unknown>(`/api/reviews/${encodeURIComponent(targetReviewId)}/community-rating`, {
               method: "PUT",
               headers: { "Idempotency-Key": key },
               body: { score },
             }),
           );
       if (!next) throw new ApiError("Invalid rating summary", 0);
-      pendingKeyRef.current = null;
-      setSummary(next);
-      setSavedNotice(t("rating.savedToast"));
+      if (pendingKeyRef.current?.reviewId === targetReviewId && pendingKeyRef.current.key === key) {
+        pendingKeyRef.current = null;
+      }
+      if (latestReviewIdRef.current !== targetReviewId) return;
+      setSummaryState({ reviewId: targetReviewId, summary: next });
+      setUiState({ reviewId: targetReviewId, submitting: false, error: "", savedNotice: t("rating.savedToast") });
       onSummaryChangeRef.current?.(next);
       onRatedRef.current?.(next);
     } catch (cause) {
       if (cause instanceof SessionChangedError) return;
-      if ((cause as ApiError)?.code === "IDEMPOTENCY_KEY_REUSED") {
+      if (
+        (cause as ApiError)?.code === "IDEMPOTENCY_KEY_REUSED" &&
+        pendingKeyRef.current?.reviewId === targetReviewId &&
+        pendingKeyRef.current.key === key
+      ) {
         pendingKeyRef.current = null;
       }
-      setError(mapTypedPostError(cause, "rating", locale));
+      if (latestReviewIdRef.current !== targetReviewId) return;
+      setUiState(prev =>
+        prev.reviewId === targetReviewId
+          ? { ...prev, submitting: false, error: mapTypedPostError(cause, "rating", locale), savedNotice: "" }
+          : prev,
+      );
     } finally {
-      setSubmitting(false);
+      if (latestReviewIdRef.current === targetReviewId) {
+        setUiState(prev => (prev.reviewId === targetReviewId && prev.submitting ? { ...prev, submitting: false } : prev));
+      }
     }
   }
 

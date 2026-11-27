@@ -370,22 +370,33 @@ export function SpatialMapRail({
         >
           {/* Top floating city telemetry & zoom controls */}
           <div className="relative z-20 p-3 flex items-start justify-between gap-2 pointer-events-none">
-            <div className="inspector-glass rounded-full px-3 py-1.5 flex items-center gap-2 pointer-events-auto min-w-0 max-w-[78%]">
-              <span
-                className="w-2 h-2 rounded-full shrink-0"
-                style={{ backgroundColor: "var(--status-open)" }}
-              />
-              <span className="text-xs font-semibold truncate" style={{ color: "var(--text-main)" }}>
-                {t("map.cityLabel")}
-              </span>
-              {activeSpot && activeSpot.latitude !== null && activeSpot.longitude !== null && (
+            <div className="flex flex-wrap items-center gap-1.5 pointer-events-auto min-w-0 max-w-[78%]">
+              <div className="inspector-glass rounded-full px-3 py-1.5 flex items-center gap-2 min-w-0 max-w-full">
                 <span
-                  className="hidden sm:inline text-[11px] tabular-nums truncate"
-                  style={{ color: "var(--text-sub)" }}
-                >
-                  {formatCoordinate(activeSpot.latitude)}°N · {formatCoordinate(activeSpot.longitude)}°E
+                  className="w-2 h-2 rounded-full shrink-0"
+                  style={{ backgroundColor: "var(--status-open)" }}
+                />
+                <span className="text-xs font-semibold truncate" style={{ color: "var(--text-main)" }}>
+                  {t("map.cityLabel")}
                 </span>
-              )}
+                {activeSpot && activeSpot.latitude !== null && activeSpot.longitude !== null && (
+                  <span
+                    className="hidden sm:inline text-[11px] tabular-nums truncate"
+                    style={{ color: "var(--text-sub)" }}
+                  >
+                    {formatCoordinate(activeSpot.latitude)}°N · {formatCoordinate(activeSpot.longitude)}°E
+                  </span>
+                )}
+              </div>
+              <Link
+                href="/places"
+                data-testid="spatial-explore-places-link"
+                className="inspector-glass rounded-full px-3 py-1.5 inline-flex items-center gap-1.5 text-xs font-semibold no-underline shrink-0"
+                style={{ color: "var(--accent-ink)" }}
+              >
+                <Compass size={12} aria-hidden="true" />
+                <span>{t("places.discoverCta")}</span>
+              </Link>
             </div>
 
             <div className="flex flex-col gap-1.5 pointer-events-auto shrink-0">
