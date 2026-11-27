@@ -8,6 +8,7 @@ import { useSocial } from "@/components/social-provider";
 import { PlaceMap } from "@/components/place-map";
 import type { MapStatus } from "@/lib/place-map";
 import { SecureImage } from "@/components/secure-media";
+import { PlaceAttributesSummary } from "@/components/place-attributes-summary";
 import { ReviewCommunityRating } from "@/components/review-community-rating";
 import { Button } from "@/components/ui/button";
 import { DEFAULT_LOCALE, resolveLocaleTools, translate, type CopyKey, type Locale } from "@/lib/i18n";
@@ -311,6 +312,7 @@ export function PlaceDetail({ id }: { id: string }) {
   const [savingPostId, setSavingPostId] = useState<string | null>(null);
   const savedIds = Array.isArray(social.saved) ? social.saved : [];
   const canToggleSave = typeof social.toggleSave === "function";
+  const placeRevision = social.placeRevisions?.[id] ?? 0;
   const [rawMapPhase, setRawMapPhase] = useState<{ id: string; phase: "loading" | "ready" | "unconfigured" | "error" }>({
     id,
     phase: "loading",
@@ -318,8 +320,8 @@ export function PlaceDetail({ id }: { id: string }) {
   const mapPhase = rawMapPhase.id === id ? rawMapPhase.phase : "loading";
 
   const primaryKey = `${id}:${sessionKey}:${primaryReload}`;
-  const ratingKey = `${id}:${sessionKey}:${ratingReload}`;
-  const postsKey = `${id}:${sessionKey}:${postsReload}`;
+  const ratingKey = `${id}:${sessionKey}:${ratingReload}:${placeRevision}`;
+  const postsKey = `${id}:${sessionKey}:${postsReload}:${placeRevision}`;
 
   const [rawPlaceState, setPlaceState] = useState<PrimaryState | null>(null);
   const [rawRatingState, setRatingState] = useState<SubSectionState<PlaceRating> | null>(null);
@@ -640,6 +642,13 @@ export function PlaceDetail({ id }: { id: string }) {
           )}
         </div>
       </section>
+
+      <PlaceAttributesSummary
+        placeId={place.id}
+        authenticated={authenticated}
+        revision={placeRevision + ratingReload}
+        locale={locale}
+      />
 
       <section className="bento-shell" aria-label={isEn ? "Location and directions" : "Vị trí và chỉ đường"}>
         <div className="bento-core space-y-4 p-5">

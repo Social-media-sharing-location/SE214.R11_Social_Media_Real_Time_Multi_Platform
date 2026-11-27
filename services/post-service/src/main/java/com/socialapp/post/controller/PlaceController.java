@@ -3,6 +3,7 @@ package com.socialapp.post.controller;
 import com.socialapp.common.dto.ApiResponse;
 import com.socialapp.common.dto.PageResponse;
 import com.socialapp.common.exception.BadRequestException;
+import com.socialapp.post.dto.PlaceAttributesResponse;
 import com.socialapp.post.dto.PlaceResponse;
 import com.socialapp.post.dto.PlacePatchRequest;
 import com.socialapp.post.service.PlaceQueryService;
@@ -70,6 +71,28 @@ public class PlaceController {
     @GetMapping("/{id}")
     public ApiResponse<PlaceResponse> getPlace(@PathVariable String id) {
         return ApiResponse.success(places.getPlace(id));
+    }
+
+    @GetMapping("/{id}/attributes")
+    public ApiResponse<PlaceAttributesResponse> getPlaceAttributes(
+            @PathVariable String id,
+            @RequestParam MultiValueMap<String, String> params) {
+        if (!Set.of("expanded").containsAll(params.keySet())) {
+            throw new BadRequestException("Unsupported Place attributes parameter");
+        }
+        boolean expanded = booleanParam(params, "expanded", false);
+        return ApiResponse.success(places.attributes(id, expanded));
+    }
+
+    private static boolean booleanParam(MultiValueMap<String, String> params, String name, boolean fallback) {
+        if (!params.containsKey(name)) return fallback;
+        var values = params.get(name);
+        if (values == null || values.isEmpty()) throw new BadRequestException("Invalid " + name);
+        if (values.size() > 1) throw new BadRequestException("Duplicate Place parameter: " + name);
+        String raw = values.get(0);
+        if ("true".equalsIgnoreCase(raw)) return true;
+        if ("false".equalsIgnoreCase(raw)) return false;
+        throw new BadRequestException("Invalid " + name);
     }
 
     @PatchMapping("/{id}")

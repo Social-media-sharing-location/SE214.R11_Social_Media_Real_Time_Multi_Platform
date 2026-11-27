@@ -249,7 +249,7 @@ async def main():
                                  'test_connected_password_reset', 'test_connected_private_media', 'test_connected_proposals',
                                  'test_connected_places', 'test_connected_place_filters', 'test_connected_g2_gate',
                                  'test_connected_share_review', 'test_connected_social_privacy', 'test_connected_profile_access',
-                                 'test_connected_fanpage', 'test_connected_sprint2_wiring', 'test_connected_saved']
+                                 'test_connected_fanpage', 'test_connected_sprint2_wiring', 'test_connected_place_attributes', 'test_connected_saved']
             modules = sys.argv[1:] or supported_modules
             assert set(modules) <= set(supported_modules), 'Unknown connected test module'
             for name in modules:

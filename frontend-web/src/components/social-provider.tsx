@@ -117,7 +117,12 @@ function useSocialState() {
   /** AC2: exact ordered post ids of the latest `GET /api/posts/author/{id}` answer per profile. */
   const [profilePostIds, setProfilePostIds] = useState<Record<string, string[]>>({});
   const [placesById, setPlacesById] = useState<Record<string, ResolvedPlaceSummary>>({});
+  const [placeRevisions, setPlaceRevisions] = useState<Record<string, number>>({});
   const [reviewRatingRevisions, setReviewRatingRevisions] = useState<Record<string, number>>({});
+  const bumpPlaceRevision = useCallback((placeId?: string) => {
+    if (!placeId) return;
+    setPlaceRevisions(current => ({ ...current, [placeId]: (current[placeId] ?? 0) + 1 }));
+  }, []);
   const fetchedPlaceIds = useRef(new Set<string>());
   // Latest committed post cache, read by purges that finish after an await (never a stale closure).
   const postCache = useRef<{ posts: Post[]; feedIds: string[]; profilePostIds: Record<string, string[]> }>({ posts: [], feedIds: [], profilePostIds: {} });
@@ -542,6 +547,8 @@ function useSocialState() {
     if (!created) throw new ApiError("Máy chủ trả kết quả tạo bài không hợp lệ.", 0);
     // PENDING_PLACE stays out of the public Feed until the proposal is approved.
     if (created.publishStatus === "PUBLISHED" && created.placeId) {
+      bumpPlaceRevision(created.placeId);
+      void refreshPlaceSummary(created.placeId).catch(() => null);
       try {
         const raw = await api.request<PostDto>(`/api/posts/${encodeURIComponent(created.postId)}`);
         // The read-back PostFull carries the real version; fall back to the create response.
@@ -554,7 +561,7 @@ function useSocialState() {
       }
     }
     return created;
-  }), [perform, hydratePosts, setToast]);
+  }), [perform, bumpPlaceRevision, refreshPlaceSummary, hydratePosts, setToast]);
   const upgradePostVisibility = useCallback((postId: string, expectedVersion: number, idempotencyKey: string) => perform(async () => {
     const updated = await api.request<{ version?: number } | undefined>(`/api/posts/${encodeURIComponent(postId)}/visibility`, {
       method: "PATCH", headers: { "Idempotency-Key": idempotencyKey }, body: { visibility: "PUBLIC", expectedVersion },
@@ -592,6 +599,7 @@ function useSocialState() {
         editCount: updated.editCount,
         version: updated.version,
       } : post));
+      bumpPlaceRevision(placeId);
       return updated;
     } catch (failure) {
       if (failure instanceof ApiError && (failure.code === "CONCURRENT_MODIFICATION" || failure.code === "SHARE_EDIT_LIMIT_REACHED")) {
@@ -601,7 +609,7 @@ function useSocialState() {
       }
       throw failure;
     }
-  }, [loadPost, refreshPlaceSummary]);
+  }, [bumpPlaceRevision, loadPost, refreshPlaceSummary]);
   const editReviewPost = useCallback(async (id: string, body: ReviewPatchBody, idempotencyKey: string): Promise<ReviewPatchResponse> => {
     const placeId = postCache.current.posts.find(post => post.id === id)?.placeId;
     try {
@@ -619,6 +627,7 @@ function useSocialState() {
         version: updated.version,
       } : post));
       setReviewRatingRevisions(current => ({ ...current, [id]: (current[id] ?? 0) + 1 }));
+      bumpPlaceRevision(placeId);
       if (body.authorScore !== undefined && placeId) {
         await refreshPlaceSummary(placeId).catch(() => null);
       }
@@ -631,7 +640,7 @@ function useSocialState() {
       }
       throw failure;
     }
-  }, [loadPost, refreshPlaceSummary]);
+  }, [bumpPlaceRevision, loadPost, refreshPlaceSummary]);
   const submitCommunityRating = useCallback(async (reviewId: string, score: number, idempotencyKey: string, placeId?: string): Promise<ReviewRatingSummary> => {
     const targetPlaceId = placeId || postCache.current.posts.find(post => post.id === reviewId)?.placeId;
     try {
@@ -642,7 +651,10 @@ function useSocialState() {
       });
       const summary = parseReviewRatingSummary(raw);
       if (!summary) throw new ApiError("Máy chủ trả dữ liệu đánh giá cộng đồng không hợp lệ.", 0);
-      if (targetPlaceId) await refreshPlaceSummary(targetPlaceId).catch(() => null);
+      if (targetPlaceId) {
+        bumpPlaceRevision(targetPlaceId);
+        await refreshPlaceSummary(targetPlaceId).catch(() => null);
+      }
       return summary;
     } catch (failure) {
       if (failure instanceof ApiError && failure.code === "PLACE_CLOSED" && targetPlaceId) {
@@ -650,11 +662,16 @@ function useSocialState() {
       }
       throw failure;
     }
-  }, [refreshPlaceSummary]);
+  }, [bumpPlaceRevision, refreshPlaceSummary]);
   const deletePost = useCallback((id: string) => perform(async () => {
+    const placeId = postCache.current.posts.find(post => post.id === id)?.placeId;
     await api.request(`/api/posts/${encodeURIComponent(id)}`, { method: "DELETE" });
     setPosts(current => current.filter(post => post.id !== id)); setFeedIds(current => current.filter(post => post !== id)); updateSaved(current => current.filter(post => post !== id));
-  }), [perform, updateSaved]);
+    if (placeId) {
+      bumpPlaceRevision(placeId);
+      void refreshPlaceSummary(placeId).catch(() => null);
+    }
+  }), [perform, updateSaved, bumpPlaceRevision, refreshPlaceSummary]);
   const addComment = useCallback((postId: string, text: string, parentId?: string) => perform(async () => {
     // The backend resolves the post owner and checks access itself; a REVIEW reader never needs the reviewer's ID.
     const dto = await api.request<CommentDto>("/api/comments", { method: "POST", body: { targetType: "POST", targetId: postId, content: text.trim(), parentCommentId: parentId } });
@@ -906,7 +923,7 @@ function useSocialState() {
       savedLoadSeqRef.current++;
       knownMessageIds.current.clear();
       uploadedFiles.current = new WeakMap();
-      setPeople([emptySelf]); setPosts([]); setFeedIds([]); setConversations({}); setPlacesById({}); setReviewRatingRevisions({});
+      setPeople([emptySelf]); setPosts([]); setFeedIds([]); setConversations({}); setPlacesById({}); setPlaceRevisions({}); setReviewRatingRevisions({});
       setFriends([]); setRequests([]); setFollowing([]); updateSaved([]); setSavedSynced(false); setNotifications([]); setError(""); setLoading(false);
       // Review Focus #5: Account A's blocks and relations must never survive into Account B.
       setBlocked([]); setFriendshipStatuses({}); setProfilePostIds({});
@@ -1026,7 +1043,7 @@ function useSocialState() {
   return {
     session, ready, loading: loading || !!session && people[0].id !== session.accountId, error, refreshData, login, register, logout,
     people, self: people.find(person => person.id === session?.accountId) || emptySelf,
-    posts: enrichedPosts, feedPosts, placesById, reviewRatingRevisions, hasMoreFeed, loadMoreFeed, conversations, friends, requests, following, saved, savedSynced, refreshSaved,
+    posts: enrichedPosts, feedPosts, placesById, placeRevisions, reviewRatingRevisions, hasMoreFeed, loadMoreFeed, conversations, friends, requests, following, saved, savedSynced, refreshSaved,
     blocked, friendshipStatuses, profilePostIds,
     notifications, preferences, setPreferences, theme, setTheme, locale, setLocale,
     preview, setPreview, previewFocus, composerDraft, setComposerDraft, messageDrafts, setMessageDrafts,
@@ -1046,6 +1063,7 @@ export type SocialContextValue = Omit<
   RawSocialState,
   | "clearProfilePosts"
   | "placesById"
+  | "placeRevisions"
   | "openComposer"
   | "reviewRatingRevisions"
   | "refreshPlaceSummary"
@@ -1058,6 +1076,7 @@ export type SocialContextValue = Omit<
 > & {
   clearProfilePosts?: RawSocialState["clearProfilePosts"];
   placesById?: RawSocialState["placesById"];
+  placeRevisions?: RawSocialState["placeRevisions"];
   openComposer?: RawSocialState["openComposer"];
   reviewRatingRevisions?: RawSocialState["reviewRatingRevisions"];
   refreshPlaceSummary?: RawSocialState["refreshPlaceSummary"];

@@ -9,6 +9,7 @@ import com.socialapp.common.security.CurrentUserContext;
 import com.socialapp.post.client.PostAccountClient;
 import com.socialapp.post.client.PostMediaClient;
 import com.socialapp.post.client.PostRelationshipClient;
+import com.socialapp.post.dto.FanpageReviewReplyResponse;
 import com.socialapp.post.dto.PlaceLinkedPostPayload;
 import com.socialapp.post.repository.PlaceLinkedPostRepository;
 import org.springframework.stereotype.Service;
@@ -129,14 +130,22 @@ public class PlaceLinkedPostService {
                     });
                 }
             }
+            String proposalId = pending ? body.get("placeProposalId").textValue() : null;
             for (JsonNode answer : body.path("review").path("attributes")) {
-                if (!posts.attributeAllowed(category, answer.get("attributeId").textValue())) {
-                    fail(422, "INVALID_ATTRIBUTE", "Attribute does not belong to the primary category");
+                String attrId = answer.get("attributeId").textValue();
+                boolean allowed = pending
+                        ? (posts.attributeAllowedForProposal(proposalId, attrId) || posts.attributeAllowed(category, attrId))
+                        : (posts.attributeAllowedForPlace(place, attrId) || posts.attributeAllowed(category, attrId));
+                if (!allowed) {
+                    fail(422, "INVALID_ATTRIBUTE", "Attribute does not belong to the Place categories");
                 }
             }
             String id = UUID.randomUUID().toString();
             Instant now = clock.instant();
             posts.insert(id, actor, body, urls, now);
+            if (review && !pending) {
+                posts.recalculateAttributeSummary(place);
+            }
             var result = new LinkedHashMap<String, Object>();
             result.put("postId", id);
             result.put("postType", body.get("postType").textValue());
@@ -167,7 +176,8 @@ public class PlaceLinkedPostService {
                 if (!owner || "DELETED".equals(status)) fail(404, "RESOURCE_NOT_FOUND", "Post not found");
                 return mapper.valueToTree(ownerState(row));
             }
-            boolean fanpage = access.resolve(row, viewer, actingFanpageId) == PlaceLinkedPostAccess.Mode.FANPAGE;
+            PlaceLinkedPostAccess.Mode mode = access.resolve(row, viewer, actingFanpageId);
+            boolean fanpage = mode == PlaceLinkedPostAccess.Mode.FANPAGE;
             var result = new LinkedHashMap<String, Object>();
             result.put("postId", id);
             result.put("postType", row.get("post_type"));
@@ -182,14 +192,52 @@ public class PlaceLinkedPostService {
             if (row.get("content") != null) result.put("content", row.get("content"));
             result.put("mediaUrls", posts.mediaUrls(id));
             boolean authenticated = viewer != null && !viewer.isBlank();
-            boolean interactive = !fanpage && authenticated && posts.interactive((String) row.get("place_id"));
-            result.put("permissions", Map.of("canViewAuthor", true, "canReact", interactive,
-                    "canComment", interactive, "canRate", interactive && !owner && "REVIEW".equals(row.get("post_type"))));
-            if ("REVIEW".equals(row.get("post_type"))) {
+            boolean placeInteractive = authenticated && posts.interactive((String) row.get("place_id"));
+            boolean interactive = !fanpage && placeInteractive;
+            boolean isReview = "REVIEW".equals(row.get("post_type"));
+            boolean canFanpageReply = actingFanpageId != null
+                    && (fanpage || mode == PlaceLinkedPostAccess.Mode.OWNER)
+                    && placeInteractive && isReview;
+            var permissions = new LinkedHashMap<String, Object>();
+            permissions.put("canViewAuthor", true);
+            permissions.put("canReact", interactive);
+            permissions.put("canComment", interactive);
+            permissions.put("canRate", interactive && !owner && isReview);
+            permissions.put("canFanpageReply", canFanpageReply);
+            result.put("permissions", permissions);
+            if (isReview) {
                 result.put("review", Map.of("authorScore", row.get("author_score"), "attributes", posts.attributes(id)));
+                List<FanpageReviewReplyResponse> replies = posts.fanpageReplies(id);
+                result.put("fanpageReplies", toReplyMaps(replies));
             }
             return mapper.valueToTree(result);
         });
+    }
+
+    public Map<String, List<FanpageReviewReplyResponse>> fanpageRepliesByReviewIds(List<String> reviewIds) {
+        Map<String, List<FanpageReviewReplyResponse>> found = posts.fanpageRepliesByReviewIds(reviewIds);
+        return found == null ? Map.of() : found;
+    }
+
+    public static List<Map<String, Object>> toReplyMaps(List<FanpageReviewReplyResponse> replies) {
+        if (replies == null || replies.isEmpty()) {
+            return List.of();
+        }
+        List<Map<String, Object>> list = new ArrayList<>(replies.size());
+        for (FanpageReviewReplyResponse reply : replies) {
+            var item = new LinkedHashMap<String, Object>();
+            item.put("id", reply.id());
+            item.put("reviewId", reply.reviewId());
+            item.put("placeId", reply.placeId());
+            item.put("fanpageId", reply.fanpageId());
+            item.put("fanpageName", reply.fanpageName());
+            item.put("official", reply.official());
+            item.put("content", reply.content());
+            item.put("createdAt", reply.createdAt() != null ? reply.createdAt().toString() : null);
+            item.put("updatedAt", reply.updatedAt() != null ? reply.updatedAt().toString() : null);
+            list.add(item);
+        }
+        return list;
     }
 
     public boolean isTyped(String id) {
@@ -198,6 +246,10 @@ public class PlaceLinkedPostService {
 
     public String postType(String id) {
         return posts.postType(id).orElse(null);
+    }
+
+    public Optional<String> postAuthor(String id) {
+        return posts.postAuthor(id);
     }
 
     @Transactional
@@ -304,8 +356,8 @@ public class PlaceLinkedPostService {
             newAttributes = new ArrayList<>();
             for (JsonNode ans : attrNode) {
                 String attrId = ans.get("attributeId").textValue();
-                if (!posts.attributeAllowed(category, attrId)) {
-                    fail(422, "INVALID_ATTRIBUTE", "Attribute does not belong to the primary category");
+                if (!posts.attributeAllowedForPlace(placeId, attrId) && !posts.attributeAllowed(category, attrId)) {
+                    fail(422, "INVALID_ATTRIBUTE", "Attribute does not belong to the Place categories");
                 }
                 newAttributes.add(Map.of("attributeId", attrId, "score", ans.get("score").intValue()));
             }
@@ -349,7 +401,10 @@ public class PlaceLinkedPostService {
 
         posts.recordRevision(id, currentEditCount + 1, String.join(",", changedFields), actor, now);
         if (contentChanged) posts.updatePostContent(id, newContent, now);
-        if (attributesChanged) posts.updateReviewAttributes(id, newAttributes);
+        if (attributesChanged) {
+            posts.updateReviewAttributes(id, newAttributes);
+            posts.recalculateAttributeSummary(placeId);
+        }
 
         var result = new LinkedHashMap<String, Object>();
         result.put("reviewId", id);

@@ -86,14 +86,19 @@ public class ProposalPostProcessor {
                     return true;
                 }
                 for (var answer : posts.attributes(id)) {
-                    if (!posts.attributeAllowed((String) target.get("primary_category_id"), (String) answer.get("attributeId"))) {
+                    String attrId = (String) answer.get("attributeId");
+                    if (!posts.attributeAllowedForPlace(place, attrId)
+                            && !posts.attributeAllowed((String) target.get("primary_category_id"), attrId)) {
                         discard(job, post, "INVALID_ATTRIBUTE", "Review attributes no longer match the Place category", null, now);
                         return true;
                     }
                 }
             }
             proposals.publish(id, place, now);
-            if (review) proposals.ledger(id, author, place, now);
+            if (review) {
+                proposals.ledger(id, author, place, now);
+                posts.recalculateAttributeSummary(place);
+            }
             posts.enqueue(id, json(new PostCreatedEvent(id, author, null, null, (String) post.get("privacy"), now)));
             String eventId = UUID.randomUUID().toString();
             proposals.moderationEvent(eventId, PlaceModerationEvent.PENDING_POST_PUBLISHED, id,

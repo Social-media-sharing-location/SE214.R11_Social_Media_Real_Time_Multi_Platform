@@ -43,6 +43,9 @@ public class PostService {
     @org.springframework.beans.factory.annotation.Autowired
     private com.socialapp.post.client.PostRelationshipClient typedRelationships;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.socialapp.post.repository.PlaceLinkedPostRepository placeLinkedPosts;
+
     public Post createPost(CreatePostRequest request) {
         String authorId = CurrentUserContext.getUserId();
         if (authorId == null || authorId.isBlank()) {
@@ -207,7 +210,7 @@ public class PostService {
         Post post = getPost(id);
         String currentUserId = CurrentUserContext.getUserId();
         if (!post.getAuthorId().equals(currentUserId)) {
-            throw new ForbiddenException("Only the author can update this post");
+            throw new ForbiddenException("PERMISSION_DENIED", "Only the author can update this post");
         }
         if (postRepository.isPlaceLinked(id)) {
             throw new PostPayloadFailure(409, "USE_TYPED_PATCH", "Place-linked Posts must be updated through their typed PATCH endpoint");
@@ -242,13 +245,21 @@ public class PostService {
         return saved;
     }
 
+    @org.springframework.transaction.annotation.Transactional
     public void deletePost(String id) {
         Post post = getPost(id);
         String currentUserId = CurrentUserContext.getUserId();
         if (!post.getAuthorId().equals(currentUserId)) {
-            throw new ForbiddenException("Only the author can delete this post");
+            throw new ForbiddenException("PERMISSION_DENIED", "Only the author can delete this post");
         }
+        java.util.Optional<String> reviewPlaceId = placeLinkedPosts == null
+                ? java.util.Optional.empty()
+                : placeLinkedPosts.reviewPlaceId(id);
         postRepository.delete(post);
+        if (reviewPlaceId.isPresent()) {
+            postRepository.flush();
+            placeLinkedPosts.recalculateAttributeSummary(reviewPlaceId.get());
+        }
     }
 
     public Page<Post> getPostsByAuthor(String authorId, Pageable pageable) {
@@ -410,8 +421,18 @@ public class PostService {
     }
 
     /** Driven by moderation-service's ContentRemovedEvent — idempotent, a no-op if already gone. */
+    @org.springframework.transaction.annotation.Transactional
     public void removeForModeration(String postId) {
-        postRepository.findById(postId).ifPresent(postRepository::delete);
+        postRepository.findById(postId).ifPresent(post -> {
+            java.util.Optional<String> reviewPlaceId = placeLinkedPosts == null
+                    ? java.util.Optional.empty()
+                    : placeLinkedPosts.reviewPlaceId(postId);
+            postRepository.delete(post);
+            if (reviewPlaceId.isPresent()) {
+                postRepository.flush();
+                placeLinkedPosts.recalculateAttributeSummary(reviewPlaceId.get());
+            }
+        });
     }
 
     private void rejectIfProfane(String content) {

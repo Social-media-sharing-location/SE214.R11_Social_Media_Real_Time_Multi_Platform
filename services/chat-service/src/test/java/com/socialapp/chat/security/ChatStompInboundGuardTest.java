@@ -40,6 +40,26 @@ class ChatStompInboundGuardTest {
     }
 
     @Test
+    void refusedSendsAndChatRequestUpdatesCanBeSubscribedOnceEachWhileCrossUserSubscribeIsRejected() {
+        connect("s1", "alice");
+
+        assertThat(guard.preSend(frame(StompCommand.SUBSCRIBE, "s1", "alice", "/user/queue/errors", "sub-e", new byte[0]), null))
+                .isNotNull();
+        assertThat(guard.preSend(frame(StompCommand.SUBSCRIBE, "s1", "alice", "/user/queue/chat-requests", "sub-r", new byte[0]), null))
+                .isNotNull();
+        // Duplicate subscription to the same destination on one connection is refused.
+        assertThatThrownBy(() -> guard.preSend(frame(StompCommand.SUBSCRIBE, "s1", "alice", "/user/queue/errors", "sub-e2", new byte[0]), null))
+                .isInstanceOf(MessageDeliveryException.class);
+        // Unauthorized cross-user queue subscriptions and sends to queues are refused.
+        assertThatThrownBy(() -> guard.preSend(frame(StompCommand.SUBSCRIBE, "s1", "alice", "/user/bob/queue/messages", "sub-x1", new byte[0]), null))
+                .isInstanceOf(MessageDeliveryException.class);
+        assertThatThrownBy(() -> guard.preSend(frame(StompCommand.SUBSCRIBE, "s1", "alice", "/user/bob/queue/chat-requests", "sub-x2", new byte[0]), null))
+                .isInstanceOf(MessageDeliveryException.class);
+        assertThatThrownBy(() -> guard.preSend(frame(StompCommand.SEND, "s1", "alice", "/user/queue/chat-requests", null, new byte[0]), null))
+                .isInstanceOf(MessageDeliveryException.class);
+    }
+
+    @Test
     void perUserConnectionLimitIsEnforcedAndDisconnectReleasesCapacity() {
         ReflectionTestUtils.setField(guard, "maxConnectionsPerUser", 1);
         connect("s1", "alice");

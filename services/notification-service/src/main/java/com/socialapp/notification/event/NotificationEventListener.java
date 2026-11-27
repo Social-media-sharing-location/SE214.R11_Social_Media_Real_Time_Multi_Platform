@@ -1,5 +1,6 @@
 package com.socialapp.notification.event;
 
+import com.socialapp.common.event.ChatRequestEvent;
 import com.socialapp.common.event.CommentCreatedEvent;
 import com.socialapp.common.event.FollowEvent;
 import com.socialapp.common.event.FriendRequestEvent;
@@ -108,6 +109,64 @@ public class NotificationEventListener {
         notificationService.createAndPushOnce("follow:" + event.followerId() + ":" + event.followeeId() + ":"
                         + epoch(event.occurredAt()), event.followeeId(), event.followerId(), NotificationType.FOLLOW,
                 "USER", event.followerId(), "Someone started following you", event.occurredAt());
+    }
+
+    /**
+     * SE214-44: chat request notifications. A Fanpage request never exposes the personal account of
+     * the manager who sent it ({@code actorId = null}) and never notifies the original manager on
+     * accept — only the current Fanpage managers listed in {@code notifyUserIds} are notified.
+     */
+    @KafkaListener(topics = KafkaTopics.CHAT_REQUEST, groupId = "${spring.kafka.consumer.group-id}")
+    public void onChatRequest(ChatRequestEvent event) {
+        if (event == null || isBlank(event.eventId())) {
+            return;
+        }
+        String id = "chat-request:" + event.eventId();
+        boolean fromFanpage = !isBlank(event.fanpageId());
+        if ("PENDING".equals(event.status()) && !isBlank(event.recipientId())) {
+            notificationService.createAndPushOnce(
+                    id,
+                    event.recipientId(),
+                    fromFanpage ? null : event.senderId(),
+                    NotificationType.CHAT_REQUEST,
+                    "CHAT_REQUEST",
+                    event.requestId(),
+                    fromFanpage ? "Một Fanpage muốn nhắn tin với bạn" : "Bạn có một yêu cầu nhắn tin mới",
+                    event.occurredAt());
+        } else if ("ACCEPTED".equals(event.status())) {
+            if (fromFanpage) {
+                if (event.notifyUserIds() == null || event.notifyUserIds().isEmpty()) {
+                    return;
+                }
+                java.util.Set<String> managers = new java.util.LinkedHashSet<>();
+                for (String managerId : event.notifyUserIds()) {
+                    if (!isBlank(managerId)) {
+                        managers.add(managerId.trim());
+                    }
+                }
+                for (String managerId : managers) {
+                    notificationService.createAndPushOnce(
+                            id + ":" + managerId,
+                            managerId,
+                            event.recipientId(),
+                            NotificationType.CHAT_REQUEST_ACCEPTED,
+                            "CONVERSATION",
+                            event.conversationId(),
+                            "Yêu cầu nhắn tin của Fanpage đã được chấp nhận",
+                            event.occurredAt());
+                }
+            } else if (!isBlank(event.senderId())) {
+                notificationService.createAndPushOnce(
+                        id,
+                        event.senderId(),
+                        event.recipientId(),
+                        NotificationType.CHAT_REQUEST_ACCEPTED,
+                        "CONVERSATION",
+                        event.conversationId(),
+                        "Yêu cầu nhắn tin của bạn đã được chấp nhận",
+                        event.occurredAt());
+            }
+        }
     }
 
     private static boolean isBlank(String value) {
