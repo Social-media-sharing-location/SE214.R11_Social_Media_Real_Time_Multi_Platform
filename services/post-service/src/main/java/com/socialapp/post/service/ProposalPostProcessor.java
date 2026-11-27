@@ -3,6 +3,7 @@ package com.socialapp.post.service;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.socialapp.common.event.PostCreatedEvent;
+import com.socialapp.common.event.PlaceModerationEvent;
 import com.socialapp.common.event.PostDiscardedEvent;
 import com.socialapp.post.repository.PlaceLinkedPostRepository;
 import com.socialapp.post.repository.ProposalDecisionRepository;
@@ -94,6 +95,10 @@ public class ProposalPostProcessor {
             proposals.publish(id, place, now);
             if (review) proposals.ledger(id, author, place, now);
             posts.enqueue(id, json(new PostCreatedEvent(id, author, null, null, (String) post.get("privacy"), now)));
+            String eventId = UUID.randomUUID().toString();
+            proposals.moderationEvent(eventId, PlaceModerationEvent.PENDING_POST_PUBLISHED, id,
+                    json(new PlaceModerationEvent(eventId, PlaceModerationEvent.PENDING_POST_PUBLISHED, author,
+                            (String) job.get("actor_id"), "POST", id, "APPROVED", null, now)));
             return true;
         }));
     }

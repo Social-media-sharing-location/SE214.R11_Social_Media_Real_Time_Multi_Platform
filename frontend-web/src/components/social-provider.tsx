@@ -5,6 +5,7 @@ import { api, ApiError, SessionChangedError } from "@/lib/api-client";
 import { normalizePostDto, privacyToApi, toComment, toMessage, toPerson, toPost } from "@/lib/adapters";
 import { buildProfileUpdatePayload, validateProfileImageFile, type ProfileUpdateInput } from "@/lib/profile-contract";
 import { StompConnection } from "@/lib/realtime";
+import { notificationHref } from "@/lib/notification-link";
 import {
   normalizeAudiencePreference,
   openComposerDraftForPlace,
@@ -54,13 +55,18 @@ const query = (values: Record<string, string | number>) => new URLSearchParams(O
 const unique = <T extends { id: string }>(items: T[]) => [...new Map(items.map(item => [item.id, item])).values()];
 const mergeMessages = (current: Message[], incoming: Message[]) => [...new Map([...current, ...incoming].map(message => [message.id || message, message])).values()]
   .sort((a, b) => new Date(a.sentAt || 0).getTime() - new Date(b.sentAt || 0).getTime());
+// A permission-filtered page can be empty while later pages still have items, so an empty page only
+// ends the walk when the server sends no paging metadata. The cap guards against a server that never says last.
+const MAX_PAGES = 200;
 async function pages<T extends { id: string }>(path: string): Promise<T[]> {
   const result: T[] = [];
-  for (let page = 0; ; page++) {
+  for (let page = 0; page < MAX_PAGES; page++) {
     const data = await api.request<PageDto<T>>(`${path}${path.includes("?") ? "&" : "?"}page=${page}&size=50`);
     result.push(...data.content);
-    if (data.last || !data.content.length || (data.totalPages !== undefined && page + 1 >= data.totalPages)) return unique(result);
+    const paged = data.last !== undefined || data.totalPages !== undefined;
+    if (data.last || (data.totalPages !== undefined && page + 1 >= data.totalPages) || (!paged && !data.content.length)) break;
   }
+  return unique(result);
 }
 function useSocialState() {
   const session = useSyncExternalStore(subscribeSession, sessionSnapshot, serverSessionSnapshot);
@@ -336,13 +342,11 @@ function useSocialState() {
     result.content.forEach(profile => profileCache.current.set(profile.id, toPerson(profile))); syncPeople();
   }), [perform, syncPeople]);
   const renderNotifications = useCallback(async (data: NotificationDto[]) => {
-    await ensureProfiles(data.map(item => item.actorId));
+    await ensureProfiles(data.map(item => item.actorId ?? undefined));
     setNotifications(data.map(item => {
       const other = item.targetId ? conversationIndex.current.get(item.targetId) : undefined;
-      const href = item.type === "FRIEND_REQUEST" ? "/friends/requests" : item.type === "MESSAGE" ? other ? `/messages/${encodeURIComponent(other)}` : "/messages"
-        : item.targetType === "POST" ? `/post/${encodeURIComponent(item.targetId || "")}`
-        : item.targetType === "USER" ? `/profile/${encodeURIComponent(item.actorId || item.targetId || "")}` : "/notifications";
-      return { id: item.id, actorId: item.actorId, name: profileCache.current.get(item.actorId || "")?.name || "Thông báo", href, text: item.message || item.type, detail: new Date(item.createdAt).toLocaleString("vi"), unread: !item.read };
+      const href = notificationHref(item, other);
+      return { id: item.id, actorId: item.actorId ?? undefined, name: profileCache.current.get(item.actorId || "")?.name || "Thông báo", href, text: item.message || item.type, detail: new Date(item.createdAt).toLocaleString("vi"), unread: !item.read };
     }));
   }, [ensureProfiles]);
   const refreshNotifications = useCallback(async () => { await renderNotifications(await pages<NotificationDto>("/api/notifications/me")); }, [renderNotifications]);

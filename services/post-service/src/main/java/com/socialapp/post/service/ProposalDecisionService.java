@@ -2,6 +2,7 @@ package com.socialapp.post.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.socialapp.common.event.PlaceModerationEvent;
 import com.socialapp.common.security.CurrentUserContext;
 import com.socialapp.post.client.PostAccountClient;
 import com.socialapp.post.dto.ProposalDecisionPayload;
@@ -15,6 +16,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Clock;
+import java.time.Instant;
 import java.util.HexFormat;
 import java.util.Map;
 import java.util.TreeMap;
@@ -80,14 +82,36 @@ public class ProposalDecisionService {
                         "latitude", proposal.get("latitude") == null ? "" : proposal.get("latitude"),
                         "longitude", proposal.get("longitude") == null ? "" : proposal.get("longitude")));
                 ProposalDecisionPayload.validateLocation(location);
-                proposals.approve(proposal, UUID.randomUUID().toString(), location, actor, clock.instant());
+                String place = UUID.randomUUID().toString();
+                Instant now = clock.instant();
+                proposals.approve(proposal, place, location, actor, now);
+                announce(proposal, actor, "PLACE", place, "APPROVED", null, now);
             } else {
-                proposals.reject(id, body.get("reason").textValue(), actor, clock.instant());
+                String reason = body.get("reason").textValue();
+                Instant now = clock.instant();
+                proposals.reject(id, reason, actor, now);
+                announce(proposal, actor, "PROPOSAL", id, "REJECTED", reason, now);
             }
             var response = proposals.response(proposals.lockProposal(id).orElseThrow(), mapper);
             proposals.remember(actor, key, hash, response.toString());
             return response;
         });
+    }
+
+    /**
+     * Only the first decision of a PENDING proposal is announced; a replay of the same decision
+     * changes nothing and therefore notifies nobody again.
+     */
+    private void announce(Map<String,Object> proposal, String actor, String targetType, String targetId,
+                          String decision, String reason, Instant now) {
+        String eventId = UUID.randomUUID().toString();
+        var event = new PlaceModerationEvent(eventId, PlaceModerationEvent.PROPOSAL_DECIDED,
+                (String) proposal.get("proposer_id"), actor, targetType, targetId, decision, reason, now);
+        try {
+            proposals.moderationEvent(eventId, event.eventType(), (String) proposal.get("id"), mapper.writeValueAsString(event));
+        } catch (com.fasterxml.jackson.core.JsonProcessingException failure) {
+            throw new IllegalStateException(failure);
+        }
     }
 
     private String hash(String id, JsonNode body) {
