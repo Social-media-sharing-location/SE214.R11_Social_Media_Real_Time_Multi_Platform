@@ -1,33 +1,47 @@
 import { api, ApiError, type RequestOptions } from "./api-client.ts";
 import type { PageDto, PostDto, ProfileDto } from "./backend.ts";
 import {
+  OPENING_HOURS_KEYS,
   isSafeMediaUrl,
+  parseAmenityList,
   parseFanpage,
   parseFanpageMediaMetadata,
+  parseFanpageOwnerTransferResponse,
   parseFanpagePage,
+  parseFanpagePlaceProfile,
   parsePageAdmin,
+  parsePageAdminList,
   parsePageFollower,
   parsePageFollowerPage,
   parseVerification,
   parseVerificationPage,
+  type AmenityDefinitionDto,
   type AssignableAdminRole,
   type CreateFanpageInput,
   type DecisionAction,
   type FanpageDto,
   type FanpageMediaMetadata,
+  type FanpageOwnerTransferInput,
+  type FanpageOwnerTransferResponse,
   type FanpagePage,
   type FanpagePlaceInfoAdapter,
+  type FanpagePlaceProfileDto,
+  type FanpagePlaceProfileItemInput,
   type PageAdminDto,
   type PageFollowerDto,
   type PageFollowerPage,
   type SubmitVerificationInput,
+  type UpdateFanpagePlaceProfileInput,
   type VerificationDto,
   type VerificationPage,
   type VerificationStatus,
 } from "./fanpage-contract.ts";
 import {
+  parseFanpageReviewReplies,
+  parseFanpageReviewReply,
   parsePlaceDetail,
   parsePlacePage,
+  type FanpageReviewReply,
   type PlaceDetail,
   type PlacePage,
 } from "./place-contract.ts";
@@ -60,6 +74,51 @@ function parseUploadResult(value: unknown): { id: string; url: string } | null {
   if (typeof record.id !== "string" || !record.id.trim()) return null;
   if (!isSafeMediaUrl(record.url)) return null;
   return { id: record.id.trim(), url: record.url.trim() };
+}
+
+function serializeProfileItems(items: readonly FanpagePlaceProfileItemInput[]) {
+  return (items ?? []).map((item) => {
+    const out: Record<string, unknown> = {
+      name: item.name.trim(),
+    };
+    if (item.price !== undefined && item.price !== null) {
+      out.price = item.price;
+    }
+    const currency = item.currency?.trim();
+    if (currency) {
+      out.currency = currency.toUpperCase();
+    }
+    const description = item.description?.trim();
+    if (description) {
+      out.description = description;
+    }
+    const mediaId = item.mediaId?.trim();
+    if (mediaId) {
+      out.mediaId = mediaId;
+    }
+    return out;
+  });
+}
+
+function serializeOpeningHours(hours: Record<string, string> | undefined): Record<string, string> {
+  const allowed = new Set<string>(OPENING_HOURS_KEYS);
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(hours ?? {})) {
+    if (!allowed.has(key) || typeof value !== "string") continue;
+    const trimmed = value.trim();
+    if (trimmed) {
+      out[key] = trimmed;
+    }
+  }
+  return out;
+}
+
+function readRequestOptions(options?: { anonymous?: boolean; signal?: AbortSignal }): RequestOptions | undefined {
+  if (!options) return undefined;
+  const reqOpts: RequestOptions = {};
+  if (options.anonymous !== undefined) reqOpts.anonymous = options.anonymous;
+  if (options.signal !== undefined) reqOpts.signal = options.signal;
+  return Object.keys(reqOpts).length > 0 ? reqOpts : undefined;
 }
 
 export const defaultFanpagePlaceInfoAdapter: FanpagePlaceInfoAdapter = {
@@ -192,6 +251,129 @@ export function createFanpageApi(client: FanpageRequestClient) {
       `/api/pages/${encodeURIComponent(pageId)}/admins/${encodeURIComponent(userId)}`,
       { method: "DELETE" },
     );
+  }
+
+  async function listFanpageAdmins(pageId: string): Promise<PageAdminDto[]> {
+    const raw = await client.request<unknown>(
+      `/api/pages/${encodeURIComponent(pageId)}/admins`,
+    );
+    return requireParsed(parsePageAdminList(raw), "PageAdminList");
+  }
+
+  async function transferFanpageOwner(
+    pageId: string,
+    input: FanpageOwnerTransferInput,
+  ): Promise<FanpageOwnerTransferResponse> {
+    const body: Record<string, string> = {
+      newOwnerUserId: input.newOwnerUserId.trim(),
+    };
+    if (input.demotePreviousOwnerTo) {
+      body.demotePreviousOwnerTo = input.demotePreviousOwnerTo;
+    }
+    if (input.reason?.trim()) {
+      body.reason = input.reason.trim();
+    }
+    const raw = await client.request<unknown>(
+      `/api/pages/${encodeURIComponent(pageId)}/owner-transfer`,
+      { method: "POST", body },
+    );
+    return requireParsed(
+      parseFanpageOwnerTransferResponse(raw),
+      "FanpageOwnerTransfer",
+    );
+  }
+
+  async function listAmenities(
+    options?: { anonymous?: boolean; signal?: AbortSignal },
+  ): Promise<AmenityDefinitionDto[]> {
+    const raw = await client.request<unknown>(
+      "/api/amenities",
+      readRequestOptions(options),
+    );
+    return requireParsed(parseAmenityList(raw), "AmenityList");
+  }
+
+  async function getFanpagePlaceProfile(
+    pageId: string,
+    options?: { anonymous?: boolean; signal?: AbortSignal },
+  ): Promise<FanpagePlaceProfileDto> {
+    const raw = await client.request<unknown>(
+      `/api/pages/${encodeURIComponent(pageId)}/place-profile`,
+      readRequestOptions(options),
+    );
+    return requireParsed(parseFanpagePlaceProfile(raw), "FanpagePlaceProfile");
+  }
+
+  async function updateFanpagePlaceProfile(
+    pageId: string,
+    input: UpdateFanpagePlaceProfileInput,
+  ): Promise<FanpagePlaceProfileDto> {
+    const body = {
+      openingHours: serializeOpeningHours(input.openingHours),
+      galleryImageIds: (input.galleryImageIds ?? []).map((s) => s.trim()).filter(Boolean),
+      menuImageIds: (input.menuImageIds ?? []).map((s) => s.trim()).filter(Boolean),
+      catalogImageIds: (input.catalogImageIds ?? []).map((s) => s.trim()).filter(Boolean),
+      menuItems: serializeProfileItems(input.menuItems ?? []),
+      catalogItems: serializeProfileItems(input.catalogItems ?? []),
+      amenityIds: (input.amenityIds ?? []).map((s) => s.trim()).filter(Boolean),
+    };
+    const raw = await client.request<unknown>(
+      `/api/pages/${encodeURIComponent(pageId)}/place-profile`,
+      { method: "PUT", body },
+    );
+    return requireParsed(parseFanpagePlaceProfile(raw), "FanpagePlaceProfile");
+  }
+
+  async function getPlaceFanpageProfile(
+    placeId: string,
+    options?: { anonymous?: boolean; signal?: AbortSignal },
+  ): Promise<FanpagePlaceProfileDto | null> {
+    try {
+      const raw = await client.request<unknown>(
+        `/api/places/${encodeURIComponent(placeId)}/fanpage-profile`,
+        readRequestOptions(options),
+      );
+      return requireParsed(parseFanpagePlaceProfile(raw), "FanpagePlaceProfile");
+    } catch (cause) {
+      const status =
+        cause instanceof ApiError
+          ? cause.status
+          : typeof cause === "object" && cause !== null
+            ? (cause as { status?: number }).status
+            : undefined;
+      if (status === 404) return null;
+      throw cause;
+    }
+  }
+
+  async function createFanpageReviewReply(
+    reviewId: string,
+    input: { fanpageId: string; content: string },
+    idempotencyKey: string,
+  ): Promise<FanpageReviewReply> {
+    const raw = await client.request<unknown>(
+      `/api/reviews/${encodeURIComponent(reviewId)}/fanpage-reply`,
+      {
+        method: "POST",
+        headers: { "Idempotency-Key": idempotencyKey },
+        body: {
+          fanpageId: input.fanpageId.trim(),
+          content: input.content.trim(),
+        },
+      },
+    );
+    return requireParsed(parseFanpageReviewReply(raw), "FanpageReviewReply");
+  }
+
+  async function listFanpageReviewReplies(
+    reviewId: string,
+    options?: { anonymous?: boolean; signal?: AbortSignal },
+  ): Promise<FanpageReviewReply[]> {
+    const raw = await client.request<unknown>(
+      `/api/reviews/${encodeURIComponent(reviewId)}/fanpage-replies`,
+      readRequestOptions(options),
+    );
+    return requireParsed(parseFanpageReviewReplies(raw), "FanpageReviewReplies");
   }
 
   async function uploadFanpageMedia(
@@ -370,6 +552,14 @@ export function createFanpageApi(client: FanpageRequestClient) {
     listFanpageFollowers,
     addOrUpdateFanpageAdmin,
     removeFanpageAdmin,
+    listFanpageAdmins,
+    transferFanpageOwner,
+    listAmenities,
+    getFanpagePlaceProfile,
+    updateFanpagePlaceProfile,
+    getPlaceFanpageProfile,
+    createFanpageReviewReply,
+    listFanpageReviewReplies,
     uploadFanpageMedia,
     getMediaMetadata,
     submitPageVerification,
@@ -400,6 +590,14 @@ export const {
   listFanpageFollowers,
   addOrUpdateFanpageAdmin,
   removeFanpageAdmin,
+  listFanpageAdmins,
+  transferFanpageOwner,
+  listAmenities,
+  getFanpagePlaceProfile,
+  updateFanpagePlaceProfile,
+  getPlaceFanpageProfile,
+  createFanpageReviewReply,
+  listFanpageReviewReplies,
   uploadFanpageMedia,
   getMediaMetadata,
   submitPageVerification,
