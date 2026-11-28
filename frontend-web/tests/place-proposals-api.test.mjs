@@ -101,7 +101,7 @@ beforeEach(async () => {
 test('CORS preflight advertises Idempotency-Key and valid create/decision smoke succeeds first', async () => {
   const preflight = await fetch(origin + '/api/place-proposals', { method: 'OPTIONS' });
   assert.equal(preflight.status, 204);
-  assert.equal(preflight.headers.get('access-control-allow-headers'), 'Content-Type,Authorization,Idempotency-Key');
+  assert.equal(preflight.headers.get('access-control-allow-headers'), 'Content-Type,Authorization,Idempotency-Key,X-Fanpage-Id');
 
   const uploaded = await upload();
   assert.equal(uploaded.response.status, 200);
