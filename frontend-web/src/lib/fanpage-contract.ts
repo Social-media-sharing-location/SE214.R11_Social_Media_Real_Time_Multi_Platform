@@ -144,11 +144,140 @@ export type FanpageErrorContext =
   | "follow_fanpage"
   | "unfollow_fanpage"
   | "manage_admins"
+  | "owner_transfer"
   | "submit_verification"
   | "decide_verification"
+  | "update_place_profile"
+  | "reply_review"
   | "create_post"
   | "upload_media"
   | "general";
+
+export const OPENING_HOURS_KEYS = [
+  "mon",
+  "tue",
+  "wed",
+  "thu",
+  "fri",
+  "sat",
+  "sun",
+  "note",
+] as const;
+export type OpeningHoursKey = (typeof OPENING_HOURS_KEYS)[number];
+
+export const FANPAGE_PROFILE_MAX_IMAGES_PER_SECTION = 20;
+export const FANPAGE_PROFILE_MAX_ITEMS_PER_SECTION = 100;
+export const FANPAGE_PROFILE_MAX_AMENITIES = 20;
+export const FANPAGE_REPLY_MAX_CHARS = 2000;
+export const FANPAGE_TRANSFER_REASON_MAX_CHARS = 500;
+
+export const FORBIDDEN_CANONICAL_PLACE_FIELDS: readonly string[] = [
+  "name",
+  "placeName",
+  "address",
+  "location",
+  "latitude",
+  "longitude",
+  "primaryCategoryId",
+  "secondaryCategoryIds",
+  "businessStatus",
+  "recordStatus",
+  "rating",
+  "nReview",
+  "attributes",
+  "placeAttributes",
+  "reviews",
+  "authorScore",
+  "communityRating",
+  "ownerId",
+  "placeId",
+  "officialPlaceId",
+  "officialVerified",
+  "verified",
+];
+
+export type AmenityDefinitionDto = {
+  id: string;
+  name: string;
+};
+
+export const CANONICAL_AMENITIES_FALLBACK: readonly AmenityDefinitionDto[] = [
+  { id: "wifi", name: "Wi-Fi" },
+  { id: "parking", name: "Bãi đỗ xe" },
+  { id: "air-conditioning", name: "Máy lạnh" },
+  { id: "power-outlets", name: "Ổ cắm điện" },
+  { id: "outdoor-seating", name: "Chỗ ngồi ngoài trời" },
+  { id: "card-payment", name: "Thanh toán thẻ" },
+  { id: "delivery", name: "Giao hàng" },
+  { id: "takeaway", name: "Mang đi" },
+  { id: "fitting-room", name: "Phòng thử đồ" },
+  { id: "pet-friendly", name: "Thân thiện thú cưng" },
+];
+
+export type FanpagePlaceProfileImageDto = {
+  mediaId: string;
+  url: string;
+};
+
+export type FanpagePlaceProfileItemDto = {
+  name: string;
+  price: number | null;
+  currency: string | null;
+  description: string | null;
+  mediaId: string | null;
+  imageUrl: string | null;
+};
+
+export type FanpagePlaceProfileItemInput = {
+  name: string;
+  price?: number | null;
+  currency?: string | null;
+  description?: string | null;
+  mediaId?: string | null;
+};
+
+export type FanpagePlaceProfileDto = {
+  fanpageId: string;
+  fanpageName: string | null;
+  placeId: string;
+  officialVerified: boolean;
+  dataSource: "FANPAGE_SELF_DECLARED";
+  openingHours: Record<string, string>;
+  galleryImages: FanpagePlaceProfileImageDto[];
+  menuImages: FanpagePlaceProfileImageDto[];
+  catalogImages: FanpagePlaceProfileImageDto[];
+  menuItems: FanpagePlaceProfileItemDto[];
+  catalogItems: FanpagePlaceProfileItemDto[];
+  amenities: AmenityDefinitionDto[];
+  amenityIds: string[];
+  updatedAt: string | null;
+};
+
+export type UpdateFanpagePlaceProfileInput = {
+  openingHours: Record<string, string>;
+  galleryImageIds: string[];
+  menuImageIds: string[];
+  catalogImageIds: string[];
+  menuItems: FanpagePlaceProfileItemInput[];
+  catalogItems: FanpagePlaceProfileItemInput[];
+  amenityIds: string[];
+};
+
+export type FanpageOwnerTransferInput = {
+  newOwnerUserId: string;
+  demotePreviousOwnerTo?: AssignableAdminRole;
+  reason?: string | null;
+};
+
+export type FanpageOwnerTransferResponse = {
+  pageId: string;
+  previousOwnerId: string;
+  newOwnerId: string;
+  previousOwnerNewRole: AssignableAdminRole;
+  transferredBy: string;
+  reason: string | null;
+  transferredAt: string;
+};
 
 export const FANPAGE_EVIDENCE_MAX_FILES = 10;
 export const FANPAGE_IMAGE_MAX_BYTES = 10 * 1024 * 1024;
@@ -169,6 +298,7 @@ export const EVIDENCE_TYPES = [
 export const ASSIGNABLE_ADMIN_ROLES = ["ADMIN", "EDITOR"] as const;
 
 const PAGE_ADMIN_ROLES = new Set<PageAdminRole>(["OWNER", "ADMIN", "EDITOR"]);
+const OPENING_HOURS_KEY_SET = new Set<string>(OPENING_HOURS_KEYS);
 const VERIFICATION_STATUSES = new Set<VerificationStatus>([
   "PENDING",
   "APPROVED",
@@ -302,6 +432,173 @@ export function parsePageAdmin(value: unknown): PageAdminDto | null {
     userId,
     role: role as PageAdminRole,
     addedAt,
+  };
+}
+
+export function parsePageAdminList(value: unknown): PageAdminDto[] | null {
+  if (!Array.isArray(value)) return null;
+  const admins: PageAdminDto[] = [];
+  for (const item of value) {
+    const parsed = parsePageAdmin(item);
+    if (!parsed) return null;
+    admins.push(parsed);
+  }
+  return admins;
+}
+
+export function parseAmenityDefinition(value: unknown): AmenityDefinitionDto | null {
+  if (!isPlainObject(value)) return null;
+  const { id, name } = value;
+  if (!isNonBlankString(id) || !isNonBlankString(name)) return null;
+  return { id: id.trim(), name: name.trim() };
+}
+
+export function parseAmenityList(value: unknown): AmenityDefinitionDto[] | null {
+  if (!Array.isArray(value)) return null;
+  const items: AmenityDefinitionDto[] = [];
+  for (const entry of value) {
+    const parsed = parseAmenityDefinition(entry);
+    if (!parsed) return null;
+    items.push(parsed);
+  }
+  return items;
+}
+
+export function parseFanpageOwnerTransferResponse(
+  value: unknown,
+): FanpageOwnerTransferResponse | null {
+  if (!isPlainObject(value)) return null;
+  const { pageId, previousOwnerId, newOwnerId, previousOwnerNewRole, transferredBy, transferredAt } =
+    value;
+  if (
+    !isNonBlankString(pageId) ||
+    !isNonBlankString(previousOwnerId) ||
+    !isNonBlankString(newOwnerId) ||
+    !isNonBlankString(transferredBy) ||
+    !isNonBlankString(transferredAt)
+  ) {
+    return null;
+  }
+  if (previousOwnerNewRole !== "ADMIN" && previousOwnerNewRole !== "EDITOR") {
+    return null;
+  }
+  const reason = optionalNullableString(value.reason);
+  if (reason === undefined) return null;
+  return {
+    pageId,
+    previousOwnerId,
+    newOwnerId,
+    previousOwnerNewRole,
+    transferredBy,
+    reason,
+    transferredAt,
+  };
+}
+
+function parseProfileImageList(value: unknown): FanpagePlaceProfileImageDto[] | null {
+  if (!Array.isArray(value)) return null;
+  const result: FanpagePlaceProfileImageDto[] = [];
+  for (const item of value) {
+    if (!isPlainObject(item) || !isNonBlankString(item.mediaId) || !isSafeMediaUrl(item.url)) {
+      return null;
+    }
+    result.push({ mediaId: item.mediaId.trim(), url: item.url.trim() });
+  }
+  return result;
+}
+
+function parseProfileItemList(value: unknown): FanpagePlaceProfileItemDto[] | null {
+  if (!Array.isArray(value)) return null;
+  const result: FanpagePlaceProfileItemDto[] = [];
+  for (const item of value) {
+    if (!isPlainObject(item) || !isNonBlankString(item.name)) return null;
+    let price: number | null = null;
+    if (item.price !== undefined && item.price !== null) {
+      if (typeof item.price !== "number" || !Number.isFinite(item.price) || item.price < 0) {
+        return null;
+      }
+      price = item.price;
+    }
+    const currency = optionalNullableString(item.currency);
+    const description = optionalNullableString(item.description);
+    const mediaId = optionalNullableString(item.mediaId);
+    if (currency === undefined || description === undefined || mediaId === undefined) {
+      return null;
+    }
+    let imageUrl: string | null = null;
+    if (item.imageUrl !== undefined && item.imageUrl !== null) {
+      if (!isSafeMediaUrl(item.imageUrl)) return null;
+      imageUrl = item.imageUrl.trim();
+    }
+    result.push({
+      name: item.name,
+      price,
+      currency,
+      description,
+      mediaId,
+      imageUrl,
+    });
+  }
+  return result;
+}
+
+export function parseFanpagePlaceProfile(value: unknown): FanpagePlaceProfileDto | null {
+  if (!isPlainObject(value)) return null;
+  const { fanpageId, placeId, officialVerified, dataSource, openingHours, amenityIds } = value;
+  if (
+    !isNonBlankString(fanpageId) ||
+    !isNonBlankString(placeId) ||
+    typeof officialVerified !== "boolean" ||
+    dataSource !== "FANPAGE_SELF_DECLARED"
+  ) {
+    return null;
+  }
+  const fanpageName = optionalNullableString(value.fanpageName);
+  const updatedAt = optionalNullableString(value.updatedAt);
+  if (fanpageName === undefined || updatedAt === undefined) return null;
+
+  if (!isPlainObject(openingHours)) return null;
+  const parsedHours: Record<string, string> = {};
+  for (const [key, rawVal] of Object.entries(openingHours)) {
+    if (!OPENING_HOURS_KEY_SET.has(key) || typeof rawVal !== "string") return null;
+    parsedHours[key] = rawVal;
+  }
+
+  const galleryImages = parseProfileImageList(value.galleryImages);
+  const menuImages = parseProfileImageList(value.menuImages);
+  const catalogImages = parseProfileImageList(value.catalogImages);
+  const menuItems = parseProfileItemList(value.menuItems);
+  const catalogItems = parseProfileItemList(value.catalogItems);
+  const amenities = parseAmenityList(value.amenities);
+  if (
+    !galleryImages ||
+    !menuImages ||
+    !catalogImages ||
+    !menuItems ||
+    !catalogItems ||
+    !amenities
+  ) {
+    return null;
+  }
+  if (!Array.isArray(amenityIds) || !amenityIds.every(isNonBlankString)) {
+    return null;
+  }
+
+  return {
+    fanpageId,
+    fanpageName,
+    placeId,
+    officialVerified,
+    dataSource,
+    openingHours: parsedHours,
+    galleryImages,
+    menuImages,
+    catalogImages,
+    menuItems,
+    catalogItems,
+    amenities,
+    amenityIds: [...amenityIds],
+    updatedAt,
   };
 }
 
@@ -569,10 +866,198 @@ export function validateDecisionInput(
   return null;
 }
 
+export function validateOwnerTransferInput(
+  input: { newOwnerUserId: string; demotePreviousOwnerTo?: string; reason?: string | null },
+  currentOwnerId?: string | null,
+  locale: Locale = "vi",
+): string | null {
+  const targetId = input.newOwnerUserId?.trim() ?? "";
+  if (!targetId) {
+    return locale === "en"
+      ? "Please enter or select the new OWNER user ID."
+      : "Vui lòng nhập hoặc chọn mã người dùng nhận quyền OWNER.";
+  }
+  if (currentOwnerId && targetId === currentOwnerId.trim()) {
+    return locale === "en"
+      ? "The new OWNER must be different from the current OWNER."
+      : "Chủ sở hữu mới phải khác với OWNER hiện tại.";
+  }
+  const demoteRole = input.demotePreviousOwnerTo;
+  if (demoteRole !== undefined && demoteRole !== "ADMIN" && demoteRole !== "EDITOR") {
+    return locale === "en"
+      ? "Previous OWNER can only be demoted to ADMIN or EDITOR."
+      : "Vai trò sau chuyển nhượng của OWNER cũ chỉ có thể là ADMIN hoặc EDITOR.";
+  }
+  if (typeof input.reason === "string" && input.reason.trim().length > FANPAGE_TRANSFER_REASON_MAX_CHARS) {
+    return locale === "en"
+      ? `Transfer reason cannot exceed ${FANPAGE_TRANSFER_REASON_MAX_CHARS} characters.`
+      : `Lý do chuyển quyền không được vượt quá ${FANPAGE_TRANSFER_REASON_MAX_CHARS} ký tự.`;
+  }
+  return null;
+}
+
+function validateUniqueIdList(
+  ids: readonly string[],
+  maxCount: number,
+  labelEn: string,
+  labelVi: string,
+  locale: Locale,
+): string | null {
+  if (ids.length > maxCount) {
+    return locale === "en"
+      ? `${labelEn} cannot exceed ${maxCount} entries.`
+      : `${labelVi} không được vượt quá ${maxCount} mục.`;
+  }
+  const seen = new Set<string>();
+  for (const id of ids) {
+    const trimmed = typeof id === "string" ? id.trim() : "";
+    if (!trimmed) {
+      return locale === "en"
+        ? `${labelEn} contains an empty ID.`
+        : `${labelVi} chứa mã rỗng không hợp lệ.`;
+    }
+    if (seen.has(trimmed)) {
+      return locale === "en"
+        ? `${labelEn} contains duplicate entries.`
+        : `${labelVi} chứa mục trùng lặp.`;
+    }
+    seen.add(trimmed);
+  }
+  return null;
+}
+
+function validateProfileItems(
+  items: readonly FanpagePlaceProfileItemInput[],
+  labelEn: string,
+  labelVi: string,
+  locale: Locale,
+): string | null {
+  if (items.length > FANPAGE_PROFILE_MAX_ITEMS_PER_SECTION) {
+    return locale === "en"
+      ? `${labelEn} cannot exceed ${FANPAGE_PROFILE_MAX_ITEMS_PER_SECTION} items.`
+      : `${labelVi} không được vượt quá ${FANPAGE_PROFILE_MAX_ITEMS_PER_SECTION} mục.`;
+  }
+  for (const item of items) {
+    const name = typeof item.name === "string" ? item.name.trim() : "";
+    if (!name) {
+      return locale === "en"
+        ? `Every item in ${labelEn} requires a name.`
+        : `Mỗi mục trong ${labelVi} phải có tên.`;
+    }
+    if (name.length > 120) {
+      return locale === "en"
+        ? `Item name "${name.slice(0, 20)}…" exceeds 120 characters.`
+        : `Tên mục "${name.slice(0, 20)}…" vượt quá 120 ký tự.`;
+    }
+    if (item.price !== undefined && item.price !== null) {
+      if (typeof item.price !== "number" || !Number.isFinite(item.price) || item.price < 0) {
+        return locale === "en"
+          ? `Price for "${name}" must be a non-negative number.`
+          : `Giá của "${name}" phải là số không âm.`;
+      }
+    }
+    if (typeof item.currency === "string" && item.currency.trim().length > 10) {
+      return locale === "en"
+        ? `Currency for "${name}" cannot exceed 10 characters.`
+        : `Đơn vị tiền tệ của "${name}" tối đa 10 ký tự.`;
+    }
+    if (typeof item.description === "string" && item.description.trim().length > 500) {
+      return locale === "en"
+        ? `Description for "${name}" cannot exceed 500 characters.`
+        : `Mô tả của "${name}" tối đa 500 ký tự.`;
+    }
+  }
+  return null;
+}
+
+export function validatePlaceProfileInput(
+  input: UpdateFanpagePlaceProfileInput,
+  locale: Locale = "vi",
+): string | null {
+  for (const [key, val] of Object.entries(input.openingHours ?? {})) {
+    if (!OPENING_HOURS_KEY_SET.has(key)) {
+      return locale === "en"
+        ? `Unsupported opening hours key: ${key}.`
+        : `Khóa giờ mở cửa không hợp lệ: ${key}.`;
+    }
+    if (typeof val !== "string" || val.trim().length > 120) {
+      return locale === "en"
+        ? `Opening hours for "${key}" cannot exceed 120 characters.`
+        : `Giờ mở cửa cho "${key}" tối đa 120 ký tự.`;
+    }
+  }
+  const galleryErr = validateUniqueIdList(
+    input.galleryImageIds ?? [],
+    FANPAGE_PROFILE_MAX_IMAGES_PER_SECTION,
+    "Gallery images",
+    "Ảnh không gian",
+    locale,
+  );
+  if (galleryErr) return galleryErr;
+  const menuImgErr = validateUniqueIdList(
+    input.menuImageIds ?? [],
+    FANPAGE_PROFILE_MAX_IMAGES_PER_SECTION,
+    "Menu images",
+    "Ảnh thực đơn",
+    locale,
+  );
+  if (menuImgErr) return menuImgErr;
+  const catalogImgErr = validateUniqueIdList(
+    input.catalogImageIds ?? [],
+    FANPAGE_PROFILE_MAX_IMAGES_PER_SECTION,
+    "Catalog images",
+    "Ảnh danh mục",
+    locale,
+  );
+  if (catalogImgErr) return catalogImgErr;
+  const amenityErr = validateUniqueIdList(
+    input.amenityIds ?? [],
+    FANPAGE_PROFILE_MAX_AMENITIES,
+    "Amenities",
+    "Tiện ích",
+    locale,
+  );
+  if (amenityErr) return amenityErr;
+  const menuItemsErr = validateProfileItems(
+    input.menuItems ?? [],
+    "Menu items",
+    "Mục thực đơn",
+    locale,
+  );
+  if (menuItemsErr) return menuItemsErr;
+  const catalogItemsErr = validateProfileItems(
+    input.catalogItems ?? [],
+    "Catalog items",
+    "Mục danh mục",
+    locale,
+  );
+  if (catalogItemsErr) return catalogItemsErr;
+  return null;
+}
+
+export function validateFanpageReplyInput(
+  content: string,
+  locale: Locale = "vi",
+): string | null {
+  const trimmed = typeof content === "string" ? content.trim() : "";
+  if (!trimmed) {
+    return locale === "en"
+      ? "Please enter a reply before submitting."
+      : "Vui lòng nhập nội dung phản hồi.";
+  }
+  if (trimmed.length > FANPAGE_REPLY_MAX_CHARS) {
+    return locale === "en"
+      ? `Reply cannot exceed ${FANPAGE_REPLY_MAX_CHARS} characters.`
+      : `Phản hồi không được vượt quá ${FANPAGE_REPLY_MAX_CHARS} ký tự.`;
+  }
+  return null;
+}
+
 type ErrorLike = {
   status?: number;
   code?: string;
   message?: string;
+  details?: Record<string, unknown>;
 };
 
 function asErrorLike(error: unknown): ErrorLike {
@@ -607,9 +1092,20 @@ export function mapFanpageError(
   }
 
   if (status === 409 && (code === "PLACE_CLOSED" || /PLACE_CLOSED/i.test(rawMessage))) {
+    if (context === "reply_review") {
+      return locale === "en"
+        ? "This Place is permanently closed or relocated and cannot receive new official replies."
+        : "Địa điểm này đã đóng cửa vĩnh viễn hoặc đã chuyển địa điểm nên không thể gửi phản hồi chính thức.";
+    }
     return locale === "en"
       ? "This Place is permanently closed or relocated and cannot be verified."
       : "Địa điểm này đã đóng cửa vĩnh viễn hoặc đã chuyển địa điểm nên không thể xác minh.";
+  }
+
+  if (status === 409 && (code === "IDEMPOTENCY_KEY_REUSED" || /IDEMPOTENCY_KEY_REUSED/i.test(rawMessage))) {
+    return locale === "en"
+      ? "Idempotency-Key was already used for different content. Please retry."
+      : "Khóa chống trùng lặp (Idempotency-Key) đã được dùng cho nội dung khác. Vui lòng thử lại.";
   }
 
   if (status === 409) {
@@ -626,10 +1122,38 @@ export function mapFanpageError(
   }
 
   if (status === 403) {
+    if (
+      code === "OWNER_ESCALATION_FORBIDDEN" ||
+      code === "OWNER_MODIFICATION_FORBIDDEN" ||
+      /OWNER_ESCALATION_FORBIDDEN|OWNER_MODIFICATION_FORBIDDEN/i.test(rawMessage)
+    ) {
+      return locale === "en"
+        ? "Cannot assign or modify the OWNER role via admin management."
+        : "Không thể gán mới hoặc thay đổi vai trò OWNER qua quản lý quản trị viên.";
+    }
+    if (code === "CANONICAL_PLACE_FIELD_FORBIDDEN" || /CANONICAL_PLACE_FIELD_FORBIDDEN/i.test(rawMessage)) {
+      const fields = Array.isArray(err.details?.forbiddenFields)
+        ? err.details.forbiddenFields.filter((f): f is string => typeof f === "string")
+        : [];
+      const suffix = fields.length > 0 ? ` (${fields.join(", ")})` : "";
+      return locale === "en"
+        ? `Canonical Place fields cannot be edited via Fanpage profile${suffix}.`
+        : `Không thể chỉnh sửa trường dữ liệu chuẩn của Địa điểm qua hồ sơ Fanpage${suffix}.`;
+    }
+    if (code === "FANPAGE_NOT_VERIFIED" || /FANPAGE_NOT_VERIFIED/i.test(rawMessage)) {
+      return locale === "en"
+        ? "Only a verified Official Fanpage can manage a self-declared branch profile."
+        : "Chỉ Official Fanpage đã được duyệt xác minh chi nhánh mới có thể cập nhật thông tin tự khai.";
+    }
     if (context === "manage_admins") {
       return locale === "en"
         ? "Only the Fanpage owner (OWNER) can manage admins, and assigning OWNER is forbidden."
         : "Chỉ chủ sở hữu (OWNER) mới được quản lý quản trị viên và không thể gán vai trò OWNER.";
+    }
+    if (context === "owner_transfer") {
+      return locale === "en"
+        ? "Only a System ADMIN (Platform Admin) can transfer Fanpage ownership."
+        : "Chỉ Quản trị hệ thống (System ADMIN) mới được chuyển quyền OWNER cho Fanpage.";
     }
     if (context === "submit_verification") {
       return locale === "en"
@@ -641,11 +1165,44 @@ export function mapFanpageError(
         ? "System ADMIN permission is required to review Fanpage verifications."
         : "Cần quyền Quản trị hệ thống (System ADMIN) để duyệt hồ sơ xác minh Fanpage.";
     }
+    if (context === "update_place_profile") {
+      return locale === "en"
+        ? "Only managers (OWNER, ADMIN, EDITOR) of a verified Official Fanpage can edit self-declared branch info."
+        : "Chỉ quản trị viên (OWNER, ADMIN, EDITOR) của Official Fanpage đã xác minh mới được cập nhật thông tin tự khai.";
+    }
+    if (context === "reply_review") {
+      return locale === "en"
+        ? "You do not have Official Fanpage reply permission for this review (or a block exists)."
+        : "Bạn không có quyền phản hồi với tư cách Official Fanpage cho đánh giá này (hoặc đang có chặn giữa hai tài khoản).";
+    }
     if (context === "create_post") {
       return locale === "en"
         ? "Only Fanpage managers (OWNER, ADMIN, EDITOR) can publish posts on this page."
         : "Chỉ quản trị viên Fanpage (OWNER, ADMIN, EDITOR) mới được đăng bài cho trang này.";
     }
+  }
+
+  if (status === 422) {
+    if (code === "INVALID_AMENITY" || /INVALID_AMENITY/i.test(rawMessage)) {
+      const invalidIds = Array.isArray(err.details?.invalidAmenityIds)
+        ? err.details.invalidAmenityIds.filter((x): x is string => typeof x === "string")
+        : [];
+      const suffix = invalidIds.length > 0 ? `: ${invalidIds.join(", ")}` : "";
+      return locale === "en"
+        ? `Invalid amenity selection${suffix}.`
+        : `Danh sách tiện ích không hợp lệ${suffix}.`;
+    }
+    if (code === "INVALID_MEDIA" || /INVALID_MEDIA/i.test(rawMessage)) {
+      return locale === "en"
+        ? "One or more attached images are invalid or unavailable."
+        : "Một hoặc nhiều tệp ảnh đính kèm không hợp lệ hoặc không khả dụng.";
+    }
+  }
+
+  if (status === 503 && (code === "MEDIA_UNAVAILABLE" || /MEDIA_UNAVAILABLE/i.test(rawMessage))) {
+    return locale === "en"
+      ? "Media service is temporarily unavailable. Please try again shortly."
+      : "Dịch vụ lưu trữ ảnh (media) tạm thời gián đoạn. Vui lòng thử lại sau.";
   }
 
   if (status === 404) {
