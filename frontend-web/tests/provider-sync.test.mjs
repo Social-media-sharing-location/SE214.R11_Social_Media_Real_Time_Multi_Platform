@@ -1330,3 +1330,81 @@ test('SE214-76: legacy /api/posts/batch hydration in refreshSaved preserves cach
   assert.equal(afterTypedReload?.version, 3);
   assert.equal(afterTypedReload?.authorScore, 4);
 });
+
+test('SE214-43 Task 2: adapters.toPost maps valid fanpageReplies and canFanpageReply on REVIEW and safely omits malformed or SHARE entries', () => {
+  const validReply = {
+    id: 'rep-1',
+    reviewId: 'rev-10',
+    placeId: 'place-1',
+    fanpageId: 'fp-1',
+    fanpageName: 'Roastery',
+    official: true,
+    content: 'Cảm ơn bạn đã review!',
+    createdAt: '2026-11-26T10:00:00Z',
+    updatedAt: '2026-11-26T10:00:00Z',
+  };
+  const reviewPost = adapters.toPost(
+    {
+      id: 'rev-10',
+      postId: 'rev-10',
+      authorId: 'u-2',
+      postType: 'REVIEW',
+      placeId: 'place-1',
+      visibility: 'PUBLIC',
+      publishStatus: 'PUBLISHED',
+      accessMode: 'FULL',
+      content: 'Quán rất chill',
+      review: { authorScore: 5 },
+      permissions: { canViewAuthor: true, canReact: true, canComment: true, canRate: true, canFanpageReply: false },
+      fanpageReplies: [validReply],
+    },
+    [{ id: 'u-2', name: 'Bạn Kiểm Thử', avatar: 'a.png', bio: '', location: '' }],
+    'self',
+  );
+  assert.ok(reviewPost);
+  assert.equal(reviewPost.permissions?.canFanpageReply, false);
+  assert.deepEqual(reviewPost.fanpageReplies, [validReply]);
+
+  // Malformed fanpageReplies must omit fanpageReplies without breaking feed hydration
+  const malformedPost = adapters.toPost(
+    {
+      id: 'rev-11',
+      postId: 'rev-11',
+      authorId: 'u-2',
+      postType: 'REVIEW',
+      placeId: 'place-1',
+      visibility: 'PUBLIC',
+      publishStatus: 'PUBLISHED',
+      accessMode: 'FULL',
+      content: 'Cà phê ổn',
+      review: { authorScore: 4 },
+      permissions: { canViewAuthor: true, canReact: true, canComment: true, canRate: true },
+      fanpageReplies: [{ ...validReply, reviewId: 'rev-11', responderUserId: 'leak-1' }],
+    },
+    [],
+    'self',
+  );
+  assert.ok(malformedPost);
+  assert.equal('fanpageReplies' in malformedPost, false);
+
+  // SHARE post must omit fanpageReplies
+  const sharePost = adapters.toPost(
+    {
+      id: 'shr-12',
+      postId: 'shr-12',
+      authorId: 'u-2',
+      postType: 'SHARE',
+      placeId: 'place-1',
+      visibility: 'PUBLIC',
+      publishStatus: 'PUBLISHED',
+      accessMode: 'FULL',
+      content: 'Check in',
+      permissions: { canViewAuthor: true, canReact: true, canComment: true, canRate: false },
+      fanpageReplies: [{ ...validReply, reviewId: 'shr-12' }],
+    },
+    [],
+    'self',
+  );
+  assert.ok(sharePost);
+  assert.equal('fanpageReplies' in sharePost, false);
+});

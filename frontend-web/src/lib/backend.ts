@@ -1,6 +1,6 @@
 export type PageDto<T> = { content: T[]; page?: number; size?: number; totalElements?: number; totalPages?: number; last?: boolean };
 export type ProfileDto = { id: string; fullName?: string; avatarUrl?: string; coverUrl?: string; bio?: string; location?: string; readReceiptsEnabled?: boolean; dob?: string | null; gender?: string | null; workplace?: string | null };
-export type PostPermissionsDto = { canViewAuthor: boolean; canReact: boolean; canComment: boolean; canRate: boolean };
+export type PostPermissionsDto = { canViewAuthor: boolean; canReact: boolean; canComment: boolean; canRate: boolean; canFanpageReply?: boolean };
 export type PostReviewDto = { authorScore: number; attributes?: { attributeId: string; score: number }[] };
 export type PostDto = {
   id: string;
@@ -30,6 +30,7 @@ export type PostDto = {
   authorDisplay?: string;
   permissions?: PostPermissionsDto;
   review?: PostReviewDto;
+  fanpageReplies?: unknown[];
 };
 export type CommentDto = { id: string; authorId: string; content: string; parentCommentId?: string; createdAt: string };
 export type MessageDto = { id: string; conversationId: string; senderId: string; content?: string; mediaUrl?: string; sentAt: string; readBy?: string[]; deleted?: boolean };

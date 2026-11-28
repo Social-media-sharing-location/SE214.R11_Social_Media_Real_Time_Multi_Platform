@@ -1,5 +1,6 @@
 import type { Person, Post, PostComment, Message } from "./types";
 import type { ProfileDto, PostDto, CommentDto, MessageDto } from "./backend";
+import { parseFanpageReviewReplies } from "./place-contract.ts";
 import { parseProfileGender } from "./profile-contract.ts";
 
 export function assetUrl(value?: string) {
@@ -46,6 +47,18 @@ export function toPost(dto: PostDto, people: Person[], currentUserId: string): P
   const id = dto.id || dto.postId;
   const authorId = dto.authorId || dto.author?.id;
   if (!id || !authorId) return null;
+  let fanpageReplies: Post["fanpageReplies"];
+  if (dto.postType === "REVIEW" && Array.isArray(dto.fanpageReplies)) {
+    const parsedReplies = parseFanpageReviewReplies(dto.fanpageReplies);
+    if (
+      parsedReplies &&
+      parsedReplies.every(
+        reply => reply.reviewId === id && (!dto.placeId || reply.placeId === dto.placeId) && reply.official === true,
+      )
+    ) {
+      fanpageReplies = parsedReplies;
+    }
+  }
   return {
     ...(dto.postType ? { postType: dto.postType } : {}),
     ...(dto.placeId ? { placeId: dto.placeId } : {}),
@@ -57,6 +70,7 @@ export function toPost(dto: PostDto, people: Person[], currentUserId: string): P
     ...(Array.isArray(dto.review?.attributes)
       ? { reviewAttributes: dto.review.attributes.map(item => ({ attributeId: item.attributeId, score: item.score })) }
       : {}),
+    ...(fanpageReplies !== undefined ? { fanpageReplies } : {}),
     ...(dto.accessMode ? { accessMode: dto.accessMode } : {}),
     ...(dto.permissions ? { permissions: { ...dto.permissions } } : {}),
     id, authorId, author: people.find(person => person.id === authorId)?.name || dto.author?.displayName || authorId,
