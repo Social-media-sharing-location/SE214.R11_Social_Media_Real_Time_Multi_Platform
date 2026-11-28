@@ -3,13 +3,16 @@ package com.socialapp.post.service;
 import com.socialapp.common.exception.ResourceNotFoundException;
 import com.socialapp.common.exception.BadRequestException;
 import com.socialapp.common.exception.ForbiddenException;
+import com.socialapp.common.exception.ServiceUnavailableException;
 import com.socialapp.common.dto.PageResponse;
 import com.socialapp.common.security.CurrentUserContext;
+import com.socialapp.post.client.FanpageAmenitiesClient;
 import com.socialapp.post.dto.PlaceAttributesResponse;
 import com.socialapp.post.dto.PlaceResponse;
 import com.socialapp.post.dto.PlacePatchRequest;
 import com.socialapp.post.repository.PlaceReadRepository;
-import lombok.RequiredArgsConstructor;
+import feign.FeignException;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
@@ -17,13 +20,26 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.regex.Pattern;
 
 @Service
-@RequiredArgsConstructor
 public class PlaceQueryService {
+    private static final int MAX_FILTER_IDS = 20;
+
     private final PlaceReadRepository places;
+    private final FanpageAmenitiesClient fanpageAmenities;
+
+    @Autowired
+    public PlaceQueryService(PlaceReadRepository places, FanpageAmenitiesClient fanpageAmenities) {
+        this.places = places;
+        this.fanpageAmenities = fanpageAmenities;
+    }
+
+    public PlaceQueryService(PlaceReadRepository places) {
+        this(places, null);
+    }
 
     public PlaceResponse getPlace(String id) {
         return places.findVisibleById(id).orElseThrow(() -> new ResourceNotFoundException("Place not found"));
@@ -35,13 +51,22 @@ public class PlaceQueryService {
         return places.attributes(id, expanded);
     }
 
-    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public PageResponse<PlaceResponse> search(String query, String categoryId, int page, int size) {
-        return search(query, categoryId, null, page, size);
+        return search(query, categoryId, null, List.of(), List.of(), page, size);
     }
 
-    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public PageResponse<PlaceResponse> search(String query, String categoryId, Double minRating, int page, int size) {
+        return search(query, categoryId, minRating, List.of(), List.of(), page, size);
+    }
+
+    public PageResponse<PlaceResponse> search(
+            String query,
+            String categoryId,
+            Double minRating,
+            List<String> attributeIds,
+            List<String> amenityIds,
+            int page,
+            int size) {
         if (page < 0 || size < 1 || size > 100 || (query != null && query.codePointCount(0, query.length()) > 200)) {
             throw new BadRequestException("Invalid Place search parameters");
         }
@@ -51,11 +76,81 @@ public class PlaceQueryService {
         if (minRating != null && (!Double.isFinite(minRating) || minRating < 1.0 || minRating > 5.0)) {
             throw new BadRequestException("Invalid minRating");
         }
+        List<String> normalizedKeywords = keywords(query);
+        List<String> normalizedAttributes = normalizeFilterIds(attributeIds, "attributeIds", false);
+        List<String> normalizedAmenities = normalizeFilterIds(amenityIds, "amenityIds", true);
+
+        if (!normalizedAttributes.isEmpty()) {
+            Set<String> existing = places.findExistingAttributeIds(normalizedAttributes);
+            for (String attrId : normalizedAttributes) {
+                if (!existing.contains(attrId)) {
+                    throw new BadRequestException("Unknown attribute ID: " + attrId);
+                }
+            }
+        }
+
+        List<String> allowedPlaceIds = null;
+        if (!normalizedAmenities.isEmpty()) {
+            allowedPlaceIds = resolvePlaceIdsForAmenities(normalizedAmenities);
+            if (allowedPlaceIds.isEmpty()) {
+                return new PageResponse<>(List.of(), page, size, 0L, 0, true);
+            }
+        }
+
         var pageRequest = PageRequest.of(page, size);
-        var result = minRating == null
-                ? places.searchVisible(keywords(query), categoryId, pageRequest)
-                : places.searchVisible(keywords(query), categoryId, minRating, pageRequest);
-        return PageResponse.from(result);
+        if (normalizedAttributes.isEmpty() && allowedPlaceIds == null) {
+            var result = minRating == null
+                    ? places.searchVisible(normalizedKeywords, categoryId, pageRequest)
+                    : places.searchVisible(normalizedKeywords, categoryId, minRating, pageRequest);
+            return PageResponse.from(result);
+        }
+        return PageResponse.from(places.searchVisible(
+                normalizedKeywords, categoryId, minRating, normalizedAttributes, allowedPlaceIds, pageRequest));
+    }
+
+    private static List<String> normalizeFilterIds(List<String> rawValues, String name, boolean lowercase) {
+        if (rawValues == null || rawValues.isEmpty()) {
+            return List.of();
+        }
+        LinkedHashSet<String> ids = new LinkedHashSet<>();
+        for (String raw : rawValues) {
+            if (raw == null || raw.isBlank()) {
+                throw new BadRequestException("Invalid " + name);
+            }
+            for (String segment : raw.split(",", -1)) {
+                String token = segment.trim();
+                if (token.isEmpty() || token.length() > 255) {
+                    throw new BadRequestException("Invalid " + name);
+                }
+                ids.add(lowercase ? token.toLowerCase(Locale.ROOT) : token);
+            }
+        }
+        if (ids.size() > MAX_FILTER_IDS) {
+            throw new BadRequestException("Too many " + name);
+        }
+        return List.copyOf(ids);
+    }
+
+    private List<String> resolvePlaceIdsForAmenities(List<String> amenityIds) {
+        if (fanpageAmenities == null) {
+            throw new ServiceUnavailableException("Amenity filter service is temporarily unavailable");
+        }
+        FanpageAmenitiesClient.PlacesByAmenitiesResponse response;
+        try {
+            response = fanpageAmenities.getPlacesByAmenities(amenityIds);
+        } catch (BadRequestException ex) {
+            throw ex;
+        } catch (FeignException.BadRequest ex) {
+            throw new BadRequestException("Unsupported amenity ID");
+        } catch (ServiceUnavailableException ex) {
+            throw ex;
+        } catch (RuntimeException ex) {
+            throw new ServiceUnavailableException("Amenity filter service is temporarily unavailable");
+        }
+        if (response == null) {
+            throw new ServiceUnavailableException("Amenity filter service returned an empty response");
+        }
+        return response.placeIds() == null ? List.of() : List.copyOf(new LinkedHashSet<>(response.placeIds()));
     }
 
     /** Tách từ khóa theo mọi loại khoảng trắng Unicode; từ trùng chỉ giữ một lần. */
