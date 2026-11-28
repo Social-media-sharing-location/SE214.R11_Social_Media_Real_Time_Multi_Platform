@@ -14,12 +14,27 @@ import smoke_production  # noqa: E402
 
 
 class _FakeGatewayState:
-    def __init__(self, expose_actuator=False, login_ok=True):
+    def __init__(
+        self,
+        expose_actuator=False,
+        redirect_actuator=False,
+        login_ok=True,
+        review_error_code=None,
+        places=None,
+    ):
         self.expose_actuator = expose_actuator
+        self.redirect_actuator = redirect_actuator
         self.login_ok = login_ok
+        self.review_error_code = review_error_code
+        self.places = (
+            places
+            if places is not None
+            else [{"id": "place-prod-1", "name": "Cafe Smoke", "businessStatus": "ACTIVE"}]
+        )
         self.token = "eyJhbGciOiJIUzI1NiJ9.super-secret-smoke-token.sig"
         self.posts = {}
         self.deleted = []
+        self.seen_paths = []
 
 
 def _start_server(state):
@@ -27,11 +42,14 @@ def _start_server(state):
         def log_message(self, format, *args):
             return
 
-        def _send(self, code, payload=None):
+        def _send(self, code, payload=None, extra_headers=None):
             raw = json.dumps(payload).encode("utf-8") if payload is not None else b""
             self.send_response(code)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(raw)))
+            if extra_headers:
+                for k, v in extra_headers.items():
+                    self.send_header(k, v)
             self.end_headers()
             if raw:
                 self.wfile.write(raw)
@@ -40,9 +58,16 @@ def _start_server(state):
             return self.headers.get("Authorization") == f"Bearer {state.token}"
 
         def do_GET(self):
+            state.seen_paths.append(self.path)
             path = self.path.split("?", 1)[0]
             if path == "/actuator/health":
+                if state.redirect_actuator:
+                    self._send(302, None, extra_headers={"Location": "/not-found"})
+                    return
                 self._send(200 if state.expose_actuator else 404, {"status": "UP"})
+                return
+            if path == "/not-found":
+                self._send(404, {"success": False, "message": "Not found"})
                 return
             if path.startswith("/internal/"):
                 self._send(404, {"success": False, "message": "Not found"})
@@ -59,19 +84,12 @@ def _start_server(state):
                     {
                         "success": True,
                         "data": {
-                            "content": [
-                                {"id": "place-prod-1", "name": "Cafe Smoke", "businessStatus": "ACTIVE"}
-                            ]
+                            "content": state.places,
                         },
                     },
                 )
                 return
-            if path in (
-                "/api/places/place-prod-1",
-                "/api/places/place-prod-1/rating",
-                "/api/places/place-prod-1/attributes",
-                "/api/places/place-prod-1/posts",
-            ):
+            if path.startswith("/api/places/"):
                 self._send(200, {"success": True, "data": {"id": "place-prod-1"}})
                 return
             if path.startswith("/api/posts/"):
@@ -95,6 +113,9 @@ def _start_server(state):
             if self.path == "/api/posts":
                 if not self._auth_ok() or not self.headers.get("Idempotency-Key"):
                     self._send(401 if not self._auth_ok() else 400, {"success": False})
+                    return
+                if body.get("postType") == "REVIEW" and state.review_error_code:
+                    self._send(409, {"success": False, "code": state.review_error_code, "message": "Conflict"})
                     return
                 pid = f"post-{len(state.posts) + 1}"
                 state.posts[pid] = {"postId": pid, "postType": body.get("postType"), "placeId": body.get("placeId")}
@@ -168,12 +189,14 @@ class ProductionSmokeTests(unittest.TestCase):
                 allow_http_loopback=True,
             )
             self.assertEqual(report["overall_status"], "PASS")
-            step_names = {s["step"] for s in report["steps"]}
+            step_names = [s["step"] for s in report["steps"]]
             self.assertIn("post_share_write_smoke", step_names)
             self.assertIn("post_share_readback", step_names)
             self.assertIn("post_share_cleanup", step_names)
             self.assertIn("review_write_smoke", step_names)
+            self.assertIn("review_readback", step_names)
             self.assertIn("review_smoke_cleanup", step_names)
+            self.assertLess(step_names.index("review_readback"), step_names.index("review_smoke_cleanup"))
             self.assertEqual(len(state.deleted), 2)
             self.assertEqual(state.posts, {})
         finally:
@@ -245,6 +268,88 @@ class ProductionSmokeTests(unittest.TestCase):
         self.assertEqual(cleaned["nested"]["api_key"], "[REDACTED]")
         self.assertEqual(cleaned["nested"]["safe"], "ok")
         self.assertEqual(cleaned["items"][0]["Authorization"], "[REDACTED]")
+
+    def test_redirect_on_security_probe_is_not_followed(self):
+        state = _FakeGatewayState(redirect_actuator=True)
+        server, base_url = _start_server(state)
+        try:
+            report = smoke_production.run_smoke(
+                base_url=base_url,
+                email="smoke@example.com",
+                password="S3cret!Pass",
+                allow_http_loopback=True,
+            )
+            self.assertEqual(report["overall_status"], "FAIL")
+            act = [s for s in report["steps"] if s["step"] == "gateway_blocks_public_actuator"][0]
+            self.assertEqual(act["status"], "FAIL")
+            self.assertEqual(act["httpStatus"], 302)
+            self.assertNotIn("/not-found", state.seen_paths)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_write_smoke_surfaces_review_cooldown_error_code(self):
+        state = _FakeGatewayState(review_error_code="REVIEW_COOLDOWN")
+        server, base_url = _start_server(state)
+        try:
+            report = smoke_production.run_smoke(
+                base_url=base_url,
+                email="smoke@example.com",
+                password="S3cret!Pass",
+                write_smoke=True,
+                cleanup_post=True,
+                allow_http_loopback=True,
+            )
+            self.assertEqual(report["overall_status"], "FAIL")
+            rev = [s for s in report["steps"] if s["step"] == "review_write_smoke"][0]
+            self.assertEqual(rev["status"], "FAIL")
+            self.assertEqual(rev["httpStatus"], 409)
+            self.assertIn("REVIEW_COOLDOWN", rev["detail"])
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_closed_only_places_does_not_fallback_silently(self):
+        state = _FakeGatewayState(
+            places=[
+                {"id": "place-closed-1", "name": "Old Cafe", "businessStatus": "PERMANENTLY_CLOSED"},
+                {"id": "place-moved-2", "name": "Moved Cafe", "businessStatus": "RELOCATED"},
+            ]
+        )
+        server, base_url = _start_server(state)
+        try:
+            report = smoke_production.run_smoke(
+                base_url=base_url,
+                email="smoke@example.com",
+                password="S3cret!Pass",
+                allow_http_loopback=True,
+            )
+            self.assertEqual(report["overall_status"], "FAIL")
+            self.assertIsNone(report["place_id"])
+            list_step = [s for s in report["steps"] if s["step"] == "place_list_guest_read"][0]
+            self.assertIn("No ACTIVE place found on page 1", list_step["detail"])
+            self.assertIn("PERMANENTLY_CLOSED", list_step["detail"])
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_place_id_is_url_encoded_in_requests(self):
+        state = _FakeGatewayState()
+        server, base_url = _start_server(state)
+        try:
+            report = smoke_production.run_smoke(
+                base_url=base_url,
+                email="smoke@example.com",
+                password="S3cret!Pass",
+                place_id="place/1?x=2",
+                allow_http_loopback=True,
+            )
+            self.assertEqual(report["overall_status"], "PASS")
+            self.assertIn("/api/places/place%2F1%3Fx%3D2", state.seen_paths)
+            self.assertIn("/api/places/place%2F1%3Fx%3D2/rating", state.seen_paths)
+        finally:
+            server.shutdown()
+            server.server_close()
 
 
 if __name__ == "__main__":

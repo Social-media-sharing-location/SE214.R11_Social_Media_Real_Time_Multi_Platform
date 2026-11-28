@@ -12,7 +12,7 @@ import re
 import ssl
 import urllib.error
 import urllib.request
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 import uuid
 
 SENSITIVE_KEY_PATTERN = re.compile(
@@ -49,6 +49,11 @@ def sanitize_value(obj):
     return obj
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 def http_json(base_url, method, path, headers=None, body=None, timeout=15, ssl_context=None):
     req_headers = {"Accept": "application/json"}
     if headers:
@@ -63,8 +68,12 @@ def http_json(base_url, method, path, headers=None, body=None, timeout=15, ssl_c
         headers=req_headers,
         method=method,
     )
+    handlers = [_NoRedirectHandler()]
+    if ssl_context is not None:
+        handlers.append(urllib.request.HTTPSHandler(context=ssl_context))
+    opener = urllib.request.build_opener(*handlers)
     try:
-        with urllib.request.urlopen(request, timeout=timeout, context=ssl_context) as resp:
+        with opener.open(request, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8", errors="replace")
             status = resp.status
     except urllib.error.HTTPError as err:
@@ -90,23 +99,37 @@ def extract_access_token(payload):
     return None
 
 
-def extract_first_place_id(payload):
+def _extract_place_items(payload):
     if not isinstance(payload, dict):
-        return None
+        return []
     data = payload.get("data")
-    items = None
     if isinstance(data, dict) and isinstance(data.get("content"), list):
-        items = data["content"]
-    elif isinstance(data, list):
-        items = data
-    if not items:
-        return None
+        return data["content"]
+    if isinstance(data, list):
+        return data
+    return []
+
+
+def extract_first_place_id(payload):
+    items = _extract_place_items(payload)
     for item in items:
         if isinstance(item, dict) and item.get("id"):
             if item.get("businessStatus") in (None, "ACTIVE"):
                 return str(item["id"])
-    first = items[0]
-    return str(first["id"]) if isinstance(first, dict) and first.get("id") else None
+    return None
+
+
+def extract_error_code(payload):
+    if not isinstance(payload, dict):
+        return None
+    for container in (payload, payload.get("data") if isinstance(payload.get("data"), dict) else None):
+        if not isinstance(container, dict):
+            continue
+        for key in ("code", "errorCode", "error"):
+            val = container.get(key)
+            if isinstance(val, str) and re.fullmatch(r"[A-Za-z0-9_.:-]{1,64}", val.strip()):
+                return val.strip()
+    return None
 
 
 def extract_post_id(payload):
@@ -224,23 +247,37 @@ def run_smoke(
         st_guest_places, body_guest_places = http_json(
             origin, "GET", "/api/places?page=0&size=5", timeout=timeout, ssl_context=ssl_ctx
         )
+        guest_place_items = _extract_place_items(body_guest_places) if st_guest_places == 200 else []
         if not resolved_place_id and st_guest_places == 200:
             resolved_place_id = extract_first_place_id(body_guest_places)
+        if resolved_place_id:
+            place_list_detail = f"Resolved placeId={resolved_place_id}"
+        elif guest_place_items:
+            statuses = sorted(
+                {str(item.get("businessStatus")) for item in guest_place_items if isinstance(item, dict)}
+            )
+            place_list_detail = (
+                f"No ACTIVE place found on page 1 (observed statuses={','.join(statuses)}); "
+                "pass --place-id explicitly"
+            )
+        else:
+            place_list_detail = "No ACTIVE place returned on page 1"
         record(
             "place_list_guest_read",
             st_guest_places == 200,
             st_guest_places,
-            f"Resolved placeId={resolved_place_id}" if resolved_place_id else "No ACTIVE place returned",
+            place_list_detail,
         )
     except Exception as exc:
         record("place_list_guest_read", False, detail=f"Request error: {type(exc).__name__}")
 
     if resolved_place_id:
+        encoded_place_id = quote(str(resolved_place_id), safe="")
         for step_name, endpoint in (
-            ("place_detail_read", f"/api/places/{resolved_place_id}"),
-            ("place_rating_read", f"/api/places/{resolved_place_id}/rating"),
-            ("place_attributes_read", f"/api/places/{resolved_place_id}/attributes"),
-            ("place_posts_read", f"/api/places/{resolved_place_id}/posts?page=0&size=5"),
+            ("place_detail_read", f"/api/places/{encoded_place_id}"),
+            ("place_rating_read", f"/api/places/{encoded_place_id}/rating"),
+            ("place_attributes_read", f"/api/places/{encoded_place_id}/attributes"),
+            ("place_posts_read", f"/api/places/{encoded_place_id}/posts?page=0&size=5"),
         ):
             try:
                 st, _ = http_json(
@@ -255,7 +292,11 @@ def run_smoke(
             except Exception as exc:
                 record(step_name, False, detail=f"Request error: {type(exc).__name__}")
     else:
-        record("place_detail_read", False, detail="Skipped: no placeId available for Place/Post/Review checks")
+        record(
+            "place_detail_read",
+            False,
+            detail="Skipped: no ACTIVE placeId available for Place/Post/Review checks (pass --place-id)",
+        )
 
     # 4. Authenticated profile check.
     if token:
@@ -289,21 +330,32 @@ def run_smoke(
                     ssl_context=ssl_ctx,
                 )
                 created_share_id = extract_post_id(body_share) if st_share in (200, 201) else None
+                share_err_code = None if created_share_id else extract_error_code(body_share)
+                share_detail = (
+                    f"Created shareId={created_share_id}"
+                    if created_share_id
+                    else (
+                        f"SHARE creation failed (code={share_err_code})"
+                        if share_err_code
+                        else "SHARE creation failed"
+                    )
+                )
                 record(
                     "post_share_write_smoke",
                     st_share in (200, 201) and created_share_id is not None,
                     st_share,
-                    f"Created shareId={created_share_id}" if created_share_id else "SHARE creation failed",
+                    share_detail,
                 )
             except Exception as exc:
                 record("post_share_write_smoke", False, detail=f"Request error: {type(exc).__name__}")
 
             if created_share_id:
+                encoded_share_id = quote(str(created_share_id), safe="")
                 try:
                     st_get, _ = http_json(
                         origin,
                         "GET",
-                        f"/api/posts/{created_share_id}",
+                        f"/api/posts/{encoded_share_id}",
                         headers=auth_headers,
                         timeout=timeout,
                         ssl_context=ssl_ctx,
@@ -317,7 +369,7 @@ def run_smoke(
                         st_del, _ = http_json(
                             origin,
                             "DELETE",
-                            f"/api/posts/{created_share_id}",
+                            f"/api/posts/{encoded_share_id}",
                             headers=auth_headers,
                             timeout=timeout,
                             ssl_context=ssl_ctx,
@@ -345,28 +397,53 @@ def run_smoke(
                     ssl_context=ssl_ctx,
                 )
                 created_review_id = extract_post_id(body_rev) if st_rev in (200, 201) else None
+                review_err_code = None if created_review_id else extract_error_code(body_rev)
+                review_detail = (
+                    f"Created reviewId={created_review_id}"
+                    if created_review_id
+                    else (
+                        f"REVIEW creation failed (code={review_err_code})"
+                        if review_err_code
+                        else "REVIEW creation failed"
+                    )
+                )
                 record(
                     "review_write_smoke",
                     st_rev in (200, 201) and created_review_id is not None,
                     st_rev,
-                    f"Created reviewId={created_review_id}" if created_review_id else "REVIEW creation failed",
+                    review_detail,
                 )
             except Exception as exc:
                 record("review_write_smoke", False, detail=f"Request error: {type(exc).__name__}")
 
-            if created_review_id and cleanup_post:
+            if created_review_id:
+                encoded_review_id = quote(str(created_review_id), safe="")
                 try:
-                    st_del_rev, _ = http_json(
+                    st_get_rev, _ = http_json(
                         origin,
-                        "DELETE",
-                        f"/api/posts/{created_review_id}",
+                        "GET",
+                        f"/api/posts/{encoded_review_id}",
                         headers=auth_headers,
                         timeout=timeout,
                         ssl_context=ssl_ctx,
                     )
-                    record("review_smoke_cleanup", st_del_rev in (200, 204), st_del_rev)
+                    record("review_readback", st_get_rev == 200, st_get_rev)
                 except Exception as exc:
-                    record("review_smoke_cleanup", False, detail=f"Request error: {type(exc).__name__}")
+                    record("review_readback", False, detail=f"Request error: {type(exc).__name__}")
+
+                if cleanup_post:
+                    try:
+                        st_del_rev, _ = http_json(
+                            origin,
+                            "DELETE",
+                            f"/api/posts/{encoded_review_id}",
+                            headers=auth_headers,
+                            timeout=timeout,
+                            ssl_context=ssl_ctx,
+                        )
+                        record("review_smoke_cleanup", st_del_rev in (200, 204), st_del_rev)
+                    except Exception as exc:
+                        record("review_smoke_cleanup", False, detail=f"Request error: {type(exc).__name__}")
 
     report = {
         "ticket": "SE214-52",
