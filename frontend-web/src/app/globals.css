@@ -532,11 +532,15 @@ select:focus-visible {
   border-radius: 9999px !important;
 }
 @media (min-width: 1024px) {
+  .pill-dock #navMenu {
+    flex-wrap: wrap !important;
+    overflow-x: visible;
+  }
   .pill-dock .nav-item,
   .pill-dock #navMenu .nav-item {
     min-height: 36px !important;
     height: 36px !important;
-    padding: 0 13px !important;
+    padding: 0 10px !important;
   }
 }
 .feed-filter-tabs .filter-tab {
