@@ -1408,3 +1408,69 @@ test('SE214-43 Task 2: adapters.toPost maps valid fanpageReplies and canFanpageR
   assert.ok(sharePost);
   assert.equal('fanpageReplies' in sharePost, false);
 });
+
+test('SE214-43 Task 3: mergeHydratedPost preserves cached fanpageReplies across legacy /api/posts/batch refreshes', async () => {
+  const h = harness();
+  const reply = {
+    id: 'rep-preserve-1',
+    reviewId: 'rev-1',
+    placeId: 'place-coffee-1',
+    fanpageId: 'fp-1',
+    fanpageName: 'Roastery',
+    official: true,
+    content: 'Cảm ơn bạn đã ghé quán!',
+    createdAt: '2026-11-26T10:00:00Z',
+    updatedAt: '2026-11-26T10:00:00Z',
+  };
+  h.setRequest((path, options, previous) => {
+    if (path === '/api/posts/rev-1') {
+      return {
+        postId: 'rev-1',
+        postType: 'REVIEW',
+        visibility: 'PUBLIC',
+        placeId: 'place-coffee-1',
+        publishStatus: 'PUBLISHED',
+        version: 1,
+        editCount: 0,
+        accessMode: 'FULL',
+        permissions: { canViewAuthor: true, canReact: true, canComment: true, canRate: true, canFanpageReply: false },
+        author: { id: 'user-2', displayName: 'Reviewer' },
+        content: 'Cà phê rất ngon',
+        review: { authorScore: 5 },
+        fanpageReplies: [reply],
+      };
+    }
+    if (path.startsWith('/api/saved/mine')) {
+      return authorPage([{ id: 's-1', targetType: 'POST', targetId: 'rev-1', createdAt: '2026-11-26T10:00:00Z' }]);
+    }
+    if (path.startsWith('/api/posts/batch')) {
+      return [{
+        id: 'rev-1',
+        authorId: 'user-2',
+        content: 'Cà phê rất ngon (synced)',
+        privacy: 'PUBLIC',
+        reactionCount: 3,
+        commentCount: 1,
+        createdAt: '2026-11-26T09:00:00Z',
+      }];
+    }
+    if (path.startsWith('/api/reactions/me')) return undefined;
+    return previous(path, options);
+  });
+
+  await h.render().loadPost('rev-1');
+  await tick();
+  assert.deepEqual(
+    Array.from(h.render().posts.find(p => p.id === 'rev-1')?.fanpageReplies || [], r => ({ ...r })),
+    [reply],
+  );
+
+  await h.render().refreshSaved();
+  await tick();
+  const afterBatch = h.render().posts.find(p => p.id === 'rev-1');
+  assert.deepEqual(
+    Array.from(afterBatch?.fanpageReplies || [], r => ({ ...r })),
+    [reply],
+    'legacy /api/posts/batch refresh must preserve cached fanpageReplies',
+  );
+});
