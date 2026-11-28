@@ -472,6 +472,9 @@ export function AdminDashboardContent({ version }: { version: number }) {
   }
 
   async function handleSelectReport(item: ModerationReportDto) {
+    if (item.id !== selectedReport?.id) {
+      setResolutionNote("");
+    }
     setSelectedReport(item);
     setErrorState(null);
     setNoticeState(null);
@@ -901,7 +904,11 @@ export function AdminDashboardContent({ version }: { version: number }) {
                 <select
                   data-testid="reports-status-filter"
                   value={reportStatusFilter}
-                  onChange={(event) => setReportStatusFilter(event.target.value as StatusFilter)}
+                  onChange={(event) => {
+                    setReportStatusFilter(event.target.value as StatusFilter);
+                    setErrorState(null);
+                    setNoticeState(null);
+                  }}
                   className="h-9 rounded-xl border px-3 text-sm"
                   style={selectStyle}
                 >
@@ -919,7 +926,11 @@ export function AdminDashboardContent({ version }: { version: number }) {
                 <select
                   data-testid="reports-target-filter"
                   value={reportTargetFilter}
-                  onChange={(event) => setReportTargetFilter(event.target.value as TargetFilter)}
+                  onChange={(event) => {
+                    setReportTargetFilter(event.target.value as TargetFilter);
+                    setErrorState(null);
+                    setNoticeState(null);
+                  }}
                   className="h-9 rounded-xl border px-3 text-sm"
                   style={selectStyle}
                 >
@@ -1344,7 +1355,17 @@ export function AdminDashboard() {
           className="bento-core p-4 flex flex-wrap items-center justify-between gap-3"
         >
           <span className="text-sm break-words [overflow-wrap:anywhere]">{access.error}</span>
-          <Button type="button" variant="secondary" className="rounded-full" onClick={access.retry}>
+          <Button
+            type="button"
+            variant="secondary"
+            className="rounded-full"
+            style={{
+              backgroundColor: "var(--surface-subtle)",
+              color: "var(--text-main)",
+              borderColor: "var(--border-strong)",
+            }}
+            onClick={access.retry}
+          >
             <RefreshCw size={14} aria-hidden="true" />
             <span>{t("admin.retry")}</span>
           </Button>
