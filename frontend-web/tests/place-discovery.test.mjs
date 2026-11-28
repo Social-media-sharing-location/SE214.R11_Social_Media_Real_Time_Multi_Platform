@@ -66,13 +66,20 @@ function pageOf(content, overrides = {}) {
   };
 }
 
-function mountPlaceDiscovery({ responder, locale = 'vi' } = {}) {
+const DEFAULT_AMENITIES_RESPONSE = placeFilterContract.CANONICAL_AMENITY_OPTIONS.map(option => ({
+  id: option.id,
+  name: option.labelVi,
+}));
+
+function mountPlaceDiscovery({ responder, amenitiesResponder, locale = 'vi' } = {}) {
   const slots = [];
   const effects = [];
   const calls = [];
+  const amenityCalls = [];
   let cursor = 0;
   let geoAccessed = 0;
   let nodes = [];
+  const resolveAmenities = amenitiesResponder ?? (async () => DEFAULT_AMENITIES_RESPONSE);
 
   const hooks = {
     useRef: v => (slots[cursor++] ??= { current: v }),
@@ -138,6 +145,7 @@ function mountPlaceDiscovery({ responder, locale = 'vi' } = {}) {
 
   const h = {
     calls,
+    amenityCalls,
     getGeoAccessed: () => geoAccessed,
     render() {
       cursor = 0;
@@ -145,6 +153,10 @@ function mountPlaceDiscovery({ responder, locale = 'vi' } = {}) {
         requestPlaces: async (path, options) => {
           calls.push({ path, options });
           return responder(path, options);
+        },
+        requestAmenities: async options => {
+          amenityCalls.push({ options });
+          return resolveAmenities(options);
         },
       });
       for (const run of effects.splice(0)) run();
@@ -161,7 +173,7 @@ function mountPlaceDiscovery({ responder, locale = 'vi' } = {}) {
   return h;
 }
 
-test('PlaceDiscovery renders filter controls, bilingual labels, disabled Phase-2 seams, and zero price/area filters', async () => {
+test('PlaceDiscovery renders interactive Phase-2 attribute and amenity chips, bilingual labels, and zero price/area filters', async () => {
   for (const locale of ['vi', 'en']) {
     const h = mountPlaceDiscovery({
       locale,
@@ -182,12 +194,17 @@ test('PlaceDiscovery renders filter controls, bilingual labels, disabled Phase-2
     assert.ok(h.byTestId('place-filter-rating-4'));
     assert.ok(h.byTestId('place-filter-rating-4.5'));
 
-    const seamContainer = h.byTestId('place-filter-upcoming-seams');
-    assert.ok(seamContainer, 'renders Phase-2 upcoming seams box');
-    const attrSeams = h.allByTestIdPrefix('place-seam-attr-');
-    const amenitySeams = h.allByTestIdPrefix('place-seam-amenity-');
-    assert.ok(attrSeams.length > 0 && attrSeams.every(n => n.props?.disabled === true));
-    assert.ok(amenitySeams.length > 0 && amenitySeams.every(n => n.props?.disabled === true));
+    assert.equal(h.byTestId('place-filter-upcoming-seams'), undefined);
+    assert.equal(h.allByTestIdPrefix('place-seam-attr-').length, 0);
+    assert.equal(h.allByTestIdPrefix('place-seam-amenity-').length, 0);
+    assert.ok(h.byTestId('place-filter-attributes-group'));
+    assert.ok(h.byTestId('place-filter-amenities-group'));
+    const attrChips = h.allByTestIdPrefix('place-filter-attr-');
+    const amenityChips = h.allByTestIdPrefix('place-filter-amenity-');
+    assert.equal(attrChips.length, 12);
+    assert.equal(amenityChips.length, 10);
+    assert.ok(attrChips.every(n => !n.props?.disabled));
+    assert.ok(amenityChips.every(n => !n.props?.disabled));
     assert.equal(h.allByTestIdPrefix('place-filter-price-').length, 0);
     assert.equal(h.allByTestIdPrefix('place-filter-area-').length, 0);
 

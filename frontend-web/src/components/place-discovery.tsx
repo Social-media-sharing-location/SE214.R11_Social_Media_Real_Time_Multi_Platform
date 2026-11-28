@@ -14,13 +14,18 @@ import {
   type PlacePage,
 } from "@/lib/place-contract";
 import {
-  AMENITY_SEAM_OPTIONS,
+  amenityDisplayName,
   attributeSeamOptionsForCategory,
   buildPlaceSearchPath,
+  CANONICAL_AMENITY_OPTIONS,
   DEFAULT_PLACE_FILTER_CAPABILITIES,
   hasActivePlaceFilters,
+  parseAmenityList,
   PLACE_RATING_THRESHOLDS,
+  pruneAttributeIdsForCategory,
+  toggleFilterId,
   validatePlaceSearchQuery,
+  type AmenityDefinition,
 } from "@/lib/place-filter-contract";
 import { PROPOSAL_CATEGORIES } from "@/lib/proposal-contract";
 import { useSocial } from "./social-provider";
@@ -185,8 +190,10 @@ function renderPlaceCard(place: PlaceDetail, locale: Locale, t: (key: CopyKey, p
 
 export function PlaceDiscovery({
   requestPlaces,
+  requestAmenities,
 }: {
   requestPlaces?: (path: string, options?: { signal?: AbortSignal }) => Promise<unknown>;
+  requestAmenities?: (options?: { signal?: AbortSignal }) => Promise<unknown>;
 }) {
   const social = useSocial();
   const { locale, t } = safeLocale(social);
@@ -195,6 +202,13 @@ export function PlaceDiscovery({
   const [appliedQuery, setAppliedQuery] = useState("");
   const [categoryId, setCategoryId] = useState<string>("all");
   const [minRating, setMinRating] = useState<number | null>(null);
+  const [selectedAttributeIds, setSelectedAttributeIds] = useState<string[]>([]);
+  const [selectedAmenityIds, setSelectedAmenityIds] = useState<string[]>([]);
+  const [amenityOptions, setAmenityOptions] = useState<AmenityDefinition[]>(() =>
+    CANONICAL_AMENITY_OPTIONS.map(option => ({ id: option.id, name: option.labelVi })),
+  );
+  const [amenitiesStatus, setAmenitiesStatus] = useState<"loading" | "ready" | "fallback">("loading");
+  const [amenitiesReloadToken, setAmenitiesReloadToken] = useState(0);
   const [page, setPage] = useState(0);
   const [reloadToken, setReloadToken] = useState(0);
   const [resultState, setResultState] = useState<ResultState | null>(null);
@@ -204,6 +218,41 @@ export function PlaceDiscovery({
   useEffect(() => {
     fetcherRef.current = requestPlaces;
   }, [requestPlaces]);
+
+  const amenitiesFetcherRef = useRef(requestAmenities);
+  useEffect(() => {
+    amenitiesFetcherRef.current = requestAmenities;
+  }, [requestAmenities]);
+
+  useEffect(() => {
+    let active = true;
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    const call =
+      amenitiesFetcherRef.current ??
+      ((options?: { signal?: AbortSignal }) => api.request<unknown>("/api/amenities", options));
+
+    void call(controller ? { signal: controller.signal } : undefined)
+      .then(raw => {
+        if (!active) return;
+        const parsed = parseAmenityList(raw);
+        if (!parsed) {
+          setAmenitiesStatus("fallback");
+          return;
+        }
+        setAmenityOptions(parsed);
+        setAmenitiesStatus("ready");
+      })
+      .catch(cause => {
+        if (!active) return;
+        if (cause instanceof SessionChangedError || isAbortError(cause)) return;
+        setAmenitiesStatus("fallback");
+      });
+
+    return () => {
+      active = false;
+      controller?.abort();
+    };
+  }, [amenitiesReloadToken]);
 
   const queryValidationError = validatePlaceSearchQuery(searchInput, locale);
 
@@ -217,9 +266,17 @@ export function PlaceDiscovery({
     return () => clearTimeout(timer);
   }, [searchInput, appliedQuery, locale]);
 
-  const requestKey = `${appliedQuery}\0${categoryId}\0${minRating ?? ""}\0${page}\0${reloadToken}`;
+  const requestKey = `${appliedQuery}\0${categoryId}\0${minRating ?? ""}\0${selectedAttributeIds.join(",")}\0${selectedAmenityIds.join(",")}\0${page}\0${reloadToken}`;
   const queryPath = buildPlaceSearchPath(
-    { q: appliedQuery, categoryId, minRating, page, size: PAGE_SIZE },
+    {
+      q: appliedQuery,
+      categoryId,
+      minRating,
+      attributeIds: selectedAttributeIds,
+      amenityIds: selectedAmenityIds,
+      page,
+      size: PAGE_SIZE,
+    },
     DEFAULT_PLACE_FILTER_CAPABILITIES,
   );
 
@@ -253,8 +310,17 @@ export function PlaceDiscovery({
   }, [requestKey, queryPath]);
 
   const loading = resultState === null || resultState.key !== requestKey;
-  const filtersActive = hasActivePlaceFilters({ q: searchInput || appliedQuery, categoryId, minRating });
-  const attributeSeams = attributeSeamOptionsForCategory(categoryId, locale);
+  const filtersActive = hasActivePlaceFilters({
+    q: searchInput || appliedQuery,
+    categoryId,
+    minRating,
+    attributeIds: selectedAttributeIds,
+    amenityIds: selectedAmenityIds,
+  });
+  const attributeOptions = attributeSeamOptionsForCategory(categoryId, locale);
+  const allAttributeOptions = attributeSeamOptionsForCategory("all", locale);
+  const hasActiveFilterPills =
+    categoryId !== "all" || minRating !== null || selectedAttributeIds.length > 0 || selectedAmenityIds.length > 0;
 
   function handleSearchSubmit(event: FormEvent) {
     event.preventDefault();
@@ -265,6 +331,7 @@ export function PlaceDiscovery({
 
   function handleSelectCategory(nextCategory: string) {
     setCategoryId(nextCategory);
+    setSelectedAttributeIds(prev => pruneAttributeIdsForCategory(prev, nextCategory));
     setPage(0);
   }
 
@@ -273,11 +340,28 @@ export function PlaceDiscovery({
     setPage(0);
   }
 
+  function handleToggleAttribute(id: string) {
+    setSelectedAttributeIds(prev => toggleFilterId(prev, id));
+    setPage(0);
+  }
+
+  function handleToggleAmenity(id: string) {
+    setSelectedAmenityIds(prev => toggleFilterId(prev, id));
+    setPage(0);
+  }
+
+  function handleRetryAmenities() {
+    setAmenitiesStatus("loading");
+    setAmenitiesReloadToken(current => current + 1);
+  }
+
   function handleClearAll() {
     setSearchInput("");
     setAppliedQuery("");
     setCategoryId("all");
     setMinRating(null);
+    setSelectedAttributeIds([]);
+    setSelectedAmenityIds([]);
     setPage(0);
   }
 
@@ -460,72 +544,225 @@ export function PlaceDiscovery({
             </div>
           </div>
 
-          {/* Honest capability-gated Phase 2 seams (#78 Attributes & #82 Amenities) */}
-          <div
-            data-testid="place-filter-upcoming-seams"
-            className="rounded-2xl border p-3 flex flex-col gap-3 min-w-0"
-            style={{ backgroundColor: "var(--surface-subtle)", borderColor: "var(--border-subtle)" }}
-          >
-            <div className="flex flex-col gap-1.5 min-w-0">
-              <div className="flex flex-wrap items-baseline justify-between gap-2">
-                <span className="text-xs font-semibold" style={{ color: "var(--text-main)" }}>
-                  {t("places.seamAttributesTitle")}
-                </span>
-                <p id="place-seam-attributes-hint" className="m-0 text-[11px] break-words" style={{ color: "var(--text-sub)" }}>
-                  {t("places.seamAttributesHint")}
-                </p>
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {attributeSeams.map(attr => (
+          {/* Review Attributes filter chips */}
+          <div className="flex flex-col gap-2 min-w-0">
+            <div className="flex flex-wrap items-baseline justify-between gap-2 min-w-0">
+              <span className="text-xs font-bold uppercase tracking-wider" style={{ color: "var(--text-sub)" }}>
+                {t("places.filterAttributesLabel")}
+              </span>
+              <p id="place-filter-attributes-hint" className="m-0 text-[11px] break-words" style={{ color: "var(--text-sub)" }}>
+                {t("places.seamAttributesHint")}
+              </p>
+            </div>
+            <div
+              role="group"
+              data-testid="place-filter-attributes-group"
+              aria-label={t("places.filterAttributesLabel")}
+              aria-describedby="place-filter-attributes-hint"
+              className="flex flex-wrap gap-1.5 min-w-0"
+            >
+              {attributeOptions.map(attr => {
+                const active = selectedAttributeIds.includes(attr.id);
+                return (
                   <button
                     key={attr.id}
                     type="button"
-                    disabled
-                    data-testid={`place-seam-attr-${attr.id}`}
-                    aria-describedby="place-seam-attributes-hint"
-                    className="rounded-full px-2.5 py-1 text-[11px] font-medium border opacity-55 cursor-not-allowed"
+                    data-testid={`place-filter-attr-${attr.id}`}
+                    aria-pressed={active}
+                    onClick={() => handleToggleAttribute(attr.id)}
+                    className="rounded-full px-3 py-1.5 text-xs font-semibold border cursor-pointer"
                     style={{
-                      backgroundColor: "var(--surface-card)",
-                      borderColor: "var(--border-subtle)",
-                      color: "var(--text-sub)",
+                      backgroundColor: active ? "var(--accent)" : "var(--surface-subtle)",
+                      borderColor: active ? "var(--accent)" : "var(--border-subtle)",
+                      color: active ? "var(--accent-fg)" : "var(--text-main)",
                     }}
                   >
                     {attr.label}
                   </button>
-                ))}
-              </div>
+                );
+              })}
             </div>
+          </div>
 
-            <div className="flex flex-col gap-1.5 min-w-0">
-              <div className="flex flex-wrap items-baseline justify-between gap-2">
-                <span className="text-xs font-semibold" style={{ color: "var(--text-main)" }}>
-                  {t("places.seamAmenitiesTitle")}
-                </span>
-                <p id="place-seam-amenities-hint" className="m-0 text-[11px] break-words" style={{ color: "var(--text-sub)" }}>
-                  {t("places.seamAmenitiesHint")}
-                </p>
+          {/* Self-Declared Amenities filter chips (BR-28 separated from Review scores) */}
+          <div className="flex flex-col gap-2 min-w-0">
+            <div className="flex flex-wrap items-baseline justify-between gap-2 min-w-0">
+              <span className="text-xs font-bold uppercase tracking-wider" style={{ color: "var(--text-sub)" }}>
+                {t("places.filterAmenitiesLabel")}
+              </span>
+              <p id="place-filter-amenities-hint" className="m-0 text-[11px] break-words" style={{ color: "var(--text-sub)" }}>
+                {t("places.seamAmenitiesHint")}
+              </p>
+            </div>
+            {amenitiesStatus === "loading" && (
+              <p
+                role="status"
+                data-testid="place-amenities-loading"
+                className="m-0 text-[11px] break-words"
+                style={{ color: "var(--text-sub)" }}
+              >
+                {t("places.amenitiesLoading")}
+              </p>
+            )}
+            {amenitiesStatus === "fallback" && (
+              <div
+                data-testid="place-amenities-fallback"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-1.5 text-[11px] min-w-0"
+                style={{
+                  backgroundColor: "var(--surface-subtle)",
+                  borderColor: "var(--border-subtle)",
+                  color: "var(--text-sub)",
+                }}
+              >
+                <span className="break-words min-w-0">{t("places.amenitiesFallbackNotice")}</span>
+                <button
+                  type="button"
+                  data-testid="place-amenities-retry"
+                  onClick={handleRetryAmenities}
+                  className="rounded-full px-2.5 py-0.5 text-[11px] font-semibold border cursor-pointer shrink-0"
+                  style={{
+                    backgroundColor: "var(--surface-card)",
+                    borderColor: "var(--border-subtle)",
+                    color: "var(--accent-ink)",
+                  }}
+                >
+                  {t("shell.retry")}
+                </button>
               </div>
-              <div className="flex flex-wrap gap-1.5">
-                {AMENITY_SEAM_OPTIONS.map(amenity => (
+            )}
+            <div
+              role="group"
+              data-testid="place-filter-amenities-group"
+              aria-label={t("places.filterAmenitiesLabel")}
+              aria-describedby="place-filter-amenities-hint"
+              className="flex flex-wrap gap-1.5 min-w-0"
+            >
+              {amenityOptions.map(amenity => {
+                const active = selectedAmenityIds.includes(amenity.id);
+                return (
                   <button
                     key={amenity.id}
                     type="button"
-                    disabled
-                    data-testid={`place-seam-amenity-${amenity.id}`}
-                    aria-describedby="place-seam-amenities-hint"
-                    className="rounded-full px-2.5 py-1 text-[11px] font-medium border opacity-55 cursor-not-allowed"
+                    data-testid={`place-filter-amenity-${amenity.id}`}
+                    aria-pressed={active}
+                    onClick={() => handleToggleAmenity(amenity.id)}
+                    className="rounded-full px-3 py-1.5 text-xs font-semibold border cursor-pointer"
                     style={{
-                      backgroundColor: "var(--surface-card)",
-                      borderColor: "var(--border-subtle)",
-                      color: "var(--text-sub)",
+                      backgroundColor: active ? "var(--accent)" : "var(--surface-subtle)",
+                      borderColor: active ? "var(--accent)" : "var(--border-subtle)",
+                      color: active ? "var(--accent-fg)" : "var(--text-main)",
                     }}
                   >
-                    {locale === "en" ? amenity.labelEn : amenity.labelVi}
+                    {amenityDisplayName(amenity.id, amenity.name, locale)}
                   </button>
-                ))}
-              </div>
+                );
+              })}
             </div>
           </div>
+
+          {hasActiveFilterPills && (
+            <div
+              data-testid="place-filter-active-pills"
+              className="flex flex-wrap items-center gap-1.5 pt-2 border-t min-w-0"
+              style={{ borderColor: "var(--border-subtle)" }}
+            >
+              <span className="text-[11px] font-semibold shrink-0" style={{ color: "var(--text-sub)" }}>
+                {t("places.activeFiltersLabel")}
+              </span>
+              {categoryId !== "all" && (() => {
+                const label = categoryDisplayName(
+                  categoryId,
+                  locale,
+                  PROPOSAL_CATEGORIES.find(c => c.id === categoryId)?.label,
+                );
+                return (
+                  <button
+                    key="category"
+                    type="button"
+                    data-testid="place-filter-remove-category"
+                    aria-label={t("places.removeFilter", { label })}
+                    onClick={() => handleSelectCategory("all")}
+                    className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold border cursor-pointer"
+                    style={{
+                      backgroundColor: "var(--accent-soft)",
+                      borderColor: "var(--accent)",
+                      color: "var(--accent-ink)",
+                    }}
+                  >
+                    <span>{label}</span>
+                    <X size={11} aria-hidden="true" />
+                  </button>
+                );
+              })()}
+              {minRating !== null && (() => {
+                const label = t("places.filterRatingAtLeast", { score: String(minRating) });
+                return (
+                  <button
+                    key="rating"
+                    type="button"
+                    data-testid="place-filter-remove-rating"
+                    aria-label={t("places.removeFilter", { label })}
+                    onClick={() => handleSelectRating(null)}
+                    className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold border cursor-pointer"
+                    style={{
+                      backgroundColor: "var(--score-amber-soft)",
+                      borderColor: "var(--score-amber)",
+                      color: "var(--score-amber)",
+                    }}
+                  >
+                    <span>{label}</span>
+                    <X size={11} aria-hidden="true" />
+                  </button>
+                );
+              })()}
+              {selectedAttributeIds.map(id => {
+                const label =
+                  attributeOptions.find(attr => attr.id === id)?.label ??
+                  allAttributeOptions.find(attr => attr.id === id)?.label ??
+                  id;
+                return (
+                  <button
+                    key={`attr-${id}`}
+                    type="button"
+                    data-testid={`place-filter-remove-attr-${id}`}
+                    aria-label={t("places.removeFilter", { label })}
+                    onClick={() => handleToggleAttribute(id)}
+                    className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold border cursor-pointer"
+                    style={{
+                      backgroundColor: "var(--accent-soft)",
+                      borderColor: "var(--accent)",
+                      color: "var(--accent-ink)",
+                    }}
+                  >
+                    <span>{label}</span>
+                    <X size={11} aria-hidden="true" />
+                  </button>
+                );
+              })}
+              {selectedAmenityIds.map(id => {
+                const serverName = amenityOptions.find(amenity => amenity.id === id)?.name;
+                const label = amenityDisplayName(id, serverName, locale);
+                return (
+                  <button
+                    key={`amenity-${id}`}
+                    type="button"
+                    data-testid={`place-filter-remove-amenity-${id}`}
+                    aria-label={t("places.removeFilter", { label })}
+                    onClick={() => handleToggleAmenity(id)}
+                    className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold border cursor-pointer"
+                    style={{
+                      backgroundColor: "var(--accent-soft)",
+                      borderColor: "var(--accent)",
+                      color: "var(--accent-ink)",
+                    }}
+                  >
+                    <span>{label}</span>
+                    <X size={11} aria-hidden="true" />
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </section>
       </div>
 
