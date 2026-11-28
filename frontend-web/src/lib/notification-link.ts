@@ -15,9 +15,7 @@ export function notificationHref(item: NotificationLinkInput, conversationPeer?:
   if (item.type === "MESSAGE") return conversationPeer ? `/messages/${encodeURIComponent(conversationPeer)}` : "/messages";
   if (item.targetType === "POST") return id ? `/post/${id}` : "/notifications";
   if (item.targetType === "PLACE") return id ? `/places/${id}` : "/notifications";
-  if (item.targetType === "PROPOSAL") {
-    return process.env.NEXT_PUBLIC_PROPOSALS_FIXTURE_PREVIEW === "1" ? "/proposals" : "/notifications";
-  }
+  if (item.targetType === "PROPOSAL") return "/proposals";
   if (item.targetType === "USER") {
     const user = item.actorId || item.targetId;
     return user ? `/profile/${encodeURIComponent(user)}` : "/notifications";
