@@ -166,11 +166,14 @@ test('SE214-42 parity: amenities, self-declared profile PUT/GET guards, CORS X-F
   const rosterAsStranger = await call(`/api/pages/${pageId}/admins`, { token: 'access-user-4' });
   assert.equal(rosterAsStranger.response.status, 403);
 
-  const ownerSelfLeave = await call(`/api/pages/${pageId}/admins/me`, { method: 'DELETE', token: 'access-user-1' });
-  assert.equal(ownerSelfLeave.response.status, 409);
+  const ownerSelfLeave = await call(`/api/pages/${pageId}/admins/user-1`, { method: 'DELETE', token: 'access-user-1' });
+  assert.equal(ownerSelfLeave.response.status, 400);
 
-  const adminSelfLeave = await call(`/api/pages/${pageId}/admins/me`, { method: 'DELETE', token: 'access-user-2' });
+  const adminSelfLeave = await call(`/api/pages/${pageId}/admins/user-2`, { method: 'DELETE', token: 'access-user-2' });
   assert.equal(adminSelfLeave.response.status, 200);
+
+  const nonMemberSelfLeave = await call(`/api/pages/${pageId}/admins/user-2`, { method: 'DELETE', token: 'access-user-2' });
+  assert.equal(nonMemberSelfLeave.response.status, 403);
 
   const postLeaveRoster = await call(`/api/pages/${pageId}/admins`, { token: 'access-user-2' });
   assert.equal(postLeaveRoster.response.status, 403);
@@ -197,7 +200,7 @@ test('SE214-42 parity: amenities, self-declared profile PUT/GET guards, CORS X-F
 test('SE214-42 parity: actingFanpageId identity mode guards, 201 official replies, idempotency, and PLACE_CLOSED lock', async () => {
   const { pageId, placeId } = await seedVerifiedBranch();
 
-  // Create a PUBLIC REVIEW by user-2 and a FRIENDS SHARE by user-3 at pl-1
+  // Create a PUBLIC REVIEW by user-2, a non-friend FRIENDS REVIEW by user-4, and a FRIENDS SHARE by user-3 at pl-1
   const pubRev = await call('/api/posts', {
     method: 'POST',
     token: 'access-user-2',
@@ -206,6 +209,15 @@ test('SE214-42 parity: actingFanpageId identity mode guards, 201 official replie
   });
   assert.equal(pubRev.response.status, 201);
   const reviewId = pubRev.payload.data.postId;
+
+  const friendsRev = await call('/api/posts', {
+    method: 'POST',
+    token: 'access-user-4',
+    idempotencyKey: 'k-rev-fr',
+    body: { postType: 'REVIEW', placeId, visibility: 'FRIENDS', content: 'Non-friend branch review!', review: { authorScore: 4 } },
+  });
+  assert.equal(friendsRev.response.status, 201);
+  const friendsReviewId = friendsRev.payload.data.postId;
 
   const friendsShare = await call('/api/posts', {
     method: 'POST',
@@ -231,15 +243,20 @@ test('SE214-42 parity: actingFanpageId identity mode guards, 201 official replie
   const strangerFp = await call(`/api/places/${placeId}/posts?actingFanpageId=${pageId}`, { token: 'access-user-4' });
   assert.equal(strangerFp.response.status, 403);
 
-  // Verified manager in Fanpage mode sees PUBLIC post with canFanpageReply=true, canRate=false, hides FRIENDS SHARE
+  // Verified manager in Fanpage mode sees PUBLIC + upgraded non-friend FRIENDS REVIEW with canFanpageReply=true, canRate=false, hides FRIENDS SHARE
   const fpPosts = await call(`/api/places/${placeId}/posts?actingFanpageId=${pageId}`, { token: 'access-user-1' });
   assert.equal(fpPosts.response.status, 200);
   assert.equal(fpPosts.payload.data.content.some(p => p.postId === friendsShareId), false);
   const revItem = fpPosts.payload.data.content.find(p => p.postId === reviewId);
   assert.equal(revItem.permissions.canRate, false);
   assert.equal(revItem.permissions.canFanpageReply, true);
+  const friendsRevItem = fpPosts.payload.data.content.find(p => p.postId === friendsReviewId);
+  assert.equal(friendsRevItem?.accessMode, 'FULL', 'Mode.FANPAGE upgrades non-friend FRIENDS REVIEW to FULL');
+  assert.equal(friendsRevItem?.permissions?.canReact, false);
+  assert.equal(friendsRevItem?.permissions?.canRate, false);
+  assert.equal(friendsRevItem?.permissions?.canFanpageReply, true);
 
-  // Rating summary in Fanpage mode omits myScore; guest 401 before lookup -> 404 -> 403
+  // Rating summary in Fanpage mode omits myScore and returns 200 (never 404) on non-friend FRIENDS REVIEW; guest 401 before lookup -> 404 -> 403
   const rsGuest = await call(`/api/reviews/${reviewId}/rating-summary?actingFanpageId=${pageId}`);
   assert.equal(rsGuest.response.status, 401);
   const rsMissing = await call(`/api/reviews/no-such-rev/rating-summary?actingFanpageId=${pageId}`, { token: 'access-user-1' });
@@ -249,6 +266,9 @@ test('SE214-42 parity: actingFanpageId identity mode guards, 201 official replie
   const rsManager = await call(`/api/reviews/${reviewId}/rating-summary?actingFanpageId=${pageId}`, { token: 'access-user-1' });
   assert.equal(rsManager.response.status, 200);
   assert.equal('myScore' in rsManager.payload.data, false);
+  const rsFriendsManager = await call(`/api/reviews/${friendsReviewId}/rating-summary?actingFanpageId=${pageId}`, { token: 'access-user-1' });
+  assert.equal(rsFriendsManager.response.status, 200);
+  assert.equal('myScore' in rsFriendsManager.payload.data, false);
 
   // Prohibited mutations under X-Fanpage-Id -> 403
   const fpCreateRev = await call('/api/posts', {

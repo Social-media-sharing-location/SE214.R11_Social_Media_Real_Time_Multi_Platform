@@ -47,6 +47,7 @@ const VALID_AMENITY_IDS = new Set(FIXTURE_AMENITIES.map(item => item.id));
 const OPENING_HOURS_KEYS = new Set(['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun', 'note']);
 const FORBIDDEN_CANONICAL_PLACE_FIELDS = new Set([
   'name',
+  'placeName',
   'address',
   'location',
   'latitude',
@@ -302,8 +303,14 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
   const placePostView = (post, actor, actingFanpage = null) => {
     if (actor && isBlockedEitherWay(post.authorId, actor)) return null;
     const replies = post.postType === 'REVIEW' ? repliesForReview(post.postId) : [];
+    const fanpageSeesFriendsReview = Boolean(
+      actingFanpage &&
+      post.postType === 'REVIEW' &&
+      actingFanpage.verified &&
+      actingFanpage.officialPlaceId === post.placeId,
+    );
     const canSeeFull = actingFanpage
-      ? post.visibility === 'PUBLIC'
+      ? post.visibility === 'PUBLIC' || fanpageSeesFriendsReview
       : post.visibility === 'PUBLIC' || (actor && (actor === post.authorId || friends(actor).includes(post.authorId)));
     if (!canSeeFull) {
       if (post.postType !== 'REVIEW') return null;
@@ -323,6 +330,7 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
     }
     const authorProfile = state.profiles.find(item => item.id === post.authorId);
     const canInteract = Boolean(actor) && !isPlaceInteractionLocked(post.placeId);
+    const fanpageInteractive = actingFanpage ? actor === post.authorId && canInteract : canInteract;
     const canFanpageReply = Boolean(
       actingFanpage &&
       post.postType === 'REVIEW' &&
@@ -345,8 +353,8 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
       ...(replies.length ? { fanpageReplies: replies } : {}),
       permissions: {
         canViewAuthor: true,
-        canReact: canInteract,
-        canComment: canInteract,
+        canReact: fanpageInteractive,
+        canComment: fanpageInteractive,
         canRate: actingFanpage ? false : canInteract && actor !== post.authorId && post.postType === 'REVIEW',
         ...(actingFanpage ? { canFanpageReply } : {}),
       },
@@ -356,6 +364,7 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
   const postFullView = (post, actor = null, actingFanpage = null) => {
     const authorProfile = state.profiles.find(item => item.id === post.authorId);
     const canInteract = !isPlaceInteractionLocked(post.placeId);
+    const fanpageInteractive = actingFanpage ? actor === post.authorId && canInteract : canInteract;
     const replies = post.postType === 'REVIEW' ? repliesForReview(post.id) : [];
     const canFanpageReply = Boolean(
       actingFanpage &&
@@ -382,8 +391,8 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
       ...(replies.length ? { fanpageReplies: replies } : {}),
       permissions: {
         canViewAuthor: true,
-        canReact: canInteract,
-        canComment: canInteract,
+        canReact: fanpageInteractive,
+        canComment: fanpageInteractive,
         canRate: actingFanpage ? false : canInteract && Boolean(actor) && actor !== post.authorId && post.postType === 'REVIEW',
         ...(actingFanpage ? { canFanpageReply } : {}),
       },
@@ -983,7 +992,10 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
       const post = find('posts', match[1]);
       if (method === 'GET' && !match[2]) {
         if (actingFanpage) {
-          valid(post.privacy === 'PUBLIC' && !isBlockedEitherWay(post.authorId, actor), 'Post not found', 404, 'RESOURCE_NOT_FOUND');
+          const fanpageCanRead =
+            post.privacy === 'PUBLIC' ||
+            (post.postType === 'REVIEW' && actingFanpage.verified && actingFanpage.officialPlaceId === post.placeId);
+          valid(fanpageCanRead && !isBlockedEitherWay(post.authorId, actor), 'Post not found', 404, 'RESOURCE_NOT_FOUND');
           return post.postType !== undefined ? postFullView(post, actor, actingFanpage) : withPostPermissions(post);
         }
         // Mirrors PlaceLinkedPostService.read: typed posts and blocked authors return 404 when unauthorized.
@@ -1547,14 +1559,6 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
         : [{ id: `padmin-owner-${fanpage.id}`, pageId: fanpage.id, userId: fanpage.ownerId, role: 'OWNER', addedAt: fanpage.createdAt }, ...roster];
       return [...normalizedRoster].sort((a, b) => (a.role === 'OWNER' ? -1 : b.role === 'OWNER' ? 1 : compareStrings(a.addedAt, b.addedAt)));
     }
-    if ((match = path.match(/^\/api\/pages\/([^/]+)\/admins\/me$/)) && method === 'DELETE') {
-      const fanpage = find('fanpages', decodeURIComponent(match[1]));
-      valid(fanpage.ownerId !== actor, 'Owner must transfer ownership before leaving', 409, 'OWNER_TRANSFER_REQUIRED');
-      const existing = state.pageAdmins.find(item => item.pageId === fanpage.id && item.userId === actor);
-      valid(existing, 'Admin membership not found', 404, 'RESOURCE_NOT_FOUND');
-      state.pageAdmins = state.pageAdmins.filter(item => item !== existing);
-      return null;
-    }
     if ((match = path.match(/^\/api\/pages\/([^/]+)\/admins$/)) && method === 'POST') {
       const fanpage = find('fanpages', decodeURIComponent(match[1]));
       valid(fanpage.ownerId === actor, 'Only page owner may manage admins', 403);
@@ -1575,8 +1579,14 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
     if ((match = path.match(/^\/api\/pages\/([^/]+)\/admins\/([^/]+)$/)) && method === 'DELETE') {
       const fanpage = find('fanpages', decodeURIComponent(match[1]));
       const targetUserId = decodeURIComponent(match[2]);
-      valid(fanpage.ownerId === actor, 'Only page owner may remove admins', 403);
       const existing = state.pageAdmins.find(item => item.pageId === fanpage.id && item.userId === targetUserId);
+      if (targetUserId === actor) {
+        valid(fanpage.ownerId !== actor && existing?.role !== 'OWNER', 'Cannot remove page OWNER', 400);
+        valid(existing, 'Only Fanpage admins may self-leave', 403, 'PERMISSION_DENIED');
+        state.pageAdmins = state.pageAdmins.filter(item => item !== existing);
+        return null;
+      }
+      valid(fanpage.ownerId === actor, 'Only page owner may remove admins', 403, 'PERMISSION_DENIED');
       valid(existing, 'Admin not found', 404);
       valid(existing.role !== 'OWNER', 'Cannot remove page OWNER', 400);
       state.pageAdmins = state.pageAdmins.filter(item => item !== existing);
@@ -1882,6 +1892,7 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
         entry.actor = resolveOptionalActor();
         const pageId = decodeURIComponent(path.match(/^\/api\/pages\/([^/]+)\/place-profile$/)[1]);
         const fanpage = find('fanpages', pageId);
+        valid(fanpage.verified && fanpage.officialPlaceId, 'Official Fanpage profile not found', 404, 'FANPAGE_PROFILE_NOT_FOUND');
         entry.status = 200;
         reply(200, buildFanpagePlaceProfileDto(fanpage));
         return;
@@ -1908,12 +1919,14 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
         const reviewId = decodeURIComponent(path.match(/^\/api\/reviews\/([^/]+)\/rating-summary$/)[1]);
         const reviewTarget = findReviewTarget(reviewId);
         valid(reviewTarget, 'Review not found', 404, 'RESOURCE_NOT_FOUND');
-        const readable =
-          reviewTarget.visibility === 'PUBLIC' ||
-          (actor && !fpCtx && (actor === reviewTarget.authorId || friends(actor).includes(reviewTarget.authorId)));
-        valid(readable && (!actor || !isBlockedEitherWay(reviewTarget.authorId, actor)), 'Review not found', 404, 'RESOURCE_NOT_FOUND');
+        valid(!actor || !isBlockedEitherWay(reviewTarget.authorId, actor), 'Review not found', 404, 'RESOURCE_NOT_FOUND');
         if (fpCtx) {
           assertActingFanpageAuthorized(fpCtx, actor, { requireVerifiedPlace: true, placeId: reviewTarget.placeId });
+        } else {
+          const readable =
+            reviewTarget.visibility === 'PUBLIC' ||
+            (actor && (actor === reviewTarget.authorId || friends(actor).includes(reviewTarget.authorId)));
+          valid(readable, 'Review not found', 404, 'RESOURCE_NOT_FOUND');
         }
         entry.status = 200;
         res.setHeader('Cache-Control', 'no-store, private');
