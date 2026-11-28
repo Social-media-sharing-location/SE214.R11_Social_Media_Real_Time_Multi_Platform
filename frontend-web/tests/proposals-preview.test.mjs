@@ -43,6 +43,51 @@ function nav(flag, authorized = false, path = '/proposals', pathname = '/') {
   return flatten(component.AppShell({ children: null })).filter(node => node.props?.href === path);
 }
 
+function shellNodes(pathname = '/proposals', authorized = true) {
+  const scrolled = [];
+  const effects = [];
+  const social = { self: { id: 'user-1', name: 'Fixture User' }, people: [], following: [], requests: [], conversations: [], notifications: [], topics: [], categories: [], ready: true, session: {}, theme: 'light', locale: 'en' };
+  const navEl = {
+    querySelector(selector) {
+      if (selector !== '.nav-item.active') return null;
+      return { scrollIntoView(opts) { scrolled.push(opts); } };
+    },
+  };
+  let refIdx = 0;
+  const refs = [];
+  const component = load('../src/components/app-shell.tsx', undefined, {
+    'react': {
+      createContext: def => ({ Provider: 'provider', _defaultValue: def }),
+      useContext: ctx => ctx?._defaultValue ?? { activePlaceId: null, setActivePlaceId() {} },
+      useRef: value => {
+        const idx = refIdx++;
+        return (refs[idx] ??= { current: value });
+      },
+      useState: value => [value, () => {}],
+      useEffect: cb => effects.push(cb),
+    },
+    'next/navigation': { usePathname: () => pathname, useRouter: () => ({}) },
+    'next/link': { default: 'a' },
+    'motion/react': { motion: { div: 'div' }, useAnimationControls: () => ({ set() {}, start: async () => {} }) },
+    './social-provider': { useSocial: () => social },
+    '@/lib/adapters': { assetUrl: value => value },
+    '@/lib/i18n': i18n,
+    '@/lib/route': { decodeRoute: value => decodeURIComponent(value) },
+    './proposal-admin-access': { useProposalAdminAccess: () => ({ authorized }) },
+    './fanpage-admin-nav': { FanpageAdminNavItem: 'fanpage-admin-nav' },
+    './ui/button': { Button: 'button' },
+    './spatial-map-rail': { SpatialMapRail: 'spatial-map-rail' },
+  });
+  function flatten(tree) { return Array.isArray(tree) ? tree.flatMap(flatten) : tree && typeof tree === 'object' ? [tree, ...flatten(tree.props?.children)] : []; }
+  const nodes = flatten(component.AppShell({ children: null }));
+  const navNode = nodes.find(n => n.props?.id === 'navMenu');
+  if (navNode?.props?.ref) navNode.props.ref.current = navEl;
+  for (const effect of effects) {
+    try { effect(); } catch { /* ignore window listeners in node */ }
+  }
+  return { nodes, navNode, scrolled };
+}
+
 test('/proposals server route and navigation render unconditionally without a build flag', () => {
   for (const flag of [undefined, '', '0', 'true', '1']) {
     const route = load('../src/app/proposals/page.tsx', flag, {
@@ -74,4 +119,13 @@ test('CI workflow and environment example do not reference obsolete NEXT_PUBLIC_
   const workflow = readFileSync(new URL('../../.github/workflows/ci-cd.yml', import.meta.url), 'utf8');
   assert.doesNotMatch(workflow, /NEXT_PUBLIC_PROPOSALS_FIXTURE_PREVIEW/);
   assert.doesNotMatch(readFileSync(new URL('../.env.example', import.meta.url), 'utf8'), /NEXT_PUBLIC_PROPOSALS_FIXTURE_PREVIEW/);
+});
+
+test('AppShell wraps desktop nav without clipping and scrolls active nav pill into view on mobile', () => {
+  const { nodes, navNode, scrolled } = shellNodes('/proposals/admin', true);
+  const dock = nodes.find(n => String(n.props?.className ?? '').includes('pill-dock'));
+  assert.match(String(dock?.props?.className ?? ''), /\blg:rounded-\[26px\]/);
+  assert.match(String(navNode?.props?.className ?? ''), /\blg:flex-wrap\b/);
+  assert.match(String(navNode?.props?.className ?? ''), /\blg:overflow-visible\b/);
+  assert.deepEqual(JSON.parse(JSON.stringify(scrolled)), [{ inline: 'nearest', block: 'nearest' }]);
 });
