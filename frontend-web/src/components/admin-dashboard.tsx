@@ -673,6 +673,11 @@ export function AdminDashboardContent({ version }: { version: number }) {
               data-testid="admin-refresh-btn"
               className="rounded-full shrink-0"
               disabled={overviewLoading}
+              style={{
+                backgroundColor: "var(--surface-subtle)",
+                color: "var(--text-main)",
+                borderColor: "var(--border-strong)",
+              }}
               onClick={() => {
                 setErrorState(null);
                 setNoticeState(null);
@@ -1068,6 +1073,11 @@ export function AdminDashboardContent({ version }: { version: number }) {
                               data-testid="report-dismiss-btn"
                               className="rounded-full"
                               disabled={resolving}
+                              style={{
+                                backgroundColor: "var(--surface-subtle)",
+                                color: "var(--text-main)",
+                                borderColor: "var(--border-strong)",
+                              }}
                               onClick={() => void handleResolveReport("DISMISS")}
                             >
                               <CheckCircle2 size={14} aria-hidden="true" />
@@ -1079,6 +1089,10 @@ export function AdminDashboardContent({ version }: { version: number }) {
                               data-testid="report-remove-btn"
                               className="rounded-full"
                               disabled={resolving || isRetiredReportTargetType(selectedReport.targetType)}
+                              style={{
+                                backgroundColor: "var(--danger)",
+                                color: "#ffffff",
+                              }}
                               onClick={() => void handleResolveReport("REMOVE_CONTENT")}
                             >
                               <Trash2 size={14} aria-hidden="true" />
@@ -1142,7 +1156,15 @@ export function AdminDashboardContent({ version }: { version: number }) {
                 />
               </label>
               <div className="sm:col-span-2 lg:col-span-4 flex flex-wrap gap-2">
-                <Button type="submit" data-testid="audit-filter-submit" className="rounded-full">
+                <Button
+                  type="submit"
+                  data-testid="audit-filter-submit"
+                  className="rounded-full"
+                  style={{
+                    backgroundColor: "var(--accent)",
+                    color: "var(--accent-fg)",
+                  }}
+                >
                   {t("admin.auditApplyFilter")}
                 </Button>
                 <Button
@@ -1150,6 +1172,11 @@ export function AdminDashboardContent({ version }: { version: number }) {
                   variant="outline"
                   data-testid="audit-filter-clear"
                   className="rounded-full"
+                  style={{
+                    backgroundColor: "var(--surface-subtle)",
+                    color: "var(--text-main)",
+                    borderColor: "var(--border-strong)",
+                  }}
                   onClick={handleClearAuditFilters}
                 >
                   {t("admin.auditClearFilter")}
@@ -1256,6 +1283,10 @@ export function AdminDashboardContent({ version }: { version: number }) {
                   data-testid="account-ban-btn"
                   className="rounded-full"
                   disabled={accountSubmitting}
+                  style={{
+                    backgroundColor: "var(--danger)",
+                    color: "#ffffff",
+                  }}
                   onClick={() => void handleAccountAction("ban")}
                 >
                   <UserX size={14} aria-hidden="true" />
@@ -1267,6 +1298,11 @@ export function AdminDashboardContent({ version }: { version: number }) {
                   data-testid="account-unban-btn"
                   className="rounded-full"
                   disabled={accountSubmitting}
+                  style={{
+                    backgroundColor: "var(--surface-subtle)",
+                    color: "var(--text-main)",
+                    borderColor: "var(--border-strong)",
+                  }}
                   onClick={() => void handleAccountAction("unban")}
                 >
                   <UserCheck size={14} aria-hidden="true" />
