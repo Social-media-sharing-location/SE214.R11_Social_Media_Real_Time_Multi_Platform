@@ -372,7 +372,25 @@ async def run(browser):
                 timeout=15,
             )
 
-        # 5c. Appointed ADMIN (friend@example.test) jumps to branch reviews in Fanpage mode, replies to REVIEW, switches to Personal, then self-leaves
+        # 5c. Non-friend stranger (stranger@example.test / user-4) seeds a FRIENDS REVIEW; Guest verifies initial view, then ADMIN (friend@example.test) replies in Fanpage mode
+        await logout(browser)
+        await login(browser, "stranger@example.test")
+        friends_rev_res = await authed_post(
+            browser,
+            "/api/posts",
+            {
+                "postType": "REVIEW",
+                "placeId": "place-cafe-1",
+                "visibility": "FRIENDS",
+                "content": "Review bạn bè kín đáo tại Roastery",
+                "review": {"authorScore": 4},
+            },
+            {"Idempotency-Key": "e2e-phase2-friends-review-1"},
+        )
+        assert friends_rev_res["status"] == 201, f"Seed FRIENDS review failed: {friends_rev_res}"
+        friends_rev_id = friends_rev_res["payload"]["data"]["postId"]
+
+        # Appointed ADMIN (friend@example.test / user-2, non-friend of user-4) jumps to branch reviews in Fanpage mode, replies to both PUBLIC and FRIENDS REVIEWs, switches to Personal, then self-leaves
         await logout(browser)
         await login(browser, "friend@example.test")
         await navigate(browser, f"/pages/{page1_id}", '[data-testid="fanpage-goto-branch-reviews"]')
@@ -384,9 +402,14 @@ async def run(browser):
         await click(browser, '[data-testid="fanpage-goto-branch-reviews"]')
         await poll(
             browser,
-            'document.querySelector(\'[data-testid="place-fanpage-mode-banner"]\') !== null && document.querySelector(\'[data-testid="fanpage-reply-input-' + rev_id + '"]\') !== null',
-            "ADMIN lands in Official Fanpage mode on /places/[id] with reply composer",
+            f'document.querySelector(\'[data-testid="place-fanpage-mode-banner"]\') !== null && document.querySelector(\'[data-testid="fanpage-reply-input-{rev_id}"]\') !== null && document.querySelector(\'[data-testid="fanpage-reply-input-{friends_rev_id}"]\') !== null',
+            "ADMIN lands in Official Fanpage mode on /places/[id] with reply composers for PUBLIC and non-friend FRIENDS REVIEWs",
             timeout=15,
+        )
+        await check(
+            browser,
+            f'document.querySelector(\'[data-testid="place-official-fanpage-pill"]\')?.getAttribute("href") === "/pages/{page1_id}"',
+            "Place overview header renders official fanpage pill link",
         )
         await check(
             browser,
@@ -397,20 +420,28 @@ async def run(browser):
         await click(browser, f'[data-testid="fanpage-reply-submit-{rev_id}"]')
         await poll(
             browser,
-            'document.querySelector(\'[data-testid="fanpage-replies-list"]\')?.innerText.includes("Cảm ơn bạn đã ghé chi nhánh Quận 1!")',
-            "Official Fanpage reply posted and rendered",
+            'Array.from(document.querySelectorAll(\'[data-testid="fanpage-replies-list"]\')).some(el => el.innerText.includes("Cảm ơn bạn đã ghé chi nhánh Quận 1!"))',
+            "Official Fanpage reply to PUBLIC review posted and rendered",
+            timeout=10,
+        )
+        await input_text(browser, f'[data-testid="fanpage-reply-input-{friends_rev_id}"]', "Phản hồi chính thức cho review bạn bè!")
+        await click(browser, f'[data-testid="fanpage-reply-submit-{friends_rev_id}"]')
+        await poll(
+            browser,
+            'Array.from(document.querySelectorAll(\'[data-testid="fanpage-replies-list"]\')).some(el => el.innerText.includes("Phản hồi chính thức cho review bạn bè!"))',
+            "Official Fanpage reply to non-friend FRIENDS review posted and rendered",
             timeout=10,
         )
         await click(browser, '[data-testid="place-identity-switch-to-personal"]')
         await poll(
             browser,
-            'document.querySelector(\'[data-testid="place-fanpage-mode-banner"]\') === null && document.querySelector("#placeWritePostBtn") !== null',
-            "Switch back to Personal mode restores write CTA without snapping back",
+            'document.querySelector(\'[data-testid="place-fanpage-mode-banner"]\') === null && document.querySelector(\'[data-testid="place-identity-switcher"]\') !== null && document.querySelector("#placeWritePostBtn") !== null',
+            "Switch back to Personal mode restores write CTA and switcher container without snapping back",
             timeout=10,
         )
         await check(
             browser,
-            'document.querySelector(\'[data-testid="fanpage-replies-list"]\')?.innerText.includes("Cảm ơn bạn đã ghé chi nhánh Quận 1!")',
+            'Array.from(document.querySelectorAll(\'[data-testid="fanpage-replies-list"]\')).some(el => el.innerText.includes("Cảm ơn bạn đã ghé chi nhánh Quận 1!"))',
             "Official reply stays visible in Personal mode",
         )
 
@@ -427,7 +458,69 @@ async def run(browser):
             "ADMIN self-leave clears manager state without post-leave 403 error",
         )
 
+        # 5c-bis. AT-34 Guest & Stranger anonymous FRIENDS REVIEW + reply leak checks, plus authenticated non-manager ?actingFanpageId= alert
+        anon_card_check = '''(() => {
+          const card = Array.from(document.querySelectorAll("article.bento-shell")).find(el => el.innerText.includes("Review bạn bè kín đáo tại Roastery"));
+          if (!card) return false;
+          const t = card.innerText;
+          const html = card.innerHTML;
+          const outsideReplyTimes = Array.from(card.querySelectorAll("time")).filter(el => !el.closest('[data-testid="fanpage-replies-list"]'));
+          return (
+            t.includes("Người dùng ẩn danh") &&
+            t.includes("Phản hồi chính thức cho review bạn bè!") &&
+            !t.includes("Người Lạ Kiểm Thử") &&
+            !t.includes("Bạn Kiểm Thử") &&
+            !html.includes("user-4") &&
+            !html.includes("user-2") &&
+            outsideReplyTimes.length === 0 &&
+            card.querySelectorAll('a[href^="/profile/"], img').length === 0
+          );
+        })()'''
+
+        async with chrome() as guest_at34:
+            await navigate(guest_at34, "/places/place-cafe-1", '[data-testid="place-fanpage-profile"]')
+            await poll(guest_at34, anon_card_check, "AT-34 Guest sees anonymous FRIENDS REVIEW + Official reply with zero leaks", timeout=15)
+            guest_api_check = await guest_at34.evaluate('''(async () => {
+              const posts = await fetch('/api/places/place-cafe-1/posts?page=0&size=20').then(r => r.json());
+              const anon = posts.data.content.find(p => p.content === 'Review bạn bè kín đáo tại Roastery');
+              const replies = await fetch('/api/reviews/' + anon.postId + '/fanpage-replies').then(r => r.json());
+              const forbidden = ['authorId', 'responderUserId', 'mediaUrls', 'publishedAt'];
+              return Boolean(
+                anon &&
+                anon.accessMode === 'ANONYMOUS_READ_ONLY' &&
+                anon.author === null &&
+                !forbidden.some(k => k in anon) &&
+                Array.isArray(anon.fanpageReplies) &&
+                anon.fanpageReplies.length === 1 &&
+                !forbidden.some(k => k in anon.fanpageReplies[0]) &&
+                Array.isArray(replies.data) &&
+                replies.data.length === 1 &&
+                !forbidden.some(k => k in replies.data[0])
+              );
+            })()''')
+            assert guest_api_check, "AT-34 Guest API payloads must contain zero author/responder/media/timestamp leaks"
+
+        await logout(browser)
+        await login(browser, "sender@example.test")
+        stranger_unauth_url = f"/places/place-cafe-1?actingFanpageId={page1_id}"
+        prev_origin = await browser.evaluate("performance.timeOrigin")
+        await browser.send("Page.navigate", {"url": BASE_URL + stranger_unauth_url})
+        await poll(
+            browser,
+            f'performance.timeOrigin !== {json.dumps(prev_origin)} && location.pathname === "/places/place-cafe-1" && location.search.includes({json.dumps(page1_id)}) && document.querySelector("#mainContent") !== null',
+            "authenticated non-manager opens ?actingFanpageId=... deep link",
+            timeout=30,
+        )
+        await poll(
+            browser,
+            'document.querySelector(\'[data-testid="place-fanpage-mode-error"][role="alert"]\') !== null && document.querySelector(\'[data-testid="place-fanpage-mode-banner"]\') === null && document.body.innerText.includes("Espresso rang xay rất thơm!")',
+            "authenticated non-manager sees place-fanpage-mode-error alert while Personal-mode posts remain visible",
+            timeout=15,
+        )
+        await poll(browser, anon_card_check, "AT-34 authenticated non-manager Stranger sees anonymous FRIENDS REVIEW + Official reply with zero leaks", timeout=15)
+
         # 5d. Restore Platform System Admin (admin@example.test), perform Owner Transfer, then run responsive/theme/locale sweeps
+        await navigate(browser, "/", ".nav-item")
         await logout(browser)
         await login(browser, "admin@example.test")
         await navigate(browser, f"/pages/{page1_id}", '[data-testid="fanpage-detail-name"]')
