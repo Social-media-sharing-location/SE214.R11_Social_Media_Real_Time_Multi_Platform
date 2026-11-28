@@ -826,3 +826,43 @@ test('SE214-43 Task 14: PlaceDetail mounts official fanpage profile, gates Fanpa
   const errNode = unauthNodes.find(n => n.props?.['data-testid'] === 'place-fanpage-mode-error');
   assert.ok(errNode, 'Shows place-fanpage-mode-error alert');
 });
+
+test('SE214-43 Task 15: /places/[id]/page.tsx forwards decoded id key and first non-blank actingFanpageId searchParam', async () => {
+  const exports = {};
+  const routeJsx = (type, props, key) => ({ type, props, key });
+  runInNewContext(
+    ts.transpileModule(readFileSync(new URL('../src/app/places/[id]/page.tsx', import.meta.url), 'utf8'), {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
+    }).outputText,
+    {
+      exports,
+      Promise,
+      require: name => {
+        if (name === 'react/jsx-runtime') return { jsx: routeJsx, jsxs: routeJsx, Fragment: 'fragment' };
+        if (name === '@/lib/route') return { decodeRoute: v => decodeURIComponent(v) };
+        if (name === '@/components/place-detail') return { PlaceDetail: 'PlaceDetail' };
+        return {};
+      },
+    },
+  );
+
+  const singleEl = await exports.default({
+    params: Promise.resolve({ id: 'place%2042' }),
+    searchParams: Promise.resolve({ actingFanpageId: '  pg-99  ' }),
+  });
+  assert.equal(singleEl.key, 'place 42');
+  assert.equal(singleEl.props.id, 'place 42');
+  assert.equal(singleEl.props.initialActingFanpageId, 'pg-99');
+
+  const arrayEl = await exports.default({
+    params: Promise.resolve({ id: 'place-1' }),
+    searchParams: Promise.resolve({ actingFanpageId: ['', '  ', 'pg-arr', 'pg-second'] }),
+  });
+  assert.equal(arrayEl.props.initialActingFanpageId, 'pg-arr');
+
+  const plainEl = await exports.default({
+    params: Promise.resolve({ id: 'place-2' }),
+  });
+  assert.equal(plainEl.key, 'place-2');
+  assert.equal(plainEl.props.initialActingFanpageId, undefined);
+});
