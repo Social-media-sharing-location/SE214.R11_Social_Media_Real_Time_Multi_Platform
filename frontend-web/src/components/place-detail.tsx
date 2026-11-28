@@ -659,7 +659,6 @@ export function PlaceDetail({
             setFanpageModeError(null);
           }
         } else if (unauthProbeRef.current !== initialScopedKey) {
-          unauthProbeRef.current = initialScopedKey;
           try {
             await api.request<unknown>(
               `/api/places/${encodeURIComponent(id)}/posts?page=0&size=1&actingFanpageId=${encodeURIComponent(normalizedInitialFanpageId)}`,
@@ -667,12 +666,27 @@ export function PlaceDetail({
                 ? { signal: controller.signal, anonymous: false }
                 : { anonymous: false },
             );
+            if (!active || seq !== fanpageSeq.current || epoch !== api.getVersion()) return;
+            unauthProbeRef.current = initialScopedKey;
+            if (profile?.officialVerified && profile.fanpageId === normalizedInitialFanpageId) {
+              setFanpageState({ key: scopeKey, status: "ready", profile, isManager: true });
+            }
+            if (dismissedInitialKeyRef.current !== initialScopedKey) {
+              autoEnteredKeyRef.current = initialScopedKey;
+              setFanpageMode({ scopeKey, activeFanpageId: normalizedInitialFanpageId });
+              setFanpageModeError(null);
+            }
           } catch (probeError) {
             if (!active || seq !== fanpageSeq.current || epoch !== api.getVersion()) return;
             if (probeError instanceof SessionChangedError || isAbortError(probeError)) return;
+            unauthProbeRef.current = initialScopedKey;
+            if (
+              probeError instanceof ApiError &&
+              (probeError.status === 403 || probeError.status === 400)
+            ) {
+              setFanpageModeError({ scopeKey, kind: "unauthorized" });
+            }
           }
-          if (!active || seq !== fanpageSeq.current || epoch !== api.getVersion()) return;
-          setFanpageModeError({ scopeKey, kind: "unauthorized" });
         }
       }
     };
@@ -882,75 +896,75 @@ export function PlaceDetail({
         </div>
       )}
 
-      {authenticated && fanpageProfile?.officialVerified && isOfficialManager && (
-        isFanpageMode ? (
-          <div data-testid="place-fanpage-mode-banner" className="bento-shell">
-            <div
-              className="bento-core p-3.5 flex flex-wrap items-center justify-between gap-3"
-              style={{
-                backgroundColor: "var(--accent-soft)",
-                borderColor: "var(--border-accent)",
-              }}
-            >
-              <div className="flex flex-col gap-0.5 min-w-0">
-                <span
-                  className="inline-flex items-center gap-1.5 text-xs font-bold"
-                  style={{ color: "var(--accent-ink)" }}
-                >
-                  <Building2 size={14} aria-hidden="true" />
-                  {t("place.fanpageModeBannerTitle", {
-                    name: fanpageProfile.fanpageName ?? t("fanpage.officialFallbackName"),
-                  })}
-                </span>
-                <span className="text-xs" style={{ color: "var(--text-main)" }}>
-                  {t("place.fanpageModeBannerScope")}
-                </span>
-              </div>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                data-testid="place-identity-switch-to-personal"
-                className="rounded-full text-xs shrink-0"
-                onClick={() => {
-                  if (initialScopedKey) {
-                    dismissedInitialKeyRef.current = initialScopedKey;
-                  }
-                  setFanpageMode({ scopeKey, activeFanpageId: null });
-                  setFanpageModeError(null);
-                }}
+      {authenticated && isFanpageMode && (
+        <div data-testid="place-fanpage-mode-banner" className="bento-shell">
+          <div
+            className="bento-core p-3.5 flex flex-wrap items-center justify-between gap-3"
+            style={{
+              backgroundColor: "var(--accent-soft)",
+              borderColor: "var(--border-accent)",
+            }}
+          >
+            <div className="flex flex-col gap-0.5 min-w-0">
+              <span
+                className="inline-flex items-center gap-1.5 text-xs font-bold"
+                style={{ color: "var(--accent-ink)" }}
               >
-                {t("place.identitySwitchToPersonal")}
-              </Button>
+                <Building2 size={14} aria-hidden="true" />
+                {t("place.fanpageModeBannerTitle", {
+                  name: fanpageProfile?.fanpageName ?? t("fanpage.officialFallbackName"),
+                })}
+              </span>
+              <span className="text-xs" style={{ color: "var(--text-main)" }}>
+                {t("place.fanpageModeBannerScope")}
+              </span>
             </div>
-          </div>
-        ) : (
-          <div className="flex justify-end">
             <Button
               type="button"
               variant="outline"
               size="sm"
-              data-testid="place-identity-switch-to-fanpage"
-              className="rounded-full text-xs gap-1.5"
-              style={{
-                borderColor: "var(--border-accent)",
-                backgroundColor: "var(--accent-soft)",
-                color: "var(--accent-ink)",
-              }}
+              data-testid="place-identity-switch-to-personal"
+              className="rounded-full text-xs shrink-0"
               onClick={() => {
-                setFanpageMode({ scopeKey, activeFanpageId: fanpageProfile.fanpageId });
+                if (initialScopedKey) {
+                  dismissedInitialKeyRef.current = initialScopedKey;
+                }
+                setFanpageMode({ scopeKey, activeFanpageId: null });
                 setFanpageModeError(null);
               }}
             >
-              <Building2 size={13} aria-hidden="true" />
-              <span>
-                {t("place.identitySwitchToFanpage", {
-                  name: fanpageProfile.fanpageName ?? t("fanpage.officialFallbackName"),
-                })}
-              </span>
+              {t("place.identitySwitchToPersonal")}
             </Button>
           </div>
-        )
+        </div>
+      )}
+
+      {authenticated && !isFanpageMode && fanpageProfile?.officialVerified && isOfficialManager && (
+        <div className="flex justify-end">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            data-testid="place-identity-switch-to-fanpage"
+            className="rounded-full text-xs gap-1.5"
+            style={{
+              borderColor: "var(--border-accent)",
+              backgroundColor: "var(--accent-soft)",
+              color: "var(--accent-ink)",
+            }}
+            onClick={() => {
+              setFanpageMode({ scopeKey, activeFanpageId: fanpageProfile.fanpageId });
+              setFanpageModeError(null);
+            }}
+          >
+            <Building2 size={13} aria-hidden="true" />
+            <span>
+              {t("place.identitySwitchToFanpage", {
+                name: fanpageProfile.fanpageName ?? t("fanpage.officialFallbackName"),
+              })}
+            </span>
+          </Button>
+        </div>
       )}
 
       {fanpageProfile && (

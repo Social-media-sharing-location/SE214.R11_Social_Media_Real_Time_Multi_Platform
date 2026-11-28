@@ -827,6 +827,129 @@ test('SE214-43 Task 14: PlaceDetail mounts official fanpage profile, gates Fanpa
   assert.ok(errNode, 'Shows place-fanpage-mode-error alert');
 });
 
+test('Stage 6 Blocking #1: ?actingFanpageId= probe auto-enters on 200 OK, retries after mid-flight abort, and ignores non-403/400 errors', async () => {
+  const sampleFanpageProfile = {
+    fanpageId: 'pg-1',
+    fanpageName: 'Góc Sân Official',
+    placeId: 'place-fp',
+    officialVerified: true,
+    dataSource: 'FANPAGE_SELF_DECLARED',
+    openingHours: {},
+    galleryImages: [],
+    menuImages: [],
+    catalogImages: [],
+    menuItems: [],
+    catalogItems: [],
+    amenities: [],
+    amenityIds: [],
+    updatedAt: null,
+  };
+  const makePosts = fanpageMode => ({
+    content: [{
+      postId: 'rev-1',
+      postType: 'REVIEW',
+      visibility: 'PUBLIC',
+      placeId: 'place-fp',
+      publishStatus: 'PUBLISHED',
+      publishedAt: '2026-11-28T07:30:00.000Z',
+      accessMode: 'FULL',
+      author: { id: 'user-2', displayName: 'Reviewer' },
+      content: 'Nice spot',
+      review: { authorScore: 5 },
+      permissions: { canViewAuthor: true, canReact: true, canComment: true, canRate: !fanpageMode, canFanpageReply: fanpageMode },
+    }],
+    page: 0,
+    size: 20,
+    totalElements: 1,
+    totalPages: 1,
+    last: true,
+  });
+
+  // 1. Probe resolves 200 OK even when isManagedFanpage returned false -> auto-enters Fanpage mode without unauthorized alert
+  const probeOk = mountPlaceDetail({
+    locale: 'en',
+    session: { accountId: 'owner-1', email: 'o@example.test', accessToken: 'tok', refreshToken: 'ref' },
+    fanpageResponder: async fn => (fn === 'getPlaceFanpageProfile' ? sampleFanpageProfile : false),
+    responder: async path => {
+      if (path === '/api/places/place-fp') return { ...PLACE_A, id: 'place-fp' };
+      if (path === '/api/places/place-fp/rating') return { placeId: 'place-fp', rating: 5, nReview: 1, summaryVersion: 1 };
+      if (path.includes('/posts')) return makePosts(path.includes('actingFanpageId=pg-1'));
+      throw new probeOk.ApiError('Not found', 404);
+    },
+  });
+  probeOk.render('place-fp', 'pg-1');
+  await tick();
+  probeOk.render('place-fp', 'pg-1');
+  await tick();
+  const okNodes = probeOk.render('place-fp', 'pg-1');
+  assert.ok(okNodes.find(n => n.props?.['data-testid'] === 'place-fanpage-mode-banner'), 'Probe 200 OK auto-activates Fanpage mode');
+  assert.equal(okNodes.find(n => n.props?.['data-testid'] === 'place-fanpage-mode-error'), undefined, 'Probe 200 OK clears/avoids unauthorized banner');
+  assert.equal(okNodes.filter(n => n.type === 'FanpageReplyComposer').length, 1, 'Fanpage reply composer active after probe 200 OK');
+
+  // 2. Mid-flight abort on primaryReload does NOT lock out re-probe on retry
+  let failPrimary = true;
+  let probeAttempt = 0;
+  let rejectFirstProbe;
+  const abortedProbe = mountPlaceDetail({
+    locale: 'en',
+    session: { accountId: 'stranger-1', email: 's@example.test', accessToken: 'tok', refreshToken: 'ref' },
+    fanpageResponder: async fn => (fn === 'getPlaceFanpageProfile' ? sampleFanpageProfile : false),
+    responder: async (path, options) => {
+      if (path === '/api/places/place-fp') {
+        if (failPrimary) throw new abortedProbe.ApiError('Transient failure', 503);
+        return { ...PLACE_A, id: 'place-fp' };
+      }
+      if (path === '/api/places/place-fp/rating') return { placeId: 'place-fp', rating: 5, nReview: 1, summaryVersion: 1 };
+      if (path.includes('actingFanpageId=pg-other')) {
+        probeAttempt++;
+        if (probeAttempt === 1) {
+          options?.signal?.addEventListener?.('abort', () => {
+            rejectFirstProbe?.(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+          });
+          return new Promise((_, reject) => { rejectFirstProbe = reject; });
+        }
+        throw new abortedProbe.ApiError('Forbidden', 403);
+      }
+      if (path.startsWith('/api/places/place-fp/posts')) return makePosts(false);
+      throw new abortedProbe.ApiError('Not found', 404);
+    },
+  });
+  abortedProbe.render('place-fp', 'pg-other');
+  await tick();
+  const retryNodes = abortedProbe.render('place-fp', 'pg-other');
+  const retryBtn = retryNodes.find(n => n.type === 'button' && n.props?.children === 'Retry');
+  assert.ok(retryBtn, 'Primary Retry button rendered');
+  failPrimary = false;
+  retryBtn.props.onClick();
+  abortedProbe.render('place-fp', 'pg-other');
+  await tick();
+  abortedProbe.render('place-fp', 'pg-other');
+  await tick();
+  const retriedNodes = abortedProbe.render('place-fp', 'pg-other');
+  assert.equal(probeAttempt, 2, 'Aborted probe does not lock out subsequent effect re-probe');
+  assert.ok(retriedNodes.find(n => n.props?.['data-testid'] === 'place-fanpage-mode-error'), 'Second settled 403 probe renders unauthorized banner');
+
+  // 3. Non-403/400 error (e.g., 500) does NOT render unauthorized alert
+  const serverErr = mountPlaceDetail({
+    locale: 'en',
+    session: { accountId: 'stranger-1', email: 's@example.test', accessToken: 'tok', refreshToken: 'ref' },
+    fanpageResponder: async fn => (fn === 'getPlaceFanpageProfile' ? sampleFanpageProfile : false),
+    responder: async path => {
+      if (path === '/api/places/place-fp') return { ...PLACE_A, id: 'place-fp' };
+      if (path === '/api/places/place-fp/rating') return { placeId: 'place-fp', rating: 5, nReview: 1, summaryVersion: 1 };
+      if (path.includes('actingFanpageId=pg-other')) throw new serverErr.ApiError('Internal server error', 500);
+      if (path.startsWith('/api/places/place-fp/posts')) return makePosts(false);
+      throw new serverErr.ApiError('Not found', 404);
+    },
+  });
+  serverErr.render('place-fp', 'pg-other');
+  await tick();
+  serverErr.render('place-fp', 'pg-other');
+  await tick();
+  const serverErrNodes = serverErr.render('place-fp', 'pg-other');
+  assert.equal(serverErrNodes.find(n => n.props?.['data-testid'] === 'place-fanpage-mode-error'), undefined, '500 probe error does NOT show unauthorized banner');
+});
+
 test('SE214-43 Task 15: /places/[id]/page.tsx forwards decoded id key and first non-blank actingFanpageId searchParam', async () => {
   const exports = {};
   const routeJsx = (type, props, key) => ({ type, props, key });
