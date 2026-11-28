@@ -7,14 +7,21 @@ import * as i18n from '../src/lib/i18n.ts';
 import * as placeContract from '../src/lib/place-contract.ts';
 import * as placePostContract from '../src/lib/place-post-contract.ts';
 import * as savedContract from '../src/lib/saved-contract.ts';
+import * as fanpageContract from '../src/lib/fanpage-contract.ts';
 
 const test = (name, run) => nodeTest(name, { timeout: 1500 }, run);
 const jsx = (type, props) => ({ type, props });
 const flatten = tree => Array.isArray(tree) ? tree.flatMap(flatten) : tree && typeof tree === 'object' ? [tree, ...flatten(tree.props?.children)] : [];
 const tick = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
 
-function mountPlaceDetail({ responder, session = null, locale = 'vi', placeRevisions: initialPlaceRevisions = {} }) {
-  const slots = [], pendingEffects = [], calls = [], requests = [], listeners = new Set(), opened = [];
+function mountPlaceDetail({
+  responder,
+  fanpageResponder,
+  session = null,
+  locale = 'vi',
+  placeRevisions: initialPlaceRevisions = {},
+}) {
+  const slots = [], pendingEffects = [], calls = [], requests = [], fanpageCalls = [], listeners = new Set(), opened = [];
   let cursor = 0, version = 1, placeRevisions = { ...initialPlaceRevisions };
   const hooks = {
     useRef: v => (slots[cursor++] ??= { current: v }),
@@ -69,6 +76,30 @@ function mountPlaceDetail({ responder, session = null, locale = 'vi', placeRevis
         if (name === './place-attributes-summary' || name === '@/components/place-attributes-summary') return { PlaceAttributesSummary: 'PlaceAttributesSummary' };
         if (name === './secure-media' || name === '@/components/secure-media') return { SecureImage: 'SecureImage' };
         if (name === './review-community-rating' || name === '@/components/review-community-rating') return { ReviewCommunityRating: 'ReviewCommunityRating' };
+        if (name === './place-official-fanpage' || name === '@/components/place-official-fanpage') return { PlaceOfficialFanpageSection: 'PlaceOfficialFanpageSection' };
+        if (name === './fanpage-review-replies' || name === '@/components/fanpage-review-replies') {
+          return {
+            FanpageRepliesList: 'FanpageRepliesList',
+            FanpageReplyComposer: 'FanpageReplyComposer',
+            mergeFanpageReply: (existing, incoming) => {
+              const idx = existing.findIndex(r => r.id === incoming.id);
+              return idx >= 0 ? existing.map((r, i) => (i === idx ? incoming : r)) : [...existing, incoming];
+            },
+          };
+        }
+        if (name === '@/lib/fanpage-api') {
+          return {
+            getPlaceFanpageProfile: async (placeId, options) => {
+              fanpageCalls.push(['getPlaceFanpageProfile', placeId, options]);
+              return fanpageResponder ? fanpageResponder('getPlaceFanpageProfile', placeId, options) : null;
+            },
+            isManagedFanpage: async pageId => {
+              fanpageCalls.push(['isManagedFanpage', pageId]);
+              return fanpageResponder ? fanpageResponder('isManagedFanpage', pageId) : false;
+            },
+          };
+        }
+        if (name === '@/lib/fanpage-contract') return fanpageContract;
         if (name === '@/components/ui/button' || name === './ui/button') return { Button: 'button' };
         if (name === '@/lib/place-contract') return placeContract;
         if (name === '@/lib/place-post-contract') return placePostContract;
@@ -78,14 +109,14 @@ function mountPlaceDetail({ responder, session = null, locale = 'vi', placeRevis
     },
   );
   return {
-    calls, requests, opened, ApiError,
+    calls, requests, fanpageCalls, opened, ApiError,
     get subscriberCount() { return listeners.size; },
     bumpVersion: () => { version++; listeners.forEach(fn => fn()); },
     bumpPlaceRevision: placeId => { placeRevisions = { ...placeRevisions, [placeId]: (placeRevisions[placeId] ?? 0) + 1 }; },
     setSession: next => { session = next; },
-    render(id) {
+    render(id, initialActingFanpageId) {
       cursor = 0;
-      const tree = exports.PlaceDetail({ id });
+      const tree = exports.PlaceDetail({ id, initialActingFanpageId });
       for (const run of pendingEffects.splice(0)) run();
       return flatten(tree);
     },
@@ -615,4 +646,183 @@ test('SE214-34: mounts PlaceAttributesSummary with placeId/authenticated/locale/
   const closedAttr = closed.render('place-arch').find(n => n.type === 'PlaceAttributesSummary');
   assert.ok(closedAttr, 'AT-49: historical Pros/Cons remain mounted on PERMANENTLY_CLOSED archive pages');
   assert.equal(closedAttr.props.authenticated, false);
+});
+
+test('SE214-43 Task 14: PlaceDetail mounts official fanpage profile, gates Fanpage mode AC3 guardrails, handles initialActingFanpageId, and merges replies', async () => {
+  const sampleFanpageProfile = {
+    fanpageId: 'pg-1',
+    fanpageName: 'Góc Sân Official',
+    placeId: 'place-fp',
+    officialVerified: true,
+    dataSource: 'FANPAGE_SELF_DECLARED',
+    openingHours: { mon: '08:00 - 22:00' },
+    galleryImages: [],
+    menuImages: [],
+    catalogImages: [],
+    menuItems: [],
+    catalogItems: [],
+    amenities: [{ id: 'wifi', name: 'Wi-Fi' }],
+    amenityIds: ['wifi'],
+    updatedAt: '2026-11-28T07:00:00.000Z',
+  };
+
+  const replyObj = {
+    id: 'rep-1',
+    reviewId: 'rev-public',
+    placeId: 'place-fp',
+    fanpageId: 'pg-1',
+    fanpageName: 'Góc Sân Official',
+    official: true,
+    content: 'Existing reply',
+    createdAt: '2026-11-28T08:00:00.000Z',
+    updatedAt: '2026-11-28T08:00:00.000Z',
+  };
+
+  const makePosts = fanpageMode => ({
+    content: [
+      {
+        postId: 'rev-public',
+        postType: 'REVIEW',
+        visibility: 'PUBLIC',
+        placeId: 'place-fp',
+        publishStatus: 'PUBLISHED',
+        publishedAt: '2026-11-28T07:30:00.000Z',
+        accessMode: 'FULL',
+        author: { id: 'owner-1', displayName: 'Manager Self' },
+        content: 'Great coffee',
+        review: { authorScore: 5 },
+        fanpageReplies: [replyObj],
+        permissions: { canViewAuthor: true, canReact: true, canComment: true, canRate: !fanpageMode, canFanpageReply: fanpageMode },
+      },
+      {
+        postId: 'rev-anon',
+        postType: 'REVIEW',
+        visibility: 'FRIENDS',
+        placeId: 'place-fp',
+        publishStatus: 'PUBLISHED',
+        accessMode: 'ANONYMOUS_READ_ONLY',
+        author: null,
+        authorDisplay: 'Người dùng ẩn danh',
+        content: 'Anon review',
+        fanpageReplies: [{ ...replyObj, id: 'rep-anon-1', reviewId: 'rev-anon' }],
+        permissions: { canViewAuthor: false, canReact: false, canComment: false, canRate: false, canFanpageReply: false },
+      },
+      {
+        postId: 'share-friends',
+        postType: 'SHARE',
+        visibility: 'FRIENDS',
+        placeId: 'place-fp',
+        publishStatus: 'PUBLISHED',
+        publishedAt: '2026-11-28T07:45:00.000Z',
+        accessMode: 'FULL',
+        author: { id: 'friend-9', displayName: 'Friend' },
+        content: 'Friends share',
+        permissions: { canViewAuthor: true, canReact: true, canComment: true, canRate: false, canFanpageReply: false },
+      },
+    ],
+    page: 0,
+    size: 20,
+    totalElements: 3,
+    totalPages: 1,
+    last: true,
+  });
+
+  // 1. Authorized manager auto-enters via initialActingFanpageId='pg-1', enforces AC3 guardrails, merges reply, and switches back cleanly without snapping back
+  const m = mountPlaceDetail({
+    locale: 'en',
+    session: { accountId: 'owner-1', email: 'owner@example.test', accessToken: 'tok', refreshToken: 'ref' },
+    fanpageResponder: async (fn) => {
+      if (fn === 'getPlaceFanpageProfile') return sampleFanpageProfile;
+      if (fn === 'isManagedFanpage') return true;
+      return null;
+    },
+    responder: async path => {
+      if (path === '/api/places/place-fp') return { ...PLACE_A, id: 'place-fp' };
+      if (path === '/api/places/place-fp/rating') return { placeId: 'place-fp', rating: 4.5, nReview: 2, summaryVersion: 1 };
+      if (path.includes('/posts')) return makePosts(path.includes('actingFanpageId=pg-1'));
+      throw new m.ApiError('Not found', 404);
+    },
+  });
+
+  m.render('place-fp', 'pg-1');
+  await tick();
+  m.render('place-fp', 'pg-1');
+  await tick();
+  const fpNodes = m.render('place-fp', 'pg-1');
+
+  assert.ok(fpNodes.find(n => n.type === 'PlaceOfficialFanpageSection'), 'Mounts PlaceOfficialFanpageSection');
+  assert.ok(fpNodes.find(n => n.props?.['data-testid'] === 'place-fanpage-mode-banner'), 'Auto-enters Fanpage mode when initialActingFanpageId matches verified managed fanpage');
+  assert.equal(fpNodes.find(n => n.props?.id === 'placeWritePostBtn'), undefined, 'AC3: hides #placeWritePostBtn in Fanpage mode');
+  assert.equal(fpNodes.filter(n => n.props?.['data-testid'] === 'place-post-save-btn').length, 0, 'AC3: hides Save buttons in Fanpage mode');
+  assert.equal(fpNodes.some(n => n.props?.href === '/post/share-friends'), false, 'AC3: hides /post/[id] link on non-own FRIENDS post in Fanpage mode');
+  assert.ok(fpNodes.some(n => n.props?.href === '/post/rev-public'), 'Keeps /post/[id] link on PUBLIC review');
+
+  const ratingWidget = fpNodes.find(n => n.type === 'ReviewCommunityRating');
+  assert.equal(ratingWidget?.props?.actingFanpageId, 'pg-1');
+  assert.equal(ratingWidget?.props?.canRate, false);
+  assert.ok(ratingWidget?.props?.fanpageModeHint);
+
+  assert.equal(fpNodes.filter(n => n.type === 'FanpageRepliesList').length, 2, 'Renders FanpageRepliesList on both FULL and ANONYMOUS_READ_ONLY reviews');
+  const composers = fpNodes.filter(n => n.type === 'FanpageReplyComposer');
+  assert.equal(composers.length, 1, 'Mounts FanpageReplyComposer only when canFanpageReply === true');
+
+  // Merge created reply optimistically
+  composers[0].props.onReplyCreated({
+    ...replyObj,
+    id: 'rep-2',
+    content: 'Second official reply',
+  });
+  const afterReplyNodes = m.render('place-fp', 'pg-1');
+  const firstRepliesList = afterReplyNodes.find(n => n.type === 'FanpageRepliesList');
+  assert.equal(firstRepliesList?.props?.replies?.length, 2, 'onReplyCreated merges reply immediately');
+
+  // Switch back to Personal mode: stays Personal and does not snap back on re-render
+  const switchPersonalBtn = afterReplyNodes.find(n => n.props?.['data-testid'] === 'place-identity-switch-to-personal');
+  assert.ok(switchPersonalBtn);
+  switchPersonalBtn.props.onClick();
+  await tick();
+  const personalNodes = m.render('place-fp', 'pg-1');
+  assert.equal(personalNodes.find(n => n.props?.['data-testid'] === 'place-fanpage-mode-banner'), undefined, 'Switched back to Personal mode without snapping back');
+  assert.ok(personalNodes.find(n => n.props?.id === 'placeWritePostBtn'), 'Restores #placeWritePostBtn in Personal mode');
+  assert.ok(personalNodes.find(n => n.props?.['data-testid'] === 'place-identity-switch-to-fanpage'), 'Personal mode shows Switch to Fanpage button');
+
+  // 2. Guest with initialActingFanpageId never passes query param and shows guest hint
+  const guest = mountPlaceDetail({
+    locale: 'en',
+    session: null,
+    fanpageResponder: async fn => (fn === 'getPlaceFanpageProfile' ? sampleFanpageProfile : false),
+    responder: async path => {
+      if (path === '/api/places/place-fp') return { ...PLACE_A, id: 'place-fp' };
+      if (path === '/api/places/place-fp/rating') return { placeId: 'place-fp', rating: null, nReview: 0, summaryVersion: 1 };
+      if (path.startsWith('/api/places/place-fp/posts')) return makePosts(false);
+      throw new guest.ApiError('Not found', 404);
+    },
+  });
+  guest.render('place-fp', 'pg-1');
+  await tick();
+  const guestNodes = guest.render('place-fp', 'pg-1');
+  assert.equal(guest.calls.some(p => p.includes('actingFanpageId')), false, 'Guest never attaches actingFanpageId');
+  assert.ok(JSON.stringify(guestNodes).includes(i18n.translate('en', 'place.fanpageModeGuestHint')));
+
+  // 3. Unauthorized initialActingFanpageId probes once, shows error alert, and stays in Personal mode
+  const unauth = mountPlaceDetail({
+    locale: 'en',
+    session: { accountId: 'stranger-1', email: 's@example.test', accessToken: 'tok', refreshToken: 'ref' },
+    fanpageResponder: async fn => (fn === 'getPlaceFanpageProfile' ? sampleFanpageProfile : false),
+    responder: async path => {
+      if (path === '/api/places/place-fp') return { ...PLACE_A, id: 'place-fp' };
+      if (path === '/api/places/place-fp/rating') return { placeId: 'place-fp', rating: null, nReview: 0, summaryVersion: 1 };
+      if (path.includes('actingFanpageId=pg-other')) throw new unauth.ApiError('Forbidden', 403);
+      if (path.startsWith('/api/places/place-fp/posts')) return makePosts(false);
+      throw new unauth.ApiError('Not found', 404);
+    },
+  });
+  unauth.render('place-fp', 'pg-other');
+  await tick();
+  unauth.render('place-fp', 'pg-other');
+  await tick();
+  const unauthNodes = unauth.render('place-fp', 'pg-other');
+  assert.equal(unauth.calls.filter(p => p.includes('actingFanpageId=pg-other')).length, 1, 'Fires one-shot unauthorized probe');
+  const errNode = unauthNodes.find(n => n.props?.['data-testid'] === 'place-fanpage-mode-error');
+  assert.ok(errNode, 'Shows place-fanpage-mode-error alert');
 });
