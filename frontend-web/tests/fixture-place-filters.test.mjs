@@ -228,11 +228,13 @@ test('GET /api/places filters by categoryId + minRating using ReviewScoring pari
   assert.equal(unratedDetail.payload.data.reviewCount, 0);
 });
 
-test('GET /api/places rejects deferred attributeIds/amenityIds, unknown/duplicate params, bad minRating, and oversized q with 400', async () => {
+test('GET /api/places rejects unknown attributeIds/amenityIds, unknown/duplicate params, bad minRating, and oversized q with 400', async () => {
   await seedPlaces();
+  assert.equal((await call('/api/places?attributeIds=quiet-space')).response.status, 200);
+  assert.equal((await call('/api/places?amenityIds=wifi')).response.status, 200);
   const badQueries = [
-    '/api/places?attributeIds=quiet-space',
-    '/api/places?amenityIds=wifi',
+    '/api/places?attributeIds=unknown-attr',
+    '/api/places?amenityIds=unknown-amenity',
     '/api/places?unknown=1',
     '/api/places?minRating=3&minRating=4',
     '/api/places?q=a&q=b',
