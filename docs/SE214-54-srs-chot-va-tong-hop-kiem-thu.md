@@ -118,14 +118,16 @@
 
 > **Nguyên tắc đối soát AC2:**
 > - Bao phủ đủ **50 AT chính thức (`AT-01`–`AT-50`)** (gồm toàn bộ dải `AT-01`–`AT-49` của AC2 và `AT-50` từ SRS v1.4 rev) cùng **9 test case bổ trợ Jira (`TC-N01`–`TC-N07`, `TC-SH01`–`TC-SH02`)**.
-> - Mỗi dòng ghi đủ **Actor**, **Đầu vào / Fixture**, **Build SHA & CI Run ID**, tách rõ **Kết quả CI tự động** và **Kết quả Cổng Phát hành (`REL`)** cùng **Bug / Blocker còn mở**.
-> - **Mọi ca chưa chạy E2E trên môi trường tích hợp/production thật (`#90`, `#93`) đều được ghi trung thực là `BLOCKED` ở cột `Kết quả REL`** — tuyệt đối **không** tự nâng lên `PASS`.
+> - Mỗi dòng ghi đủ **Actor**, **Đầu vào / Fixture**, **Build SHA & CI Run ID** tách bạch chính xác theo lịch sử GitHub Actions:
+>   - `69d4122 · Run 45988271724`: Run CI xanh chạy trực tiếp trên merge commit `69d4122` của `main` *(tương ứng nhánh PR `#132` chạy xanh tại `854e9df · Run 45986226703`)*.
+>   - `d700ddb · Run 45992368739`: Run CI trên nhánh PR `#133` (`SE214-47`), job tổng `Build and test = failure` do `G4ChatStompLiveAcceptanceTest.ac2_*` lỗi echo ở bước `AT-36`, trong khi các suite Fanpage/Post/Gateway/Guard đạt PASS; bản sửa `2aa1d81`/`bf2a455` đã merge vào `33a7e7f` nhưng Run `46121711546` trên `33a7e7f` fail tại `steps=0` do hết quota Actions tổ chức nên chờ re-run.
+> - Tách rõ **Kết quả CI tự động** và **Kết quả Cổng Phát hành (`REL`)** cùng **Bug / Blocker còn mở**. **Mọi ca chưa chạy E2E trên môi trường tích hợp/production thật (`#90`, `#93`) đều được ghi trung thực là `BLOCKED` ở cột `Kết quả REL`** — tuyệt đối **không** tự nâng lên `PASS`.
 
 ### 3.1. Bảng tổng hợp số liệu
 
 | Phạm vi | Tổng | CI tự động `PASS` | CI tự động `BLOCKED` | `FAIL` xác nhận | Kết quả `REL` (Live E2E) `PASS` | Kết quả `REL` (Live E2E) `BLOCKED` |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **50 AT chính thức (`AT-01`–`AT-50`)** | 50 | 49 | 1 (`AT-35`) | 0 | **0** | **50** |
+| **50 AT chính thức (`AT-01`–`AT-50`)** | 50 | 48 | 2 (`AT-35`, `AT-36`) | 0 | **0** | **50** |
 | **9 TC bổ trợ Jira (`TC-N01`–`N07`, `TC-SH01`–`SH02`)** | 9 | 7 | 2 (`TC-N02`, `TC-N04`) | 0 | **0** | **9** |
 | **5 tiêu chí Demo SRS §1.1.6 (a)–(e)** | 5 | 4 *(CI unit/PG/Chrome)* | 1 *(e: Chat live)* | 0 | **0** | **5** *(chờ `#90`, `#93`, `#94`)* |
 
@@ -135,70 +137,70 @@
 
 | AT | Actor | Đầu vào / Fixture chuẩn | Build SHA & CI Run đã xác minh | CI tự động | Kết quả `REL` (Live) | Bug / Blocker còn mở |
 | :---: | :--- | :--- | :--- | :---: | :---: | :--- |
-| **AT-01** | User | Proposal đủ tên/địa chỉ/category nhưng `0` ảnh | `9f553ba` / `69d4122` · Run `45610988559`, `45986226703` | **PASS** | **BLOCKED** | Chờ E2E live `#90` / `#93` |
-| **AT-02** | User, Stranger, Guest | `REVIEW` gắn Proposal `PENDING` | `9f553ba` · Run `45610988559` | **PASS** | **BLOCKED** | Chờ E2E live `#90` / `#93` |
-| **AT-03** | Admin | Approve Proposal có 2 Post chờ, retry cùng key, rồi gửi quyết định ngược | `9f553ba` · Run `45610988559` | **PASS** | **BLOCKED** | Chờ E2E live `#90` / `#93` |
-| **AT-04** | Admin, Author | Reject Proposal có Post chờ | `9f553ba` · Run `45610988559` | **PASS** | **BLOCKED** | `PostDiscardedMongoTest` (3 ca) skipped thiếu MongoDB thật; chờ `#90` / `#93` |
-| **AT-05** | User | SHARE có sao; REVIEW thiếu sao; REVIEW `A=4`; đổi `PostType` | `9f553ba` / `69d4122` · Run `45610988559`, `45986226703` | **PASS** | **BLOCKED** | Chờ E2E live `#90` / `#93` |
-| **AT-06** | Guest, Stranger | Đọc `REVIEW FRIENDS` tại Place; thử react/comment/rate | `69d4122` · Run `45986226703` | **PASS** | **BLOCKED** | Chờ review bảo mật `#88` & E2E live `#90` / `#93` |
-| **AT-07** | Stranger | Đọc Feed, Profile tác giả và Search đối với `REVIEW FRIENDS` | `69d4122` · Run `45986226703` | **PASS** | **BLOCKED** | Chờ `#88` & E2E live `#90` / `#93` |
-| **AT-08** | Follower (chưa kết bạn) | Mở `SHARE FRIENDS` & `REVIEW FRIENDS` qua Feed/Profile/Place | `69d4122` · Run `45986226703` | **PASS** | **BLOCKED** | Chờ `#88` & E2E live `#90` / `#93` |
-| **AT-09** | Fanpage X (đúng Place), Fanpage Y (sai Place) | Cùng đọc `REVIEW FRIENDS` tại Place X | `69d4122` / `d700ddb` · Run `45986226703`, `45992368739` | **PASS** | **BLOCKED** | Chờ UI `#83` (PR `#136`), 2 điểm mở PR `#74`, `#88` & `#90` |
-| **AT-10** | Author | Fixture `F-1` (`A=4, n=0`) | `69d4122` · Run `45986226703` | **PASS** | **BLOCKED** | Chờ E2E live `#90` / `#93` |
-| **AT-11** | Author, 2 Raters | Fixture `F-2` (`A=4`, votes `[5,3]`) | `69d4122` · Run `45986226703` | **PASS** | **BLOCKED** | Chờ E2E live `#90` / `#93` |
-| **AT-12** | Rater | Fixture `F-2`: đổi vote `5→3` | `69d4122` · Run `45986226703` | **PASS** | **BLOCKED** | Chờ E2E live `#90` / `#93` |
-| **AT-13** | Author | Tự gọi `PUT community-rating` trên REVIEW của mình | `69d4122` · Run `45986226703` | **PASS** | **BLOCKED** | Chờ E2E live `#90` / `#93` |
-| **AT-14** | Author X | Fixture `F-4` & `F-7`: xóa `R2` mới nhất rồi tạo REVIEW mới `<30×24h` | `69d4122` · Run `45986226703` | **PASS** | **BLOCKED** | Theo dõi `TD-POST-04` (`summaryVersion` hard-delete) trong `#91`; chờ `#90` |
-| **AT-15** | Author | Tạo REVIEW hợp lệ lần đầu (`edit_count=0`) | `69d4122` · Run `45986226703` | **PASS** | **BLOCKED** | Chờ E2E live `#90` / `#93` |
-| **AT-16** | Author | `PATCH` chỉ đổi `content` khi `edit_count=0` | `69d4122` · Run `45986226703` | **PASS** | **BLOCKED** | Chờ E2E live `#90` / `#93` |
-| **AT-17** | Author | Một `PATCH` đổi đồng thời `authorScore` + `attributes` khi `edit_count=1` | `69d4122` · Run `45986226703` | **PASS** | **BLOCKED** | Chờ E2E live `#90` / `#93` |
-| **AT-18** | Author | `PATCH` sửa `authorScore` khi `edit_count=2` | `69d4122` · Run `45986226703` | **PASS** | **BLOCKED** | Chờ E2E live `#90` / `#93` |
-| **AT-19** | Author | Fixture `F-6`: 2 `PATCH` đồng thời khác key + retry cùng key | `69d4122` · Run `45986226703` | **PASS** | **BLOCKED** | Rà `TD-POST-01` (`updateReview` Feign) trong `#91`; chờ `#90` |
-| **AT-20** | Author | `PATCH` đổi `placeId` / `postType` REVIEW đã publish | `69d4122` · Run `45986226703` | **PASS** | **BLOCKED** | Chờ E2E live `#90` / `#93` |
-| **AT-21** | User B (không phải tác giả) | `PATCH` REVIEW của User A | `69d4122` · Run `45986226703` | **PASS** | **BLOCKED** | Chờ `#88` & E2E live `#90` |
-| **AT-22** | Author X, Admin | REVIEW chờ Proposal vi phạm cooldown `30×24h` khi Admin duyệt | `9f553ba` · Run `45610988559` | **PASS** | **BLOCKED** | `PostDiscardedMongoTest` (3 ca) skipped thiếu MongoDB thật; chờ `#90` |
-| **AT-23** | User | Place `TEMPORARILY_CLOSED`: tạo `SHARE` và `REVIEW` | `69d4122` · Run `45986226703` | **PASS** | **BLOCKED** | Chờ E2E live `#90` / `#93` |
-| **AT-24** | Author X, Y, Admin | Fixture `F-3` & `F-4`: tính `R=4.25` rồi gỡ `R2` → `R=3.5` | `69d4122` · Run `45986226703` | **PASS** | **BLOCKED** | Chờ E2E live `#90` / `#93` |
-| **AT-25** | Author X | 2 REVIEW cùng Place cùng trả lời 1 thuộc tính (`5` cũ, `2` mới) | `69d4122` · Run `45986226703` | **PASS** | **BLOCKED** | Chờ E2E live `#90` / `#93` |
-| **AT-26** | Author X | Sửa `R_old` đổi thuộc tính thành `4` khi đã có `R_new=2` | `69d4122` · Run `45986226703` | **PASS** | **BLOCKED** | Chờ E2E live `#90` / `#93` |
-| **AT-27** | 4–5 Authors | Fixture `F-5`: `[5,4,2,3]` (50%), thêm `5` (60%), `[1,2,2,4]` (75% âm) | `69d4122` · Run `45986226703` | **PASS** | **BLOCKED** | Issue `#79` chưa bấm đóng (PR `#124` đã merge `2564dfe`); chờ `#90` |
-| **AT-28** | Guest / User | Place có 7 Ưu, 3 Nhược, 2 chưa phân loại (`expanded=true`) | `69d4122` · Run `45986226703` | **PASS** | **BLOCKED** | Chờ E2E live `#90` / `#93` |
-| **AT-29** | Guest / User | Như `AT-28`, xem mặc định (`expanded=false`, ≤5 Ưu & ≤2 Nhược) | `69d4122` · Run `45986226703` | **PASS** | **BLOCKED** | Chờ E2E live `#90` / `#93` |
-| **AT-30** | Author, Outsider | Đổi `FRIENDS→PUBLIC`, `PUBLIC→FRIENDS`; outsider mở URL media `FRIENDS` | `69d4122` · Run `45986226703` | **PASS** | **BLOCKED** | `LegacyPostMediaMigrationMinioTest` (1 ca) skipped thiếu MinIO; điểm mở media Fanpage (PR `#74`); `#88` & `#90` |
-| **AT-31** | Fanpage Admin thường | Gọi API tự nâng vai trò lên `OWNER` | `d700ddb` (`33a7e7f`) · Run `45992368739` | **PASS** | **BLOCKED** | Chờ UI `#83` (PR `#136`), `#88`, `#90` |
-| **AT-32** | Admin, 2 Ứng viên Fanpage | Duyệt hồ sơ Fanpage thứ 2 cho Place đã có Official Fanpage | `d700ddb` (`33a7e7f`) · Run `45992368739` | **PASS** | **BLOCKED** | Chờ UI `#83` (PR `#136`) & `#90` |
-| **AT-33** | Fanpage Manager | Gọi API sửa/xóa `REVIEW` của User | `d700ddb` (`33a7e7f`) · Run `45992368739` | **PASS** | **BLOCKED** | Chờ UI `#83` (PR `#136`), `#88`, `#90` |
-| **AT-34** | Fanpage, Friend, Outsider | Fanpage phản hồi `REVIEW FRIENDS`; Friend & Outsider xem tại Place | `d700ddb` (`33a7e7f`) · Run `45992368739` | **PASS** | **BLOCKED** | Chờ UI `#83` (PR `#136`), `#88`, `#90` |
-| **AT-35** *(Chat P0)* | Stranger, Fanpage | Gửi chat request, thử nhắn trực tiếp & gọi thẳng API tạo Conversation trước Accept | `d700ddb` → sửa echo `2aa1d81`/`bf2a455` (`33a7e7f`) · Run `45992368739` | **BLOCKED** *(chờ re-run CI)* | **BLOCKED** *(CHƯA XÁC MINH LIVE)* | Quota GitHub Actions org chặn re-run `33a7e7f`; thiếu MongoDB thật (`ChatRequestStompSmokeTest` 3 ca); UI `#85` (PR `#134`); `#87`, `#88`, `#90`, `#93` |
-| **AT-36** *(Chat P0)* | Recipient, Stranger | Accept vs Reject Chat request đang `PENDING` | `d700ddb` (`33a7e7f`) · Run `45992368739` | **PASS** *(in-memory repo)* | **BLOCKED** *(CHƯA XÁC MINH LIVE)* | Thiếu MongoDB thật; UI `#85` (PR `#134`); `#87`, `#88`, `#90`, `#93` |
-| **AT-37** *(Block & Chat)* | User A, User B | A block B sau khi đã có lịch sử; B thử comment/react/rate/chat/follow | `69d4122` / `d700ddb` · Run `45986226703`, `45992368739` | **PASS** | **BLOCKED** *(CHƯA XÁC MINH LIVE)* | `TD-FE-02` (hủy Follow 2 chiều nguyên tử ở `user-service` cho `#91`); UI `#85` (PR `#134`); MongoDB thật; `#90` |
-| **AT-38** | Guest / User | Tìm `"Sóc"`, `"Lê Lợi"`, `"yên tĩnh"` (từ khóa chỉ có trong REVIEW) | `69d4122` · Run `45986226703` | **PASS** | **BLOCKED** | Theo dõi p95 `TD-POST-02` trên seed lớn; chờ `#90` / `#93` |
-| **AT-39** | Backend / User | Migration Flyway `V1`–`V7`, đọc Post legacy & tạo Post mới | `69d4122` / `d700ddb` · Run `45986226703`, `45992368739` | **PASS** | **BLOCKED** | Chờ diễn tập backup/restore trên Azure VM (`#93`) |
-| **AT-40** | Reporter, Admin | Report `REVIEW` (kiểm `R` khi chờ) → Admin xác nhận vi phạm gỡ bài & fallback `R` | `69d4122` · Run `45986226703` | **PASS** | **BLOCKED** | Chờ E2E live `#90` / `#93` |
-| **AT-41** | User | Chọn ghim và kéo sang vị trí cuối cùng khi tạo Proposal | `9f553ba` · Run `45610988559` | **PASS** | **BLOCKED** | Chờ Google Maps JS API key thật (`BLK-01` / `#93`) |
-| **AT-42** | Guest / User | Mở trang Place đã duyệt kiểm tra ghim read-only đúng tọa độ | `9f553ba` · Run `45610988559` | **PASS** *(fixture)* | **BLOCKED** | Chờ Google Maps API key thật (`BLK-01` / `#93`) |
-| **AT-43** | Guest / User | Bấm nút "Chỉ đường" cho tọa độ `(10.7735, 106.6590)` | `9f553ba` · Run `45610988559` | **PASS** | **BLOCKED** | Chờ E2E live `#90` / `#93` |
-| **AT-44** | User, Admin | Gửi tọa độ `lat=91`, `lng=181`, `NaN`, đảo `lat/lng` | `9f553ba` · Run `45610988559` | **PASS** | **BLOCKED** | Chờ E2E live `#90` / `#93` |
-| **AT-45** | Guest, User, Admin | Tắt/chặn Google Maps trên trang Place và form Proposal | `9f553ba` · Run `45610988559` | **PASS** *(chặn mạng Chrome)* | **BLOCKED** | Chờ kiểm trên bản build có key Google Maps thật (`BLK-01` / `#93`) |
-| **AT-46** | Guest | Mở trang Place khi chưa cấp quyền GPS | `9f553ba` · Run `45610988559` | **PASS** | **BLOCKED** | Chờ kiểm live staging (`BLK-01` / `#93`) |
-| **AT-47** | Author | Sửa `SHARE` lần 1, lần 2 (`content` + `media`), thử lần 3 | `69d4122` · Run `45986226703` | **PASS** | **BLOCKED** | Chờ E2E live `#90` / `#93` |
-| **AT-48** | Fanpage Manager M | REVIEW/vote bằng tài khoản cá nhân vs bằng danh tính Fanpage | `d700ddb` (`33a7e7f`) · Run `45992368739` | **PASS** | **BLOCKED** | Chờ UI `#83` (PR `#136`), `#88`, `#90` |
-| **AT-49** | Guest, User, Fanpage | Place `PERMANENTLY_CLOSED`: đọc lịch sử vs mọi hành động ghi mới | `69d4122` / `d700ddb` · Run `45986226703`, `45992368739` | **PASS** | **BLOCKED** | Chờ E2E live `#90` / `#93` |
-| **AT-50** *(SRS v1.4 rev)* | Guest | Đăng ký thiếu SĐT, thiếu email, trùng SĐT active, đủ email+SĐT hợp lệ | `69d4122` · Run `45986226703` | **PASS** | **BLOCKED** | Chờ E2E live `#90` / `#93` |
+| **AT-01** | User | Proposal đủ tên/địa chỉ/category nhưng `0` ảnh | `9f553ba · Run 45610988559`; `69d4122 · Run 45988271724` | **PASS** | **BLOCKED** | Chờ E2E live `#90` / `#93` |
+| **AT-02** | User, Stranger, Guest | `REVIEW` gắn Proposal `PENDING` | `9f553ba · Run 45610988559` | **PASS** | **BLOCKED** | Chờ E2E live `#90` / `#93` |
+| **AT-03** | Admin | Approve Proposal có 2 Post chờ, retry cùng key, rồi gửi quyết định ngược | `9f553ba · Run 45610988559` | **PASS** | **BLOCKED** | Chờ E2E live `#90` / `#93` |
+| **AT-04** | Admin, Author | Reject Proposal có Post chờ | `9f553ba · Run 45610988559` | **PASS** | **BLOCKED** | `PostDiscardedMongoTest` (3 ca) skipped thiếu MongoDB thật; chờ `#90` / `#93` |
+| **AT-05** | User | SHARE có sao; REVIEW thiếu sao; REVIEW `A=4`; đổi `PostType` | `9f553ba · Run 45610988559`; `69d4122 · Run 45988271724` | **PASS** | **BLOCKED** | Chờ E2E live `#90` / `#93` |
+| **AT-06** | Guest, Stranger | Đọc `REVIEW FRIENDS` tại Place; thử react/comment/rate | `69d4122 · Run 45988271724` | **PASS** | **BLOCKED** | Chờ review bảo mật `#88` & E2E live `#90` / `#93` |
+| **AT-07** | Stranger | Đọc Feed, Profile tác giả và Search đối với `REVIEW FRIENDS` | `69d4122 · Run 45988271724` | **PASS** | **BLOCKED** | Chờ `#88` & E2E live `#90` / `#93` |
+| **AT-08** | Follower (chưa kết bạn) | Mở `SHARE FRIENDS` & `REVIEW FRIENDS` qua Feed/Profile/Place | `69d4122 · Run 45988271724` | **PASS** | **BLOCKED** | Chờ `#88` & E2E live `#90` / `#93` |
+| **AT-09** | Fanpage X (đúng Place), Fanpage Y (sai Place) | Cùng đọc `REVIEW FRIENDS` tại Place X | `69d4122 · Run 45988271724`; `d700ddb · Run 45992368739` *(chờ re-run trên `33a7e7f`)* | **PASS** | **BLOCKED** | Chờ UI `#83` (PR `#136`), 2 điểm mở PR `#74`, `#88` & `#90` |
+| **AT-10** | Author | Fixture `F-1` (`A=4, n=0`) | `69d4122 · Run 45988271724` | **PASS** | **BLOCKED** | Chờ E2E live `#90` / `#93` |
+| **AT-11** | Author, 2 Raters | Fixture `F-2` (`A=4`, votes `[5,3]`) | `69d4122 · Run 45988271724` | **PASS** | **BLOCKED** | Chờ E2E live `#90` / `#93` |
+| **AT-12** | Rater | Fixture `F-2`: đổi vote `5→3` | `69d4122 · Run 45988271724` | **PASS** | **BLOCKED** | Chờ E2E live `#90` / `#93` |
+| **AT-13** | Author | Tự gọi `PUT community-rating` trên REVIEW của mình | `69d4122 · Run 45988271724` | **PASS** | **BLOCKED** | Chờ E2E live `#90` / `#93` |
+| **AT-14** | Author X | Fixture `F-4` & `F-7`: xóa `R2` mới nhất rồi tạo REVIEW mới `<30×24h` | `69d4122 · Run 45988271724` | **PASS** | **BLOCKED** | Theo dõi `TD-POST-04` (`summaryVersion` hard-delete) trong `#91`; chờ `#90` |
+| **AT-15** | Author | Tạo REVIEW hợp lệ lần đầu (`edit_count=0`) | `69d4122 · Run 45988271724` | **PASS** | **BLOCKED** | Chờ E2E live `#90` / `#93` |
+| **AT-16** | Author | `PATCH` chỉ đổi `content` khi `edit_count=0` | `69d4122 · Run 45988271724` | **PASS** | **BLOCKED** | Chờ E2E live `#90` / `#93` |
+| **AT-17** | Author | Một `PATCH` đổi đồng thời `authorScore` + `attributes` khi `edit_count=1` | `69d4122 · Run 45988271724` | **PASS** | **BLOCKED** | Chờ E2E live `#90` / `#93` |
+| **AT-18** | Author | `PATCH` sửa `authorScore` khi `edit_count=2` | `69d4122 · Run 45988271724` | **PASS** | **BLOCKED** | Chờ E2E live `#90` / `#93` |
+| **AT-19** | Author | Fixture `F-6`: 2 `PATCH` đồng thời khác key + retry cùng key | `69d4122 · Run 45988271724` | **PASS** | **BLOCKED** | Rà `TD-POST-01` (`updateReview` Feign) trong `#91`; chờ `#90` |
+| **AT-20** | Author | `PATCH` đổi `placeId` / `postType` REVIEW đã publish | `69d4122 · Run 45988271724` | **PASS** | **BLOCKED** | Chờ E2E live `#90` / `#93` |
+| **AT-21** | User B (không phải tác giả) | `PATCH` REVIEW của User A | `69d4122 · Run 45988271724` | **PASS** | **BLOCKED** | Chờ `#88` & E2E live `#90` |
+| **AT-22** | Author X, Admin | REVIEW chờ Proposal vi phạm cooldown `30×24h` khi Admin duyệt | `9f553ba · Run 45610988559` | **PASS** | **BLOCKED** | `PostDiscardedMongoTest` (3 ca) skipped thiếu MongoDB thật; chờ `#90` |
+| **AT-23** | User | Place `TEMPORARILY_CLOSED`: tạo `SHARE` và `REVIEW` | `69d4122 · Run 45988271724` | **PASS** | **BLOCKED** | Chờ E2E live `#90` / `#93` |
+| **AT-24** | Author X, Y, Admin | Fixture `F-3` & `F-4`: tính `R=4.25` rồi gỡ `R2` → `R=3.5` | `69d4122 · Run 45988271724` | **PASS** | **BLOCKED** | Chờ E2E live `#90` / `#93` |
+| **AT-25** | Author X | 2 REVIEW cùng Place cùng trả lời 1 thuộc tính (`5` cũ, `2` mới) | `69d4122 · Run 45988271724` | **PASS** | **BLOCKED** | Chờ E2E live `#90` / `#93` |
+| **AT-26** | Author X | Sửa `R_old` đổi thuộc tính thành `4` khi đã có `R_new=2` | `69d4122 · Run 45988271724` | **PASS** | **BLOCKED** | Chờ E2E live `#90` / `#93` |
+| **AT-27** | 4–5 Authors | Fixture `F-5`: `[5,4,2,3]` (50%), thêm `5` (60%), `[1,2,2,4]` (75% âm) | `69d4122 · Run 45988271724` | **PASS** | **BLOCKED** | Issue `#79` chưa bấm đóng (PR `#124` đã merge `2564dfe`); chờ `#90` |
+| **AT-28** | Guest / User | Place có 7 Ưu, 3 Nhược, 2 chưa phân loại (`expanded=true`) | `69d4122 · Run 45988271724` | **PASS** | **BLOCKED** | Chờ E2E live `#90` / `#93` |
+| **AT-29** | Guest / User | Như `AT-28`, xem mặc định (`expanded=false`, ≤5 Ưu & ≤2 Nhược) | `69d4122 · Run 45988271724` | **PASS** | **BLOCKED** | Chờ E2E live `#90` / `#93` |
+| **AT-30** | Author, Outsider | Đổi `FRIENDS→PUBLIC`, `PUBLIC→FRIENDS`; outsider mở URL media `FRIENDS` | `69d4122 · Run 45988271724` | **PASS** | **BLOCKED** | `LegacyPostMediaMigrationMinioTest` (1 ca) skipped thiếu MinIO; điểm mở media Fanpage (PR `#74`); `#88` & `#90` |
+| **AT-31** | Fanpage Admin thường | Gọi API tự nâng vai trò lên `OWNER` | `d700ddb · Run 45992368739` *(chờ re-run trên `33a7e7f`)* | **PASS** | **BLOCKED** | Chờ UI `#83` (PR `#136`), `#88`, `#90` |
+| **AT-32** | Admin, 2 Ứng viên Fanpage | Duyệt hồ sơ Fanpage thứ 2 cho Place đã có Official Fanpage | `d700ddb · Run 45992368739` *(chờ re-run trên `33a7e7f`)* | **PASS** | **BLOCKED** | Chờ UI `#83` (PR `#136`) & `#90` |
+| **AT-33** | Fanpage Manager | Gọi API sửa/xóa `REVIEW` của User | `d700ddb · Run 45992368739` *(chờ re-run trên `33a7e7f`)* | **PASS** | **BLOCKED** | Chờ UI `#83` (PR `#136`), `#88`, `#90` |
+| **AT-34** | Fanpage, Friend, Outsider | Fanpage phản hồi `REVIEW FRIENDS`; Friend & Outsider xem tại Place | `d700ddb · Run 45992368739` *(chờ re-run trên `33a7e7f`)* | **PASS** | **BLOCKED** | Chờ UI `#83` (PR `#136`), `#88`, `#90` |
+| **AT-35** *(Chat P0)* | Stranger, Fanpage | Gửi chat request, thử nhắn trực tiếp & gọi thẳng API tạo Conversation trước Accept | `d700ddb · Run 45992368739` → sửa `2aa1d81` *(chờ re-run trên `33a7e7f`)* | **BLOCKED** *(chờ re-run CI)* | **BLOCKED** *(CHƯA XÁC MINH LIVE)* | Quota GitHub Actions org chặn re-run `33a7e7f` (Run `46121711546` fail ở `steps=0`); thiếu MongoDB thật (`ChatRequestStompSmokeTest` 3 ca); UI `#85` (PR `#134`); `#87`, `#88`, `#90`, `#93` |
+| **AT-36** *(Chat P0)* | Recipient, Stranger | Accept vs Reject Chat request đang `PENDING` | `d700ddb · Run 45992368739` *(FAIL tại `ac2_*`)* → sửa `2aa1d81` *(chờ re-run trên `33a7e7f`; riêng `ChatWebSocketStompIntegrationTest` PASS tại `69d4122 · Run 45988271724`)* | **BLOCKED** *(chờ re-run CI `G4ChatStompLiveAcceptanceTest` sau `2aa1d81`)* | **BLOCKED** *(CHƯA XÁC MINH LIVE)* | Fail echo ở bước Accept → nhắn STOMP 2 chiều tại Run `45992368739`, đã sửa ở `2aa1d81` nhưng chờ re-run CI trên `33a7e7f`; thiếu MongoDB thật; UI `#85` (PR `#134`); `#87`, `#88`, `#90`, `#93` |
+| **AT-37** *(Block & Chat)* | User A, User B | A block B sau khi đã có lịch sử; B thử comment/react/rate/chat/follow | `69d4122 · Run 45988271724`; `d700ddb · Run 45992368739` → sửa race `bf2a455` *(chờ re-run trên `33a7e7f`)* | **PASS** *(unit/PG; STOMP race fix `bf2a455` chờ re-run)* | **BLOCKED** *(CHƯA XÁC MINH LIVE)* | `TD-FE-02` (hủy Follow 2 chiều nguyên tử ở `user-service` cho `#91`); UI `#85` (PR `#134`); MongoDB thật; `#90` |
+| **AT-38** | Guest / User | Tìm `"Sóc"`, `"Lê Lợi"`, `"yên tĩnh"` (từ khóa chỉ có trong REVIEW) | `69d4122 · Run 45988271724` | **PASS** | **BLOCKED** | Theo dõi p95 `TD-POST-02` trên seed lớn; chờ `#90` / `#93` |
+| **AT-39** | Backend / User | Migration Flyway `V1`–`V7`, đọc Post legacy & tạo Post mới | `69d4122 · Run 45988271724`; `d700ddb · Run 45992368739` *(chờ re-run trên `33a7e7f`)* | **PASS** | **BLOCKED** | Chờ diễn tập backup/restore trên Azure VM (`#93`) |
+| **AT-40** | Reporter, Admin | Report `REVIEW` (kiểm `R` khi chờ) → Admin xác nhận vi phạm gỡ bài & fallback `R` | `69d4122 · Run 45988271724` | **PASS** | **BLOCKED** | Chờ E2E live `#90` / `#93` |
+| **AT-41** | User | Chọn ghim và kéo sang vị trí cuối cùng khi tạo Proposal | `9f553ba · Run 45610988559` | **PASS** | **BLOCKED** | Chờ Google Maps JS API key thật (`BLK-01` / `#93`) |
+| **AT-42** | Guest / User | Mở trang Place đã duyệt kiểm tra ghim read-only đúng tọa độ | `9f553ba · Run 45610988559` | **PASS** *(fixture)* | **BLOCKED** | Chờ Google Maps API key thật (`BLK-01` / `#93`) |
+| **AT-43** | Guest / User | Bấm nút "Chỉ đường" cho tọa độ `(10.7735, 106.6590)` | `9f553ba · Run 45610988559` | **PASS** | **BLOCKED** | Chờ E2E live `#90` / `#93` |
+| **AT-44** | User, Admin | Gửi tọa độ `lat=91`, `lng=181`, `NaN`, đảo `lat/lng` | `9f553ba · Run 45610988559` | **PASS** | **BLOCKED** | Chờ E2E live `#90` / `#93` |
+| **AT-45** | Guest, User, Admin | Tắt/chặn Google Maps trên trang Place và form Proposal | `9f553ba · Run 45610988559` | **PASS** *(chặn mạng Chrome)* | **BLOCKED** | Chờ kiểm trên bản build có key Google Maps thật (`BLK-01` / `#93`) |
+| **AT-46** | Guest | Mở trang Place khi chưa cấp quyền GPS | `9f553ba · Run 45610988559` | **PASS** | **BLOCKED** | Chờ kiểm live staging (`BLK-01` / `#93`) |
+| **AT-47** | Author | Sửa `SHARE` lần 1, lần 2 (`content` + `media`), thử lần 3 | `69d4122 · Run 45988271724` | **PASS** | **BLOCKED** | Chờ E2E live `#90` / `#93` |
+| **AT-48** | Fanpage Manager M | REVIEW/vote bằng tài khoản cá nhân vs bằng danh tính Fanpage | `d700ddb · Run 45992368739` *(chờ re-run trên `33a7e7f`)* | **PASS** | **BLOCKED** | Chờ UI `#83` (PR `#136`), `#88`, `#90` |
+| **AT-49** | Guest, User, Fanpage | Place `PERMANENTLY_CLOSED`: đọc lịch sử vs mọi hành động ghi mới | `69d4122 · Run 45988271724`; `d700ddb · Run 45992368739` *(chờ re-run trên `33a7e7f`)* | **PASS** | **BLOCKED** | Chờ E2E live `#90` / `#93` |
+| **AT-50** *(SRS v1.4 rev)* | Guest | Đăng ký thiếu SĐT, thiếu email, trùng SĐT active, đủ email+SĐT hợp lệ | `69d4122 · Run 45988271724` | **PASS** | **BLOCKED** | Chờ E2E live `#90` / `#93` |
 
 ### 3.3. Tổng hợp 9 Test Case bổ trợ Jira (`TC-N01`–`TC-N07`, `TC-SH01`–`TC-SH02`)
 
 | Mã TC | Phạm vi kiểm thử | Build SHA & Run ID | CI tự động | Kết quả `REL` (Live) | Blocker còn mở |
 | :---: | :--- | :--- | :---: | :---: | :--- |
-| **TC-N01** | Comment/Reaction của `REVIEW FRIENDS` không lộ danh tính cho outsider | `69d4122` · Run `45986226703` | **PASS** | **BLOCKED** | Chờ `#88` & `#90` |
-| **TC-N02** | Thông báo không lộ tác giả `REVIEW FRIENDS` và không lộ bài `PENDING_PLACE`/`DISCARDED` | `69d4122` · Run `45986226703` | **BLOCKED** | **BLOCKED** | 6 ca MongoDB (`PostDiscardedMongoTest`, `NotificationOwnershipMongoTest`) skipped trên CI |
-| **TC-N03** | Mục đánh giá chuyên sâu mặc định đóng, mở 1 gợi ý, chỉ tác giả nhập | `69d4122` · Run `45986226703` | **PASS** | **BLOCKED** | Chờ `#90` / `#93` |
-| **TC-N04** | Lọc Place kết hợp `category` + `minRating` + tiện ích + thuộc tính Ưu | `69d4122` · Run `45986226703` | **BLOCKED** | **BLOCKED** | Phase 2 (`attributeIds`/`amenityIds`) đang mở tại **PR `#135`** (`#80`) |
-| **TC-N05** | 1 User vote nhiều `REVIEW` khác tác giả tại cùng Place | `69d4122` · Run `45986226703` | **PASS** | **BLOCKED** | Chờ `#90` / `#93` |
-| **TC-N06** | Tạo nhiều `SHARE` liên tiếp không bị cooldown 30 ngày | `69d4122` · Run `45986226703` | **PASS** | **BLOCKED** | Chờ `#90` / `#93` |
-| **TC-N07** | Người đề xuất không có quyền sửa/xóa Place sau duyệt (`403`) | `69d4122` · Run `45986226703` | **PASS** | **BLOCKED** | Chờ `#88` & `#90` |
-| **TC-SH01** | Retry `PATCH /api/shares/{id}` cùng `Idempotency-Key` không tăng `edit_count` | `69d4122` · Run `45986226703` | **PASS** | **BLOCKED** | Chờ `#90` / `#93` |
-| **TC-SH02** | 2 `PATCH /api/shares/{id}` đồng thời khi còn 1 lượt → đúng 1 `200` & 1 `409` | `69d4122` · Run `45986226703` | **PASS** | **BLOCKED** | Rà `TD-POST-01` trong `#91`; chờ `#90` |
+| **TC-N01** | Comment/Reaction của `REVIEW FRIENDS` không lộ danh tính cho outsider | `69d4122 · Run 45988271724` | **PASS** | **BLOCKED** | Chờ `#88` & `#90` |
+| **TC-N02** | Thông báo không lộ tác giả `REVIEW FRIENDS` và không lộ bài `PENDING_PLACE`/`DISCARDED` | `69d4122 · Run 45988271724` | **BLOCKED** | **BLOCKED** | 6 ca MongoDB (`PostDiscardedMongoTest`, `NotificationOwnershipMongoTest`) skipped trên CI |
+| **TC-N03** | Mục đánh giá chuyên sâu mặc định đóng, mở 1 gợi ý, chỉ tác giả nhập | `69d4122 · Run 45988271724` | **PASS** | **BLOCKED** | Chờ `#90` / `#93` |
+| **TC-N04** | Lọc Place kết hợp `category` + `minRating` + tiện ích + thuộc tính Ưu | `69d4122 · Run 45988271724` | **BLOCKED** | **BLOCKED** | Phase 2 (`attributeIds`/`amenityIds`) đang mở tại **PR `#135`** (`#80`) |
+| **TC-N05** | 1 User vote nhiều `REVIEW` khác tác giả tại cùng Place | `69d4122 · Run 45988271724` | **PASS** | **BLOCKED** | Chờ `#90` / `#93` |
+| **TC-N06** | Tạo nhiều `SHARE` liên tiếp không bị cooldown 30 ngày | `69d4122 · Run 45988271724` | **PASS** | **BLOCKED** | Chờ `#90` / `#93` |
+| **TC-N07** | Người đề xuất không có quyền sửa/xóa Place sau duyệt (`403`) | `69d4122 · Run 45988271724` | **PASS** | **BLOCKED** | Chờ `#88` & `#90` |
+| **TC-SH01** | Retry `PATCH /api/shares/{id}` cùng `Idempotency-Key` không tăng `edit_count` | `69d4122 · Run 45988271724` | **PASS** | **BLOCKED** | Chờ `#90` / `#93` |
+| **TC-SH02** | 2 `PATCH /api/shares/{id}` đồng thời khi còn 1 lượt → đúng 1 `200` & 1 `409` | `69d4122 · Run 45988271724` | **PASS** | **BLOCKED** | Rà `TD-POST-01` trong `#91`; chờ `#90` |
 
 ---
 
@@ -218,7 +220,7 @@
 | **`#92` (`SE214-51`)** | **OPEN** *(PR `#108`, `#123` đã merge)* | Thiên Sơn (`@BoyinGlasses`) | Sửa bug UI phát sinh trong G5 |
 | **`#93` (`SE214-52`)** | **OPEN** *(**PR `#137`**)* | Minh (`@BlueSilhouette26`) / Tiến Sơn hỗ trợ | Phụ thuộc trực tiếp của `#95`; cần bật VM Azure + Google Maps key thật + smoke `smoke_production.py` |
 | **`#94` (`SE214-53`) & `#96` (`SE214-55`)** | **OPEN** *(PR `#119`, `#120` `HOLD_BLOCKED`)* | Trường Sơn (`@robinson1712`) | Kịch bản demo 5 tiêu chí §1.1.6 & tag `v1.0` chỉ chốt sau khi `#90`, `#93`, `#95` xanh |
-| **Hạn mức GitHub Actions tổ chức** | **BLOCKED** (`27/11/2026 11:48 UTC`) | Org Owner | Cần khôi phục spending limit/quota để xác nhận CI 3/3 xanh trên `main` và PR `#134`–`#138` |
+| **Hạn mức GitHub Actions tổ chức** | **BLOCKED** (`27/11/2026 11:48 UTC`) | Org Owner | Cần khôi phục spending limit/quota để xác nhận CI 3/3 xanh trên `main` và PR `#134`–`#139` |
 
 ---
 
