@@ -436,3 +436,196 @@ test('Stage 6 Blocking #2 & #5: controller-level Fanpage mutation blocks precede
   assert.equal(modOwnerWithoutRow.response.status, 403);
   assert.equal(modOwnerWithoutRow.payload.code, 'OWNER_MODIFICATION_FORBIDDEN');
 });
+
+test('Stage 6 Blocking #3: PUT /api/pages/{id}/place-profile matches FanpagePlaceProfileService validation, currency, media, and retention parity', async () => {
+  const { pageId, mediaId } = await seedVerifiedBranch();
+
+  // Add user-2 as ADMIN and seed media owned by user-2 + a video upload
+  await call(`/api/pages/${pageId}/admins`, {
+    method: 'POST',
+    token: 'access-user-1',
+    body: { userId: 'user-2', role: 'ADMIN' },
+  });
+  fixture.state.uploads.push(
+    {
+      id: 'media-u2-img',
+      url: `${origin}/media/PAGE/user-2/u2.png`,
+      purpose: 'PAGE',
+      ownerId: 'user-2',
+      contentType: 'image/png',
+      sizeBytes: 120,
+      createdAt: new Date().toISOString(),
+    },
+    {
+      id: 'media-u2-new',
+      url: `${origin}/media/PAGE/user-2/u2-new.png`,
+      purpose: 'PAGE',
+      ownerId: 'user-2',
+      contentType: 'image/png',
+      sizeBytes: 120,
+      createdAt: new Date().toISOString(),
+    },
+    {
+      id: 'media-video',
+      url: `${origin}/media/POST/user-1/clip.mp4`,
+      purpose: 'POST',
+      ownerId: 'user-1',
+      contentType: 'video/mp4',
+      sizeBytes: 500,
+      createdAt: new Date().toISOString(),
+    },
+  );
+
+  const emptyProfile = () => ({
+    openingHours: {},
+    galleryImageIds: [],
+    menuImageIds: [],
+    catalogImageIds: [],
+    menuItems: [],
+    catalogItems: [],
+    amenityIds: [],
+  });
+
+  // 1. Default currency='VND' when price!==null and currency is omitted/null; uppercase provided currency; >10 char currency -> 422 VALIDATION_ERROR
+  const longDesc = 'D'.repeat(450);
+  const longHours = 'H'.repeat(110);
+  const items60 = Array.from({ length: 60 }, (_, idx) => ({
+    name: `Item ${idx + 1}`,
+    price: idx === 0 ? 50000 : null,
+    currency: idx === 1 ? 'usd' : null,
+    description: idx === 0 ? longDesc : null,
+    mediaId: idx === 0 ? mediaId : null,
+  }));
+  const okRes = await call(`/api/pages/${pageId}/place-profile`, {
+    method: 'PUT',
+    token: 'access-user-1',
+    body: {
+      ...emptyProfile(),
+      openingHours: { mon: longHours },
+      galleryImageIds: [mediaId],
+      menuItems: items60,
+    },
+  });
+  assert.equal(okRes.response.status, 200, `Expected 200 for 110-char hours, 60 items, 450-char desc; got ${okRes.response.status}: ${JSON.stringify(okRes.payload)}`);
+  assert.equal(okRes.payload.data.openingHours.mon, longHours);
+  assert.equal(okRes.payload.data.menuItems.length, 60);
+  assert.equal(okRes.payload.data.menuItems[0].currency, 'VND', 'price !== null + currency null defaults to VND');
+  assert.equal(okRes.payload.data.menuItems[0].description, longDesc, '450-char description is not truncated at 200');
+  assert.equal(okRes.payload.data.menuItems[1].currency, 'USD', 'currency uppercased');
+
+  // Manager B (user-2) retains previously saved user-1 mediaId, while newly attaching media-u2-img as user-1 fails 403 FORBIDDEN
+  const managerBKeep = await call(`/api/pages/${pageId}/place-profile`, {
+    method: 'PUT',
+    token: 'access-user-2',
+    body: {
+      ...emptyProfile(),
+      galleryImageIds: [mediaId, 'media-u2-img'],
+      menuItems: [{ name: 'Keep item', price: 30000, mediaId }],
+    },
+  });
+  assert.equal(managerBKeep.response.status, 200);
+
+  const foreignMedia = await call(`/api/pages/${pageId}/place-profile`, {
+    method: 'PUT',
+    token: 'access-user-1',
+    body: {
+      ...emptyProfile(),
+      catalogImageIds: ['media-u2-new'],
+    },
+  });
+  assert.equal(foreignMedia.response.status, 403);
+  assert.equal(foreignMedia.payload.code, 'FORBIDDEN');
+
+  const tooManyAmenities = await call(`/api/pages/${pageId}/place-profile`, {
+    method: 'PUT',
+    token: 'access-user-1',
+    body: {
+      ...emptyProfile(),
+      amenityIds: Array.from({ length: 21 }, (_, idx) => `am-${idx}`),
+    },
+  });
+  assert.equal(tooManyAmenities.response.status, 422);
+  assert.equal(tooManyAmenities.payload.code, 'INVALID_AMENITY');
+
+  // Validation checks: >120 hours, >100 items, >500 desc, >10 currency, >20 amenities, invalid amenity, blank/missing/video mediaId, unknown top-level & item keys
+  const hoursTooLong = await call(`/api/pages/${pageId}/place-profile`, {
+    method: 'PUT',
+    token: 'access-user-1',
+    body: { ...emptyProfile(), openingHours: { mon: 'H'.repeat(121) } },
+  });
+  assert.equal(hoursTooLong.response.status, 422);
+  assert.equal(hoursTooLong.payload.code, 'VALIDATION_ERROR');
+
+  const itemsTooMany = await call(`/api/pages/${pageId}/place-profile`, {
+    method: 'PUT',
+    token: 'access-user-1',
+    body: { ...emptyProfile(), menuItems: Array.from({ length: 101 }, (_, i) => ({ name: `I-${i}` })) },
+  });
+  assert.equal(itemsTooMany.response.status, 422);
+  assert.equal(itemsTooMany.payload.code, 'VALIDATION_ERROR');
+
+  const descTooLong = await call(`/api/pages/${pageId}/place-profile`, {
+    method: 'PUT',
+    token: 'access-user-1',
+    body: { ...emptyProfile(), catalogItems: [{ name: 'Bag', description: 'X'.repeat(501) }] },
+  });
+  assert.equal(descTooLong.response.status, 422);
+  assert.equal(descTooLong.payload.code, 'VALIDATION_ERROR');
+
+  const badCurrency = await call(`/api/pages/${pageId}/place-profile`, {
+    method: 'PUT',
+    token: 'access-user-1',
+    body: { ...emptyProfile(), menuItems: [{ name: 'Tea', price: 10, currency: 'VERYLONGCURR' }] },
+  });
+  assert.equal(badCurrency.response.status, 422);
+  assert.equal(badCurrency.payload.code, 'VALIDATION_ERROR');
+
+  const badAmenity = await call(`/api/pages/${pageId}/place-profile`, {
+    method: 'PUT',
+    token: 'access-user-1',
+    body: { ...emptyProfile(), amenityIds: ['wifi', 'bad-am-1'] },
+  });
+  assert.equal(badAmenity.response.status, 422);
+  assert.equal(badAmenity.payload.code, 'INVALID_AMENITY');
+  assert.deepEqual(badAmenity.payload.details?.invalidAmenityIds, ['bad-am-1']);
+
+  const blankItemMedia = await call(`/api/pages/${pageId}/place-profile`, {
+    method: 'PUT',
+    token: 'access-user-1',
+    body: { ...emptyProfile(), menuItems: [{ name: 'Latte', mediaId: '' }] },
+  });
+  assert.equal(blankItemMedia.response.status, 422);
+  assert.equal(blankItemMedia.payload.code, 'INVALID_MEDIA');
+
+  const missingItemMedia = await call(`/api/pages/${pageId}/place-profile`, {
+    method: 'PUT',
+    token: 'access-user-1',
+    body: { ...emptyProfile(), menuItems: [{ name: 'Latte', mediaId: 'no-such-media' }] },
+  });
+  assert.equal(missingItemMedia.response.status, 422);
+  assert.equal(missingItemMedia.payload.code, 'INVALID_MEDIA');
+
+  const videoGalleryMedia = await call(`/api/pages/${pageId}/place-profile`, {
+    method: 'PUT',
+    token: 'access-user-1',
+    body: { ...emptyProfile(), galleryImageIds: ['media-video'] },
+  });
+  assert.equal(videoGalleryMedia.response.status, 422);
+  assert.equal(videoGalleryMedia.payload.code, 'INVALID_MEDIA');
+
+  const unknownTop = await call(`/api/pages/${pageId}/place-profile`, {
+    method: 'PUT',
+    token: 'access-user-1',
+    body: { ...emptyProfile(), extraTopKey: true },
+  });
+  assert.equal(unknownTop.response.status, 400);
+  assert.equal(unknownTop.payload.code, 'INVALID_REQUEST');
+
+  const unknownItemKey = await call(`/api/pages/${pageId}/place-profile`, {
+    method: 'PUT',
+    token: 'access-user-1',
+    body: { ...emptyProfile(), menuItems: [{ name: 'Latte', imageUrl: 'https://evil.test/x.png' }] },
+  });
+  assert.equal(unknownItemKey.response.status, 400);
+  assert.equal(unknownItemKey.payload.code, 'INVALID_REQUEST');
+});

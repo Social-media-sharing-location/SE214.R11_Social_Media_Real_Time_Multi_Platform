@@ -1629,49 +1629,116 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
       };
     }
     if ((match = path.match(/^\/api\/pages\/([^/]+)\/place-profile$/)) && method === 'PUT') {
-      const fanpage = find('fanpages', decodeURIComponent(match[1]));
+      const fanpage = state.fanpages.find(item => item.id === decodeURIComponent(match[1]));
+      valid(fanpage, 'Fanpage not found', 404, 'FANPAGE_NOT_FOUND');
       const isManager = fanpage.ownerId === actor || state.pageAdmins.some(item => item.pageId === fanpage.id && item.userId === actor);
       valid(isManager, 'Only Fanpage managers may update branch profile', 403, 'PERMISSION_DENIED');
       valid(body && typeof body === 'object' && !Array.isArray(body), 'Invalid payload', 400, 'INVALID_REQUEST');
       const forbiddenFields = Object.keys(body).filter(k => FORBIDDEN_CANONICAL_PLACE_FIELDS.has(k));
-      valid(forbiddenFields.length === 0, 'Canonical Place fields cannot be mutated via Fanpage profile', 403, 'CANONICAL_PLACE_FIELD_FORBIDDEN', { forbiddenFields });
+      valid(forbiddenFields.length === 0, 'Canonical Place fields cannot be mutated via Fanpage profile', 403, 'CANONICAL_PLACE_FIELD_FORBIDDEN', { forbiddenFields: [...forbiddenFields].sort() });
       valid(fanpage.verified && fanpage.officialPlaceId, 'Fanpage must be verified first', 403, 'FANPAGE_NOT_VERIFIED');
+      const ALLOWED_PROFILE_FIELDS = new Set(['openingHours', 'galleryImageIds', 'menuImageIds', 'catalogImageIds', 'menuItems', 'catalogItems', 'amenityIds']);
+      const ALLOWED_ITEM_FIELDS = new Set(['name', 'price', 'currency', 'description', 'mediaId']);
+      const unknownFields = Object.keys(body).filter(k => !ALLOWED_PROFILE_FIELDS.has(k));
+      valid(unknownFields.length === 0, `Unsupported field in self-declared profile: ${unknownFields.sort().join(', ')}`, 400, 'INVALID_REQUEST');
+
+      const prevProfile = state.fanpagePlaceProfiles[fanpage.id];
+      const existingMediaIds = new Set([
+        ...(prevProfile?.galleryImageIds || []),
+        ...(prevProfile?.menuImageIds || []),
+        ...(prevProfile?.catalogImageIds || []),
+        ...(prevProfile?.menuItems || []).map(i => i.mediaId).filter(Boolean),
+        ...(prevProfile?.catalogItems || []).map(i => i.mediaId).filter(Boolean),
+      ]);
+      const resolveVerifiedMediaId = (mediaId) => {
+        if (existingMediaIds.has(mediaId)) return mediaId;
+        const upload = state.uploads.find(item => item.id === mediaId);
+        valid(upload && images.includes(upload.contentType), 'Only valid JPEG, PNG, GIF or WebP images are accepted', 422, 'INVALID_MEDIA');
+        valid(upload.ownerId === actor, 'Cannot attach media belonging to another account', 403, 'FORBIDDEN');
+        return upload.id;
+      };
+
       const openingHours = {};
-      if (body.openingHours !== undefined) {
-        valid(body.openingHours && typeof body.openingHours === 'object' && !Array.isArray(body.openingHours), 'Invalid openingHours', 400, 'INVALID_REQUEST');
-        for (const [dayKey, dayVal] of Object.entries(body.openingHours)) {
-          valid(OPENING_HOURS_KEYS.has(dayKey), `Invalid opening hours key: ${dayKey}`, 400, 'INVALID_REQUEST');
-          valid(typeof dayVal === 'string', 'Opening hours entry must be string', 400, 'INVALID_REQUEST');
+      if (body.openingHours !== undefined && body.openingHours !== null) {
+        valid(typeof body.openingHours === 'object' && !Array.isArray(body.openingHours), 'openingHours must be a JSON object', 422, 'VALIDATION_ERROR');
+        for (const [rawKey, dayVal] of Object.entries(body.openingHours)) {
+          const dayKey = rawKey.trim().toLowerCase();
+          valid(OPENING_HOURS_KEYS.has(dayKey), `Invalid openingHours key: ${rawKey}`, 422, 'VALIDATION_ERROR');
+          if (dayVal === undefined || dayVal === null) continue;
+          valid(typeof dayVal === 'string', `openingHours value for '${dayKey}' must be a string`, 422, 'VALIDATION_ERROR');
           const trimmed = dayVal.trim();
           if (trimmed) {
-            valid(trimmed.length <= 80, 'Opening hours value exceeds 80 chars', 400, 'INVALID_REQUEST');
+            valid(trimmed.length <= 120, `openingHours value for '${dayKey}' must not exceed 120 characters`, 422, 'VALIDATION_ERROR');
+            valid(!profanityRe.test(trimmed), 'openingHours content violates community guidelines', 422, 'VALIDATION_ERROR');
             openingHours[dayKey] = trimmed;
           }
         }
       }
+
+      const requestedAmenities = new Set();
+      if (body.amenityIds !== undefined && body.amenityIds !== null) {
+        valid(Array.isArray(body.amenityIds), 'amenityIds must be an array of amenity IDs', 422, 'VALIDATION_ERROR');
+        for (const rawAid of body.amenityIds) {
+          valid(typeof rawAid === 'string' && rawAid.trim().length > 0, 'Amenity ID must not be blank', 422, 'INVALID_AMENITY');
+          requestedAmenities.add(rawAid.trim().toLowerCase());
+        }
+        valid(requestedAmenities.size <= 20, 'Cannot exceed 20 amenities', 422, 'INVALID_AMENITY');
+        const invalidAmenityIds = [...requestedAmenities].filter(aid => !VALID_AMENITY_IDS.has(aid));
+        valid(invalidAmenityIds.length === 0, `Unsupported amenity IDs: ${invalidAmenityIds.join(', ')}`, 422, 'INVALID_AMENITY', { invalidAmenityIds });
+      }
+
       const validateImageIds = (arr, label) => {
-        if (arr === undefined) return [];
-        valid(Array.isArray(arr) && arr.length <= 20 && arr.every(x => typeof x === 'string' && x.trim().length > 0), `Invalid ${label}`, 400, 'INVALID_REQUEST');
-        return arr.map(x => x.trim());
+        if (arr === undefined || arr === null) return [];
+        valid(Array.isArray(arr), `${label} must be an array of media IDs`, 422, 'VALIDATION_ERROR');
+        const ids = new Set();
+        for (const rawMid of arr) {
+          valid(typeof rawMid === 'string' && rawMid.trim().length > 0, `Media ID in ${label} must not be blank`, 422, 'INVALID_MEDIA');
+          ids.add(rawMid.trim());
+        }
+        valid(ids.size <= 20, `${label} must not exceed 20 images`, 422, 'INVALID_MEDIA');
+        return [...ids].map(resolveVerifiedMediaId);
       };
+
       const validateItems = (arr, label) => {
-        if (arr === undefined) return [];
-        valid(Array.isArray(arr) && arr.length <= 50, `Too many ${label}`, 400, 'INVALID_REQUEST');
+        if (arr === undefined || arr === null) return [];
+        valid(Array.isArray(arr), `${label} must be an array of items`, 422, 'VALIDATION_ERROR');
+        valid(arr.length <= 100, `${label} must not exceed 100 items`, 422, 'VALIDATION_ERROR');
         return arr.map(item => {
-          valid(item && typeof item === 'object' && typeof item.name === 'string' && item.name.trim().length > 0 && item.name.trim().length <= 120, `Invalid item in ${label}`, 400, 'INVALID_REQUEST');
+          valid(item && typeof item === 'object' && !Array.isArray(item), `Each entry in ${label} must be a JSON object`, 422, 'VALIDATION_ERROR');
+          for (const k of Object.keys(item)) {
+            valid(ALLOWED_ITEM_FIELDS.has(k), `Unsupported field in ${label}: ${k}`, 400, 'INVALID_REQUEST');
+          }
+          valid(typeof item.name === 'string' && item.name.trim().length > 0, `Item name in ${label} is required`, 422, 'VALIDATION_ERROR');
+          const name = item.name.trim();
+          valid(name.length <= 120 && !profanityRe.test(name), `Item name in ${label} is invalid or exceeds 120 characters`, 422, 'VALIDATION_ERROR');
           let price = null;
           if (item.price !== undefined && item.price !== null) {
-            valid(typeof item.price === 'number' && Number.isFinite(item.price) && item.price >= 0, `Invalid price in ${label}`, 400, 'INVALID_REQUEST');
+            valid(typeof item.price === 'number' && Number.isFinite(item.price) && item.price >= 0, `Item price in ${label} must be a non-negative number`, 422, 'VALIDATION_ERROR');
             price = item.price;
           }
-          const currency = typeof item.currency === 'string' && item.currency.trim() ? item.currency.trim().slice(0, 12) : null;
-          const description = typeof item.description === 'string' && item.description.trim() ? item.description.trim().slice(0, 200) : null;
-          const mediaId = typeof item.mediaId === 'string' && item.mediaId.trim() ? item.mediaId.trim() : null;
-          return { name: item.name.trim(), price, currency, description, mediaId };
+          let currency = null;
+          if (item.currency !== undefined && item.currency !== null) {
+            valid(typeof item.currency === 'string' && item.currency.trim().length <= 10, 'Invalid currency code', 422, 'VALIDATION_ERROR');
+            currency = item.currency.trim().toUpperCase();
+          } else if (price !== null) {
+            currency = 'VND';
+          }
+          let description = null;
+          if (item.description !== undefined && item.description !== null) {
+            valid(typeof item.description === 'string', 'Item description must be a string', 422, 'VALIDATION_ERROR');
+            const trimmedDesc = item.description.trim();
+            valid(trimmedDesc.length <= 500 && !profanityRe.test(trimmedDesc), 'Item description is invalid or exceeds 500 characters', 422, 'VALIDATION_ERROR');
+            description = trimmedDesc.length === 0 ? null : trimmedDesc;
+          }
+          let mediaId = null;
+          if (item.mediaId !== undefined && item.mediaId !== null) {
+            valid(typeof item.mediaId === 'string' && item.mediaId.trim().length > 0, `Invalid mediaId in ${label}`, 422, 'INVALID_MEDIA');
+            mediaId = resolveVerifiedMediaId(item.mediaId.trim());
+          }
+          return { name, price, currency, description, mediaId };
         });
       };
-      const amenityIds = body.amenityIds === undefined ? [] : body.amenityIds;
-      valid(Array.isArray(amenityIds) && amenityIds.length <= 25 && uniqueNonBlankStrings(amenityIds) && amenityIds.every(aid => VALID_AMENITY_IDS.has(aid)), 'Invalid amenityIds', 400, 'INVALID_REQUEST');
+
       state.fanpagePlaceProfiles[fanpage.id] = {
         openingHours,
         galleryImageIds: validateImageIds(body.galleryImageIds, 'galleryImageIds'),
@@ -1679,7 +1746,7 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
         catalogImageIds: validateImageIds(body.catalogImageIds, 'catalogImageIds'),
         menuItems: validateItems(body.menuItems, 'menuItems'),
         catalogItems: validateItems(body.catalogItems, 'catalogItems'),
-        amenityIds: [...amenityIds],
+        amenityIds: [...requestedAmenities],
         updatedAt: stamp(),
       };
       return buildFanpagePlaceProfileDto(fanpage);
