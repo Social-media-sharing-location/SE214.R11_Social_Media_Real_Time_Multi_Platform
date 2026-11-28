@@ -629,3 +629,128 @@ test('Stage 6 Blocking #3: PUT /api/pages/{id}/place-profile matches FanpagePlac
   assert.equal(unknownItemKey.response.status, 400);
   assert.equal(unknownItemKey.payload.code, 'INVALID_REQUEST');
 });
+
+test('Stage 6 Blocking #4 & Should_fix #2: AT-34 fanpage-replies access, fanpage-reply validation/idempotency, and FANPAGE_PROFILE_NOT_FOUND', async () => {
+  // Place without verified Official Fanpage -> 404 FANPAGE_PROFILE_NOT_FOUND
+  fixture.state.places.push({
+    id: 'pl-unverified',
+    name: 'No Fanpage Place',
+    primaryCategoryId: 'cafe',
+    secondaryCategoryIds: [],
+    businessStatus: 'ACTIVE',
+    recordStatus: 'ACTIVE',
+    location: { address: '789 Pasteur', latitude: null, longitude: null },
+  });
+  const noProfileRes = await call('/api/places/pl-unverified/fanpage-profile');
+  assert.equal(noProfileRes.response.status, 404);
+  assert.equal(noProfileRes.payload.code, 'FANPAGE_PROFILE_NOT_FOUND');
+
+  const { pageId, placeId } = await seedVerifiedBranch();
+
+  // Seed a second fanpage (owned by user-1) for cross-fanpage idempotency reuse check
+  const otherPgRes = await call('/api/pages', {
+    method: 'POST',
+    token: 'access-user-1',
+    body: { name: 'Second Page', category: 'cafe' },
+  });
+  assert.equal(otherPgRes.response.status, 201);
+  const otherPageId = otherPgRes.payload.data.id;
+
+  // Create a FRIENDS REVIEW by user-4 (non-friend of user-1, user-2, user-3) and reply as Official Fanpage
+  const friendsRev = await call('/api/posts', {
+    method: 'POST',
+    token: 'access-user-4',
+    idempotencyKey: 'k-b4-fr-rev',
+    body: { postType: 'REVIEW', placeId, visibility: 'FRIENDS', content: 'Quiet friends review', review: { authorScore: 5 } },
+  });
+  assert.equal(friendsRev.response.status, 201);
+  const friendsRevId = friendsRev.payload.data.postId;
+
+  // Should_fix #2: POST /api/reviews/{id}/fanpage-reply validation, unknown keys, missing fanpageId, and idempotency key scope
+  const blankReply = await call(`/api/reviews/${friendsRevId}/fanpage-reply`, {
+    method: 'POST',
+    token: 'access-user-1',
+    idempotencyKey: 'k-sf2-blank',
+    body: { fanpageId: pageId, content: '   ' },
+  });
+  assert.equal(blankReply.response.status, 422);
+  assert.equal(blankReply.payload.code, 'VALIDATION_ERROR');
+
+  const longReply = await call(`/api/reviews/${friendsRevId}/fanpage-reply`, {
+    method: 'POST',
+    token: 'access-user-1',
+    idempotencyKey: 'k-sf2-long',
+    body: { fanpageId: pageId, content: 'A'.repeat(2001) },
+  });
+  assert.equal(longReply.response.status, 422);
+  assert.equal(longReply.payload.code, 'VALIDATION_ERROR');
+
+  const profaneReply = await call(`/api/reviews/${friendsRevId}/fanpage-reply`, {
+    method: 'POST',
+    token: 'access-user-1',
+    idempotencyKey: 'k-sf2-profane',
+    body: { fanpageId: pageId, content: 'vcl bad service' },
+  });
+  assert.equal(profaneReply.response.status, 422);
+  assert.equal(profaneReply.payload.code, 'VALIDATION_ERROR');
+
+  const unknownKeyReply = await call(`/api/reviews/${friendsRevId}/fanpage-reply`, {
+    method: 'POST',
+    token: 'access-user-1',
+    idempotencyKey: 'k-sf2-unk',
+    body: { fanpageId: pageId, content: 'Valid', extraField: true },
+  });
+  assert.equal(unknownKeyReply.response.status, 400);
+  assert.equal(unknownKeyReply.payload.code, 'BAD_REQUEST');
+
+  for (const emptyFp of [undefined, null, '', '   ']) {
+    const missingFpReply = await call(`/api/reviews/${friendsRevId}/fanpage-reply`, {
+      method: 'POST',
+      token: 'access-user-1',
+      idempotencyKey: `k-sf2-nofp-${String(emptyFp)}`,
+      body: emptyFp === undefined ? { content: 'Valid' } : { fanpageId: emptyFp, content: 'Valid' },
+    });
+    assert.equal(missingFpReply.response.status, 403);
+    assert.equal(missingFpReply.payload.code, 'PERMISSION_DENIED');
+  }
+
+  const okReply = await call(`/api/reviews/${friendsRevId}/fanpage-reply`, {
+    method: 'POST',
+    token: 'access-user-1',
+    idempotencyKey: 'k-sf2-idem',
+    body: { fanpageId: pageId, content: 'Thank you for visiting!' },
+  });
+  assert.equal(okReply.response.status, 201);
+
+  const reuseDiffFp = await call(`/api/reviews/${friendsRevId}/fanpage-reply`, {
+    method: 'POST',
+    token: 'access-user-1',
+    idempotencyKey: 'k-sf2-idem',
+    body: { fanpageId: otherPageId, content: 'Thank you for visiting!' },
+  });
+  assert.equal(reuseDiffFp.response.status, 409);
+  assert.equal(reuseDiffFp.payload.code, 'IDEMPOTENCY_KEY_REUSED');
+
+  // Blocking #4: Guest & non-friend stranger can list fanpage-replies on FRIENDS REVIEW (AT-34)
+  const guestReplies = await call(`/api/reviews/${friendsRevId}/fanpage-replies`);
+  assert.equal(guestReplies.response.status, 200);
+  assert.equal(guestReplies.payload.data.length, 1);
+  assert.equal(guestReplies.payload.data[0].content, 'Thank you for visiting!');
+
+  const strangerReplies = await call(`/api/reviews/${friendsRevId}/fanpage-replies`, { token: 'access-user-3' });
+  assert.equal(strangerReplies.response.status, 200);
+  assert.equal(strangerReplies.payload.data.length, 1);
+
+  // Bidirectional block hides replies with 404 RESOURCE_NOT_FOUND
+  const blockRes = await call('/api/users/user-3/block', { method: 'POST', token: 'access-user-4' });
+  assert.equal(blockRes.response.status, 200);
+  const blockedReplies = await call(`/api/reviews/${friendsRevId}/fanpage-replies`, { token: 'access-user-3' });
+  assert.equal(blockedReplies.response.status, 404);
+  assert.equal(blockedReplies.payload.code, 'RESOURCE_NOT_FOUND');
+
+  // Non-ACTIVE place returns 404 PLACE_NOT_FOUND
+  fixture.state.places.find(p => p.id === placeId).recordStatus = 'ARCHIVED';
+  const archivedReplies = await call(`/api/reviews/${friendsRevId}/fanpage-replies`);
+  assert.equal(archivedReplies.response.status, 404);
+  assert.equal(archivedReplies.payload.code, 'PLACE_NOT_FOUND');
+});

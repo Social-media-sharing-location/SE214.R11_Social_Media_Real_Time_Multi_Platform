@@ -1752,26 +1752,50 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
       return buildFanpagePlaceProfileDto(fanpage);
     }
     if ((match = path.match(/^\/api\/reviews\/([^/]+)\/fanpage-reply$/)) && method === 'POST') {
-      const key = requireIdempotencyKey(headers.idempotencyKey);
-      const replyFanpageId = parseOptionalFanpageContext({ query, headerFanpageId: headers.xFanpageId, bodyFanpageId: body?.fanpageId });
-      valid(Boolean(replyFanpageId), 'fanpageId is required', 400, 'INVALID_REQUEST');
-      valid(typeof body?.content === 'string' && body.content.trim().length > 0 && body.content.trim().length <= 2000, 'Reply content must be 1 to 2000 characters', 400, 'INVALID_REQUEST');
-      const reviewId = decodeURIComponent(match[1]);
-      const reviewTarget = findReviewTarget(reviewId);
-      valid(reviewTarget, 'Review not found', 404, 'RESOURCE_NOT_FOUND');
-      const fanpage = assertActingFanpageAuthorized(replyFanpageId, actor, { requireVerifiedPlace: true, placeId: reviewTarget.placeId });
-      valid(!isBlockedEitherWay(reviewTarget.authorId, actor), 'Cannot reply to blocked user', 403, 'PERMISSION_DENIED');
+      const key = typeof headers.idempotencyKey === 'string' && headers.idempotencyKey.trim().length > 0 && headers.idempotencyKey.length <= 128
+        ? headers.idempotencyKey
+        : null;
+      valid(Boolean(key), 'Idempotency-Key is required (1–128 characters)', 400, 'BAD_REQUEST');
+      valid(body && typeof body === 'object' && !Array.isArray(body), 'Expected a JSON object', 400, 'BAD_REQUEST');
+      const ALLOWED_REPLY_KEYS = new Set(['fanpageId', 'content']);
+      for (const field of Object.keys(body)) {
+        valid(ALLOWED_REPLY_KEYS.has(field), `Unsupported field: ${field}`, 400, 'BAD_REQUEST');
+      }
+      if (body.fanpageId !== undefined && body.fanpageId !== null) {
+        valid(typeof body.fanpageId === 'string', 'fanpageId must be a string', 400, 'BAD_REQUEST');
+      }
+      const rawHeader = Array.isArray(headers.xFanpageId) ? headers.xFanpageId[0] : headers.xFanpageId;
+      const replyCandidates = [
+        typeof body.fanpageId === 'string' ? body.fanpageId.trim() : '',
+        typeof rawHeader === 'string' ? rawHeader.trim() : '',
+        typeof query?.get('actingFanpageId') === 'string' ? query.get('actingFanpageId').trim() : '',
+      ].filter(Boolean);
+      valid(new Set(replyCandidates).size <= 1, 'Conflicting fanpageId / X-Fanpage-Id / actingFanpageId', 400, 'BAD_REQUEST');
+      const replyFanpageId = replyCandidates[0] || null;
+      valid(Boolean(replyFanpageId), 'Only the verified Official Fanpage of this Place branch may reply to a REVIEW', 403, 'PERMISSION_DENIED');
+
+      valid(typeof body.content === 'string' && body.content.trim().length > 0, 'Reply content must not be blank', 422, 'VALIDATION_ERROR');
       const content = body.content.trim();
-      const idemKey = `${actor}:fanpage-reply:${reviewId}:${fanpage.id}:${key}`;
-      const fingerprint = JSON.stringify({ fanpageId: fanpage.id, content });
+      valid(content.length <= 2000, 'Reply content must not exceed 2000 characters', 422, 'VALIDATION_ERROR');
+      valid(!profanityRe.test(content), 'Reply content violates community guidelines', 422, 'VALIDATION_ERROR');
+
+      const reviewId = decodeURIComponent(match[1]);
+      const idemKey = `${actor}:fanpage-reply:${reviewId}:${key}`;
+      const fingerprint = JSON.stringify({ fanpageId: replyFanpageId, content });
       const previous = state.fanpageReplyIdempotency[idemKey];
       if (previous) {
         valid(previous.fingerprint === fingerprint, 'Idempotency key reused', 409, 'IDEMPOTENCY_KEY_REUSED');
         return previous.response;
       }
-      if (isPlaceInteractionLocked(reviewTarget.placeId)) {
-        const place = state.places.find(item => item.id === reviewTarget.placeId);
-        valid(false, 'Place is closed', 409, 'PLACE_CLOSED', { businessStatus: place?.businessStatus || 'PERMANENTLY_CLOSED' });
+
+      const reviewTarget = findReviewTarget(reviewId);
+      valid(reviewTarget, 'Review not found', 404, 'RESOURCE_NOT_FOUND');
+      const fanpage = assertActingFanpageAuthorized(replyFanpageId, actor, { requireVerifiedPlace: true, placeId: reviewTarget.placeId });
+      valid(!isBlockedEitherWay(reviewTarget.authorId, actor), 'Cannot reply to blocked user', 403, 'PERMISSION_DENIED');
+      const place = state.places.find(item => item.id === reviewTarget.placeId);
+      valid(place && (place.recordStatus || 'ACTIVE') === 'ACTIVE', 'Place not found', 404, 'PLACE_NOT_FOUND');
+      if (['PERMANENTLY_CLOSED', 'RELOCATED'].includes(place.businessStatus)) {
+        valid(false, 'Place is closed', 409, 'PLACE_CLOSED', { businessStatus: place.businessStatus || 'PERMANENTLY_CLOSED' });
       }
       const now = stamp();
       const createdReply = {
@@ -1956,7 +1980,7 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
         const place = state.places.find(item => item.id === placeId && (item.recordStatus || 'ACTIVE') === 'ACTIVE');
         valid(place, 'Place not found', 404, 'PLACE_NOT_FOUND');
         const fanpage = state.fanpages.find(item => item.verified && item.officialPlaceId === place.id);
-        valid(fanpage, 'Official Fanpage profile not found', 404, 'RESOURCE_NOT_FOUND');
+        valid(fanpage, 'Official Fanpage profile not found', 404, 'FANPAGE_PROFILE_NOT_FOUND');
         entry.status = 200;
         reply(200, buildFanpagePlaceProfileDto(fanpage));
         return;
@@ -1975,11 +1999,10 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
         entry.actor = actor;
         const reviewId = decodeURIComponent(path.match(/^\/api\/reviews\/([^/]+)\/fanpage-replies$/)[1]);
         const reviewTarget = findReviewTarget(reviewId);
-        valid(reviewTarget, 'Review not found', 404, 'RESOURCE_NOT_FOUND');
-        const readable =
-          reviewTarget.visibility === 'PUBLIC' ||
-          (actor && (actor === reviewTarget.authorId || friends(actor).includes(reviewTarget.authorId)));
-        valid(readable && (!actor || !isBlockedEitherWay(reviewTarget.authorId, actor)), 'Review not found', 404, 'RESOURCE_NOT_FOUND');
+        valid(reviewTarget && reviewTarget.placeId, 'Review not found', 404, 'RESOURCE_NOT_FOUND');
+        const place = state.places.find(item => item.id === reviewTarget.placeId);
+        valid(place && (place.recordStatus || 'ACTIVE') === 'ACTIVE', 'Place not found', 404, 'PLACE_NOT_FOUND');
+        valid(!actor || !isBlockedEitherWay(reviewTarget.authorId, actor), 'Review not found', 404, 'RESOURCE_NOT_FOUND');
         entry.status = 200;
         reply(200, repliesForReview(reviewId));
         return;
