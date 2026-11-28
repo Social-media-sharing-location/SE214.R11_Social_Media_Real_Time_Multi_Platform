@@ -373,3 +373,49 @@ test('AdminDashboardContent disables REMOVE_CONTENT for retired targetTypes and 
   nodes = flatten(mod.AdminDashboardContent({ version: 1 }));
   assert.equal(nodes.find(n => n.props?.['data-testid'] === 'report-remove-btn')?.props?.disabled, true);
 });
+
+test('AdminDashboardContent clears draft resolutionNote when switching to a different report', async () => {
+  const secondReport = { ...sampleReport, id: 'rep-2', targetId: 'post-2' };
+  const harness = makeHarness();
+  const { mod } = createAdminMocks(harness, {
+    apiOverrides: {
+      listModerationReports: async params => ({
+        content: [sampleReport, secondReport],
+        page: 0,
+        size: params?.size ?? 20,
+        totalElements: 2,
+        totalPages: 1,
+        last: true,
+      }),
+      getModerationReport: async id => (id === 'rep-2' ? secondReport : sampleReport),
+    },
+  });
+
+  harness.reset();
+  mod.AdminDashboardContent({ version: 1 });
+  await harness.flushEffects();
+
+  // Type a draft resolutionNote on rep-1
+  harness.reset();
+  let nodes = flatten(mod.AdminDashboardContent({ version: 1 }));
+  const noteField = nodes.find(n => n.props?.['data-testid'] === 'report-resolution-note');
+  assert.ok(noteField);
+  noteField.props.onChange({ target: { value: 'Draft note for rep-1' } });
+
+  harness.reset();
+  nodes = flatten(mod.AdminDashboardContent({ version: 1 }));
+  assert.equal(
+    nodes.find(n => n.props?.['data-testid'] === 'report-resolution-note')?.props?.value,
+    'Draft note for rep-1',
+  );
+
+  // Switch to rep-2 -> draft resolutionNote must clear
+  await nodes.find(n => n.props?.['data-testid'] === 'report-row-rep-2').props.onClick();
+  await new Promise(resolve => setTimeout(resolve, 15));
+  harness.reset();
+  nodes = flatten(mod.AdminDashboardContent({ version: 1 }));
+  assert.equal(
+    nodes.find(n => n.props?.['data-testid'] === 'report-resolution-note')?.props?.value,
+    '',
+  );
+});
