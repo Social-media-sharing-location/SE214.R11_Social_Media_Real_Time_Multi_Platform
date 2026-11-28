@@ -46,25 +46,54 @@ function loadTsx(relativePath, mocks = {}) {
   return exports;
 }
 
-function makeStateHarness(initialStates = []) {
-  let idx = 0;
+function makeEffectHarness(initialStates = []) {
+  let stateIdx = 0;
+  let effectIdx = 0;
   const states = [...initialStates];
+  const prevDeps = [];
+  const cleanups = [];
+  const pendingEffects = [];
+
   const useState = init => {
-    const i = idx++;
+    const i = stateIdx++;
     if (!(i in states)) states[i] = typeof init === 'function' ? init() : init;
     const setter = next => {
       states[i] = typeof next === 'function' ? next(states[i]) : next;
     };
     return [states[i], setter];
   };
+
+  const useEffect = (cb, deps) => {
+    const i = effectIdx++;
+    const prev = prevDeps[i];
+    const changed =
+      !prev ||
+      !deps ||
+      prev.length !== deps.length ||
+      deps.some((d, j) => !Object.is(d, prev[j]));
+    if (changed) {
+      prevDeps[i] = deps ? [...deps] : undefined;
+      pendingEffects.push({ i, cb });
+    }
+  };
+
   return {
     reset() {
-      idx = 0;
+      stateIdx = 0;
+      effectIdx = 0;
     },
     states,
+    async flushEffects() {
+      while (pendingEffects.length > 0) {
+        const { i, cb } = pendingEffects.shift();
+        if (typeof cleanups[i] === 'function') cleanups[i]();
+        cleanups[i] = cb();
+      }
+      await new Promise(resolve => setTimeout(resolve, 15));
+    },
     react: {
       useState,
-      useEffect() {},
+      useEffect,
       useRef: v => ({ current: v }),
       useCallback: fn => fn,
       useMemo: fn => fn(),
@@ -97,7 +126,56 @@ const samplePlace = {
   location: { address: '12 Nguyễn Huệ, Quận 1', latitude: 10.774, longitude: 106.703 },
 };
 
-test('BR-18 & BR-28: FanpageInfoPanel separates canonical Place data from self-declared info with zero rating leaks', () => {
+const sampleProfile = {
+  fanpageId: 'pg-1',
+  fanpageName: 'Sài Gòn Roastery',
+  placeId: 'place-cafe-1',
+  officialVerified: true,
+  dataSource: 'FANPAGE_SELF_DECLARED',
+  openingHours: { mon: '07:00 - 22:00', note: 'Cuối tuần mở muộn' },
+  galleryImages: [
+    { mediaId: 'm-gal-1', url: '/api/media/m-gal-1/content/space.png' },
+    { mediaId: 'm-gal-2', url: 'https://cdn.example.test/public-space.jpg' },
+  ],
+  menuImages: [{ mediaId: 'm-menu-1', url: 'https://cdn.example.test/menu.jpg' }],
+  catalogImages: [],
+  menuItems: [
+    {
+      name: 'Cà phê sữa đá',
+      price: 45000,
+      currency: 'VND',
+      description: 'Đậm vị',
+      mediaId: 'm-item-1',
+      imageUrl: '/api/media/m-item-1/content/cf.png',
+    },
+    {
+      name: 'Cold Brew',
+      price: 55000,
+      currency: 'VND',
+      description: null,
+      mediaId: null,
+      imageUrl: 'https://cdn.example.test/coldbrew.jpg',
+    },
+  ],
+  catalogItems: [
+    {
+      name: 'Hạt Arabica 250g',
+      price: 180000,
+      currency: 'VND',
+      description: null,
+      mediaId: 'm-cat-1',
+      imageUrl: '/api/media/m-cat-1/content/beans.png',
+    },
+  ],
+  amenities: [
+    { id: 'wifi', name: 'Wi-Fi' },
+    { id: 'outdoor-seating', name: 'Chỗ ngồi ngoài trời' },
+  ],
+  amenityIds: ['wifi', 'outdoor-seating'],
+  updatedAt: '2026-11-26T09:00:00Z',
+};
+
+test('BR-18 & BR-28: FanpageInfoPanel separates canonical Place data (localized status) from live self-declared profile, falls back on amenities error, and filters guest /api/media/', async () => {
   let fetchCalled = false;
   const origFetch = globalThis.fetch;
   globalThis.fetch = () => {
@@ -105,73 +183,225 @@ test('BR-18 & BR-28: FanpageInfoPanel separates canonical Place data from self-d
     throw new Error('Must not fetch /rating');
   };
   try {
-    const harness = makeStateHarness([
-      {
-        selfDeclared: {
-          openingHours: '07:00 - 22:00',
-          photos: [],
-          menuOrCatalogUrls: [],
-          amenities: ['Wi-Fi', 'Outdoor Seating'],
-        },
-        pendingCanonicalRequest: null,
-        editableViaBackend: false,
-      },
-    ]);
-
-    const loadPanel = locale =>
-      loadTsx('../src/components/fanpage-info-panel.tsx', {
+    const mountPanel = ({
+      locale = 'vi',
+      authenticated = true,
+      amenitiesShouldFail = false,
+      profileResult = sampleProfile,
+    } = {}) => {
+      const harness = makeEffectHarness();
+      let currentLocale = locale;
+      const mod = loadTsx('../src/components/fanpage-info-panel.tsx', {
         react: harness.react,
         'next/link': { __esModule: true, default: 'a' },
         'lucide-react': new Proxy({}, { get: (_, k) => String(k) }),
-        './social-provider': { useSocial: () => ({ locale, setLocale() {} }) },
+        './social-provider': {
+          useSocial: () => ({
+            ...(authenticated ? { session: { accountId: 'u1' }, self: { id: 'u1' } } : {}),
+            locale: currentLocale,
+            setLocale() {},
+          }),
+        },
+        './secure-media': { SecureImage: 'SecureImage' },
+        '@/components/ui/button': { Button: 'button' },
+        '@/components/ui/input': { Input: 'input' },
         '@/lib/i18n': i18n,
         '@/lib/fanpage-contract': contract,
         '@/lib/fanpage-api': {
-          defaultFanpagePlaceInfoAdapter: {
-            async loadInfo() {
-              return harness.states[0];
-            },
+          getFanpagePlaceProfile: async () => profileResult,
+          updateFanpagePlaceProfile: async (_id, input) => ({ ...profileResult, ...input }),
+          listAmenities: async () => {
+            if (amenitiesShouldFail) throw new Error('amenities down');
+            return contract.CANONICAL_AMENITIES_FALLBACK;
           },
+          uploadFanpageMedia: async () => ({ id: 'm-new', url: '/api/media/m-new/content/a.png' }),
         },
         '@/lib/place-contract': placeContract,
       });
+      const render = async props => {
+        harness.reset();
+        mod.FanpageInfoPanel(props);
+        await harness.flushEffects();
+        harness.reset();
+        const tree = mod.FanpageInfoPanel(props);
+        return { tree, nodes: flatten(tree) };
+      };
+      return { render, setLocale: next => { currentLocale = next; } };
+    };
 
-    harness.reset();
-    const treeVi = loadPanel('vi').FanpageInfoPanel({
-      page: samplePage,
-      officialPlace: samplePlace,
-      isOwner: true,
-    });
-    const nodesVi = flatten(treeVi);
-    const canonical = nodesVi.find(n => n.props?.['data-testid'] === 'fanpage-canonical-info');
-    const selfDeclared = nodesVi.find(n => n.props?.['data-testid'] === 'fanpage-self-declared-info');
-    assert.ok(canonical, 'Section A canonical panel rendered');
-    assert.ok(selfDeclared, 'Section B self-declared panel rendered');
-
+    const panel = mountPanel({ locale: 'vi', authenticated: true, amenitiesShouldFail: true });
+    const viView = await panel.render({ page: samplePage, officialPlace: samplePlace, isOwner: false, isManager: false });
+    const canonical = viView.nodes.find(n => n.props?.['data-testid'] === 'fanpage-canonical-info');
+    const selfDeclared = viView.nodes.find(n => n.props?.['data-testid'] === 'fanpage-self-declared-info');
+    assert.ok(canonical);
+    assert.ok(selfDeclared);
     const canonicalText = textOf(canonical);
     assert.match(canonicalText, /Roastery Flagship/);
     assert.match(canonicalText, /12 Nguyễn Huệ/);
-    assert.match(canonicalText, /10\.774/);
+    assert.match(canonicalText, /Đang hoạt động/);
     assert.match(canonicalText, /Cần Admin duyệt khi thay đổi/);
 
     const selfText = textOf(selfDeclared);
     assert.match(selfText, /Tách biệt hoàn toàn với đánh giá cộng đồng/);
     assert.match(selfText, /07:00 - 22:00/);
     assert.match(selfText, /Wi-Fi/);
-    assert.match(selfText, /SE214-42/);
+    assert.match(selfText, /Cà phê sữa đá/);
+    assert.match(selfText, /Hạt Arabica 250g/);
     assert.doesNotMatch(selfText, /PlaceRating|PlaceAttributeSummary|\/rating/i);
+    assert.equal(viView.nodes.some(n => n.props?.['data-testid'] === 'fanpage-profile-edit-btn'), false, 'non-manager has no Edit button');
+    assert.equal(viView.nodes.some(n => n.type === 'SecureImage' && n.props?.src === '/api/media/m-gal-1/content/space.png'), true);
+    assert.equal(viView.nodes.some(n => n.type === 'SecureImage' && n.props?.src === '/api/media/m-item-1/content/cf.png'), true);
+    assert.equal(viView.nodes.some(n => n.type === 'SecureImage' && n.props?.src === '/api/media/m-cat-1/content/beans.png'), true);
 
-    harness.reset();
-    const treeEn = loadPanel('en').FanpageInfoPanel({
+    panel.setLocale('en');
+    const enView = await panel.render({
       page: samplePage,
-      officialPlace: samplePlace,
+      officialPlace: { ...samplePlace, businessStatus: 'TEMPORARILY_CLOSED' },
       isOwner: false,
+      isManager: false,
     });
-    assert.match(textOf(treeEn), /Requires Admin approval/);
-    assert.match(textOf(treeEn), /Strictly separated from community ratings/);
+    assert.match(textOf(enView.tree), /Temporarily closed/);
+    assert.match(textOf(enView.tree), /Requires Admin approval/);
+    assert.match(textOf(enView.tree), /Strictly separated from community ratings/);
+
+    // Guest (!authenticated) filters /api/media/... across galleries AND menuItems/catalogItems thumbnails
+    const guestPanel = mountPanel({ locale: 'en', authenticated: false });
+    const guestView = await guestPanel.render({ page: samplePage, officialPlace: samplePlace, isOwner: false, isManager: false });
+    assert.equal(guestView.nodes.some(n => n.type === 'SecureImage'), false, 'guest must not render /api/media SecureImage nodes');
+    assert.equal(guestView.nodes.some(n => n.type === 'img' && n.props?.src === 'https://cdn.example.test/public-space.jpg'), true);
+    assert.equal(guestView.nodes.some(n => n.type === 'img' && n.props?.src === 'https://cdn.example.test/coldbrew.jpg'), true);
     assert.equal(fetchCalled, false);
   } finally {
     globalThis.fetch = origFetch;
+  }
+});
+
+test('SE214-43 Task 8: FanpageInfoPanel load-state guard hides Edit on GET error, handles unverified notice, and submits full 7-field PUT snapshot', async () => {
+  let profileCalls = 0;
+  let failGet = true;
+  const putPayloads = [];
+  const uploadCalls = [];
+
+  const harness = makeEffectHarness();
+  const mod = loadTsx('../src/components/fanpage-info-panel.tsx', {
+    react: harness.react,
+    'next/link': { __esModule: true, default: 'a' },
+    'lucide-react': new Proxy({}, { get: (_, k) => String(k) }),
+    './social-provider': { useSocial: () => ({ session: { accountId: 'u2' }, self: { id: 'u2' }, locale: 'en', setLocale() {} }) },
+    './secure-media': { SecureImage: 'SecureImage' },
+    '@/components/ui/button': { Button: 'button' },
+    '@/components/ui/input': { Input: 'input' },
+    '@/lib/i18n': i18n,
+    '@/lib/fanpage-contract': contract,
+    '@/lib/fanpage-api': {
+      getFanpagePlaceProfile: async () => {
+        profileCalls++;
+        if (failGet) throw { status: 503, message: 'Temporary error' };
+        return sampleProfile;
+      },
+      updateFanpagePlaceProfile: async (id, input) => {
+        putPayloads.push({ id, input });
+        return {
+          ...sampleProfile,
+          openingHours: input.openingHours,
+          amenityIds: input.amenityIds,
+          amenities: input.amenityIds.map(aid => ({ id: aid, name: aid })),
+          updatedAt: '2026-11-26T12:00:00Z',
+        };
+      },
+      listAmenities: async () => contract.CANONICAL_AMENITIES_FALLBACK,
+      uploadFanpageMedia: async (file, purpose) => {
+        uploadCalls.push({ file, purpose });
+        return { id: 'm-up-1', url: '/api/media/m-up-1/content/new.png' };
+      },
+    },
+    '@/lib/place-contract': placeContract,
+  });
+
+  const render = async props => {
+    harness.reset();
+    mod.FanpageInfoPanel(props);
+    await harness.flushEffects();
+    harness.reset();
+    const tree = mod.FanpageInfoPanel(props);
+    return { tree, nodes: flatten(tree) };
+  };
+
+  // 1. Unverified fanpage shows status notice and hides Edit button
+  const unverifiedView = await render({
+    page: { ...samplePage, verified: false, officialPlaceId: null },
+    officialPlace: null,
+    isOwner: true,
+    isManager: true,
+  });
+  assert.ok(unverifiedView.nodes.some(n => n.props?.role === 'status'));
+  assert.equal(unverifiedView.nodes.some(n => n.props?.['data-testid'] === 'fanpage-profile-edit-btn'), false);
+  assert.equal(profileCalls, 0);
+
+  // 2. GET error hides Edit button and shows role="alert" + Retry
+  const errView = await render({ page: samplePage, officialPlace: samplePlace, isOwner: false, isManager: true });
+  assert.equal(profileCalls, 1);
+  assert.ok(errView.nodes.some(n => n.props?.role === 'alert'));
+  assert.equal(errView.nodes.some(n => n.props?.['data-testid'] === 'fanpage-profile-edit-btn'), false, 'Edit button must be hidden when GET fails');
+  const retryBtn = errView.nodes.find(n => n.props?.['data-testid'] === 'fanpage-profile-retry');
+  assert.ok(retryBtn);
+
+  // 3. Retry succeeds -> Edit button appears -> edit hours, toggle amenity, upload photo, add item, Save
+  failGet = false;
+  retryBtn.props.onClick();
+  let readyView = await render({ page: samplePage, officialPlace: samplePlace, isOwner: false, isManager: true });
+  assert.equal(profileCalls, 2);
+  const editBtn = readyView.nodes.find(n => n.props?.['data-testid'] === 'fanpage-profile-edit-btn');
+  assert.ok(editBtn);
+
+  editBtn.props.onClick();
+  readyView = await render({ page: samplePage, officialPlace: samplePlace, isOwner: false, isManager: true });
+  const monInput = readyView.nodes.find(n => n.props?.['data-testid'] === 'fanpage-hours-input-mon');
+  assert.ok(monInput);
+  monInput.props.onChange({ target: { value: '08:00 - 21:00' } });
+
+  const parkingBtn = readyView.nodes.find(n => n.props?.['data-amenity-id'] === 'parking');
+  assert.ok(parkingBtn);
+  assert.equal(parkingBtn.props['aria-pressed'], false);
+  parkingBtn.props.onClick();
+
+  const galleryInput = readyView.nodes.find(n => n.props?.['data-testid'] === 'fanpage-gallery-upload');
+  assert.ok(galleryInput);
+  await galleryInput.props.onChange({
+    target: { files: [{ type: 'image/png', size: 512, name: 'room.png' }], value: 'x' },
+  });
+  assert.equal(uploadCalls.length, 1);
+  assert.equal(uploadCalls[0].purpose, 'PAGE');
+
+  readyView = await render({ page: samplePage, officialPlace: samplePlace, isOwner: false, isManager: true });
+  const addMenuBtn = readyView.nodes.find(n => n.props?.['data-testid'] === 'fanpage-add-menu-item');
+  assert.ok(addMenuBtn);
+  addMenuBtn.props.onClick();
+  readyView = await render({ page: samplePage, officialPlace: samplePlace, isOwner: false, isManager: true });
+  const newItemName = readyView.nodes.find(n => n.props?.['data-testid'] === 'fanpage-menu-item-name-2');
+  assert.ok(newItemName);
+  newItemName.props.onChange({ target: { value: 'Matcha Latte' } });
+  readyView = await render({ page: samplePage, officialPlace: samplePlace, isOwner: false, isManager: true });
+
+  const form = readyView.nodes.find(n => n.props?.['data-form'] === 'fanpage-place-profile');
+  assert.ok(form);
+  await form.props.onSubmit({ preventDefault() {} });
+  assert.equal(putPayloads.length, 1);
+  assert.deepEqual(Object.keys(putPayloads[0].input).sort(), [
+    'amenityIds',
+    'catalogImageIds',
+    'catalogItems',
+    'galleryImageIds',
+    'menuImageIds',
+    'menuItems',
+    'openingHours',
+  ]);
+  assert.equal(putPayloads[0].input.openingHours.mon, '08:00 - 21:00');
+  assert.equal(putPayloads[0].input.amenityIds.includes('parking'), true);
+  assert.equal(putPayloads[0].input.galleryImageIds.includes('m-up-1'), true);
+  assert.equal(putPayloads[0].input.menuItems.some(i => i.name === 'Matcha Latte'), true);
+  for (const canonicalKey of contract.FORBIDDEN_CANONICAL_PLACE_FIELDS) {
+    assert.equal(canonicalKey in putPayloads[0].input, false);
   }
 });
 
@@ -180,7 +410,7 @@ test('BR-15 & Review Focus #1/#5: FanpageVerificationPanel enforces OWNER guard,
   let uploadCalls = 0;
 
   const renderPanel = ({ isOwner, states = [], locale = 'vi' }) => {
-    const harness = makeStateHarness(states);
+    const harness = makeEffectHarness(states);
     const mod = loadTsx('../src/components/fanpage-verification-panel.tsx', {
       react: harness.react,
       'lucide-react': new Proxy({}, { get: (_, k) => String(k) }),
@@ -274,7 +504,7 @@ test('Finding #2: pressing Enter in #fanpage-verify-place-search triggers search
   const searchQueries = [];
   let submitCalls = 0;
 
-  const harness = makeStateHarness([
+  const harness = makeEffectHarness([
     [], // 0: history
     [samplePlace], // 1: places
     'Roastery', // 2: placeQuery
