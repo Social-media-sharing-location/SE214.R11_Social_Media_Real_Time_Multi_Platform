@@ -9,7 +9,7 @@ import * as placeContract from '../src/lib/place-contract.ts';
 import * as placeFilterContract from '../src/lib/place-filter-contract.ts';
 import * as proposalContract from '../src/lib/proposal-contract.ts';
 
-const jsx = (type, props) => ({ type, props });
+const jsx = (type, props, key) => ({ type, key, props });
 const flatten = tree =>
   Array.isArray(tree)
     ? tree.flatMap(flatten)
@@ -329,4 +329,181 @@ test('PlaceDiscovery renders empty state, error retry, and client-side query val
   h.render();
   assert.equal(h.calls.length, beforeValidationCalls, 'does not send invalid >10 keyword query');
   assert.ok(h.byTestId('place-filter-validation'));
+});
+
+test('PlaceDiscovery caches /api/amenities across re-renders and builds multi-attribute + multi-amenity queries', async () => {
+  const h = mountPlaceDiscovery({
+    responder: async () => pageOf([SAMPLE_PLACES[0]]),
+  });
+  await tick();
+  h.render();
+  h.render();
+  assert.equal(h.amenityCalls.length, 1, 'amenitiesFetcherRef prevents redundant /api/amenities calls');
+
+  h.byTestId('place-filter-category-cafe').props.onClick();
+  h.render();
+  h.byTestId('place-filter-rating-4.5').props.onClick();
+  h.render();
+  h.byTestId('place-filter-attr-drink-quality').props.onClick();
+  h.render();
+  h.byTestId('place-filter-attr-quiet-space').props.onClick();
+  h.render();
+  h.byTestId('place-filter-amenity-wifi').props.onClick();
+  h.render();
+  h.byTestId('place-filter-amenity-parking').props.onClick();
+  h.render();
+  await tick();
+  h.render();
+
+  assert.equal(
+    h.calls.at(-1).path,
+    '/api/places?categoryId=cafe&minRating=4.5&attributeIds=drink-quality&attributeIds=quiet-space&amenityIds=wifi&amenityIds=parking&page=0&size=12',
+  );
+  assert.equal(h.amenityCalls.length, 1, 'filter interactions do not refetch /api/amenities');
+});
+
+test('PlaceDiscovery activates Clear controls for single attribute/amenity and resolves fitting-room collision cleanly', async () => {
+  const hAttr = mountPlaceDiscovery({
+    locale: 'en',
+    responder: async path => (path.includes('attributeIds=') ? pageOf([]) : pageOf(SAMPLE_PLACES)),
+  });
+  await tick();
+  hAttr.render();
+  assert.equal(hAttr.byTestId('place-filter-clear'), undefined);
+
+  hAttr.byTestId('place-filter-attr-fitting-room').props.onClick();
+  hAttr.render();
+  await tick();
+  hAttr.render();
+  assert.ok(hAttr.byTestId('place-filter-clear'));
+  assert.ok(hAttr.byTestId('place-discovery-empty-clear'));
+
+  hAttr.byTestId('place-filter-amenity-fitting-room').props.onClick();
+  hAttr.render();
+  await tick();
+  hAttr.render();
+
+  const pillsGroup = hAttr.byTestId('place-filter-active-pills');
+  assert.ok(pillsGroup);
+  const attrPill = hAttr.byTestId('place-filter-remove-attr-fitting-room');
+  const amenityPill = hAttr.byTestId('place-filter-remove-amenity-fitting-room');
+  assert.ok(attrPill && amenityPill);
+  assert.equal(textOf(attrPill), 'Fitting room experience');
+  assert.equal(textOf(amenityPill), 'Fitting room');
+  const pillKeys = flatten(pillsGroup).map(n => n?.key).filter(Boolean);
+  assert.ok(pillKeys.includes('attr-fitting-room'));
+  assert.ok(pillKeys.includes('amenity-fitting-room'));
+  assert.notEqual(attrPill, amenityPill);
+
+  // Verify standalone amenity selection also enables place-filter-clear.
+  const hAmenity = mountPlaceDiscovery({
+    responder: async () => pageOf([]),
+  });
+  await tick();
+  hAmenity.render();
+  hAmenity.byTestId('place-filter-amenity-wifi').props.onClick();
+  hAmenity.render();
+  await tick();
+  hAmenity.render();
+  assert.ok(hAmenity.byTestId('place-filter-clear'));
+  assert.ok(hAmenity.byTestId('place-discovery-empty-clear'));
+});
+
+test('PlaceDiscovery prunes incompatible attributes on category switch and supports individual pill removal', async () => {
+  const h = mountPlaceDiscovery({
+    locale: 'en',
+    responder: async () => pageOf(SAMPLE_PLACES, { totalPages: 3, last: false }),
+  });
+  await tick();
+  h.render();
+
+  h.byTestId('place-filter-attr-drink-quality').props.onClick();
+  h.render();
+  h.byTestId('place-filter-attr-food-quality').props.onClick();
+  h.render();
+  h.byTestId('place-filter-amenity-wifi').props.onClick();
+  h.render();
+  h.byTestId('place-filter-rating-4').props.onClick();
+  h.render();
+  await tick();
+  h.render();
+
+  // Advance to page 1, then switch category to cafe -> drops food-quality, keeps drink-quality, resets page=0.
+  h.byTestId('place-discovery-next').props.onClick();
+  h.render();
+  await tick();
+  h.render();
+  assert.ok(h.calls.at(-1).path.includes('page=1'));
+
+  h.byTestId('place-filter-category-cafe').props.onClick();
+  h.render();
+  await tick();
+  h.render();
+  assert.equal(h.byTestId('place-filter-remove-attr-food-quality'), undefined);
+  assert.ok(h.byTestId('place-filter-remove-attr-drink-quality'));
+  assert.equal(
+    h.calls.at(-1).path,
+    '/api/places?categoryId=cafe&minRating=4&attributeIds=drink-quality&amenityIds=wifi&page=0&size=12',
+  );
+
+  // Individual pill removals leave remaining filters intact.
+  h.byTestId('place-filter-remove-attr-drink-quality').props.onClick();
+  h.render();
+  await tick();
+  h.render();
+  assert.equal(
+    h.calls.at(-1).path,
+    '/api/places?categoryId=cafe&minRating=4&amenityIds=wifi&page=0&size=12',
+  );
+
+  h.byTestId('place-filter-remove-amenity-wifi').props.onClick();
+  h.render();
+  h.byTestId('place-filter-remove-rating').props.onClick();
+  h.render();
+  h.byTestId('place-filter-remove-category').props.onClick();
+  h.render();
+  await tick();
+  h.render();
+  assert.equal(h.byTestId('place-filter-active-pills'), undefined);
+  assert.equal(h.calls.at(-1).path, '/api/places?page=0&size=12');
+});
+
+test('PlaceDiscovery renders non-blocking amenities loading state, fallback notice on failure, and retry recovery', async () => {
+  let rejectFirst;
+  let attempt = 0;
+  const h = mountPlaceDiscovery({
+    responder: async () => pageOf(SAMPLE_PLACES),
+    amenitiesResponder: async () => {
+      attempt += 1;
+      if (attempt === 1) {
+        return new Promise((_, reject) => {
+          rejectFirst = reject;
+        });
+      }
+      return DEFAULT_AMENITIES_RESPONSE;
+    },
+  });
+
+  // Loading state shows subtle loading status while keeping all 10 canonical chips rendered.
+  assert.ok(h.byTestId('place-amenities-loading'));
+  assert.equal(h.allByTestIdPrefix('place-filter-amenity-').length, 10);
+
+  rejectFirst(new apiClient.ApiError('Amenities unavailable', 503));
+  await tick();
+  h.render();
+
+  assert.equal(h.byTestId('place-amenities-loading'), undefined);
+  assert.ok(h.byTestId('place-amenities-fallback'));
+  assert.ok(h.byTestId('place-amenities-retry'));
+  assert.equal(h.allByTestIdPrefix('place-filter-amenity-').length, 10);
+
+  h.byTestId('place-amenities-retry').props.onClick();
+  h.render();
+  assert.ok(h.byTestId('place-amenities-loading'));
+  await tick();
+  h.render();
+
+  assert.equal(h.byTestId('place-amenities-loading'), undefined);
+  assert.equal(h.byTestId('place-amenities-fallback'), undefined);
+  assert.equal(h.amenityCalls.length, 2);
 });
