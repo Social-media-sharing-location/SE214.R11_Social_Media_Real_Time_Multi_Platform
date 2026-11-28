@@ -464,3 +464,105 @@ test('PR108-2: unkeyed reviewId prop change resets stale summary/alert/key and i
   assert.match(h.allText(), /1(?:\.0)?\s*\/5/);
   assert.doesNotMatch(h.allText(), /2\.5\s*\/5/);
 });
+
+test('SE214-43 Task 12: actingFanpageId forces read-only mode, resets stale myScore, attaches query param, and orders statusHint', async () => {
+  let putCalled = false;
+  const h = ratingHarness({
+    request: async (path, options) => {
+      if (options?.method === 'PUT') {
+        putCalled = true;
+      }
+      if (path === '/api/reviews/rev-1/rating-summary') {
+        return {
+          reviewId: 'rev-1',
+          authorScore: 5,
+          communityCount: 2,
+          communityAverage: 4,
+          reviewScore: 4.3,
+          weight: 2.5,
+          myScore: 4,
+          summaryVersion: 3,
+        };
+      }
+      if (path === '/api/reviews/rev-1/rating-summary?actingFanpageId=pg-1') {
+        return {
+          reviewId: 'rev-1',
+          authorScore: 5,
+          communityCount: 2,
+          communityAverage: 4,
+          reviewScore: 4.3,
+          weight: 2.5,
+          myScore: null,
+          summaryVersion: 3,
+        };
+      }
+      return null;
+    },
+  });
+
+  // 1. Personal mode shows myScore=4 pressed and allows rating
+  await h.renderAndFlush({
+    reviewId: 'rev-1',
+    authorScore: 5,
+    authenticated: true,
+    canRate: true,
+    locale: 'en',
+  });
+  assert.equal(h.calls[0][0], '/api/reviews/rev-1/rating-summary');
+  assert.equal(
+    h.starButtons().find(s => Number(s.props['data-community-rate-score']) === 4)?.props['aria-pressed'],
+    'true',
+  );
+
+  // 2. Switch to actingFanpageId with whitespace + own=true: fetches ?actingFanpageId=pg-1, removes star buttons, prefers fanpageModeHint over own
+  await h.renderAndFlush({
+    reviewId: 'rev-1',
+    authorScore: 5,
+    own: true,
+    authenticated: true,
+    canRate: true,
+    actingFanpageId: '  pg-1  ',
+    fanpageModeHint: 'Official Fanpage mode cannot submit community ratings.',
+    locale: 'en',
+  });
+  const fanpageCall = h.calls.find(([path]) => path === '/api/reviews/rev-1/rating-summary?actingFanpageId=pg-1');
+  assert.ok(fanpageCall, 'Attaches normalized actingFanpageId query param');
+  assert.equal(fanpageCall[1]?.anonymous, false);
+  assert.equal(h.starButtons().length, 0, 'Zero interactive star buttons in Fanpage mode');
+  assert.doesNotMatch(h.allText(), /Your rating:\s*4\/5/, 'Switching into Fanpage mode clears stale Personal myScore');
+  assert.match(h.allText(), /Official Fanpage mode cannot submit community ratings/, 'fanpageModeHint takes precedence over own');
+  assert.equal(putCalled, false, 'No PUT triggered in read-only Fanpage mode');
+
+  // 3. placeClosed takes precedence over fanpageModeHint (Nit #2)
+  await h.renderAndFlush({
+    reviewId: 'rev-1',
+    authorScore: 5,
+    own: true,
+    authenticated: true,
+    canRate: true,
+    placeClosed: true,
+    actingFanpageId: 'pg-1',
+    fanpageModeHint: 'Official Fanpage mode cannot submit community ratings.',
+    locale: 'en',
+  });
+  assert.doesNotMatch(h.allText(), /Official Fanpage mode cannot submit community ratings/);
+  assert.ok(h.allText().includes(i18n.translate('en', 'rating.closedDisabled')));
+
+  // 4. Switching back to Personal mode refetches summary without actingFanpageId and restores myScore=4
+  await h.renderAndFlush({
+    reviewId: 'rev-1',
+    authorScore: 5,
+    authenticated: true,
+    canRate: true,
+    locale: 'en',
+  });
+  assert.equal(
+    h.calls.filter(([path]) => path === '/api/reviews/rev-1/rating-summary').length,
+    2,
+    'Switching back to Personal mode refetches personal rating summary',
+  );
+  assert.equal(
+    h.starButtons().find(s => Number(s.props['data-community-rate-score']) === 4)?.props['aria-pressed'],
+    'true',
+  );
+});
