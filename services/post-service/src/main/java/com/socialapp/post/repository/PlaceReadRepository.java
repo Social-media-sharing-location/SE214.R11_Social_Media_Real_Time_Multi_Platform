@@ -14,13 +14,18 @@ import com.socialapp.post.dto.PlacePatchRequest;
 import com.socialapp.common.exception.BadRequestException;
 import com.socialapp.common.exception.ResourceNotFoundException;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 @Repository
 public class PlaceReadRepository {
@@ -34,6 +39,10 @@ public class PlaceReadRepository {
     private final String secondaryCategories;
     private final String categoriesTable;
     private final String placesTable;
+    private final String postsTable;
+    private final String attributeDefinitionsTable;
+    private final String reviewAttributeAnswersTable;
+    private final String placeAttributeSummaryTable;
     private final String ratingLateral;
     private final String liveAttributeQuery;
     private final String hasReviewQuery;
@@ -56,7 +65,10 @@ public class PlaceReadRepository {
         categoriesTable = quotedSchema + ".categories";
         placesTable = quotedSchema + ".places";
         secondaryCategories = quotedSchema + ".place_secondary_categories";
-        String postsTable = quotedSchema + ".posts";
+        postsTable = quotedSchema + ".posts";
+        attributeDefinitionsTable = quotedSchema + ".attribute_definitions";
+        reviewAttributeAnswersTable = quotedSchema + ".review_attribute_answers";
+        placeAttributeSummaryTable = quotedSchema + ".place_attribute_summary";
         String reviewDataTable = quotedSchema + ".review_data";
         String communityRatingsTable = quotedSchema + ".community_ratings";
         String ratingSummaryTable = quotedSchema + ".place_rating_summary";
@@ -253,15 +265,43 @@ public class PlaceReadRepository {
             rs.getInt("negative_count")
     );
 
+    public Set<String> findExistingAttributeIds(Collection<String> attributeIds) {
+        if (attributeIds == null || attributeIds.isEmpty()) {
+            return Set.of();
+        }
+        var found = namedJdbc.queryForList(
+                "select id from " + attributeDefinitionsTable + " where id in (:ids)",
+                new MapSqlParameterSource("ids", new LinkedHashSet<>(attributeIds)),
+                String.class);
+        return Set.copyOf(new LinkedHashSet<>(found));
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Page<PlaceResponse> searchVisible(List<String> keywords, String categoryId, PageRequest page) {
-        return searchVisible(keywords, categoryId, null, page);
+        return searchVisible(keywords, categoryId, null, List.of(), null, page);
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public Page<PlaceResponse> searchVisible(List<String> keywords, String categoryId, Double minRating, PageRequest page) {
+        return searchVisible(keywords, categoryId, minRating, List.of(), null, page);
     }
 
     /**
-     * Tìm Place đang hiển thị theo TÊN, ĐỊA CHỈ, danh mục hoặc điểm tối thiểu. Mỗi từ khóa phải xuất hiện
-     * trong tên hoặc địa chỉ, không phân biệt hoa/thường và dấu tiếng Việt. Không đọc nội dung SHARE/REVIEW.
+     * Tìm Place đang hiển thị theo TÊN, ĐỊA CHỈ, danh mục, điểm tối thiểu, thuộc tính ưu điểm (&gt;50% tích cực)
+     * hoặc danh sách Place khớp tiện ích. Mỗi từ khóa phải xuất hiện trong tên hoặc địa chỉ, không phân biệt
+     * hoa/thường và dấu tiếng Việt. Không đọc nội dung SHARE/REVIEW.
      */
-    public Page<PlaceResponse> searchVisible(List<String> keywords, String categoryId, Double minRating, PageRequest page) {
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public Page<PlaceResponse> searchVisible(
+            List<String> keywords,
+            String categoryId,
+            Double minRating,
+            List<String> attributeIds,
+            List<String> allowedPlaceIds,
+            PageRequest page) {
+        if (allowedPlaceIds != null && allowedPlaceIds.isEmpty()) {
+            return new PageImpl<>(List.of(), page, 0);
+        }
         var parameters = new MapSqlParameterSource().addValue("limit", page.getPageSize())
                 .addValue("offset", page.getOffset());
         var from = new StringBuilder(" from ").append(placesTable).append(" p").append(ratingLateral);
@@ -294,6 +334,54 @@ public class PlaceReadRepository {
         if (minRating != null) {
             where.append(" and rs.effective_rating is not null and rs.effective_rating >= :minRating");
             parameters.addValue("minRating", minRating);
+        }
+        if (attributeIds != null && !attributeIds.isEmpty()) {
+            List<String> uniqueAttributeIds = List.copyOf(new LinkedHashSet<>(attributeIds));
+            where.append("""
+                     and (
+                         case
+                             when exists (
+                                 select 1 from %1$s rp_attr
+                                 where rp_attr.place_id = p.id
+                                   and rp_attr.post_type = 'REVIEW'
+                             ) then (
+                                 select count(*)
+                                 from (
+                                     select e.attribute_id
+                                     from (
+                                         select distinct on (rp.author_id collate "C", a.attribute_id collate "C")
+                                                a.attribute_id,
+                                                a.score
+                                         from %1$s rp
+                                         join %2$s a on a.review_post_id = rp.id
+                                         where rp.place_id = p.id
+                                           and rp.post_type = 'REVIEW'
+                                           and rp.publish_status = 'PUBLISHED'
+                                           and rp.published_at is not null
+                                           and a.attribute_id in (:attributeIds)
+                                         order by rp.author_id collate "C", a.attribute_id collate "C", rp.published_at desc, rp.id collate "C" desc
+                                     ) e
+                                     group by e.attribute_id
+                                     having count(*) filter (where e.score >= 4) * 2 > count(*)
+                                 ) matched_live_attrs
+                             ) = :attributeCount
+                             else (
+                                 select count(distinct s.attribute_id)
+                                 from %3$s s
+                                 where s.place_id = p.id
+                                   and s.attribute_id in (:attributeIds)
+                                   and s.respondents > 0
+                                   and s.average_score is not null
+                                   and s.positive_count::bigint * 2 > s.respondents
+                             ) = :attributeCount
+                         end
+                     )""".formatted(postsTable, reviewAttributeAnswersTable, placeAttributeSummaryTable));
+            parameters.addValue("attributeIds", uniqueAttributeIds);
+            parameters.addValue("attributeCount", uniqueAttributeIds.size());
+        }
+        if (allowedPlaceIds != null) {
+            where.append(" and p.id in (:allowedPlaceIds)");
+            parameters.addValue("allowedPlaceIds", List.copyOf(new LinkedHashSet<>(allowedPlaceIds)));
         }
         long total = namedJdbc.queryForObject("select count(*)" + from + where, parameters, Long.class);
         var content = namedJdbc.query(projection + from + where + order + " limit :limit offset :offset",
