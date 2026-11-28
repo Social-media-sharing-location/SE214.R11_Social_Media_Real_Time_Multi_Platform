@@ -29,6 +29,7 @@ import { monogramAvatarDataUrl, resolveAvatarSrc } from "@/lib/avatar";
 import { DEFAULT_LOCALE, resolveLocaleTools, translate, type CopyKey, type Locale } from "@/lib/i18n";
 import { useProposalAdminAccess } from "./proposal-admin-access";
 import { FanpageAdminNavItem } from "./fanpage-admin-nav";
+import { AdminDashboardNavItem } from "./admin-dashboard-nav";
 
 export type SpatialFocusValue = {
   activePlaceId: string | null;
@@ -342,6 +343,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         places: pathname === "/places" ? t("nav.places") : t("shell.guestPlaceHeading"),
         pages: pathname === "/pages/verifications/admin" ? t("fanpage.adminQueueTitle") : t("nav.pages"),
         proposals: pathname === "/proposals/admin" ? t("proposals.adminTitle") : t("proposals.pageTitle"),
+        admin: t("admin.pageTitle"),
       } as Record<string, string>
     )[section] || t("post.notFound");
 
@@ -649,6 +651,10 @@ export function AppShell({ children }: { children: ReactNode }) {
               <FanpageAdminNavItem
                 active={pathname === "/pages/verifications/admin"}
                 label={t("nav.fanpageAdmin")}
+              />
+              <AdminDashboardNavItem
+                active={pathname === "/admin"}
+                label={t("nav.adminDashboard")}
               />
               {process.env.NEXT_PUBLIC_PROPOSALS_FIXTURE_PREVIEW === "1" && proposalAdmin.authorized && (
                 <Link
