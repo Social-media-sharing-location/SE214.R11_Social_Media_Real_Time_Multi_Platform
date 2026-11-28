@@ -8,7 +8,6 @@ Fixture mô phỏng hợp đồng Java qua HTTP và WebSocket/STOMP thật trên
    $env:GATEWAY_UPSTREAM = 'http://127.0.0.1:3399'
    $env:NEXT_PUBLIC_API_BASE_URL = ''
    $env:NEXT_PUBLIC_WS_BASE_URL = 'http://127.0.0.1:3399'
-   $env:NEXT_PUBLIC_PROPOSALS_FIXTURE_PREVIEW = '1'
    $env:NEXT_PUBLIC_GOOGLE_MAPS_API_KEY = ''
    $env:CIRCLE_NODE_TOTAL = '2' # giới hạn worker Next trên máy local/CI nhỏ
    rtk proxy npm.cmd run build
@@ -28,7 +27,7 @@ Control routes chỉ tồn tại trong fixture, không thêm vào ứng dụng:
 
 Runner reset fixture và mở Chrome profile mới cho từng module. Mỗi module export `async run(browser)` và đăng nhập qua UI; không seed session hay state React. HTTP resource creation trả 201 như backend Java, mutation còn lại thường 200; kiểm tra thành công bằng khoảng `200 <= status < 300`.
 
-Default suite gồm posts, screens, chat, password reset, private media và proposals. Chạy riêng proposals bằng `rtk proxy python tests/run_connected.py test_connected_proposals`. Job CI `nextjs-ui` đặt `NEXT_PUBLIC_PROPOSALS_FIXTURE_PREVIEW=1`. Xem [hợp đồng mock](../PROPOSALS_MOCK_CONTRACT.md) để biết payload, lỗi và các ca nghiệm thu.
+Default suite gồm posts, screens, chat, password reset, private media và proposals. Chạy riêng proposals bằng `rtk proxy python tests/run_connected.py test_connected_proposals`. Xem [hợp đồng mock](../PROPOSALS_MOCK_CONTRACT.md) để biết payload, lỗi và các ca nghiệm thu.
 
 Trên Windows runner dừng đúng cây tiến trình Chrome do nó tạo trước khi xóa profile. Sau khi process đã thoát, cleanup chỉ retry lỗi khóa file Windows 5/32, tối đa 20 lần (100ms giữa các lần); hết giới hạn hoặc lỗi khác vẫn fail. Không kill Chrome hay process không thuộc runner.
 Chrome có tối đa 45 giây để ghi `DevToolsActivePort` và cung cấp page có WebSocket qua endpoint DevTools. Runner thăm dò tín hiệu sẵn sàng, không khởi động lại browser hoặc chạy lại tour để che lỗi. Profile mới bỏ qua first-run/default-browser prompts; Chrome thoát sớm sẽ fail ngay kèm exit code. Khi thất bại, stderr (tối đa 8000 byte cuối) được in vào log CI trước khi dọn process/profile.

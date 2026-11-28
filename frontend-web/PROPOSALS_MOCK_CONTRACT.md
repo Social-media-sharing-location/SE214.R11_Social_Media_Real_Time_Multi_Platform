@@ -18,20 +18,14 @@ Java/gateway/PostgreSQL stack. Its endpoints split cleanly into two groups:
 Live gateway/Java/PostgreSQL integration, real Google Maps, and team acceptance
 remain separate gates before closing #8.
 
-## Default off and authorization
+## Route exposure and authorization
 
-`NEXT_PUBLIC_PROPOSALS_FIXTURE_PREVIEW` is a **build-time** opt-in. Only the
-exact value `1` exposes `/proposals` and `/proposals/admin` and their AppShell
-entries. Unset, blank, `0`, and `true` keep the server pages calling
-`notFound()` and omit the navigation links. `.env.example` leaves the flag
-blank.
-
-Only `.github/workflows/ci-cd.yml`'s `nextjs-ui` fixture test job sets the flag
-to `'1'` before its build and connected fixture tests; deployment jobs do not
-opt in. The Admin UI additionally requires system `ADMIN` from authenticated
-`GET /api/auth/me` (`{id, roles: ["ADMIN"], ...}`); group membership roles
-(such as `user-1`'s group `ADMIN` role) never grant system Admin access. HTTP
-authorization is enforced independently on every endpoint.
+`/proposals` and `/proposals/admin` and their AppShell entries are enabled in
+all builds without any `NEXT_PUBLIC_PROPOSALS_FIXTURE_PREVIEW` gate. The Admin
+UI additionally requires system `ADMIN` (`ADMIN` or `ROLE_ADMIN`) from
+authenticated `GET /api/auth/me` (`{id, roles: ["ADMIN"], ...}`); group
+membership roles (such as `user-1`'s group `ADMIN` role) never grant system
+Admin access. HTTP authorization is enforced independently on every endpoint.
 
 ## CORS, envelopes, and error codes
 
@@ -246,7 +240,6 @@ From `frontend-web` in PowerShell:
 node --experimental-strip-types --test tests/place-proposals-api.test.mjs tests/backend-fixture-auth.test.mjs tests/api.test.mjs
 
 # Connected browser suite against local fixture
-$env:NEXT_PUBLIC_PROPOSALS_FIXTURE_PREVIEW = '1'
 $env:GATEWAY_UPSTREAM = 'http://127.0.0.1:3399'
 $env:NEXT_PUBLIC_API_BASE_URL = ''
 $env:NEXT_PUBLIC_WS_BASE_URL = 'http://127.0.0.1:3399'

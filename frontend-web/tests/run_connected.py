@@ -1,8 +1,7 @@
 """Run production Next against the test HTTP/STOMP fixture, never a cloud service.
 
 Build first with GATEWAY_UPSTREAM=http://127.0.0.1:3399 and
-NEXT_PUBLIC_WS_BASE_URL=http://127.0.0.1:3399 and
-NEXT_PUBLIC_PROPOSALS_FIXTURE_PREVIEW=1 (provisional fixture only), then run this file.
+NEXT_PUBLIC_WS_BASE_URL=http://127.0.0.1:3399, then run this file.
 These tests validate browser integration contracts, not the live Java runtime.
 """
 import asyncio
