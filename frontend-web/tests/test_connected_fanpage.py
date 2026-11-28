@@ -4,9 +4,9 @@ import json
 from pathlib import Path
 import tempfile
 
-from run_connected import control
+from run_connected import chrome, control
 from test_connected_screens import navigate
-from test_next import check, click, input_text, poll, select_option, submit
+from test_next import BASE_URL, check, click, input_text, poll, select_option, submit
 
 PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="
 
@@ -42,7 +42,8 @@ async def upload_evidence(browser, evidence_type, file_path, expected_count):
     )
 
 
-async def authed_post(browser, path, body):
+async def authed_post(browser, path, body, extra_headers=None):
+    headers_js = json.dumps(extra_headers or {})
     return await browser.evaluate(
         '''(async () => {
           const session = JSON.parse(sessionStorage.getItem('vibesocial.session.v1'));
@@ -51,18 +52,25 @@ async def authed_post(browser, path, body):
             headers: {
               Authorization: 'Bearer ' + session.accessToken,
               'Content-Type': 'application/json',
+              ...%s,
             },
             body: %s,
           });
           return { status: response.status, payload: await response.json() };
-        })()''' % (json.dumps(path), json.dumps(json.dumps(body)))
+        })()''' % (json.dumps(path), headers_js, json.dumps(json.dumps(body)))
     )
 
 
 async def create_fanpage_via_ui(browser, name, category="cafe", description="Không gian cà phê Sài Gòn"):
     await navigate(browser, "/pages", '[data-testid="fanpage-open-create"]')
+    await poll(
+        browser,
+        'document.querySelector("#navMenu") !== null && !document.body.innerText.includes("Đang tải")',
+        f"/pages hydrated before creating {name}",
+        timeout=15,
+    )
     await click(browser, '[data-testid="fanpage-open-create"]')
-    await poll(browser, 'document.querySelector(\'[data-form="fanpage-create"]\') !== null', "create dialog opened")
+    await poll(browser, 'document.querySelector(\'[data-form="fanpage-create"]\') !== null', "create dialog opened", timeout=10)
     await input_text(browser, "#fanpage-create-name", name)
     await select_option(browser, "#fanpage-create-category", category)
     await input_text(browser, "#fanpage-create-description", description)
@@ -292,8 +300,153 @@ async def run(browser):
             "v3 rejected with persisted reason",
         )
 
-        # 5. Responsive, Theme (light/dark) & Bilingual (VI/EN) parity checks at 1440x900 & 375x812
-        for route in ("/pages", f"/pages/{page1_id}", "/pages/verifications/admin"):
+        # 5. SE214-43 Phase 2 E2E: self-declared profile editor, Guest /places view, ADMIN self-leave, Acting Fanpage reply mode, and Platform Admin owner transfer
+        # 5a. Verified OWNER (son@example.test) edits 7-field self-declared branch profile, assigns ADMIN (user-2), and seeds a PUBLIC branch REVIEW
+        await logout(browser)
+        await login(browser, "son@example.test")
+        await navigate(browser, f"/pages/{page1_id}", '[data-testid="fanpage-detail-name"]')
+        await click(browser, 'button[role="tab"][data-tab="info"]')
+        await poll(browser, 'document.querySelector(\'[data-testid="fanpage-profile-edit-btn"]\') !== null', "verified OWNER sees profile Edit CTA")
+        await click(browser, '[data-testid="fanpage-profile-edit-btn"]')
+        await poll(browser, 'document.querySelector(\'[data-testid="fanpage-hours-input-mon"]\') !== null', "self-declared editor opened")
+        await input_text(browser, '[data-testid="fanpage-hours-input-mon"]', "07:30 - 22:00")
+        await click(browser, 'button[data-amenity-id="wifi"]')
+        await click(browser, '[data-testid="fanpage-add-menu-item"]')
+        await poll(browser, 'document.querySelector(\'[data-testid="fanpage-menu-item-name-0"]\') !== null', "menu item row added")
+        await input_text(browser, '[data-testid="fanpage-menu-item-name-0"]', "Cold Brew Roastery")
+        await submit(browser, '[data-form="fanpage-place-profile"]')
+        await poll(
+            browser,
+            'document.querySelector(\'[data-testid="fanpage-self-declared-info"]\')?.innerText.includes("07:30 - 22:00") && document.querySelector(\'[data-testid="fanpage-self-declared-info"]\')?.innerText.includes("Cold Brew Roastery")',
+            "self-declared branch profile saved and displayed",
+        )
+
+        await click(browser, 'button[role="tab"][data-tab="admins"]')
+        await poll(browser, 'document.querySelector(\'[data-form="fanpage-admins"]\') !== null', "admins management form visible")
+        await input_text(browser, '[data-testid="fanpage-admin-userid-input"]', "user-2")
+        await select_option(browser, '[data-testid="fanpage-admin-role-select"]', "ADMIN")
+        await submit(browser, '[data-form="fanpage-admins"]')
+        await poll(browser, 'document.querySelector(\'[data-testid="fanpage-admin-row-user-2"]\')?.innerText.includes("ADMIN")', "user-2 assigned ADMIN for Phase 2")
+
+        rev_res = await authed_post(
+            browser,
+            "/api/posts",
+            {
+                "postType": "REVIEW",
+                "placeId": "place-cafe-1",
+                "visibility": "PUBLIC",
+                "content": "Espresso rang xay rất thơm!",
+                "review": {"authorScore": 5},
+            },
+            {"Idempotency-Key": "e2e-phase2-review-1"},
+        )
+        assert rev_res["status"] == 201, f"Seed branch review failed: {rev_res}"
+        rev_id = rev_res["payload"]["data"]["postId"]
+
+        # 5b. Isolated Guest Chrome context inspects public Official Fanpage section and guest deep-link guard
+        async with chrome() as guest_browser:
+            await navigate(guest_browser, "/places/place-cafe-1", '[data-testid="place-fanpage-profile"]')
+            await poll(
+                guest_browser,
+                'document.querySelector(\'[data-testid="place-fanpage-profile"]\')?.innerText.includes("Cold Brew Roastery") && document.querySelector(\'[data-testid="place-fanpage-profile"]\')?.innerText.includes("07:30 - 22:00")',
+                "guest sees Official Fanpage self-declared section on /places/[id]",
+            )
+            await check(
+                guest_browser,
+                'document.body.innerText.includes("Cà phê Roastery Quận 1") && document.querySelector("#placeWritePostBtn") === null && document.querySelectorAll("[data-community-rate-score]").length === 0',
+                "guest sees canonical Place info without write/rating controls",
+            )
+            guest_query_url = f"/places/place-cafe-1?actingFanpageId={page1_id}"
+            prev_origin = await guest_browser.evaluate("performance.timeOrigin")
+            await guest_browser.send("Page.navigate", {"url": BASE_URL + guest_query_url})
+            await poll(
+                guest_browser,
+                f'performance.timeOrigin !== {json.dumps(prev_origin)} && location.pathname === "/places/place-cafe-1" && location.search.includes({json.dumps(page1_id)}) && document.querySelector("#mainContent") !== null',
+                "open guest deep link /places/place-cafe-1?actingFanpageId=...",
+                timeout=30,
+            )
+            await poll(
+                guest_browser,
+                'document.body.innerText.includes("Đăng nhập bằng tài khoản quản trị Fanpage") && document.querySelector(\'[data-testid="place-fanpage-mode-banner"]\') === null',
+                "guest sees fanpage mode login hint without entering Fanpage mode",
+                timeout=15,
+            )
+
+        # 5c. Appointed ADMIN (friend@example.test) jumps to branch reviews in Fanpage mode, replies to REVIEW, switches to Personal, then self-leaves
+        await logout(browser)
+        await login(browser, "friend@example.test")
+        await navigate(browser, f"/pages/{page1_id}", '[data-testid="fanpage-goto-branch-reviews"]')
+        await check(
+            browser,
+            f'document.querySelector(\'[data-testid="fanpage-goto-branch-reviews"]\')?.getAttribute("href") === "/places/place-cafe-1?actingFanpageId={page1_id}"',
+            "ADMIN sees branch review reply shortcut",
+        )
+        await click(browser, '[data-testid="fanpage-goto-branch-reviews"]')
+        await poll(
+            browser,
+            'document.querySelector(\'[data-testid="place-fanpage-mode-banner"]\') !== null && document.querySelector(\'[data-testid="fanpage-reply-input-' + rev_id + '"]\') !== null',
+            "ADMIN lands in Official Fanpage mode on /places/[id] with reply composer",
+            timeout=15,
+        )
+        await check(
+            browser,
+            'document.querySelector("#placeWritePostBtn") === null && document.querySelectorAll(\'[data-testid="place-post-save-btn"]\').length === 0 && document.querySelectorAll("[data-community-rate-score]").length === 0',
+            "AC3 Fanpage mode hides write post CTA, save buttons, and community rating stars",
+        )
+        await input_text(browser, f'[data-testid="fanpage-reply-input-{rev_id}"]', "Cảm ơn bạn đã ghé chi nhánh Quận 1!")
+        await click(browser, f'[data-testid="fanpage-reply-submit-{rev_id}"]')
+        await poll(
+            browser,
+            'document.querySelector(\'[data-testid="fanpage-replies-list"]\')?.innerText.includes("Cảm ơn bạn đã ghé chi nhánh Quận 1!")',
+            "Official Fanpage reply posted and rendered",
+            timeout=10,
+        )
+        await click(browser, '[data-testid="place-identity-switch-to-personal"]')
+        await poll(
+            browser,
+            'document.querySelector(\'[data-testid="place-fanpage-mode-banner"]\') === null && document.querySelector("#placeWritePostBtn") !== null',
+            "Switch back to Personal mode restores write CTA without snapping back",
+            timeout=10,
+        )
+        await check(
+            browser,
+            'document.querySelector(\'[data-testid="fanpage-replies-list"]\')?.innerText.includes("Cảm ơn bạn đã ghé chi nhánh Quận 1!")',
+            "Official reply stays visible in Personal mode",
+        )
+
+        # ADMIN self-leaves without 403 alert
+        await navigate(browser, f"/pages/{page1_id}", '[data-testid="fanpage-detail-name"]')
+        await click(browser, 'button[role="tab"][data-tab="admins"]')
+        await poll(browser, 'document.querySelector(\'[data-testid="fanpage-admin-self-leave"]\') !== null', "ADMIN sees self-leave trigger")
+        await click(browser, '[data-testid="fanpage-admin-self-leave"]')
+        await poll(browser, 'document.querySelector(\'[data-testid="fanpage-admin-self-leave-confirm"]\') !== null', "self-leave confirm visible")
+        await click(browser, '[data-testid="fanpage-admin-self-leave-confirm"]')
+        await poll(
+            browser,
+            'document.querySelector(\'[data-testid="fanpage-admin-self-leave"]\') === null && document.querySelectorAll(\'[role="alert"]\').length === 0',
+            "ADMIN self-leave clears manager state without post-leave 403 error",
+        )
+
+        # 5d. Restore Platform System Admin (admin@example.test), perform Owner Transfer, then run responsive/theme/locale sweeps
+        await logout(browser)
+        await login(browser, "admin@example.test")
+        await navigate(browser, f"/pages/{page1_id}", '[data-testid="fanpage-detail-name"]')
+        await click(browser, 'button[role="tab"][data-tab="admins"]')
+        await poll(browser, 'document.querySelector(\'[data-testid="fanpage-owner-transfer-card"]\') !== null', "Platform Admin sees Owner Transfer card")
+        await input_text(browser, '[data-testid="fanpage-owner-transfer-userid"]', "user-3")
+        await select_option(browser, '[data-testid="fanpage-owner-transfer-demote"]', "EDITOR")
+        await input_text(browser, '[data-testid="fanpage-owner-transfer-reason"]', "Bàn giao quyền điều hành")
+        await click(browser, '[data-testid="fanpage-owner-transfer-submit"]')
+        await poll(browser, 'document.querySelector(\'[data-testid="fanpage-owner-transfer-confirm"]\') !== null', "Owner transfer confirmation visible")
+        await click(browser, '[data-testid="fanpage-owner-transfer-confirm"]')
+        await poll(
+            browser,
+            'document.querySelector(\'[data-testid="fanpage-owner-row"]\')?.innerText.includes("user-3") && document.querySelector(\'[data-testid="fanpage-admin-row-user-1"]\')?.innerText.includes("EDITOR")',
+            "Owner transfer updated OWNER to user-3 and demoted previous OWNER to EDITOR",
+        )
+
+        # 6. Responsive, Theme (light/dark) & Bilingual (VI/EN) parity checks at 1440x900 & 375x812
+        for route in ("/pages", f"/pages/{page1_id}", "/pages/verifications/admin", "/places/place-cafe-1"):
             await check_viewport_and_theme(browser, route, 1440, 900, "light", "locale-vi")
             await check_viewport_and_theme(browser, route, 1440, 900, "dark", "locale-en")
             await check_viewport_and_theme(browser, route, 375, 812, "dark", "locale-vi")
