@@ -337,45 +337,45 @@ public class PlaceReadRepository {
         }
         if (attributeIds != null && !attributeIds.isEmpty()) {
             List<String> uniqueAttributeIds = List.copyOf(new LinkedHashSet<>(attributeIds));
-            where.append("""
-                     and (
-                         case
-                             when exists (
-                                 select 1 from %1$s rp_attr
-                                 where rp_attr.place_id = p.id
-                                   and rp_attr.post_type = 'REVIEW'
-                             ) then (
-                                 select count(*)
-                                 from (
-                                     select e.attribute_id
-                                     from (
-                                         select distinct on (rp.author_id collate "C", a.attribute_id collate "C")
-                                                a.attribute_id,
-                                                a.score
-                                         from %1$s rp
-                                         join %2$s a on a.review_post_id = rp.id
-                                         where rp.place_id = p.id
-                                           and rp.post_type = 'REVIEW'
-                                           and rp.publish_status = 'PUBLISHED'
-                                           and rp.published_at is not null
-                                           and a.attribute_id in (:attributeIds)
-                                         order by rp.author_id collate "C", a.attribute_id collate "C", rp.published_at desc, rp.id collate "C" desc
-                                     ) e
-                                     group by e.attribute_id
-                                     having count(*) filter (where e.score >= 4) * 2 > count(*)
-                                 ) matched_live_attrs
-                             ) = :attributeCount
-                             else (
-                                 select count(distinct s.attribute_id)
-                                 from %3$s s
-                                 where s.place_id = p.id
-                                   and s.attribute_id in (:attributeIds)
-                                   and s.respondents > 0
-                                   and s.average_score is not null
-                                   and s.positive_count::bigint * 2 > s.respondents
-                             ) = :attributeCount
-                         end
-                     )""".formatted(postsTable, reviewAttributeAnswersTable, placeAttributeSummaryTable));
+            where.append(" ").append("""
+                    and (
+                        case
+                            when exists (
+                                select 1 from %1$s rp_attr
+                                where rp_attr.place_id = p.id
+                                  and rp_attr.post_type = 'REVIEW'
+                            ) then (
+                                select count(*)
+                                from (
+                                    select e.attribute_id
+                                    from (
+                                        select distinct on (rp.author_id collate "C", a.attribute_id collate "C")
+                                               a.attribute_id,
+                                               a.score
+                                        from %1$s rp
+                                        join %2$s a on a.review_post_id = rp.id
+                                        where rp.place_id = p.id
+                                          and rp.post_type = 'REVIEW'
+                                          and rp.publish_status = 'PUBLISHED'
+                                          and rp.published_at is not null
+                                          and a.attribute_id in (:attributeIds)
+                                        order by rp.author_id collate "C", a.attribute_id collate "C", rp.published_at desc, rp.id collate "C" desc
+                                    ) e
+                                    group by e.attribute_id
+                                    having count(*) filter (where e.score >= 4) * 2 > count(*)
+                                ) matched_live_attrs
+                            ) = :attributeCount
+                            else (
+                                select count(distinct s.attribute_id)
+                                from %3$s s
+                                where s.place_id = p.id
+                                  and s.attribute_id in (:attributeIds)
+                                  and s.respondents > 0
+                                  and s.average_score is not null
+                                  and s.positive_count::bigint * 2 > s.respondents
+                            ) = :attributeCount
+                        end
+                    )""".formatted(postsTable, reviewAttributeAnswersTable, placeAttributeSummaryTable));
             parameters.addValue("attributeIds", uniqueAttributeIds);
             parameters.addValue("attributeCount", uniqueAttributeIds.size());
         }
