@@ -142,9 +142,11 @@ test('previous auth hook and external script listeners survive ownership-safe re
   assert.equal(third.statuses.at(-1).phase, 'ready'); third.picker.dispose();
 });
 
-test('missing key fails accessibly without loading or losing chosen value; existing SDK needs no key', async () => {
+test('missing key fails accessibly with retryable false without loading or losing chosen value; existing SDK needs no key', async () => {
   const h = sdkHarness({ loaded: false }), s = h.open(B, { apiKey: '' }); await s.picker.ready;
-  assert.equal(s.statuses.at(-1).phase, 'error'); assert.match(s.statuses.at(-1).message, /not configured/i);
+  assert.equal(s.statuses.at(-1).phase, 'error');
+  assert.equal(s.statuses.at(-1).retryable, false);
+  assert.match(s.statuses.at(-1).message, /not configured/i);
   assert.equal(h.scripts.length, 0); assert.deepEqual(s.calls, []); s.picker.dispose();
   h.host.google = { maps: h.sdk };
   const reuse = h.open(B, { apiKey: '' }); await reuse.picker.ready;
