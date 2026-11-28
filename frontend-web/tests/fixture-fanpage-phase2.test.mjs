@@ -331,3 +331,108 @@ test('SE214-42 parity: actingFanpageId identity mode guards, 201 official replie
   assert.equal(closedReply.response.status, 409);
   assert.equal(closedReply.payload.code, 'PLACE_CLOSED');
 });
+
+test('Stage 6 Blocking #2 & #5: controller-level Fanpage mutation blocks precede authz and admins route emits OWNER_ESCALATION_FORBIDDEN / OWNER_MODIFICATION_FORBIDDEN', async () => {
+  const { pageId, placeId } = await seedVerifiedBranch();
+
+  // Unverified fanpage owned by user-1 (must NOT shadow controller-level FANPAGE_REVIEW_FORBIDDEN / PERMISSION_DENIED with FANPAGE_NOT_VERIFIED)
+  const unverifiedRes = await call('/api/pages', {
+    method: 'POST',
+    token: 'access-user-1',
+    body: { name: 'Unverified Draft', category: 'cafe' },
+  });
+  assert.equal(unverifiedRes.response.status, 201);
+  const unverifiedPageId = unverifiedRes.payload.data.id;
+
+  // Create target posts as user-2 for mutation probes
+  const pubRev = await call('/api/posts', {
+    method: 'POST',
+    token: 'access-user-2',
+    idempotencyKey: 'k-b2-rev',
+    body: { postType: 'REVIEW', placeId, visibility: 'PUBLIC', content: 'Good brew', review: { authorScore: 4 } },
+  });
+  assert.equal(pubRev.response.status, 201);
+  const reviewId = pubRev.payload.data.postId;
+
+  const pubShare = await call('/api/posts', {
+    method: 'POST',
+    token: 'access-user-2',
+    idempotencyKey: 'k-b2-shr',
+    body: { postType: 'SHARE', placeId, visibility: 'PUBLIC', content: 'Visiting here' },
+  });
+  assert.equal(pubShare.response.status, 201);
+  const shareId = pubShare.payload.data.postId;
+
+  // Blocking #2: body.pageId + postType='REVIEW' without X-Fanpage-Id -> 403 FANPAGE_REVIEW_FORBIDDEN
+  const bodyPageRev = await call('/api/posts', {
+    method: 'POST',
+    token: 'access-user-1',
+    idempotencyKey: 'k-b2-body-rev',
+    body: { pageId, postType: 'REVIEW', placeId, visibility: 'PUBLIC', content: 'Review with pageId', review: { authorScore: 5 } },
+  });
+  assert.equal(bodyPageRev.response.status, 403);
+  assert.equal(bodyPageRev.payload.code, 'FANPAGE_REVIEW_FORBIDDEN');
+
+  // Blocking #2: unverified/non-managed X-Fanpage-Id + postType='REVIEW' -> 403 FANPAGE_REVIEW_FORBIDDEN (before FANPAGE_NOT_VERIFIED)
+  const unverifiedRev = await call('/api/posts', {
+    method: 'POST',
+    token: 'access-user-1',
+    fanpageHeader: unverifiedPageId,
+    idempotencyKey: 'k-b2-unver-rev',
+    body: { postType: 'REVIEW', placeId, visibility: 'PUBLIC', content: 'Review unverified', review: { authorScore: 5 } },
+  });
+  assert.equal(unverifiedRev.response.status, 403);
+  assert.equal(unverifiedRev.payload.code, 'FANPAGE_REVIEW_FORBIDDEN');
+
+  // Blocking #2: typed PlaceLinkedPostPayload (SHARE) under acting fanpage -> 403 PERMISSION_DENIED (never 201 or FANPAGE_NOT_VERIFIED)
+  for (const fpHdr of [pageId, unverifiedPageId]) {
+    const typedShare = await call('/api/posts', {
+      method: 'POST',
+      token: 'access-user-1',
+      fanpageHeader: fpHdr,
+      idempotencyKey: `k-b2-shr-${fpHdr}`,
+      body: { postType: 'SHARE', placeId, visibility: 'PUBLIC', content: 'Fanpage typed share' },
+    });
+    assert.equal(typedShare.response.status, 403);
+    assert.equal(typedShare.payload.code, 'PERMISSION_DENIED');
+  }
+
+  // Blocking #2: PUT rating, PATCH review/share, PUT/DELETE post with unverified/non-managed fanpage -> 403 PERMISSION_DENIED
+  const blockedMutations = [
+    call(`/api/reviews/${reviewId}/community-rating`, { method: 'PUT', token: 'access-user-1', fanpageHeader: unverifiedPageId, idempotencyKey: 'k-b2-m1', body: { score: 5 } }),
+    call(`/api/reviews/${reviewId}`, { method: 'PATCH', token: 'access-user-2', fanpageHeader: unverifiedPageId, idempotencyKey: 'k-b2-m2', body: { expectedVersion: 1, content: 'Edit' } }),
+    call(`/api/shares/${shareId}`, { method: 'PATCH', token: 'access-user-2', fanpageHeader: unverifiedPageId, idempotencyKey: 'k-b2-m3', body: { expectedVersion: 1, content: 'Edit share' } }),
+    call(`/api/posts/${reviewId}`, { method: 'PUT', token: 'access-user-2', fanpageHeader: unverifiedPageId, body: { content: 'Put edit' } }),
+    call(`/api/posts/${reviewId}`, { method: 'DELETE', token: 'access-user-2', fanpageHeader: unverifiedPageId }),
+  ];
+  for (const res of await Promise.all(blockedMutations)) {
+    assert.equal(res.response.status, 403);
+    assert.equal(res.payload.code, 'PERMISSION_DENIED');
+  }
+
+  // Blocking #5: OWNER_ESCALATION_FORBIDDEN & OWNER_MODIFICATION_FORBIDDEN (even without pageAdmins row for ownerId)
+  const escRes = await call(`/api/pages/${pageId}/admins`, {
+    method: 'POST',
+    token: 'access-user-1',
+    body: { userId: 'user-2', role: 'OWNER' },
+  });
+  assert.equal(escRes.response.status, 403);
+  assert.equal(escRes.payload.code, 'OWNER_ESCALATION_FORBIDDEN');
+
+  const modOwnerWithRow = await call(`/api/pages/${pageId}/admins`, {
+    method: 'POST',
+    token: 'access-user-1',
+    body: { userId: 'user-1', role: 'ADMIN' },
+  });
+  assert.equal(modOwnerWithRow.response.status, 403);
+  assert.equal(modOwnerWithRow.payload.code, 'OWNER_MODIFICATION_FORBIDDEN');
+
+  fixture.state.pageAdmins = fixture.state.pageAdmins.filter(a => !(a.pageId === pageId && a.userId === 'user-1'));
+  const modOwnerWithoutRow = await call(`/api/pages/${pageId}/admins`, {
+    method: 'POST',
+    token: 'access-user-1',
+    body: { userId: 'user-1', role: 'EDITOR' },
+  });
+  assert.equal(modOwnerWithoutRow.response.status, 403);
+  assert.equal(modOwnerWithoutRow.payload.code, 'OWNER_MODIFICATION_FORBIDDEN');
+});

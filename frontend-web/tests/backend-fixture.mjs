@@ -664,11 +664,22 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
   async function dispatch(method, path, query, body, actor, mediaBytes, headers = {}) {
     let match;
     const fpCtx = parseOptionalFanpageContext({ query, headerFanpageId: headers.xFanpageId });
-    const actingFanpage = fpCtx ? assertActingFanpageAuthorized(fpCtx, actor) : null;
-    if (actingFanpage) {
-      if (path === '/api/posts' && method === 'POST' && body?.postType === 'REVIEW') {
+    const hasBodyPageId = Boolean(body && body.pageId != null && String(body.pageId).trim().length > 0);
+    const isTypedPostPayload = Boolean(
+      body &&
+      typeof body === 'object' &&
+      !Array.isArray(body) &&
+      ['postType', 'placeId', 'placeProposalId', 'visibility', 'review', 'mediaIds'].some(field => body[field] !== undefined),
+    );
+    if (path === '/api/posts' && method === 'POST') {
+      if ((fpCtx || hasBodyPageId) && body?.postType === 'REVIEW') {
         valid(false, 'Official Fanpage cannot submit REVIEW posts', 403, 'FANPAGE_REVIEW_FORBIDDEN');
       }
+      if (fpCtx && isTypedPostPayload) {
+        valid(false, 'Official Fanpage cannot create place-linked user posts', 403, 'PERMISSION_DENIED');
+      }
+    }
+    if (fpCtx) {
       if (/^\/api\/reviews\/[^/]+\/community-rating$/.test(path) && method === 'PUT') {
         valid(false, 'Official Fanpage cannot submit community ratings', 403, 'PERMISSION_DENIED');
       }
@@ -737,13 +748,7 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
     }
     if (path === '/api/posts/search' && method === 'GET') return page(state.posts.filter(p => p.privacy === 'PUBLIC' && p.content.toLowerCase().includes((query.get('q') || '').toLowerCase())).map(withPostPermissions), query);
     if ((match = path.match(/^\/api\/posts\/(author|page)\/([^/]+)$/)) && method === 'GET') return page(state.posts.filter(p => p[`${match[1]}Id`] === match[2] && visibleTo(p, actor)).map(withPostPermissions), query);
-    if (
-      path === '/api/posts' &&
-      method === 'POST' &&
-      body &&
-      typeof body === 'object' &&
-      ['postType', 'placeId', 'placeProposalId', 'visibility', 'review', 'mediaIds'].some(field => body[field] !== undefined)
-    ) return createTypedPost(body, actor, headers);
+    if (path === '/api/posts' && method === 'POST' && isTypedPostPayload) return createTypedPost(body, actor, headers);
     if ((match = path.match(/^\/api\/reviews\/([^/]+)\/community-rating$/)) && method === 'PUT') {
       const key = requireIdempotencyKey(headers.idempotencyKey);
       valid(body && typeof body === 'object' && !Array.isArray(body) && Object.keys(body).length === 1 && Number.isInteger(body.score) && body.score >= 1 && body.score <= 5, 'score must be integer 1..5', 422, 'INVALID_REVIEW_SCORE');
@@ -991,6 +996,7 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
       }
       const post = find('posts', match[1]);
       if (method === 'GET' && !match[2]) {
+        const actingFanpage = fpCtx ? assertActingFanpageAuthorized(fpCtx, actor) : null;
         if (actingFanpage) {
           const fanpageCanRead =
             post.privacy === 'PUBLIC' ||
@@ -1561,14 +1567,14 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
     }
     if ((match = path.match(/^\/api\/pages\/([^/]+)\/admins$/)) && method === 'POST') {
       const fanpage = find('fanpages', decodeURIComponent(match[1]));
-      valid(fanpage.ownerId === actor, 'Only page owner may manage admins', 403);
-      valid(body.role !== 'OWNER', 'Cannot assign OWNER role', 403);
+      valid(fanpage.ownerId === actor, 'Only page owner may manage admins', 403, 'PERMISSION_DENIED');
+      valid(body.role !== 'OWNER', 'Cannot assign OWNER role', 403, 'OWNER_ESCALATION_FORBIDDEN');
       valid(typeof body.userId === 'string' && body.userId.trim().length > 0, 'userId is required', 400);
       valid(body.role === 'ADMIN' || body.role === 'EDITOR', 'Role must be ADMIN or EDITOR', 400);
       const targetUserId = body.userId.trim();
       const existing = state.pageAdmins.find(item => item.pageId === fanpage.id && item.userId === targetUserId);
+      valid(targetUserId !== fanpage.ownerId && existing?.role !== 'OWNER', 'Cannot modify OWNER role', 403, 'OWNER_MODIFICATION_FORBIDDEN');
       if (existing) {
-        valid(existing.role !== 'OWNER', 'Cannot change OWNER role', 403);
         existing.role = body.role;
         return existing;
       }
