@@ -71,7 +71,7 @@ function harness(file, exported, respond, props = {}, { locale = 'en' } = {}) {
       exports,
       Error,
       window: { crypto: { randomUUID: () => `approve-${++uuidSeq}` } },
-      process: { env: { NEXT_PUBLIC_PROPOSALS_FIXTURE_PREVIEW: '1' } },
+      process: { env: {} },
       require: name => name === 'react' ? hooks
         : name === 'react/jsx-runtime' ? { jsx, jsxs: jsx }
         : name.includes('api-client') ? { api, ApiError }
@@ -80,6 +80,7 @@ function harness(file, exported, respond, props = {}, { locale = 'en' } = {}) {
         : name.includes('proposal-contract') ? proposalContract
         : name.includes('secure-media') ? { SecureImage: 'secure-image' }
         : name.includes('ui/button') ? { Button: 'button' }
+        : name.includes('system-admin-access') ? load('../src/components/system-admin-access.ts')
         : name.includes('proposal-admin-access') ? { useProposalAdminAccess: () => ({ version, authorized: true }) }
         : {},
     });
@@ -379,16 +380,22 @@ test('identity change synchronously blocks old handlers and ignores in-flight de
   await h.submit('proposal-lookup'); assert.equal(h.calls.filter(call => call.path.endsWith('/proposal-1')).length, 1);
 });
 
-test('auth/me alone grants system ADMIN; identity changes hide stale roles and ignore late responses', async () => {
+test('auth/me alone grants system ADMIN or ROLE_ADMIN without env flag; identity changes hide stale roles and ignore late responses', async () => {
   const gate = deferred(); let reads = 0;
   const h = harness('../src/components/proposal-admin-access.ts', 'useProposalAdminAccess', () => ++reads === 1 ? gate.promise : { id: 'user-1', roles: ['USER'], groups: [{ role: 'ADMIN' }] });
   assert.equal(h.result().authorized, false); h.changeIdentity(); h.render();
   gate.resolve({ id: 'admin-1', roles: ['ADMIN'] }); await tick(); h.render();
   assert.equal(h.result().authorized, false); assert.equal(h.calls.length, 2);
   h.close();
-  const admin = harness('../src/components/proposal-admin-access.ts', 'useProposalAdminAccess');
-  await tick(); admin.render(); assert.equal(admin.result().authorized, true);
-  admin.changeIdentity(); assert.equal(admin.render().authorized, false);
+  for (const role of ['ADMIN', 'ROLE_ADMIN']) {
+    const admin = harness('../src/components/proposal-admin-access.ts', 'useProposalAdminAccess', () => ({ id: 'admin-1', roles: [role] }));
+    await tick(); admin.render();
+    assert.equal(admin.result().authorized, true, `role ${role} grants admin access`);
+    assert.equal(admin.result().loading, false);
+    assert.equal(admin.result().error, '');
+    admin.changeIdentity(); assert.equal(admin.render().authorized, false);
+    admin.close();
+  }
 });
 
 test('known detail 404 and malformed detail never invent editable pending data', async () => {
