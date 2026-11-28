@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.socialapp.common.exception.GlobalExceptionHandler;
 import com.socialapp.common.security.CurrentUserContext;
+import com.socialapp.post.client.FanpageAmenitiesClient;
 import com.socialapp.post.controller.PlaceController;
 import com.socialapp.post.dto.PlaceResponse;
 import com.socialapp.post.repository.PlaceReadRepository;
@@ -29,6 +30,9 @@ import java.util.Set;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -41,6 +45,7 @@ class PlaceSearchPostgresTest {
     private JdbcTemplate admin;
     private JdbcTemplate jdbc;
     private String schema;
+    private FanpageAmenitiesClient fanpageAmenities;
     private MockMvc mvc;
 
     @BeforeEach
@@ -54,8 +59,11 @@ class PlaceSearchPostgresTest {
         Flyway.configure().dataSource(url, user, password).defaultSchema(schema).load().migrate();
         jdbc = new JdbcTemplate(new DriverManagerDataSource(
                 url + (url.contains("?") ? "&" : "?") + "currentSchema=" + schema, user, password));
+        fanpageAmenities = mock(FanpageAmenitiesClient.class);
+        when(fanpageAmenities.getPlacesByAmenities(anyList()))
+                .thenAnswer(inv -> new FanpageAmenitiesClient.PlacesByAmenitiesResponse(inv.getArgument(0), List.of()));
         mvc = MockMvcBuilders.standaloneSetup(new PlaceController(
-                        new PlaceQueryService(new PlaceReadRepository(jdbc, schema)), mapper))
+                        new PlaceQueryService(new PlaceReadRepository(jdbc, schema), fanpageAmenities), mapper))
                 .setControllerAdvice(new GlobalExceptionHandler()).build();
         seed();
     }
@@ -303,9 +311,9 @@ class PlaceSearchPostgresTest {
         mvc.perform(get("/api/places").param("minRating", "3").param("minRating", "4"))
                 .andExpect(status().isBadRequest());
         mvc.perform(get("/api/places").param("attributeIds", "quiet-space"))
-                .andExpect(status().isBadRequest());
+                .andExpect(status().isOk());
         mvc.perform(get("/api/places").param("amenityIds", "wifi"))
-                .andExpect(status().isBadRequest());
+                .andExpect(status().isOk());
 
         jdbc.update("""
                 insert into posts(id, author_id, content, privacy, post_type, place_id, publish_status, published_at, edit_count, version)

@@ -7,6 +7,7 @@ import com.socialapp.common.dto.ApiResponse;
 import com.socialapp.common.exception.GlobalExceptionHandler;
 import com.socialapp.common.security.CurrentUserContext;
 import com.socialapp.common.security.HeaderAuthFilter;
+import com.socialapp.post.client.FanpageAmenitiesClient;
 import com.socialapp.post.client.FanpageAuthorizationClient;
 import com.socialapp.post.client.PostAccountClient;
 import com.socialapp.post.client.PostMediaClient;
@@ -143,6 +144,7 @@ class G3GateAcceptancePostgresTest {
     private final PostRelationshipClient relationships = mock(PostRelationshipClient.class);
     private final UserServiceClient userService = mock(UserServiceClient.class);
     private final FanpageAuthorizationClient fanpageAuth = mock(FanpageAuthorizationClient.class);
+    private final FanpageAmenitiesClient fanpageAmenities = mock(FanpageAmenitiesClient.class);
     @SuppressWarnings("unchecked")
     private final KafkaTemplate<String, Object> kafka = mock(KafkaTemplate.class);
 
@@ -193,7 +195,9 @@ class G3GateAcceptancePostgresTest {
         var audienceService = transactional(
                 new PostAudienceService(audienceRepo, idempotencyRepo, placePosts, access, accounts, mapper, clock),
                 txManager);
-        var placeQueryService = transactional(new PlaceQueryService(readRepo), txManager);
+        when(fanpageAmenities.getPlacesByAmenities(List.of("wifi")))
+                .thenReturn(new FanpageAmenitiesClient.PlacesByAmenitiesResponse(List.of("wifi"), List.of(PLACE_P)));
+        var placeQueryService = transactional(new PlaceQueryService(readRepo, fanpageAmenities), txManager);
 
         hibernate = new Configuration()
                 .addAnnotatedClass(Post.class)
@@ -530,12 +534,32 @@ class G3GateAcceptancePostgresTest {
                 "select average_score from place_attribute_summary where place_id = ? and attribute_id = 'drink-quality'",
                 Double.class, PLACE_Q)).isCloseTo(5.0, within(1e-4));
 
-        // Phase 1 Place filter (SE214-36 / PR #125) passes; Phase 2 attributeIds/amenityIds returns documented 400.
+        // Place filter (SE214-36 Phase 1 + Phase 2): categoryId, minRating, attributeIds, and amenityIds all live.
         JsonNode filtered = data(mvc.perform(get("/api/places").param("categoryId", "cafe").param("minRating", "3.5"))
                 .andExpect(status().isOk())).path("content");
         assertThat(filtered).isNotEmpty();
-        mvc.perform(get("/api/places").param("attributeIds", "drink-quality")).andExpect(status().isBadRequest());
-        mvc.perform(get("/api/places").param("amenityIds", "wifi")).andExpect(status().isBadRequest());
+
+        JsonNode drinkFiltered = data(mvc.perform(get("/api/places").param("attributeIds", "drink-quality"))
+                .andExpect(status().isOk())).path("content");
+        List<String> drinkIds = new ArrayList<>();
+        drinkFiltered.forEach(item -> drinkIds.add(item.path("id").asText()));
+        assertThat(drinkIds).contains(PLACE_P, PLACE_Q);
+
+        JsonNode quietFiltered = data(mvc.perform(get("/api/places").param("attributeIds", "quiet-space"))
+                .andExpect(status().isOk())).path("content");
+        List<String> quietIds = new ArrayList<>();
+        quietFiltered.forEach(item -> quietIds.add(item.path("id").asText()));
+        assertThat(quietIds).doesNotContain(PLACE_P);
+
+        JsonNode wifiFiltered = data(mvc.perform(get("/api/places").param("amenityIds", "wifi"))
+                .andExpect(status().isOk())).path("content");
+        List<String> wifiIds = new ArrayList<>();
+        wifiFiltered.forEach(item -> wifiIds.add(item.path("id").asText()));
+        assertThat(wifiIds).contains(PLACE_P);
+
+        mvc.perform(get("/api/places").param("attributeIds", "unknown-attr"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.success").value(false));
     }
 
     // -------------------------------------------------------------------------
