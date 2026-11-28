@@ -109,9 +109,7 @@ const destinations: readonly (readonly [string, CopyKey, typeof Compass])[] = [
   ["messages", "nav.messages", Mail],
   ["friends", "nav.friends", Users],
   ["notifications", "nav.notifications", Bell],
-  ...(process.env.NEXT_PUBLIC_PROPOSALS_FIXTURE_PREVIEW === "1"
-    ? ([["proposals", "nav.proposals", MapPin]] as const)
-    : []),
+  ["proposals", "nav.proposals", MapPin],
   ["settings", "nav.settings", Settings],
 ];
 
@@ -650,7 +648,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                 active={pathname === "/pages/verifications/admin"}
                 label={t("nav.fanpageAdmin")}
               />
-              {process.env.NEXT_PUBLIC_PROPOSALS_FIXTURE_PREVIEW === "1" && proposalAdmin.authorized && (
+              {proposalAdmin.authorized && (
                 <Link
                   className={`nav-item inline-flex items-center gap-1.5 rounded-full px-2.5 sm:px-3 h-8 lg:h-9 text-xs lg:text-[12.5px] font-semibold shrink-0 no-underline ${pathname === "/proposals/admin" ? "active" : ""}`}
                   href="/proposals/admin"
