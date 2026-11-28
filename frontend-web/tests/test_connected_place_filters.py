@@ -61,6 +61,15 @@ def seed_discovery_places():
             },
             "posts": [],
             "rating": {"placeId": "hl-loi", "rating": 4.0, "nReview": 2, "summaryVersion": 1},
+            "attributes": {
+                "advantages": [
+                    {"attributeId": "drink-quality", "name": "Chất lượng đồ uống", "averageScore": 4.6, "respondents": 4, "positiveRatio": 0.75},
+                    {"attributeId": "quiet-space", "name": "Không gian yên tĩnh", "averageScore": 3.5, "respondents": 2, "positiveRatio": 0.5},
+                ],
+                "disadvantages": [],
+                "hasMore": False,
+            },
+            "amenities": ["wifi", "parking", "power-outlets"],
         },
         {
             "place": {
@@ -78,6 +87,15 @@ def seed_discovery_places():
             },
             "posts": [],
             "rating": {"placeId": "hl-hue", "rating": 4.25, "nReview": 2, "summaryVersion": 1},
+            "attributes": {
+                "advantages": [
+                    {"attributeId": "drink-quality", "name": "Chất lượng đồ uống", "averageScore": 4.8, "respondents": 5, "positiveRatio": 0.8},
+                    {"attributeId": "quiet-space", "name": "Không gian yên tĩnh", "averageScore": 4.5, "respondents": 4, "positiveRatio": 0.75},
+                ],
+                "disadvantages": [],
+                "hasMore": False,
+            },
+            "amenities": ["wifi", "air-conditioning"],
         },
         {
             "place": {
@@ -95,6 +113,16 @@ def seed_discovery_places():
             },
             "posts": [],
             "rating": {"placeId": "muoi", "rating": 4.6, "nReview": 5, "summaryVersion": 1},
+            "attributes": {
+                "advantages": [
+                    {"attributeId": "drink-quality", "name": "Chất lượng đồ uống", "averageScore": 4.4, "respondents": 3, "positiveRatio": 0.67},
+                ],
+                "disadvantages": [
+                    {"attributeId": "quiet-space", "name": "Không gian yên tĩnh", "averageScore": 2.1, "respondents": 4, "negativeRatio": 0.75},
+                ],
+                "hasMore": False,
+            },
+            "amenities": ["wifi", "parking", "takeaway"],
         },
         {
             "place": {
@@ -112,6 +140,14 @@ def seed_discovery_places():
             },
             "posts": [],
             "rating": {"placeId": "pho", "rating": 3.4, "nReview": 3, "summaryVersion": 1},
+            "attributes": {
+                "advantages": [
+                    {"attributeId": "food-quality", "name": "Chất lượng món ăn", "averageScore": 4.5, "respondents": 5, "positiveRatio": 0.8},
+                ],
+                "disadvantages": [],
+                "hasMore": False,
+            },
+            "amenities": ["air-conditioning", "delivery"],
         },
         {
             "place": {
@@ -129,6 +165,14 @@ def seed_discovery_places():
             },
             "posts": [],
             "rating": {"placeId": "archived", "rating": 5.0, "nReview": 4, "summaryVersion": 1},
+            "attributes": {
+                "advantages": [
+                    {"attributeId": "drink-quality", "name": "Chất lượng đồ uống", "averageScore": 5.0, "respondents": 4, "positiveRatio": 1.0},
+                ],
+                "disadvantages": [],
+                "hasMore": False,
+            },
+            "amenities": ["wifi", "parking"],
         },
     ]
     for payload in places:
@@ -194,47 +238,101 @@ async def run(browser):
         'document.querySelectorAll(\'script[src*="maps.googleapis.com"]\').length === 0 && window.__geoCalls === 0',
         "zero Google Maps script tags or geolocation calls on /places",
     )
-    await check(
+    await poll(
         browser,
         '''(() => {
-          const attrChip = document.querySelector('[data-testid="place-seam-attr-drink-quality"]');
-          const amenityChip = document.querySelector('[data-testid="place-seam-amenity-wifi"]');
-          return Boolean(attrChip?.disabled && amenityChip?.disabled)
+          const attrChip = document.querySelector('[data-testid="place-filter-attr-drink-quality"]');
+          const amenityChip = document.querySelector('[data-testid="place-filter-amenity-wifi"]');
+          return document.querySelector('[data-testid="place-filter-upcoming-seams"]') === null
+            && Boolean(attrChip && !attrChip.disabled && amenityChip && !amenityChip.disabled)
+            && document.querySelectorAll('[data-testid^="place-filter-amenity-"]').length === 10
             && document.querySelectorAll('[data-testid^="place-filter-price-"]').length === 0
             && document.querySelectorAll('[data-testid^="place-filter-area-"]').length === 0;
         })()''',
-        "disabled Phase-2 attribute/amenity seams rendered without out-of-scope price/area filters",
+        "interactive Phase-2 attribute/amenity chips rendered without out-of-scope price/area filters",
     )
 
-    # Category filter (`cafe`) -> 3 places (`pho` excluded)
-    await click(browser, '[data-testid="place-filter-category-cafe"]')
+    # Attribute filter (`drink-quality`) -> 3 places (`hl-loi`, `hl-hue`, `muoi`), excludes `pho` & `archived`.
+    await click(browser, '[data-testid="place-filter-attr-drink-quality"]')
     await poll(
         browser,
-        '''document.querySelector('[data-testid="place-filter-category-cafe"]')?.getAttribute('aria-pressed') === 'true'
-           && document.querySelector('[data-testid="place-card-pho"]') === null
+        '''document.querySelector('[data-testid="place-filter-attr-drink-quality"]')?.getAttribute('aria-pressed') === 'true'
+           && document.querySelector('[data-testid="place-filter-remove-attr-drink-quality"]') !== null
+           && document.querySelector('[data-testid="place-card-hl-loi"]') !== null
+           && document.querySelector('[data-testid="place-card-hl-hue"]') !== null
            && document.querySelector('[data-testid="place-card-muoi"]') !== null
+           && document.querySelector('[data-testid="place-card-pho"]') === null
+           && document.querySelector('[data-testid="place-card-archived"]') === null
            && document.querySelector('[data-testid="place-discovery-summary"]')?.innerText.includes('3')''',
-        "category=cafe narrows list to 3 cafe places",
+        "attributeIds=drink-quality narrows list to 3 places with active pill",
     )
 
-    # MinRating filter (`>= 4.5`) -> only `muoi` (4.6)
+    # Add `quiet-space` -> narrows to ONLY `hl-hue` (`hl-loi` 50% tie excluded, `muoi` disadvantage excluded).
+    await click(browser, '[data-testid="place-filter-attr-quiet-space"]')
+    await poll(
+        browser,
+        '''document.querySelector('[data-testid="place-filter-remove-attr-quiet-space"]') !== null
+           && document.querySelector('[data-testid="place-card-hl-hue"]') !== null
+           && document.querySelector('[data-testid="place-card-hl-loi"]') === null
+           && document.querySelector('[data-testid="place-card-muoi"]') === null
+           && document.querySelector('[data-testid="place-discovery-summary"]')?.innerText.includes('1')''',
+        "attributeIds=drink-quality+quiet-space narrows to hl-hue only",
+    )
+
+    # Remove `quiet-space` pill -> restores 3 places; then clear attributes.
+    await click(browser, '[data-testid="place-filter-remove-attr-quiet-space"]')
+    await poll(
+        browser,
+        '''document.querySelector('[data-testid="place-filter-remove-attr-quiet-space"]') === null
+           && document.querySelector('[data-testid="place-card-hl-loi"]') !== null
+           && document.querySelector('[data-testid="place-card-muoi"]') !== null
+           && document.querySelector('[data-testid="place-discovery-summary"]')?.innerText.includes('3')''',
+        "removing quiet-space pill restores 3 drink-quality places",
+    )
+    await click(browser, '[data-testid="place-filter-clear"]')
+    await poll(
+        browser,
+        'document.querySelector(\'[data-testid="place-discovery-summary"]\')?.innerText.includes("4")',
+        "clear restores 4 ACTIVE places before amenity flow",
+    )
+
+    # Amenity filters (`wifi` + `parking`) -> `hl-loi` & `muoi` (`hl-hue` lacks parking, `archived` excluded).
+    await click(browser, '[data-testid="place-filter-amenity-wifi"]')
+    await click(browser, '[data-testid="place-filter-amenity-parking"]')
+    await poll(
+        browser,
+        '''document.querySelector('[data-testid="place-filter-amenity-wifi"]')?.getAttribute('aria-pressed') === 'true'
+           && document.querySelector('[data-testid="place-filter-amenity-parking"]')?.getAttribute('aria-pressed') === 'true'
+           && document.querySelector('[data-testid="place-card-hl-loi"]') !== null
+           && document.querySelector('[data-testid="place-card-muoi"]') !== null
+           && document.querySelector('[data-testid="place-card-hl-hue"]') === null
+           && document.querySelector('[data-testid="place-card-archived"]') === null
+           && document.querySelector('[data-testid="place-discovery-summary"]')?.innerText.includes('2')''',
+        "amenityIds=wifi+parking narrows list to hl-loi and muoi",
+    )
+
+    # Combine with category=cafe + minRating=4.5 -> only `muoi` (4.6)
+    await click(browser, '[data-testid="place-filter-category-cafe"]')
     await click(browser, '[data-testid="place-filter-rating-4.5"]')
     await poll(
         browser,
-        '''document.querySelector('[data-testid="place-filter-rating-4.5"]')?.getAttribute('aria-pressed') === 'true'
+        '''document.querySelector('[data-testid="place-filter-category-cafe"]')?.getAttribute('aria-pressed') === 'true'
+           && document.querySelector('[data-testid="place-filter-rating-4.5"]')?.getAttribute('aria-pressed') === 'true'
            && document.querySelector('[data-testid="place-card-muoi"]') !== null
            && document.querySelector('[data-testid="place-card-hl-loi"]') === null
            && document.querySelector('[data-testid="place-card-hl-hue"]') === null
            && document.querySelector('[data-testid="place-discovery-summary"]')?.innerText.includes('1')''',
-        "category=cafe + minRating=4.5 narrows list to muoi",
+        "combined category + minRating + amenityIds narrows list to muoi",
     )
 
     # Clear all filters
     await click(browser, '[data-testid="place-filter-clear"]')
     await poll(
         browser,
-        'document.querySelector(\'[data-testid="place-card-pho"]\') !== null && document.querySelector(\'[data-testid="place-discovery-summary"]\')?.innerText.includes("4")',
-        "clear all restores all 4 ACTIVE places",
+        '''document.querySelector('[data-testid="place-filter-active-pills"]') === null
+           && document.querySelector('[data-testid="place-card-pho"]') !== null
+           && document.querySelector('[data-testid="place-discovery-summary"]')?.innerText.includes("4")''',
+        "clear all restores all 4 ACTIVE places and removes active pills",
     )
 
     # Keyword query from post content ("yên tĩnh") must return empty state (zero post-content leakage)
@@ -284,13 +382,13 @@ async def run(browser):
         "clearing invalid input clears alert and restores results",
     )
 
-    # Error & retry recovery path
-    control("/__test/fail-next", {"method": "GET", "path": "/api/places", "status": 502, "message": "Temporary places outage"})
-    await click(browser, '[data-testid="place-filter-rating-4"]')
+    # Error & retry recovery path (simulated 503 on amenity-filtered query)
+    control("/__test/fail-next", {"method": "GET", "path": "/api/places", "status": 503, "message": "Amenity filter service is temporarily unavailable"})
+    await click(browser, '[data-testid="place-filter-amenity-wifi"]')
     await poll(
         browser,
-        'document.querySelector(\'[data-testid="place-discovery-retry"]\') !== null && document.body.innerText.includes("Temporary places outage")',
-        "failed /api/places request shows alert and retry button",
+        'document.querySelector(\'[data-testid="place-discovery-retry"]\') !== null && document.body.innerText.includes("Amenity filter service is temporarily unavailable")',
+        "failed amenity-filtered /api/places request shows 503 alert and retry button",
     )
     await click(browser, '[data-testid="place-discovery-retry"]')
     await poll(
@@ -300,7 +398,7 @@ async def run(browser):
            && document.querySelector('[data-testid="place-card-hl-hue"]') !== null
            && document.querySelector('[data-testid="place-card-hl-loi"]') !== null
            && document.querySelector('[data-testid="place-discovery-summary"]')?.innerText.includes('3')''',
-        "retry recovers /api/places with 3 matching places",
+        "retry recovers /api/places?amenityIds=wifi with 3 matching places",
     )
     await click(browser, '[data-testid="place-filter-clear"]')
     await poll(
@@ -330,10 +428,15 @@ async def run(browser):
     await check_viewport_theme_locale(browser, 375, 812, "light", "locale-vi")
     await check_viewport_theme_locale(browser, 320, 640, "dark", "locale-en")
 
-    # Verify zero Phase-2 params were ever sent and geolocation was untouched.
+    # Verify live /api/amenities, multi-value attributeIds/amenityIds in queryAll, zero P1 params, and zero geolocation.
     state = control("/__test/state")
-    place_queries = [req["query"] for req in state["requests"] if req["method"] == "GET" and req["path"] == "/api/places"]
-    assert place_queries, "expected recorded GET /api/places requests"
-    assert all("attributeIds" not in q and "amenityIds" not in q for q in place_queries), f"deferred params leaked: {place_queries}"
-    assert any(q.get("q") == "da lat" for q in place_queries), f"expected q=da lat request: {place_queries}"
+    amenity_requests = [req for req in state["requests"] if req["method"] == "GET" and req["path"] == "/api/amenities"]
+    assert any(req["status"] == 200 for req in amenity_requests), f"expected 200 GET /api/amenities: {amenity_requests}"
+    place_requests = [req for req in state["requests"] if req["method"] == "GET" and req["path"] == "/api/places"]
+    assert place_requests, "expected recorded GET /api/places requests"
+    assert any(len(req["queryAll"].get("attributeIds", [])) >= 2 for req in place_requests), f"expected multi attributeIds: {place_requests}"
+    assert any(len(req["queryAll"].get("amenityIds", [])) >= 2 for req in place_requests), f"expected multi amenityIds: {place_requests}"
+    forbidden_p1 = {"minPrice", "maxPrice", "priceRange", "priceLevel", "area", "district", "radius"}
+    assert all(forbidden_p1.isdisjoint(req["queryAll"].keys()) for req in place_requests), f"P1 params leaked: {place_requests}"
+    assert any(req["query"].get("q") == "da lat" for req in place_requests), f"expected q=da lat request: {place_requests}"
     await check(browser, "window.__geoCalls === 0", "entire discovery journey made zero geolocation calls")
