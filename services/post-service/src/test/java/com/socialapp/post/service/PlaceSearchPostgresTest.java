@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.socialapp.common.exception.GlobalExceptionHandler;
 import com.socialapp.common.security.CurrentUserContext;
 import com.socialapp.post.controller.PlaceController;
+import com.socialapp.post.dto.PlaceResponse;
 import com.socialapp.post.repository.PlaceReadRepository;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.AfterEach;
@@ -13,6 +14,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
@@ -23,6 +25,7 @@ import java.text.Normalizer;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -322,5 +325,35 @@ class PlaceSearchPostgresTest {
         } finally {
             CurrentUserContext.clearForTests();
         }
+    }
+
+    @Test
+    void repositoryValidatesAttributeIdsDeduplicatesAndGuardsEmptyAllowedPlaceIds() {
+        PlaceReadRepository repo = new PlaceReadRepository(jdbc, schema);
+
+        assertThat(repo.findExistingAttributeIds(null)).isEmpty();
+        assertThat(repo.findExistingAttributeIds(List.of())).isEmpty();
+        assertThat(repo.findExistingAttributeIds(List.of("drink-quality", "quiet-space", "unknown-attr")))
+                .containsExactlyInAnyOrder("drink-quality", "quiet-space");
+
+        var emptyAllowed = repo.searchVisible(List.of(), null, null, List.of(), List.of(), PageRequest.of(0, 10));
+        assertThat(emptyAllowed.getTotalElements()).isZero();
+        assertThat(emptyAllowed.getContent()).isEmpty();
+
+        jdbc.update("""
+                insert into place_attribute_summary(place_id, attribute_id, respondents, average_score, positive_count, negative_count)
+                values ('muoi', 'drink-quality', 3, 4.67, 2, 0),
+                       ('closed', 'drink-quality', 2, null, 2, 0),
+                       ('merged', 'drink-quality', 4, 4.75, 4, 0)
+                """);
+
+        var matched = repo.searchVisible(
+                List.of(),
+                null,
+                null,
+                List.of("drink-quality", "drink-quality"),
+                List.of("muoi", "closed", "merged"),
+                PageRequest.of(0, 10));
+        assertThat(matched.getContent().stream().map(PlaceResponse::id)).containsExactly("muoi");
     }
 }
