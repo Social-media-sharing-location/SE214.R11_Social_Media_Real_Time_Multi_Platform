@@ -46,6 +46,17 @@ async function seedPlaces() {
         recordStatus: 'ACTIVE',
         location: { address: '86 Lê Lợi, Quận 1, TP.HCM', latitude: 10.77, longitude: 106.7 },
       },
+      attributes: {
+        advantages: [
+          { attributeId: 'drink-quality', name: 'Chất lượng đồ uống', averageScore: 4.6, respondents: 4, positiveRatio: 0.75 },
+          { attributeId: 'study-work-friendly', name: 'Phù hợp học tập/làm việc', averageScore: 3.5, respondents: 2, positiveRatio: 0.5 },
+        ],
+        disadvantages: [
+          { attributeId: 'quiet-space', name: 'Không gian yên tĩnh', averageScore: 2.2, respondents: 4, negativeRatio: 0.75 },
+        ],
+        hasMore: false,
+      },
+      amenities: ['wifi', 'parking', 'power-outlets'],
     },
     {
       place: {
@@ -57,6 +68,15 @@ async function seedPlaces() {
         recordStatus: 'ACTIVE',
         location: { address: '12 Nguyễn Huệ, Quận 1, TP.HCM', latitude: 10.774, longitude: 106.703 },
       },
+      attributes: {
+        advantages: [
+          { attributeId: 'drink-quality', name: 'Chất lượng đồ uống', averageScore: 4.8, respondents: 4, positiveRatio: 1.0 },
+          { attributeId: 'quiet-space', name: 'Không gian yên tĩnh', averageScore: 4.5, respondents: 4, positiveRatio: 0.75 },
+        ],
+        disadvantages: [],
+        hasMore: false,
+      },
+      amenities: ['wifi', 'air-conditioning'],
     },
     {
       place: {
@@ -69,6 +89,14 @@ async function seedPlaces() {
         location: { address: '25 Đường 3 Tháng 2, Đà Lạt', latitude: null, longitude: null },
       },
       rating: { placeId: 'muoi', rating: 4.6, nReview: 5, summaryVersion: 1 },
+      attributes: {
+        advantages: [
+          { attributeId: 'drink-quality', name: 'Chất lượng đồ uống', averageScore: 4.4, respondents: 3, positiveRatio: 0.67 },
+        ],
+        disadvantages: [],
+        hasMore: false,
+      },
+      amenities: ['wifi', 'parking', 'takeaway'],
     },
     {
       place: {
@@ -81,6 +109,7 @@ async function seedPlaces() {
         location: { address: '1 Phan Đình Phùng, Đà Lạt', latitude: null, longitude: null },
       },
       rating: { placeId: 'closed', rating: 3.0, nReview: 1, summaryVersion: 1 },
+      amenities: ['delivery'],
     },
     {
       place: {
@@ -93,6 +122,14 @@ async function seedPlaces() {
         location: { address: '86 Lê Lợi, Quận 1', latitude: null, longitude: null },
       },
       rating: { placeId: 'merged', rating: 5.0, nReview: 9, summaryVersion: 1 },
+      attributes: {
+        advantages: [
+          { attributeId: 'drink-quality', name: 'Chất lượng đồ uống', averageScore: 5.0, respondents: 4, positiveRatio: 1.0 },
+        ],
+        disadvantages: [],
+        hasMore: false,
+      },
+      amenities: ['wifi', 'parking'],
     },
     {
       place: {
@@ -105,6 +142,14 @@ async function seedPlaces() {
         location: { address: 'Đà Lạt', latitude: null, longitude: null },
       },
       rating: { placeId: 'archived', rating: 5.0, nReview: 4, summaryVersion: 1 },
+      attributes: {
+        advantages: [
+          { attributeId: 'drink-quality', name: 'Chất lượng đồ uống', averageScore: 5.0, respondents: 4, positiveRatio: 1.0 },
+        ],
+        disadvantages: [],
+        hasMore: false,
+      },
+      amenities: ['wifi', 'parking'],
     },
     {
       place: {
@@ -232,9 +277,20 @@ test('GET /api/places rejects unknown attributeIds/amenityIds, unknown/duplicate
   await seedPlaces();
   assert.equal((await call('/api/places?attributeIds=quiet-space')).response.status, 200);
   assert.equal((await call('/api/places?amenityIds=wifi')).response.status, 200);
+  const twentyOneAttrs = Array.from({ length: 21 }, (_, i) => `attr-${i + 1}`).join(',');
+  const twentyOneAmenities = Array.from({ length: 21 }, (_, i) => `amenity-${i + 1}`).join(',');
   const badQueries = [
     '/api/places?attributeIds=unknown-attr',
     '/api/places?amenityIds=unknown-amenity',
+    '/api/places?attributeIds=',
+    '/api/places?amenityIds=%20',
+    '/api/places?amenityIds=wifi,',
+    '/api/places?amenityIds=,wifi',
+    '/api/places?amenityIds=wifi,,parking',
+    `/api/places?attributeIds=${twentyOneAttrs}`,
+    `/api/places?amenityIds=${twentyOneAmenities}`,
+    '/api/places?minPrice=10000',
+    '/api/places?area=q1',
     '/api/places?unknown=1',
     '/api/places?minRating=3&minRating=4',
     '/api/places?q=a&q=b',
@@ -251,4 +307,126 @@ test('GET /api/places rejects unknown attributeIds/amenityIds, unknown/duplicate
     assert.equal(res.response.status, 400, `expected 400 for ${path}`);
     assert.equal(res.payload.success, false);
   }
+});
+
+test('GET /api/amenities returns 10 canonical amenities for guest and 401 on invalid Bearer', async () => {
+  const guest = await call('/api/amenities');
+  assert.equal(guest.response.status, 200);
+  assert.equal(guest.payload.success, true);
+  assert.deepEqual(
+    guest.payload.data.map(a => a.id),
+    [
+      'wifi',
+      'parking',
+      'air-conditioning',
+      'power-outlets',
+      'outdoor-seating',
+      'card-payment',
+      'delivery',
+      'takeaway',
+      'fitting-room',
+      'pet-friendly',
+    ],
+  );
+
+  const invalid = await call('/api/amenities', { token: 'bad-token' });
+  assert.equal(invalid.response.status, 401);
+  assert.equal(invalid.payload.code, 'UNAUTHENTICATED');
+});
+
+test('GET /api/places filters by attributeIds, amenityIds, and combined 5-way filters with queryAll recording', async () => {
+  await seedPlaces();
+
+  // Seeded attributes: exact 50% tie (study-work-friendly on hl-loi) & disadvantage (quiet-space on hl-loi) excluded; merged/archived excluded.
+  const drinkAttr = await call('/api/places?attributeIds=drink-quality');
+  assert.equal(drinkAttr.response.status, 200);
+  assert.deepEqual(drinkAttr.payload.data.content.map(p => p.id), ['muoi', 'hl-hue', 'hl-loi']);
+
+  const studyTie = await call('/api/places?attributeIds=study-work-friendly');
+  assert.deepEqual(studyTie.payload.data.content.map(p => p.id), []);
+
+  const multiAttr = await call('/api/places?attributeIds=drink-quality&attributeIds=quiet-space');
+  assert.deepEqual(multiAttr.payload.data.content.map(p => p.id), ['hl-hue']);
+
+  // Live review attribute answers work cleanly on an ACTIVE place.
+  const liveRev = await call('/api/posts', {
+    method: 'POST',
+    token: 'access-user-1',
+    idempotencyKey: 'live-attr-rev',
+    body: {
+      postType: 'REVIEW',
+      visibility: 'PUBLIC',
+      placeId: 'percent-shop',
+      content: 'Nhiều mẫu đẹp',
+      review: { authorScore: 5, attributes: [{ attributeId: 'style-variety', score: 5 }] },
+    },
+  });
+  assert.equal(liveRev.response.status, 201);
+  const styleAttr = await call('/api/places?attributeIds=style-variety');
+  assert.deepEqual(styleAttr.payload.data.content.map(p => p.id), ['percent-shop']);
+
+  // Amenity filters: repeated, comma-separated, case-insensitive dedup, AND intersection, and re-seed clearing.
+  const wifi = await call('/api/places?amenityIds=wifi');
+  assert.deepEqual(wifi.payload.data.content.map(p => p.id), ['muoi', 'hl-hue', 'hl-loi']);
+
+  const wifiParking = await call('/api/places?amenityIds=WiFi,PARKING&amenityIds=wifi');
+  assert.deepEqual(wifiParking.payload.data.content.map(p => p.id), ['muoi', 'hl-loi']);
+
+  // Give hl-loi live rating >= 4.0 and hl-hue live rating >= 4.25 so combined 5-way filter hits both, paginating cleanly.
+  await call('/api/posts', {
+    method: 'POST',
+    token: 'access-user-1',
+    idempotencyKey: 'comb-r-loi',
+    body: {
+      postType: 'REVIEW',
+      visibility: 'PUBLIC',
+      placeId: 'hl-loi',
+      content: 'Đồ uống ổn',
+      review: { authorScore: 4, attributes: [{ attributeId: 'drink-quality', score: 5 }] },
+    },
+  });
+  await call('/api/posts', {
+    method: 'POST',
+    token: 'access-user-1',
+    idempotencyKey: 'comb-r-hue',
+    body: {
+      postType: 'REVIEW',
+      visibility: 'PUBLIC',
+      placeId: 'hl-hue',
+      content: 'Đồ uống ngon',
+      review: { authorScore: 5, attributes: [{ attributeId: 'drink-quality', score: 5 }, { attributeId: 'quiet-space', score: 5 }] },
+    },
+  });
+
+  const fiveWay = await call(
+    '/api/places?q=highlands&categoryId=cafe&minRating=4&attributeIds=drink-quality&amenityIds=wifi&page=0&size=1',
+  );
+  assert.equal(fiveWay.response.status, 200);
+  assert.equal(fiveWay.payload.data.totalElements, 2);
+  assert.equal(fiveWay.payload.data.totalPages, 2);
+  assert.equal(fiveWay.payload.data.last, false);
+  assert.deepEqual(fiveWay.payload.data.content.map(p => p.id), ['hl-hue']);
+
+  const lastReq = fixture.state.requests.at(-1);
+  assert.deepEqual(lastReq.queryAll.attributeIds, ['drink-quality']);
+  assert.deepEqual(lastReq.queryAll.amenityIds, ['wifi']);
+
+  // Re-seeding hl-loi without amenities clears its previous amenities.
+  const reseed = await call('/__test/seed-place', {
+    method: 'POST',
+    body: {
+      place: {
+        id: 'hl-loi',
+        name: 'Highlands Coffee',
+        primaryCategoryId: 'cafe',
+        secondaryCategoryIds: ['bakery', 'study'],
+        businessStatus: 'ACTIVE',
+        recordStatus: 'ACTIVE',
+        location: { address: '86 Lê Lợi, Quận 1, TP.HCM', latitude: 10.77, longitude: 106.7 },
+      },
+    },
+  });
+  assert.equal(reseed.response.status, 200);
+  const afterClear = await call('/api/places?amenityIds=wifi,parking');
+  assert.deepEqual(afterClear.payload.data.content.map(p => p.id), ['muoi']);
 });
