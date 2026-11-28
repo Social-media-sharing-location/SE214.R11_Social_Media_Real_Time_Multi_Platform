@@ -38,20 +38,23 @@ test('buildPlaceSearchPath rejects invalid minRating, page, and size bounds', ()
   assert.throws(() => buildPlaceSearchPath({ size: 101 }), RangeError);
 });
 
-test('Phase 2 capability flags gate attributeIds and amenityIds on the wire', () => {
+test('Phase 2 capability flags default to enabled and gate attributeIds and amenityIds on the wire', () => {
   assert.deepEqual(DEFAULT_PLACE_FILTER_CAPABILITIES, {
-    attributesEnabled: false,
-    amenitiesEnabled: false,
+    attributesEnabled: true,
+    amenitiesEnabled: true,
   });
   const filter = {
     categoryId: 'cafe',
     attributeIds: ['quiet-space', 'quiet-space', 'drink-quality'],
     amenityIds: ['wifi', 'parking', 'wifi'],
   };
-  assert.equal(buildPlaceSearchPath(filter), '/api/places?categoryId=cafe&page=0&size=12');
   assert.equal(
-    buildPlaceSearchPath(filter, { attributesEnabled: true, amenitiesEnabled: true }),
+    buildPlaceSearchPath(filter),
     '/api/places?categoryId=cafe&attributeIds=quiet-space&attributeIds=drink-quality&amenityIds=wifi&amenityIds=parking&page=0&size=12',
+  );
+  assert.equal(
+    buildPlaceSearchPath(filter, { attributesEnabled: false, amenitiesEnabled: false }),
+    '/api/places?categoryId=cafe&page=0&size=12',
   );
   assert.ok(AMENITY_SEAM_OPTIONS.some(item => item.id === 'wifi'));
   assert.equal(attributeSeamOptionsForCategory('cafe', 'vi').length, 4);

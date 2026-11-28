@@ -26,8 +26,8 @@ export type AmenityDefinition = {
 };
 
 export const DEFAULT_PLACE_FILTER_CAPABILITIES: PlaceFilterCapabilities = {
-  attributesEnabled: false,
-  amenitiesEnabled: false,
+  attributesEnabled: true,
+  amenitiesEnabled: true,
 };
 
 export const AMENITY_SEAM_OPTIONS: readonly { id: string; labelVi: string; labelEn: string }[] = [
