@@ -68,6 +68,7 @@ function renderPostCard({ post, locale = 'vi', openComments = false, placesById 
       : name.includes('app-shell') ? { useSpatialFocus: () => ({ activePlaceId: focusedPlace, setActivePlaceId: id => { focusedPlace = id; } }) }
       : name.includes('secure-media') ? { SecureImage: 'secure-image', SecureVideo: 'secure-video' }
       : name.includes('review-community-rating') ? { ReviewCommunityRating: 'review-community-rating' }
+      : name.includes('fanpage-review-replies') ? { FanpageRepliesList: 'fanpage-replies-list' }
       : name.includes('deep-review-section') ? { DeepReviewSection: 'deep-review-section' }
       : name.includes('lib/adapters') ? adapters
       : name.includes('lib/i18n') ? i18n
@@ -181,4 +182,37 @@ test('SE214-51: own published SHARE/REVIEW exposes typed edit with remaining cou
   assert.ok(banner, 'PERMANENTLY_CLOSED post renders post-closure-banner');
   assert.equal(banner.props.role, 'status');
   assert.equal(banner.props['data-closure-status'], 'PERMANENTLY_CLOSED');
+});
+
+test('SE214-43 Task 13: PostCard renders FanpageRepliesList on published REVIEW cards with replies and omits on empty/SHARE', () => {
+  const sampleReply = {
+    id: 'rep-1',
+    reviewId: 'post-rev-1',
+    placeId: 'place-1',
+    fanpageId: 'pg-1',
+    fanpageName: 'Góc Sân Official',
+    official: true,
+    content: 'Thanks for your review!',
+    createdAt: '2026-11-28T08:00:00.000Z',
+    updatedAt: '2026-11-28T08:00:00.000Z',
+  };
+
+  const reviewWithReplies = renderPostCard({
+    post: { ...sampleReview, fanpageReplies: [sampleReply] },
+    locale: 'en',
+  });
+  const repliesNode = reviewWithReplies.nodes.find(n => n.type === 'fanpage-replies-list');
+  assert.ok(repliesNode, 'Published REVIEW with replies renders FanpageRepliesList');
+  assert.equal(repliesNode.props.replies.length, 1);
+  assert.equal(repliesNode.props.locale, 'en');
+
+  const reviewWithoutReplies = renderPostCard({
+    post: { ...sampleReview, fanpageReplies: [] },
+  });
+  assert.equal(reviewWithoutReplies.nodes.some(n => n.type === 'fanpage-replies-list'), false);
+
+  const shareWithReplies = renderPostCard({
+    post: { ...sampleShare, fanpageReplies: [sampleReply] },
+  });
+  assert.equal(shareWithReplies.nodes.some(n => n.type === 'fanpage-replies-list'), false);
 });
