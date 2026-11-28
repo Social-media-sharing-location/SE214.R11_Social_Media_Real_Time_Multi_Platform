@@ -3,59 +3,75 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { test } from 'node:test';
 import ts from 'typescript';
+import * as i18n from '../src/lib/i18n.ts';
 
 const jsx = (type, props) => ({ type, props });
 function load(file, flag, mocks = {}) {
   const exports = {};
   runInNewContext(ts.transpileModule(readFileSync(new URL(file, import.meta.url), 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
-  }).outputText, { exports, process: { env: { NEXT_PUBLIC_PROPOSALS_FIXTURE_PREVIEW: flag } }, require: name => {
+  }).outputText, { exports, process: { env: flag === undefined ? {} : { NEXT_PUBLIC_PROPOSALS_FIXTURE_PREVIEW: flag } }, require: name => {
     if (name === 'react/jsx-runtime') return { jsx, jsxs: jsx };
     if (name in mocks) return mocks[name];
     return new Proxy({}, { get: (_, key) => key });
   } });
   return exports;
 }
-function nav(flag, authorized = false, path = '/proposals') {
-  const social = { self: { id: 'user-1', name: 'Fixture User' }, people: [], following: [], requests: [], conversations: [], notifications: [], topics: [], categories: [], ready: true, session: {}, theme: 'light' };
+function nav(flag, authorized = false, path = '/proposals', pathname = '/') {
+  const social = { self: { id: 'user-1', name: 'Fixture User' }, people: [], following: [], requests: [], conversations: [], notifications: [], topics: [], categories: [], ready: true, session: {}, theme: 'light', locale: 'en' };
   const component = load('../src/components/app-shell.tsx', flag, {
-    'react': { useRef: value => ({ current: value }), useState: value => [value, () => {}], useEffect() {} },
-    'next/navigation': { usePathname: () => '/', useRouter: () => ({}) },
+    'react': {
+      createContext: def => ({ Provider: 'provider', _defaultValue: def }),
+      useContext: ctx => ctx?._defaultValue ?? { activePlaceId: null, setActivePlaceId() {} },
+      useRef: value => ({ current: value }),
+      useState: value => [value, () => {}],
+      useEffect() {},
+    },
+    'next/navigation': { usePathname: () => pathname, useRouter: () => ({}) },
+    'next/link': { default: 'a' },
     'motion/react': { motion: { div: 'div' }, useAnimationControls: () => ({}) },
-    './social-provider': { useSocial: () => social }, '@/lib/adapters': { assetUrl: value => value },
+    './social-provider': { useSocial: () => social },
+    '@/lib/adapters': { assetUrl: value => value },
+    '@/lib/i18n': i18n,
+    '@/lib/route': { decodeRoute: value => decodeURIComponent(value) },
     './proposal-admin-access': { useProposalAdminAccess: () => ({ authorized }) },
+    './fanpage-admin-nav': { FanpageAdminNavItem: 'fanpage-admin-nav' },
+    './ui/button': { Button: 'button' },
+    './spatial-map-rail': { SpatialMapRail: 'spatial-map-rail' },
   });
   function flatten(tree) { return Array.isArray(tree) ? tree.flatMap(flatten) : tree && typeof tree === 'object' ? [tree, ...flatten(tree.props?.children)] : []; }
   return flatten(component.AppShell({ children: null })).filter(node => node.props?.href === path);
 }
 
-test('fixture preview requires the exact build flag for both server route and navigation', () => {
+test('/proposals server route and navigation render unconditionally without a build flag', () => {
   for (const flag of [undefined, '', '0', 'true', '1']) {
     const route = load('../src/app/proposals/page.tsx', flag, {
       'next/navigation': { notFound() { throw new Error('NEXT_HTTP_ERROR_FALLBACK;404'); } },
       '@/components/place-proposal-form': { PlaceProposalForm: 'proposal-form' },
     });
-    if (flag === '1') assert.equal(route.default().type, 'proposal-form');
-    else assert.throws(() => route.default(), /NEXT_HTTP_ERROR_FALLBACK;404/);
-    assert.equal(nav(flag).length, flag === '1' ? 1 : 0);
+    assert.equal(route.default().type, 'proposal-form');
+    assert.equal(nav(flag).length, 1);
   }
+  assert.equal(nav(undefined, false, '/proposals', '/proposals')[0]?.props['aria-current'], 'page');
 });
 
-test('Admin preview server route stays default off and nav requires authenticated system ADMIN', () => {
+test('/proposals/admin server route renders unconditionally and nav requires authenticated system ADMIN', () => {
   for (const flag of [undefined, '', '0', 'true', '1']) {
     const route = load('../src/app/proposals/admin/page.tsx', flag, {
       'next/navigation': { notFound() { throw new Error('NEXT_HTTP_ERROR_FALLBACK;404'); } },
       '@/components/place-proposal-admin': { PlaceProposalAdmin: 'proposal-admin' },
     });
-    if (flag === '1') assert.equal(route.default().type, 'proposal-admin');
-    else assert.throws(() => route.default(), /NEXT_HTTP_ERROR_FALLBACK;404/);
-    for (const authorized of [false, true]) assert.equal(nav(flag, authorized, '/proposals/admin').length, flag === '1' && authorized ? 1 : 0);
+    assert.equal(route.default().type, 'proposal-admin');
+    for (const authorized of [false, true]) {
+      assert.equal(nav(flag, authorized, '/proposals/admin').length, authorized ? 1 : 0);
+    }
   }
+  assert.equal(nav(undefined, true, '/proposals/admin', '/proposals/admin')[0]?.props['aria-current'], 'page');
+  assert.equal(nav(undefined, true, '/proposals', '/proposals/admin')[0]?.props['aria-current'], undefined);
 });
 
-test('only the fixture CI job opts in; environment example stays default off', () => {
+test('CI workflow and environment example do not reference obsolete NEXT_PUBLIC_PROPOSALS_FIXTURE_PREVIEW gate', () => {
   const workflow = readFileSync(new URL('../../.github/workflows/ci-cd.yml', import.meta.url), 'utf8');
-  assert.match(workflow.split('  build-and-test:')[0], /NEXT_PUBLIC_PROPOSALS_FIXTURE_PREVIEW: '1'/);
-  assert.equal(workflow.match(/NEXT_PUBLIC_PROPOSALS_FIXTURE_PREVIEW/g)?.length, 1);
-  assert.match(readFileSync(new URL('../.env.example', import.meta.url), 'utf8'), /^NEXT_PUBLIC_PROPOSALS_FIXTURE_PREVIEW=$/m);
+  assert.doesNotMatch(workflow, /NEXT_PUBLIC_PROPOSALS_FIXTURE_PREVIEW/);
+  assert.doesNotMatch(readFileSync(new URL('../.env.example', import.meta.url), 'utf8'), /NEXT_PUBLIC_PROPOSALS_FIXTURE_PREVIEW/);
 });
