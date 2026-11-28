@@ -115,6 +115,11 @@ async def run(browser):
     )
 
     await navigate(browser, "/admin", '[data-testid="kpi-pending-reports"]')
+    await check(
+        browser,
+        '(() => { const nav = document.querySelector("#navMenu"); const link = document.querySelector(\'#navMenu a[data-tab="admin-dashboard"]\'); if (!nav || !link) return false; const nr = nav.getBoundingClientRect(); const lr = link.getBoundingClientRect(); return nav.scrollWidth <= nav.clientWidth && lr.right <= nr.right + 1 && lr.left >= nr.left - 1 && lr.width > 0; })()',
+        "desktop #navMenu wraps cleanly without clipping Admin Dashboard pill at 1440px",
+    )
     await poll(
         browser,
         'document.querySelector(\'[data-testid="kpi-pending-reports"] strong\')?.innerText.trim() === "3"',
