@@ -191,3 +191,96 @@ test('SE214-76 Saved UI keys exist in both vi and en dictionaries', () => {
     assert.ok(DICTIONARY.en[key]?.trim(), `en missing ${key}`);
   }
 });
+
+test('SE214-43 Phase 2 fanpage & place reply keys exist in both vi and en dictionaries and interpolate params', () => {
+  const required = [
+    'fanpage.adminsRosterLoading',
+    'fanpage.adminsRosterError',
+    'fanpage.adminsRosterRetry',
+    'fanpage.adminsRosterHeading',
+    'fanpage.adminsSelfLeaveButton',
+    'fanpage.adminsSelfLeaveConfirmPrompt',
+    'fanpage.adminsSelfLeaveConfirm',
+    'fanpage.adminsSelfLeaveSuccess',
+    'fanpage.ownerTransferHeading',
+    'fanpage.ownerTransferPlatformBadge',
+    'fanpage.ownerTransferNewOwnerLabel',
+    'fanpage.ownerTransferDemoteLabel',
+    'fanpage.ownerTransferReasonLabel',
+    'fanpage.ownerTransferReasonPlaceholder',
+    'fanpage.ownerTransferSubmit',
+    'fanpage.ownerTransferConfirmPrompt',
+    'fanpage.ownerTransferConfirm',
+    'fanpage.ownerTransferSuccess',
+    'fanpage.infoLoading',
+    'fanpage.infoLoadError',
+    'fanpage.infoRetry',
+    'fanpage.infoEditButton',
+    'fanpage.infoSaveButton',
+    'fanpage.infoSaving',
+    'fanpage.infoSavedOk',
+    'fanpage.infoUnverifiedNotice',
+    'fanpage.infoUpdatedAt',
+    'fanpage.infoDayMon',
+    'fanpage.infoDayTue',
+    'fanpage.infoDayWed',
+    'fanpage.infoDayThu',
+    'fanpage.infoDayFri',
+    'fanpage.infoDaySat',
+    'fanpage.infoDaySun',
+    'fanpage.infoDayNote',
+    'fanpage.infoOpeningHoursPlaceholder',
+    'fanpage.infoGalleryHeading',
+    'fanpage.infoMenuImagesHeading',
+    'fanpage.infoCatalogImagesHeading',
+    'fanpage.infoAddPhoto',
+    'fanpage.infoRemovePhoto',
+    'fanpage.infoMenuItemsHeading',
+    'fanpage.infoCatalogItemsHeading',
+    'fanpage.infoAddItem',
+    'fanpage.infoRemoveItem',
+    'fanpage.infoItemNameLabel',
+    'fanpage.infoItemPriceLabel',
+    'fanpage.infoItemCurrencyLabel',
+    'fanpage.infoItemDescLabel',
+    'fanpage.infoItemPhotoLabel',
+    'fanpage.infoExpandItems',
+    'fanpage.infoCollapseItems',
+    'fanpage.gotoBranchReviews',
+    'fanpage.officialFallbackName',
+    'place.officialFanpageHeading',
+    'place.officialFanpageBadge',
+    'place.officialFanpageViewPage',
+    'place.identitySwitchToFanpage',
+    'place.identitySwitchToPersonal',
+    'place.fanpageModeBannerTitle',
+    'place.fanpageModeBannerScope',
+    'place.fanpageModeGuestHint',
+    'place.fanpageModeUnauthorized',
+    'fanpage.replyOfficialBadge',
+    'fanpage.replySectionHeading',
+    'fanpage.replyComposerLabel',
+    'fanpage.replyComposerPlaceholder',
+    'fanpage.replySubmit',
+    'fanpage.replySubmitting',
+    'fanpage.replySubmittedOk',
+    'fanpage.replyClosedNotice',
+    'rating.fanpageModeDisabled',
+  ];
+  for (const key of required) {
+    assert.ok(DICTIONARY.vi[key]?.trim(), `vi missing ${key}`);
+    assert.ok(DICTIONARY.en[key]?.trim(), `en missing ${key}`);
+  }
+  assert.match(
+    translate('vi', 'fanpage.ownerTransferSuccess', { previousOwnerId: 'u-1', newOwnerId: 'u-2', role: 'ADMIN' }),
+    /u-1.*u-2.*ADMIN/,
+  );
+  assert.match(
+    translate('en', 'fanpage.ownerTransferSuccess', { previousOwnerId: 'u-1', newOwnerId: 'u-2', role: 'ADMIN' }),
+    /u-1.*u-2.*ADMIN/,
+  );
+  assert.match(translate('vi', 'place.identitySwitchToFanpage', { name: 'Roastery' }), /Roastery/);
+  assert.match(translate('en', 'place.identitySwitchToFanpage', { name: 'Roastery' }), /Roastery/);
+  assert.match(translate('vi', 'place.fanpageModeBannerTitle', { name: 'Roastery' }), /Roastery/);
+  assert.match(translate('en', 'place.fanpageModeBannerTitle', { name: 'Roastery' }), /Roastery/);
+});
