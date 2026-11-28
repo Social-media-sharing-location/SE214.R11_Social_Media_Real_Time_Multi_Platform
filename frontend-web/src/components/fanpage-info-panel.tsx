@@ -50,7 +50,7 @@ import {
 } from "@/lib/i18n";
 import {
   businessStatusLabel,
-  categoryLabel,
+  categoryDisplayName,
   formatCoordinate,
   type PlaceDetail,
 } from "@/lib/place-contract";
@@ -488,7 +488,7 @@ export function FanpageInfoPanel({
                   {t("fanpage.categoryLabel")}
                 </dt>
                 <dd className="m-0 fanpage-wrap" style={{ color: "var(--text-main)" }}>
-                  {categoryLabel(officialPlace.primaryCategoryId)}
+                  {categoryDisplayName(officialPlace.primaryCategoryId, locale)}
                 </dd>
               </div>
 

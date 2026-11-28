@@ -237,6 +237,7 @@ test('BR-18 & BR-28: FanpageInfoPanel separates canonical Place data (localized 
     assert.ok(selfDeclared);
     const canonicalText = textOf(canonical);
     assert.match(canonicalText, /Roastery Flagship/);
+    assert.match(canonicalText, /Cà phê/);
     assert.match(canonicalText, /12 Nguyễn Huệ/);
     assert.match(canonicalText, /Đang hoạt động/);
     assert.match(canonicalText, /Cần Admin duyệt khi thay đổi/);
@@ -260,6 +261,7 @@ test('BR-18 & BR-28: FanpageInfoPanel separates canonical Place data (localized 
       isOwner: false,
       isManager: false,
     });
+    assert.match(textOf(enView.tree), /Café/);
     assert.match(textOf(enView.tree), /Temporarily closed/);
     assert.match(textOf(enView.tree), /Requires Admin approval/);
     assert.match(textOf(enView.tree), /Strictly separated from community ratings/);
