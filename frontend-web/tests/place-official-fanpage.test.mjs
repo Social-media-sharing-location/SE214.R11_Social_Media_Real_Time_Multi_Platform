@@ -77,8 +77,8 @@ const sampleProfile = {
   catalogImages: [{ mediaId: 'm-3', url: '/api/media/catalog-auth.png' }],
   menuItems: [
     { name: 'Espresso', price: 45000, currency: 'VND', description: 'Double shot', mediaId: 'm-i1', imageUrl: '/api/media/item-private.jpg' },
-    { name: 'Pour Over', price: 65000, currency: 'VND', description: null, mediaId: 'm-i2', imageUrl: 'https://cdn.example.com/pourover.jpg' },
-    { name: 'Cold Brew', price: 55000, currency: 'VND', description: null, mediaId: null, imageUrl: null },
+    { name: 'Pour Over', price: 65000, currency: null, description: null, mediaId: 'm-i2', imageUrl: 'https://cdn.example.com/pourover.jpg' },
+    { name: 'Cold Brew', price: 55000, currency: '   ', description: null, mediaId: null, imageUrl: null },
     { name: 'Matcha Latte', price: 60000, currency: 'VND', description: null, mediaId: null, imageUrl: 'javascript:evil()' },
     { name: 'Croissant', price: 40000, currency: 'VND', description: 'Fresh baked', mediaId: null, imageUrl: 'https://cdn.example.com/croissant.jpg' },
   ],
@@ -119,7 +119,10 @@ test('PlaceOfficialFanpageSection enforces Tailwind-only styling, badge/link, it
   });
   const guestNodes = flatten(guestTree);
   assert.ok(guestNodes.find(n => n.props?.['data-testid'] === 'place-fanpage-profile'));
-  assert.ok(textOf(guestTree).includes(i18n.translate('en', 'place.officialFanpageBadge')));
+  const guestText = textOf(guestTree);
+  assert.ok(guestText.includes(i18n.translate('en', 'place.officialFanpageBadge')));
+  assert.ok(guestText.includes('65,000 VND'), 'Null currency defaults to VND');
+  assert.ok(guestText.includes('55,000 VND'), 'Blank currency defaults to VND');
   const pageLink = guestNodes.find(n => n.type === 'a' && n.props?.href === '/pages/pg-1');
   assert.ok(pageLink, 'Renders link to /pages/{fanpageId}');
   assert.ok(textOf(pageLink).includes('Roastery Official'));

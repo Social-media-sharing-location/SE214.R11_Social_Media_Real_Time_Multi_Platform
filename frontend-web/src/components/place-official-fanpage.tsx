@@ -53,7 +53,8 @@ function formatItemPrice(
   const formatted = new Intl.NumberFormat(
     locale === "en" ? "en-US" : "vi-VN",
   ).format(price);
-  return currency ? `${formatted} ${currency}` : formatted;
+  const code = currency?.trim() || "VND";
+  return `${formatted} ${code}`;
 }
 
 function renderProfileMedia(url: string, alt: string, className: string) {
