@@ -751,6 +751,10 @@ test('SE214-43 Task 14: PlaceDetail mounts official fanpage profile, gates Fanpa
   const fpNodes = m.render('place-fp', 'pg-1');
 
   assert.ok(fpNodes.find(n => n.type === 'PlaceOfficialFanpageSection'), 'Mounts PlaceOfficialFanpageSection');
+  const officialPill = fpNodes.find(n => n.props?.['data-testid'] === 'place-official-fanpage-pill');
+  assert.ok(officialPill, 'Header renders place-official-fanpage-pill when officialVerified is true');
+  assert.equal(officialPill.props.href, '/pages/pg-1');
+  assert.ok(JSON.stringify(officialPill).includes('Góc Sân Official'));
   assert.ok(fpNodes.find(n => n.props?.['data-testid'] === 'place-fanpage-mode-banner'), 'Auto-enters Fanpage mode when initialActingFanpageId matches verified managed fanpage');
   assert.equal(fpNodes.find(n => n.props?.id === 'placeWritePostBtn'), undefined, 'AC3: hides #placeWritePostBtn in Fanpage mode');
   assert.equal(fpNodes.filter(n => n.props?.['data-testid'] === 'place-post-save-btn').length, 0, 'AC3: hides Save buttons in Fanpage mode');
@@ -784,6 +788,7 @@ test('SE214-43 Task 14: PlaceDetail mounts official fanpage profile, gates Fanpa
   const personalNodes = m.render('place-fp', 'pg-1');
   assert.equal(personalNodes.find(n => n.props?.['data-testid'] === 'place-fanpage-mode-banner'), undefined, 'Switched back to Personal mode without snapping back');
   assert.ok(personalNodes.find(n => n.props?.id === 'placeWritePostBtn'), 'Restores #placeWritePostBtn in Personal mode');
+  assert.ok(personalNodes.find(n => n.props?.['data-testid'] === 'place-identity-switcher'), 'Personal mode wraps switcher in place-identity-switcher');
   assert.ok(personalNodes.find(n => n.props?.['data-testid'] === 'place-identity-switch-to-fanpage'), 'Personal mode shows Switch to Fanpage button');
 
   // 2. Guest with initialActingFanpageId never passes query param and shows guest hint

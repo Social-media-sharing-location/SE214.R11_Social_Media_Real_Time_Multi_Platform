@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { AlertTriangle, Bookmark, Building2, ExternalLink, Lock, MapPin, Star } from "lucide-react";
+import { AlertTriangle, BadgeCheck, Bookmark, Building2, ExternalLink, Lock, MapPin, Star } from "lucide-react";
 import { api, ApiError, SessionChangedError } from "@/lib/api-client";
 import { useSocial } from "@/components/social-provider";
 import { PlaceMap } from "@/components/place-map";
@@ -791,6 +791,21 @@ export function PlaceDetail({
                 <span className="rounded-full border border-border px-3 py-0.5 text-xs font-semibold text-foreground">
                   {businessStatusLabel(place.businessStatus, locale)}
                 </span>
+                {fanpageProfile?.officialVerified && (
+                  <Link
+                    href={`/pages/${encodeURIComponent(fanpageProfile.fanpageId)}`}
+                    data-testid="place-official-fanpage-pill"
+                    className="inline-flex items-center gap-1 rounded-full border px-3 py-0.5 text-xs font-semibold no-underline hover:underline"
+                    style={{
+                      borderColor: "var(--border-accent)",
+                      backgroundColor: "var(--accent-soft)",
+                      color: "var(--accent-ink)",
+                    }}
+                  >
+                    <BadgeCheck size={12} aria-hidden="true" />
+                    <span>{fanpageProfile.fanpageName ?? t("fanpage.officialFallbackName")}</span>
+                  </Link>
+                )}
               </div>
             </div>
 
@@ -940,7 +955,7 @@ export function PlaceDetail({
       )}
 
       {authenticated && !isFanpageMode && fanpageProfile?.officialVerified && isOfficialManager && (
-        <div className="flex justify-end">
+        <div data-testid="place-identity-switcher" className="flex justify-end">
           <Button
             type="button"
             variant="outline"
