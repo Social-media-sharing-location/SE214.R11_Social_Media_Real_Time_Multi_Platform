@@ -2,12 +2,16 @@ package com.socialapp.post.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.socialapp.common.exception.BadRequestException;
 import com.socialapp.common.exception.GlobalExceptionHandler;
+import com.socialapp.common.exception.ServiceUnavailableException;
 import com.socialapp.common.security.CurrentUserContext;
 import com.socialapp.post.client.FanpageAmenitiesClient;
 import com.socialapp.post.controller.PlaceController;
 import com.socialapp.post.dto.PlaceResponse;
 import com.socialapp.post.repository.PlaceReadRepository;
+import feign.FeignException;
+import feign.Request;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -25,13 +29,17 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import java.text.Normalizer;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
@@ -100,8 +108,9 @@ class PlaceSearchPostgresTest {
     private JsonNode search(String... params) throws Exception {
         var request = get("/api/places");
         for (int i = 0; i < params.length; i += 2) request = request.param(params[i], params[i + 1]);
-        var body = mvc.perform(request).andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray();
-        return mapper.readTree(body).get("data");
+        var response = mvc.perform(request).andReturn().getResponse();
+        assertThat(response.getStatus()).as("GET /api/places body=%s", response.getContentAsString()).isEqualTo(200);
+        return mapper.readTree(response.getContentAsByteArray()).get("data");
     }
 
     private List<String> ids(String query) throws Exception {
@@ -299,7 +308,7 @@ class PlaceSearchPostgresTest {
     }
 
     @Test
-    void rejectsInvalidMinRatingDuplicatesAndDeferredFilters() throws Exception {
+    void rejectsInvalidParamsDuplicatesAndOutOfScopeFilters() throws Exception {
         for (String bad : new String[]{"", " ", "abc", "NaN", "Infinity", "-Infinity", "0", "0.99", "5.01"}) {
             mvc.perform(get("/api/places").param("minRating", bad))
                     .andExpect(status().isBadRequest())
@@ -314,6 +323,40 @@ class PlaceSearchPostgresTest {
                 .andExpect(status().isOk());
         mvc.perform(get("/api/places").param("amenityIds", "wifi"))
                 .andExpect(status().isOk());
+
+        for (String badAttr : new String[]{"", " ", "drink-quality,", ",drink-quality", "drink-quality,,quiet-space", "unknown-attr", "study"}) {
+            mvc.perform(get("/api/places").param("attributeIds", badAttr))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.success").value(false));
+        }
+
+        Request dummyReq = Request.create(
+                Request.HttpMethod.GET, "/internal/fanpages/places-by-amenities", Collections.emptyMap(), null, null, null);
+        when(fanpageAmenities.getPlacesByAmenities(List.of("unknown-amenity")))
+                .thenThrow(new BadRequestException("Unsupported amenity ID"));
+        when(fanpageAmenities.getPlacesByAmenities(List.of("unknown-feign")))
+                .thenThrow(new FeignException.BadRequest("400", dummyReq, null, null));
+
+        for (String badAmenity : new String[]{"", " ", "wifi,", ",wifi", "wifi,,parking", "unknown-amenity", "unknown-feign"}) {
+            mvc.perform(get("/api/places").param("amenityIds", badAmenity))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.success").value(false));
+        }
+
+        String twentyOneAttrs = IntStream.rangeClosed(1, 21).mapToObj(i -> "attr-" + i).collect(Collectors.joining(","));
+        String twentyOneAmenities = IntStream.rangeClosed(1, 21).mapToObj(i -> "amenity-" + i).collect(Collectors.joining(","));
+        mvc.perform(get("/api/places").param("attributeIds", twentyOneAttrs))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.success").value(false));
+        mvc.perform(get("/api/places").param("amenityIds", twentyOneAmenities))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.success").value(false));
+
+        for (String outOfScope : new String[]{"minPrice", "maxPrice", "area", "district", "radius"}) {
+            mvc.perform(get("/api/places").param(outOfScope, "1"))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.success").value(false));
+        }
 
         jdbc.update("""
                 insert into posts(id, author_id, content, privacy, post_type, place_id, publish_status, published_at, edit_count, version)
@@ -333,6 +376,141 @@ class PlaceSearchPostgresTest {
         } finally {
             CurrentUserContext.clearForTests();
         }
+    }
+
+    @Test
+    void filtersByAttributeIdsUsingLiveAdvantageThresholdSummaryFallbackAndExclusions() throws Exception {
+        // Live reviews on hl-loi: drink-quality = [5,4,5] (100% -> Advantage),
+        // quiet-space = [5,4,2,3] (50% tie -> NOT Advantage), service-quality = [1,2,5] (33% -> Disadvantage).
+        jdbc.update("""
+                insert into posts(id, author_id, content, privacy, post_type, place_id, publish_status, published_at, edit_count, version)
+                values ('loi-r1', 'u1', 'ok', 'PUBLIC', 'REVIEW', 'hl-loi', 'PUBLISHED', '2026-11-10T10:00:00Z', null, 1),
+                       ('loi-r2', 'u2', 'ok', 'PUBLIC', 'REVIEW', 'hl-loi', 'PUBLISHED', '2026-11-11T10:00:00Z', null, 1),
+                       ('loi-r3', 'u3', 'ok', 'PUBLIC', 'REVIEW', 'hl-loi', 'PUBLISHED', '2026-11-12T10:00:00Z', null, 1),
+                       ('loi-r4', 'u4', 'ok', 'PUBLIC', 'REVIEW', 'hl-loi', 'PUBLISHED', '2026-11-13T10:00:00Z', null, 1),
+                       ('loi-pref-old', 'pref-author', 'old', 'PUBLIC', 'REVIEW', 'hl-loi', 'PUBLISHED', '2026-11-18T10:00:00Z', null, 1),
+                       ('loi-pref-new', 'pref-author', 'new', 'PUBLIC', 'REVIEW', 'hl-loi', 'PUBLISHED', '2026-11-19T10:00:00Z', null, 1),
+                       ('hue-r1', 'u1', 'drink-quality quiet-space', 'PUBLIC', 'REVIEW', 'hl-hue', 'PUBLISHED', '2026-11-10T10:00:00Z', null, 1),
+                       ('hue-r2', 'friend-author', 'secret quiet-space', 'FRIENDS', 'REVIEW', 'hl-hue', 'PUBLISHED', '2026-11-11T10:00:00Z', null, 1),
+                       ('no-addr-del', 'u1', 'deleted', 'PUBLIC', 'REVIEW', 'no-address', 'DELETED', null, null, 1)
+                """);
+        jdbc.update("""
+                insert into review_data(post_id, author_score)
+                values ('loi-r1', 4), ('loi-r2', 4), ('loi-r3', 4), ('loi-r4', 3),
+                       ('loi-pref-old', 5), ('loi-pref-new', 2),
+                       ('hue-r1', 5), ('hue-r2', 5), ('no-addr-del', 5)
+                """);
+        jdbc.update("""
+                insert into review_attribute_answers(review_post_id, attribute_id, score)
+                values ('loi-r1', 'drink-quality', 5), ('loi-r2', 'drink-quality', 4), ('loi-r3', 'drink-quality', 5),
+                       ('loi-r1', 'quiet-space', 5), ('loi-r2', 'quiet-space', 4), ('loi-r3', 'quiet-space', 2), ('loi-r4', 'quiet-space', 3),
+                       ('loi-r1', 'service-quality', 1), ('loi-r2', 'service-quality', 2), ('loi-r3', 'service-quality', 5),
+                       ('loi-pref-old', 'study-work-friendly', 5), ('loi-pref-new', 'study-work-friendly', 2),
+                       ('hue-r1', 'drink-quality', 5), ('hue-r2', 'quiet-space', 5)
+                """);
+        // Summary fallback on reviewless muoi; closed has NULL average_score; no-address has a DELETED REVIEW; merged/archived non-ACTIVE.
+        jdbc.update("""
+                insert into place_attribute_summary(place_id, attribute_id, respondents, average_score, positive_count, negative_count)
+                values ('muoi', 'drink-quality', 3, 4.67, 2, 0),
+                       ('closed', 'food-quality', 2, null, 2, 0),
+                       ('no-address', 'food-quality', 3, 4.5, 3, 0),
+                       ('merged', 'drink-quality', 4, 5.0, 4, 0),
+                       ('archived', 'drink-quality', 4, 5.0, 4, 0)
+                """);
+
+        var drinkIds = new ArrayList<String>();
+        search("attributeIds", "drink-quality").get("content").forEach(node -> drinkIds.add(node.get("id").asText()));
+        assertThat(drinkIds).containsExactly("muoi", "hl-hue", "hl-loi");
+
+        var bothRepeated = new ArrayList<String>();
+        JsonNode bothNode = mapper.readTree(
+                mvc.perform(get("/api/places").param("attributeIds", "drink-quality", "quiet-space"))
+                        .andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray()).get("data");
+        bothNode.get("content").forEach(node -> bothRepeated.add(node.get("id").asText()));
+        assertThat(bothRepeated).containsExactly("hl-hue");
+        assertThat(bothNode.at("/content/0").has("authorId")).isFalse();
+        assertThat(bothNode.at("/content/0").has("content")).isFalse();
+
+        var bothComma = new ArrayList<String>();
+        search("attributeIds", "drink-quality,quiet-space").get("content")
+                .forEach(node -> bothComma.add(node.get("id").asText()));
+        assertThat(bothComma).containsExactly("hl-hue");
+
+        assertThat(search("attributeIds", "service-quality").get("totalElements").asLong()).isZero();
+        assertThat(search("attributeIds", "food-quality").get("totalElements").asLong()).isZero();
+        assertThat(search("attributeIds", "study-work-friendly").get("totalElements").asLong()).isZero();
+
+        // Deleting newer review immediately restores author's older positive answer for study-work-friendly.
+        jdbc.update("update posts set publish_status = 'DELETED', published_at = null where id = 'loi-pref-new'");
+        var afterDelete = new ArrayList<String>();
+        search("attributeIds", "study-work-friendly").get("content")
+                .forEach(node -> afterDelete.add(node.get("id").asText()));
+        assertThat(afterDelete).containsExactly("hl-loi");
+
+        // posts.content containing 'yên tĩnh' never leaks into q search.
+        assertThat(ids("yên tĩnh")).isEmpty();
+    }
+
+    @Test
+    void filtersByAmenityIdsCombinedFiltersShortCircuitAndServiceUnavailable() throws Exception {
+        jdbc.update("""
+                insert into posts(id, author_id, content, privacy, post_type, place_id, publish_status, published_at, edit_count, version)
+                values ('comb-hue', 'u1', 'ok', 'PUBLIC', 'REVIEW', 'hl-hue', 'PUBLISHED', '2026-11-20T10:00:00Z', null, 1),
+                       ('comb-loi', 'u2', 'ok', 'PUBLIC', 'REVIEW', 'hl-loi', 'PUBLISHED', '2026-11-20T10:00:00Z', null, 1)
+                """);
+        jdbc.update("insert into review_data(post_id, author_score) values ('comb-hue', 5), ('comb-loi', 4)");
+        jdbc.update("""
+                insert into review_attribute_answers(review_post_id, attribute_id, score)
+                values ('comb-hue', 'drink-quality', 5), ('comb-loi', 'drink-quality', 5)
+                """);
+
+        when(fanpageAmenities.getPlacesByAmenities(List.of("wifi")))
+                .thenReturn(new FanpageAmenitiesClient.PlacesByAmenitiesResponse(
+                        List.of("wifi"), List.of("hl-loi", "hl-hue", "merged", "archived")));
+        when(fanpageAmenities.getPlacesByAmenities(List.of("wifi", "parking")))
+                .thenReturn(new FanpageAmenitiesClient.PlacesByAmenitiesResponse(
+                        List.of("wifi", "parking"), List.of("hl-hue")));
+        when(fanpageAmenities.getPlacesByAmenities(List.of("outdoor-seating")))
+                .thenReturn(new FanpageAmenitiesClient.PlacesByAmenitiesResponse(
+                        List.of("outdoor-seating"), List.of()));
+        when(fanpageAmenities.getPlacesByAmenities(List.of("delivery")))
+                .thenThrow(new ServiceUnavailableException("Amenity filter service is temporarily unavailable"));
+
+        var wifiIds = new ArrayList<String>();
+        search("amenityIds", "wifi").get("content").forEach(node -> wifiIds.add(node.get("id").asText()));
+        assertThat(wifiIds).containsExactly("hl-hue", "hl-loi");
+
+        JsonNode normalizedMulti = mapper.readTree(
+                mvc.perform(get("/api/places").param("amenityIds", "WiFi,PARKING", "wifi"))
+                        .andExpect(status().isOk())
+                        .andReturn().getResponse().getContentAsByteArray()).get("data");
+        verify(fanpageAmenities).getPlacesByAmenities(List.of("wifi", "parking"));
+        assertThat(normalizedMulti.get("totalElements").asLong()).isEqualTo(1);
+        assertThat(normalizedMulti.at("/content/0/id").asText()).isEqualTo("hl-hue");
+
+        var emptyShortCircuit = search("amenityIds", "outdoor-seating");
+        assertThat(emptyShortCircuit.get("totalElements").asLong()).isZero();
+        assertThat(emptyShortCircuit.get("content")).isEmpty();
+
+        mvc.perform(get("/api/places").param("amenityIds", "delivery"))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.success").value(false));
+        mvc.perform(get("/api/places").param("categoryId", "cafe"))
+                .andExpect(status().isOk());
+
+        var page0 = search(
+                "q", "highlands", "categoryId", "cafe", "minRating", "4",
+                "attributeIds", "drink-quality", "amenityIds", "wifi", "page", "0", "size", "1");
+        assertThat(page0.get("totalElements").asLong()).isEqualTo(2);
+        assertThat(page0.get("totalPages").asInt()).isEqualTo(2);
+        assertThat(page0.get("last").asBoolean()).isFalse();
+        assertThat(page0.at("/content/0/id").asText()).isEqualTo("hl-hue");
+
+        var page1 = search(
+                "q", "highlands", "categoryId", "cafe", "minRating", "4",
+                "attributeIds", "drink-quality", "amenityIds", "wifi", "page", "1", "size", "1");
+        assertThat(page1.get("last").asBoolean()).isTrue();
+        assertThat(page1.at("/content/0/id").asText()).isEqualTo("hl-loi");
     }
 
     @Test
