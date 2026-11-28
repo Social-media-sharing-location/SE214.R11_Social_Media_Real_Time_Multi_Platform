@@ -647,3 +647,86 @@ test('SE214-43 Task 7: FanpageAdminsPanel loads live roster, gates owner-transfe
   assert.equal(sysAdmin.updatedPages[0]?.ownerId, 'u-admin');
   assert.equal(sysAdmin.listCalls, 2, 'refetches live roster after owner transfer');
 });
+
+test('SE214-43 Task 9: FanpageDetail wires branch review reply link and child tab callbacks while keeping useState slots intact', () => {
+  const mount = ({ selfId = 'u-owner', isManager = false, activeTab = 'posts', page = samplePage } = {}) => {
+    const harness = makeStateHarness([
+      page, // 0: page
+      null, // 1: officialPlace
+      false, // 2: following
+      isManager, // 3: isManager
+      [], // 4: posts
+      [], // 5: followers
+      activeTab, // 6: activeTab
+      false, // 7: loading
+      '', // 8: errorCause
+      false, // 9: followPending
+      '', // 10: postContent
+      'PUBLIC', // 11: postPrivacy
+      [], // 12: postMediaUrls
+      false, // 13: postPending
+      '', // 14: postError
+    ]);
+    const mod = loadTsx('../src/components/fanpage-detail.tsx', {
+      react: harness.react,
+      'next/link': { __esModule: true, default: 'a' },
+      'lucide-react': new Proxy({}, { get: (_, k) => String(k) }),
+      './social-provider': { useSocial: () => ({ self: { id: selfId }, locale: 'en', setLocale() {} }) },
+      '@/lib/i18n': i18n,
+      '@/lib/fanpage-contract': contract,
+      '@/lib/place-contract': placeContract,
+      '@/lib/fanpage-api': {},
+      './fanpage-info-panel': { FanpageInfoPanel: 'fanpage-info-panel' },
+      './fanpage-verification-panel': { FanpageVerificationPanel: 'fanpage-verification-panel' },
+      './fanpage-admins-panel': { FanpageAdminsPanel: 'fanpage-admins-panel' },
+      './secure-media': { SecureImage: 'img' },
+      '@/components/ui/button': { Button: 'button' },
+      '@/components/ui/textarea': { Textarea: 'textarea' },
+    });
+    const render = () => {
+      harness.reset();
+      const tree = mod.FanpageDetail({ id: 'pg-1' });
+      return { tree, nodes: flatten(tree), harness };
+    };
+    return { render, harness };
+  };
+
+  // 1. Verified Fanpage + OWNER or isManager renders branch review reply shortcut
+  const ownerView = mount({ selfId: 'u-owner', isManager: false }).render();
+  const ownerShortcut = ownerView.nodes.find(n => n.props?.['data-testid'] === 'fanpage-goto-branch-reviews');
+  assert.ok(ownerShortcut, 'OWNER sees branch review reply shortcut');
+  assert.equal(ownerShortcut.props.href, '/places/place-cafe-1?actingFanpageId=pg-1');
+
+  const managerView = mount({ selfId: 'u-admin', isManager: true }).render();
+  const managerShortcut = managerView.nodes.find(n => n.props?.['data-testid'] === 'fanpage-goto-branch-reviews');
+  assert.ok(managerShortcut, 'Manager sees branch review reply shortcut');
+  assert.equal(managerShortcut.props.href, '/places/place-cafe-1?actingFanpageId=pg-1');
+
+  // 2. Plain viewer or unverified fanpage does NOT render shortcut
+  const viewerView = mount({ selfId: 'u-viewer', isManager: false }).render();
+  assert.equal(viewerView.nodes.some(n => n.props?.['data-testid'] === 'fanpage-goto-branch-reviews'), false);
+  const unverifiedView = mount({
+    selfId: 'u-owner',
+    isManager: true,
+    page: { ...samplePage, verified: false, officialPlaceId: null },
+  }).render();
+  assert.equal(unverifiedView.nodes.some(n => n.props?.['data-testid'] === 'fanpage-goto-branch-reviews'), false);
+
+  // 3. info tab passes isManager; admins tab passes isManager/onPageUpdated/onSelfLeft and onSelfLeft clears isManager slot
+  const infoView = mount({ selfId: 'u-admin', isManager: true, activeTab: 'info' }).render();
+  const infoPanel = infoView.nodes.find(n => n.type === 'fanpage-info-panel');
+  assert.equal(infoPanel?.props?.isManager, true);
+
+  const adminsMount = mount({ selfId: 'u-admin', isManager: true, activeTab: 'admins' });
+  let adminsView = adminsMount.render();
+  const adminsPanel = adminsView.nodes.find(n => n.type === 'fanpage-admins-panel');
+  assert.equal(adminsPanel?.props?.isManager, true);
+  assert.equal(typeof adminsPanel?.props?.onPageUpdated, 'function');
+  assert.equal(typeof adminsPanel?.props?.onSelfLeft, 'function');
+
+  adminsPanel.props.onSelfLeft();
+  assert.equal(adminsMount.harness.states[3], false, 'onSelfLeft updates isManager state slot to false');
+  adminsMount.harness.states[6] = 'posts';
+  const afterLeavePosts = adminsMount.render();
+  assert.equal(afterLeavePosts.nodes.some(n => n.props?.['data-form'] === 'fanpage-post'), false, 'post composer hidden after self-leave');
+});

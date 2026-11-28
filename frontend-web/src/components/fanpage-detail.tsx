@@ -351,34 +351,51 @@ export function FanpageDetail({ id }: { id: string }) {
               </div>
             </div>
 
-            <Button
-              type="button"
-              data-testid="fanpage-follow-toggle"
-              className="rounded-full shrink-0"
-              disabled={followPending}
-              variant={following ? "outline" : "default"}
-              onClick={() => void handleToggleFollow()}
-              style={
-                following
-                  ? {
-                      borderColor: "var(--border-accent)",
-                      color: "var(--accent-ink)",
-                    }
-                  : {
-                      backgroundColor: "var(--accent)",
-                      color: "var(--accent-fg)",
-                    }
-              }
-            >
-              {following ? (
-                <UserCheck size={14} aria-hidden="true" />
-              ) : (
-                <UserPlus size={14} aria-hidden="true" />
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {page.verified && page.officialPlaceId && canPost && (
+                <Link
+                  href={`/places/${encodeURIComponent(page.officialPlaceId)}?actingFanpageId=${encodeURIComponent(page.id)}`}
+                  data-testid="fanpage-goto-branch-reviews"
+                  className="inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-semibold border transition-colors"
+                  style={{
+                    borderColor: "var(--border-accent)",
+                    backgroundColor: "var(--accent-soft)",
+                    color: "var(--accent-ink)",
+                  }}
+                >
+                  {t("fanpage.gotoBranchReviews")}
+                </Link>
               )}
-              <span>
-                {following ? t("fanpage.following") : t("fanpage.follow")}
-              </span>
-            </Button>
+
+              <Button
+                type="button"
+                data-testid="fanpage-follow-toggle"
+                className="rounded-full shrink-0"
+                disabled={followPending}
+                variant={following ? "outline" : "default"}
+                onClick={() => void handleToggleFollow()}
+                style={
+                  following
+                    ? {
+                        borderColor: "var(--border-accent)",
+                        color: "var(--accent-ink)",
+                      }
+                    : {
+                        backgroundColor: "var(--accent)",
+                        color: "var(--accent-fg)",
+                      }
+                }
+              >
+                {following ? (
+                  <UserCheck size={14} aria-hidden="true" />
+                ) : (
+                  <UserPlus size={14} aria-hidden="true" />
+                )}
+                <span>
+                  {following ? t("fanpage.following") : t("fanpage.follow")}
+                </span>
+              </Button>
+            </div>
           </div>
 
           {page.description && (
@@ -613,6 +630,7 @@ export function FanpageDetail({ id }: { id: string }) {
           page={page}
           officialPlace={officialPlace}
           isOwner={isOwner}
+          isManager={isManager}
         />
       )}
 
@@ -621,7 +639,13 @@ export function FanpageDetail({ id }: { id: string }) {
       )}
 
       {activeTab === "admins" && (
-        <FanpageAdminsPanel page={page} isOwner={isOwner} />
+        <FanpageAdminsPanel
+          page={page}
+          isOwner={isOwner}
+          isManager={isManager}
+          onPageUpdated={setPage}
+          onSelfLeft={() => setIsManager(false)}
+        />
       )}
 
       {activeTab === "followers" && (
