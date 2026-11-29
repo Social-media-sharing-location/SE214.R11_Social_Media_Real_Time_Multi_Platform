@@ -279,6 +279,26 @@ test('resolvePersonalThreadState enforces full priority matrix', () => {
     { kind: 'active' },
   );
 
+  // 3b. Stale friend list overridden by CHAT_REQUEST_REQUIRED lock after unfriending
+  assert.deepEqual(
+    resolvePersonalThreadState({
+      hasConversation: true,
+      isFriend: true,
+      isBlockedBySelf: false,
+      lockedReason: 'CHAT_REQUEST_REQUIRED',
+    }),
+    { kind: 'request_required', lastRejected: null, hasHistory: true },
+  );
+  assert.deepEqual(
+    resolvePersonalThreadState({
+      hasConversation: false,
+      isFriend: true,
+      isBlockedBySelf: false,
+      lockedReason: 'CHAT_REQUEST_REQUIRED',
+    }),
+    { kind: 'request_required', lastRejected: null, hasHistory: false },
+  );
+
   // 4. Incoming PENDING outranks outgoing
   assert.deepEqual(
     resolvePersonalThreadState({
