@@ -131,7 +131,7 @@ class G4FanpageVerificationAndRolePostgresTest {
         FanpageService fanpageService = proxy(
                 new FanpageService(fanpageRepo, followerRepo, adminRepo, kafkaTemplate), txAdvice);
         FanpageVerificationService verificationService = proxy(
-                new FanpageVerificationService(fanpageRepo, adminRepo, verificationRepo, placeClient, jdbcTemplate, sharedEm),
+                new FanpageVerificationService(fanpageRepo, adminRepo, verificationRepo, placeClient, jdbcTemplate, sharedEm, kafkaTemplate),
                 txAdvice);
         FanpageChatAccessService chatAccessService = new FanpageChatAccessService(fanpageRepo, adminRepo, sharedEm);
         FanpagePlaceProfileService profileService = new FanpagePlaceProfileService(
