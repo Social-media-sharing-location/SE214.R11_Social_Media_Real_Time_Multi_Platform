@@ -44,5 +44,5 @@ Môi trường: JDK 17, PostgreSQL 16 thật, MongoDB 7 thật.
 
 ## Còn lại ngoài ticket
 
-- Sự kiện được gửi sau commit nhưng chưa qua outbox: nếu fanpage-service dừng đúng giữa lúc commit và lúc gửi Kafka, thông báo của lần tiếp quản đó bị mất (đơn xác minh vẫn đúng). Cần outbox cho fanpage-service nếu muốn bảo đảm tuyệt đối.
+- Sự kiện được gửi sau commit nhưng chưa qua outbox: nếu fanpage-service dừng đúng giữa lúc commit và lúc gửi Kafka, thông báo của lần tiếp quản đó bị mất (đơn xác minh vẫn đúng). Cần outbox cho fanpage-service nếu muốn bảo đảm tuyệt đối; theo dõi tại `TD-NOTIF-01` trong `docs/TECH_DEBT.md`.
 - Chưa smoke trên staging có Kafka/Eureka đầy đủ.
