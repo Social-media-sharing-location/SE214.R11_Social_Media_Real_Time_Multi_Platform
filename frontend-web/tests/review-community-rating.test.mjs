@@ -566,3 +566,45 @@ test('SE214-43 Task 12: actingFanpageId forces read-only mode, resets stale mySc
     'true',
   );
 });
+
+test('SE214-43 AC3: actingFanpageId omits rating buttons on rateable non-own reviews', async () => {
+  let putCalled = false;
+  const h = ratingHarness({
+    request: async (path, options) => {
+      if (options?.method === 'PUT') putCalled = true;
+      if (path === '/api/reviews/rev-non-own/rating-summary?actingFanpageId=pg-1') {
+        return {
+          reviewId: 'rev-non-own',
+          authorScore: 4,
+          communityCount: 1,
+          communityAverage: 5,
+          reviewScore: 4.5,
+          weight: 2,
+          myScore: null,
+          summaryVersion: 2,
+        };
+      }
+      return null;
+    },
+  });
+
+  await h.renderAndFlush({
+    reviewId: 'rev-non-own',
+    authorScore: 4,
+    own: false,
+    authenticated: true,
+    canRate: true,
+    placeClosed: false,
+    actingFanpageId: 'pg-1',
+    fanpageModeHint: 'Official Fanpage mode cannot submit community ratings.',
+    locale: 'en',
+  });
+
+  assert.equal(
+    h.starButtons().length,
+    0,
+    'AC3: actingFanpageId alone must suppress rating buttons when own=false and canRate=true',
+  );
+  assert.match(h.allText(), /Official Fanpage mode cannot submit community ratings/);
+  assert.equal(putCalled, false, 'No community rating PUT request in Fanpage mode');
+});
