@@ -548,3 +548,58 @@ test('MessagesScreen shows offline reconnect button and preserves draft + render
   assert.equal(drafts['user-2'], 'Tin chưa gửi', 'rejected send preserves draft');
   assert.ok(view.nodes.some(n => n.props?.role === 'alert'), 'renders alert feedback');
 });
+
+test('MessagesScreen stale-friend 403 CHAT_REQUEST_REQUIRED rejection preserves draft, renders clear alert, and switches to request gate', async () => {
+  const drafts = { 'user-2': 'Tin nhắn sau khi vừa hủy kết bạn' };
+  const threadLocks = {};
+  const expectedMessage = chatRequestContract.mapChatRequestError(
+    { status: 403, code: 'CHAT_REQUEST_REQUIRED', message: 'Chat request required' },
+    'send_message',
+    'vi',
+  );
+  const social = {
+    people: [
+      { id: 'user-1', name: 'Thiên Sơn', avatar: '', bio: '', location: '' },
+      { id: 'user-2', name: 'Bạn Cũ', avatar: '', bio: '', location: '' },
+    ],
+    self: { id: 'user-1', name: 'Thiên Sơn', avatar: '', bio: '', location: '' },
+    friends: ['user-2'],
+    conversations: { 'user-2': { id: 'dm:user-1:user-2', participantId: 'user-2', unread: 0, messages: [] } },
+    blocked: [],
+    threadLocks,
+    messageDrafts: drafts,
+    setMessageDrafts: u => Object.assign(drafts, typeof u === 'function' ? u(drafts) : u),
+    loadProfile: async () => {},
+    openConversation: async () => {},
+    searchPeople: async () => {},
+    unblockUser: async () => {},
+    sendMessage: async () => {
+      threadLocks['user-2'] = 'CHAT_REQUEST_REQUIRED';
+      throw new ApiError(expectedMessage, 403, 'CHAT_REQUEST_REQUIRED');
+    },
+    chatConnectionState: 'connected',
+  };
+
+  const screen = loadMessagesScreen({ social });
+  let view = screen.render({ name: 'user-2' });
+  const form = view.nodes.find(n => n.props?.['data-form'] === 'message');
+  assert.ok(form, 'stale friend list initially renders active message composer');
+
+  form.props.onSubmit({ preventDefault() {} });
+  await new Promise(r => setTimeout(r, 15));
+  view = screen.render({ name: 'user-2' });
+
+  assert.equal(drafts['user-2'], 'Tin nhắn sau khi vừa hủy kết bạn', 'draft stays intact after 403 CHAT_REQUEST_REQUIRED');
+  const alerts = view.nodes.filter(n => n.props?.role === 'alert');
+  assert.ok(alerts.length > 0, 'renders visible role="alert" error');
+  assert.ok(
+    alerts.some(n => textOf(n).includes(expectedMessage)),
+    'alert surfaces clear localized CHAT_REQUEST_REQUIRED explanation',
+  );
+  assert.equal(view.nodes.some(n => n.props?.['data-form'] === 'message'), false, 'composer closes once backend locks thread');
+  assert.equal(
+    view.nodes.find(n => n.props?.['data-testid'] === 'chat-request-gate')?.props?.['data-gate-kind'],
+    'request_required',
+    'stale friend thread transitions to ChatRequestGate request_required',
+  );
+});
