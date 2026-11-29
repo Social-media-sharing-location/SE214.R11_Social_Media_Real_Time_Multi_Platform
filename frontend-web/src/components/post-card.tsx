@@ -2,7 +2,7 @@
 import Link from "next/link";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { Heart, ImagePlus, Lock, MapPin, MessageCircle, MoreHorizontal, Send, Share2, Star, X } from "lucide-react";
+import { Bookmark, Heart, ImagePlus, Lock, MapPin, MessageCircle, MoreHorizontal, Send, Share2, Star, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -48,6 +48,7 @@ import {
   type ReviewAttributeAnswer,
 } from "@/lib/place-post-contract";
 import { mapRelationshipError, type RelationshipActionContext } from "@/lib/social-relationship-contract";
+import { canSavePost, mapSavedError } from "@/lib/saved-contract";
 
 type EditableMediaItem = {
   id: string;
@@ -249,6 +250,14 @@ export function PostCard({
   const canReact = !placeInteractionClosed && post.permissions?.canReact !== false;
   const canComment = !placeInteractionClosed && post.permissions?.canComment !== false;
   const canRate = !placeInteractionClosed && post.permissions?.canRate !== false;
+  const isAuthenticated = Boolean(social.session || social.self?.id);
+  const savedList = Array.isArray(saved) ? saved : [];
+  const isSaved = savedList.includes(post.id);
+  const saveEligibility = canSavePost({
+    authenticated: isAuthenticated,
+    isSaved,
+    placeClosed: placeInteractionClosed,
+  });
   const [liveRatingSummary, setLiveRatingSummary] = useState<ReviewRatingSummary | null>(null);
   const [pending, setPending] = useState("");
   const pendingRef = useRef(false);
@@ -266,6 +275,14 @@ export function PostCard({
     try {
       return (await action()) !== false;
     } catch (cause) {
+      if (key === "save") {
+        if ((cause as ApiError)?.code === "PLACE_CLOSED" && post.placeId && typeof social.refreshPlaceSummary === "function") {
+          void social.refreshPlaceSummary(post.placeId).catch(() => null);
+        }
+        const saveMsg = mapSavedError(cause, locale);
+        setToast(saveMsg, true);
+        return false;
+      }
       if ((cause as ApiError)?.code === "PLACE_CLOSED") {
         const closedMsg = mapTypedPostError(cause, context === "interact" ? "interact" : "edit", locale);
         if (post.placeId && typeof social.refreshPlaceSummary === "function") {
@@ -287,6 +304,21 @@ export function PostCard({
       pendingRef.current = false;
       setPending("");
     }
+  }
+
+  async function handleToggleSave() {
+    if (!saveEligibility.allowed || typeof toggleSave !== "function") return;
+    const wasSaved = savedList.includes(post.id);
+    let nextSaved = !wasSaved;
+    const ok = await runAction("save", async () => {
+      const res = await toggleSave(post.id);
+      if (res && typeof res === "object" && "saved" in res && typeof (res as { saved?: unknown }).saved === "boolean") {
+        nextSaved = (res as { saved: boolean }).saved;
+      }
+      return true;
+    });
+    if (!ok) return;
+    setToast(nextSaved ? t("saved.toastAdded") : t("saved.toastRemoved"));
   }
 
   const upgradeKey = useRef<{ scope: string; key: string } | null>(null);
@@ -893,17 +925,11 @@ export function PostCard({
                 </DropdownMenuItem>
                 <DropdownMenuItem
                   data-menu-action="save"
-                  disabled={!!pending}
-                  onSelect={async () => {
-                    if (!(await runAction("save", () => toggleSave(post.id)))) return;
-                    setToast(
-                      saved.includes(post.id)
-                        ? locale === "en" ? "Post removed from saved" : "Đã bỏ lưu bài viết"
-                        : locale === "en" ? "Post saved" : "Đã lưu bài viết",
-                    );
-                  }}
+                  disabled={!!pending || !saveEligibility.allowed}
+                  title={saveEligibility.reasonCode === "PLACE_CLOSED" ? t("saved.closedPlaceDisabled") : undefined}
+                  onSelect={() => void handleToggleSave()}
                 >
-                  {saved.includes(post.id) ? t("post.unsave") : t("post.save")}
+                  {isSaved ? t("post.unsave") : t("post.save")}
                 </DropdownMenuItem>
                 <DropdownMenuItem data-menu-action="report" onSelect={() => setDialog("report")}>
                   {t("post.report")}
@@ -1324,6 +1350,38 @@ export function PostCard({
               )}
             </PopoverContent>
           </Popover>
+
+          {isAuthenticated && (
+            <Button
+              type="button"
+              variant="ghost"
+              data-testid="post-save-btn"
+              data-saved={isSaved ? "true" : "false"}
+              aria-pressed={isSaved}
+              aria-label={isSaved ? t("post.unsave") : t("post.save")}
+              title={
+                saveEligibility.reasonCode === "PLACE_CLOSED"
+                  ? t("saved.closedPlaceDisabled")
+                  : isSaved
+                    ? t("post.unsave")
+                    : t("post.save")
+              }
+              disabled={!!pending || !saveEligibility.allowed}
+              onClick={() => void handleToggleSave()}
+              className={`action-btn save-btn sm:ml-auto rounded-full h-8 px-2 sm:px-2.5 gap-1 sm:gap-1.5 text-xs font-semibold whitespace-nowrap shrink-0 ${isSaved ? "saved" : ""}`}
+              style={isSaved ? { backgroundColor: "var(--accent-soft)", color: "var(--accent-ink)" } : undefined}
+            >
+              <Bookmark
+                className="action-svg shrink-0"
+                size={15}
+                fill={isSaved ? "currentColor" : "none"}
+                aria-hidden="true"
+              />
+              <span className="btn-text hidden sm:inline">
+                {isSaved ? t("saved.buttonSaved") : t("saved.buttonSave")}
+              </span>
+            </Button>
+          )}
         </div>
       </div>
 

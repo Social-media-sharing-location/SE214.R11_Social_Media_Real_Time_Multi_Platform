@@ -32,6 +32,19 @@ public class ReactionTargetAccessService {
     }
 
     /**
+     * Visibility check for saved-item list reads (`GET /api/saved/mine`).
+     * Uses single-RPC `check` so unauthorized/unfriended/blocked targets (both place-linked
+     * and legacy) and retired REEL/STORY rows stay hidden while permanently closed Places
+     * keep previously saved history readable.
+     */
+    public boolean isVisibleForSaved(TargetType type, String targetId, String viewerId) {
+        ContentAccessResponse access = check(type, targetId, viewerId);
+        return access != null
+                && access.exists()
+                && (access.accessible() || ContentAccessResponse.DENIAL_PLACE_CLOSED.equals(access.denialCode()));
+    }
+
+    /**
      * Write access for new reactions or saved items via a single RPC.
      * Upstream returns exists=false when unreadable (404, no existence leak),
      * denialCode=PLACE_CLOSED when the Place is closed (409), and accessible=false otherwise (403 block).

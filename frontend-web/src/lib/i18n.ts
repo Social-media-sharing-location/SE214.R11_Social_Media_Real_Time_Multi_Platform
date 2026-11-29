@@ -445,6 +445,41 @@ const VI_DICTIONARY = {
   "places.seamAttributesHint": "Mở khi hoàn tất tổng hợp 12 thuộc tính đánh giá (SE214-33)",
   "places.seamAmenitiesTitle": "Tiện ích cơ sở",
   "places.seamAmenitiesHint": "Tiện ích tự khai từ Official Fanpage — tách biệt điểm Review (SE214-42)",
+
+  // SE214-34 Place Pros & Cons summary
+  "place.attributesHeading": "Ưu & Nhược điểm nổi bật",
+  "place.attributesSubtitle": "Tổng hợp từ đánh giá chuyên sâu (ngưỡng >50%)",
+  "place.attributesLoading": "Đang tải ưu và nhược điểm…",
+  "place.attributesEmpty": "Chưa có thuộc tính nào vượt ngưỡng trên 50% phản hồi tích cực hoặc tiêu cực.",
+  "place.attributesProsHeading": "Ưu điểm ({count})",
+  "place.attributesConsHeading": "Nhược điểm ({count})",
+  "place.attributesProsEmpty": "Chưa có ưu điểm nổi bật (>50% tích cực).",
+  "place.attributesConsEmpty": "Chưa có nhược điểm nổi bật (>50% tiêu cực).",
+  "place.attributesRespondents": "{count} người phản hồi",
+  "place.attributesPositivePct": "{pct}% tích cực",
+  "place.attributesNegativePct": "{pct}% tiêu cực",
+  "place.attributesExpand": "+ Xem tất cả ưu & nhược điểm",
+  "place.attributesCollapse": "Thu gọn",
+  "place.attributesInvalidError": "Dữ liệu ưu/nhược điểm không hợp lệ.",
+  "place.attributesLoadError": "Không thể tải ưu/nhược điểm của địa điểm.",
+
+  // SE214-76 Saved UI
+  "saved.buttonSave": "Lưu",
+  "saved.buttonSaved": "Đã lưu",
+  "saved.toastAdded": "Đã lưu bài viết.",
+  "saved.toastRemoved": "Đã bỏ lưu bài viết.",
+  "saved.closedPlaceDisabled": "Địa điểm đã đóng cửa — không thể lưu mới bài viết này.",
+  "saved.loading": "Đang đồng bộ bài viết đã lưu…",
+  "saved.loadError": "Không tải được danh sách bài viết đã lưu.",
+  "saved.retry": "Thử lại",
+  "saved.emptyTitle": "Chưa có bài viết đã lưu",
+  "saved.emptyBody": "Nhấn biểu tượng dấu trang trên bài viết hoặc trang địa điểm để lưu lại xem sau.",
+  "saved.statLabel": "Đã lưu",
+  "saved.errorUnauthorized": "Vui lòng đăng nhập để lưu bài viết.",
+  "saved.errorForbidden": "Bạn không có quyền lưu hoặc xem bài viết này.",
+  "saved.errorNotFound": "Không tìm thấy bài viết hoặc bạn không còn quyền truy cập.",
+  "saved.errorPlaceClosed": "Địa điểm đã đóng cửa hoặc chuyển đi — không thể lưu mới bài viết này.",
+  "saved.errorGeneric": "Không thể cập nhật trạng thái lưu bài viết. Vui lòng thử lại.",
 } as const;
 
 export type CopyKey = keyof typeof VI_DICTIONARY;
@@ -891,6 +926,41 @@ const EN_DICTIONARY: Record<CopyKey, string> = {
   "places.seamAttributesHint": "Unlocks when 12-attribute review aggregation lands (SE214-33)",
   "places.seamAmenitiesTitle": "Place amenities",
   "places.seamAmenitiesHint": "Official Fanpage self-declared amenities — separate from Review scores (SE214-42)",
+
+  // SE214-34 Place Pros & Cons summary
+  "place.attributesHeading": "Community Pros & Cons",
+  "place.attributesSubtitle": "Aggregated from detailed reviews (>50% threshold)",
+  "place.attributesLoading": "Loading pros and cons…",
+  "place.attributesEmpty": "No attributes have crossed the >50% positive or negative threshold yet.",
+  "place.attributesProsHeading": "Pros ({count})",
+  "place.attributesConsHeading": "Cons ({count})",
+  "place.attributesProsEmpty": "No standout pros yet (>50% positive).",
+  "place.attributesConsEmpty": "No standout cons yet (>50% negative).",
+  "place.attributesRespondents": "{count} respondents",
+  "place.attributesPositivePct": "{pct}% positive",
+  "place.attributesNegativePct": "{pct}% negative",
+  "place.attributesExpand": "+ Show all pros & cons",
+  "place.attributesCollapse": "Show less",
+  "place.attributesInvalidError": "Invalid place attributes data.",
+  "place.attributesLoadError": "Could not load place pros and cons.",
+
+  // SE214-76 Saved UI
+  "saved.buttonSave": "Save",
+  "saved.buttonSaved": "Saved",
+  "saved.toastAdded": "Post saved.",
+  "saved.toastRemoved": "Post unsaved.",
+  "saved.closedPlaceDisabled": "This place is closed — new saves are disabled.",
+  "saved.loading": "Syncing saved posts…",
+  "saved.loadError": "Could not load saved posts.",
+  "saved.retry": "Retry",
+  "saved.emptyTitle": "No saved posts yet",
+  "saved.emptyBody": "Tap the bookmark icon on any post or place page to save it for later.",
+  "saved.statLabel": "Saved",
+  "saved.errorUnauthorized": "Please sign in to save posts.",
+  "saved.errorForbidden": "You do not have permission to save or view this post.",
+  "saved.errorNotFound": "Post not found or you no longer have access.",
+  "saved.errorPlaceClosed": "This place is closed or relocated — new saves are disabled.",
+  "saved.errorGeneric": "Could not update saved state. Please try again.",
 };
 
 export const DICTIONARY: Record<Locale, Record<CopyKey, string>> = {

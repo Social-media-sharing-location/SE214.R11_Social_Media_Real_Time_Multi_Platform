@@ -16,6 +16,10 @@ public enum NotificationType {
     PLACE_PROPOSAL,
     /** A Post that waited on the recipient's Place proposal was published. */
     PENDING_POST,
+    /** A stranger or Official Fanpage sent a chat request (SE214-44). */
+    CHAT_REQUEST,
+    /** The recipient accepted a previously sent chat request (SE214-44). */
+    CHAT_REQUEST_ACCEPTED,
     /** An Official Fanpage took over a Place where the recipient had published a REVIEW. */
     FANPAGE_TAKEOVER
 }

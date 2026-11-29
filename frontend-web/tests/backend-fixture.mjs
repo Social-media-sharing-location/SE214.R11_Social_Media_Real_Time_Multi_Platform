@@ -82,7 +82,7 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
     state = {
       requests: [], wsEvents: [], profiles: [profile(own, 'Thiên Sơn'), profile('user-2', 'Bạn Kiểm Thử'), profile('user-3', 'Người gửi lời mời'), profile('user-4', 'Người Lạ Kiểm Thử'), profile('admin-1', 'Fixture Admin')],
       posts: [post('post-1', 'user-2', 'Bài viết từ backend'), post('post-2', own, 'Bài viết của Thiên Sơn')],
-      comments: [], reactions: [], saved: [], reports: [], uploads: [], placeProposals: [], places: [], placePosts: [], pendingPlacePosts: [], placeRatings: Object.create(null), reviewRatings: [], reviewRatingVersions: Object.create(null), placeRatingVersions: Object.create(null), proposalIdempotency: Object.create(null), postIdempotency: Object.create(null),
+      comments: [], reactions: [], saved: [], reports: [], uploads: [], placeProposals: [], places: [], placePosts: [], pendingPlacePosts: [], placeRatings: Object.create(null), placeAttributes: Object.create(null), reviewRatings: [], reviewRatingVersions: Object.create(null), placeRatingVersions: Object.create(null), proposalIdempotency: Object.create(null), postIdempotency: Object.create(null),
       fanpages: [], pageAdmins: [], pageFollowers: [], fanpageVerifications: [],
       friendships: [{ id: 'friendship-1', requesterId: 'user-3', addresseeId: own, status: 'PENDING', createdAt: now, respondedAt: null }, { id: 'friendship-2', requesterId: 'user-2', addresseeId: own, status: 'ACCEPTED', createdAt: now, respondedAt: now }],
       follows: [{ followerId: own, followeeId: 'user-2' }, { followerId: 'user-2', followeeId: own }], blocks: [], dismissed: [],
@@ -260,6 +260,139 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
     'restaurant-food': ['food-quality', 'hygiene', 'comfortable-space', 'staff-attitude'],
     'fashion-store': ['style-variety', 'value-for-money', 'fitting-room', 'fashion-staff-attitude'],
   };
+  const ATTRIBUTE_LABELS = {
+    'drink-quality': 'Chất lượng đồ uống',
+    'quiet-space': 'Không gian yên tĩnh',
+    'study-work-friendly': 'Phù hợp học tập/làm việc',
+    'service-quality': 'Chất lượng phục vụ',
+    'food-quality': 'Chất lượng món ăn',
+    hygiene: 'Vệ sinh',
+    'comfortable-space': 'Không gian thoải mái',
+    'staff-attitude': 'Thái độ nhân viên',
+    'style-variety': 'Đa dạng mẫu mã',
+    'value-for-money': 'Tương xứng giá – chất lượng',
+    'fitting-room': 'Trải nghiệm phòng thử',
+    'fashion-staff-attitude': 'Thái độ nhân viên',
+  };
+  const computePlaceAttributes = (placeId, expanded = false) => {
+    const mergedMap = new Map();
+    state.placePosts.forEach((item, index) => {
+      if (item.placeId !== placeId || item.postType !== 'REVIEW' || !item.review) return;
+      mergedMap.set(item.postId, {
+        postId: item.postId,
+        authorId: item.authorId,
+        publishedAt: item.publishedAt || '',
+        seq: index,
+        review: item.review,
+      });
+    });
+    [...state.posts].reverse().forEach((item, index) => {
+      if (
+        item.placeId !== placeId ||
+        item.postType !== 'REVIEW' ||
+        (item.publishStatus || 'PUBLISHED') !== 'PUBLISHED' ||
+        !item.review
+      ) {
+        return;
+      }
+      const prev = mergedMap.get(item.id);
+      mergedMap.set(item.id, {
+        postId: item.id,
+        authorId: item.authorId,
+        publishedAt: prev?.publishedAt || item.createdAt || '',
+        seq: prev ? prev.seq : state.placePosts.length + index,
+        review: item.review,
+      });
+    });
+
+    const reviews = [...mergedMap.values()].sort((a, b) => {
+      const tb = Date.parse(b.publishedAt) || 0;
+      const ta = Date.parse(a.publishedAt) || 0;
+      if (tb !== ta) return tb - ta;
+      return b.seq - a.seq;
+    });
+
+    const hasLiveAttributes = reviews.some(r => Array.isArray(r.review?.attributes) && r.review.attributes.length > 0);
+    if (!hasLiveAttributes && state.placeAttributes[placeId]) {
+      const seeded = state.placeAttributes[placeId];
+      const rawAdv = Array.isArray(seeded.advantages) ? seeded.advantages.filter(i => i.positiveRatio > 0.5) : [];
+      const rawDis = Array.isArray(seeded.disadvantages) ? seeded.disadvantages.filter(i => i.negativeRatio > 0.5) : [];
+      const hasMore = !expanded && (Boolean(seeded.hasMore) || rawAdv.length > 5 || rawDis.length > 2);
+      return {
+        placeId,
+        advantages: expanded ? rawAdv : rawAdv.slice(0, 5),
+        disadvantages: expanded ? rawDis : rawDis.slice(0, 2),
+        hasMore,
+      };
+    }
+
+    const seenAuthorAttr = new Set();
+    const stats = new Map();
+    for (const review of reviews) {
+      for (const attr of review.review?.attributes || []) {
+        const dedupKey = `${review.authorId}\0${attr.attributeId}`;
+        if (seenAuthorAttr.has(dedupKey)) continue;
+        seenAuthorAttr.add(dedupKey);
+        const cur = stats.get(attr.attributeId) || { sum: 0, respondents: 0, positiveCount: 0, negativeCount: 0 };
+        cur.sum += attr.score;
+        cur.respondents += 1;
+        if (attr.score >= 4) cur.positiveCount += 1;
+        else if (attr.score <= 2) cur.negativeCount += 1;
+        stats.set(attr.attributeId, cur);
+      }
+    }
+
+    const advantages = [];
+    const disadvantages = [];
+    for (const [attributeId, s] of stats.entries()) {
+      const averageScore = Number((s.sum / s.respondents).toFixed(2));
+      const name = ATTRIBUTE_LABELS[attributeId] || attributeId;
+      if (s.positiveCount * 2 > s.respondents) {
+        advantages.push({
+          attributeId,
+          name,
+          averageScore,
+          respondents: s.respondents,
+          positiveRatio: Number((s.positiveCount / s.respondents).toFixed(4)),
+          _count: s.positiveCount,
+        });
+      } else if (s.negativeCount * 2 > s.respondents) {
+        disadvantages.push({
+          attributeId,
+          name,
+          averageScore,
+          respondents: s.respondents,
+          negativeRatio: Number((s.negativeCount / s.respondents).toFixed(4)),
+          _count: s.negativeCount,
+        });
+      }
+    }
+
+    advantages.sort(
+      (a, b) =>
+        b._count - a._count ||
+        b.positiveRatio - a.positiveRatio ||
+        b.averageScore - a.averageScore ||
+        a.attributeId.localeCompare(b.attributeId),
+    );
+    disadvantages.sort(
+      (a, b) =>
+        b._count - a._count ||
+        b.negativeRatio - a.negativeRatio ||
+        a.averageScore - b.averageScore ||
+        a.attributeId.localeCompare(b.attributeId),
+    );
+
+    const cleanAdv = advantages.map(({ _count, ...rest }) => rest);
+    const cleanDis = disadvantages.map(({ _count, ...rest }) => rest);
+    const hasMore = !expanded && (cleanAdv.length > 5 || cleanDis.length > 2);
+    return {
+      placeId,
+      advantages: expanded ? cleanAdv : cleanAdv.slice(0, 5),
+      disadvantages: expanded ? cleanDis : cleanDis.slice(0, 2),
+      hasMore,
+    };
+  };
   function createTypedPost(body, actor, headers) {
     const key = requireIdempotencyKey(headers.idempotencyKey);
     valid(body && typeof body === 'object' && !Array.isArray(body), 'Invalid body', 422, 'INVALID_POST_PAYLOAD');
@@ -281,7 +414,7 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
       valid(body.review === undefined, 'SHARE must not carry a review', 422, 'INVALID_POST_PAYLOAD');
     }
 
-    let placeId, placeProposalId, categoryId = null, publishStatus = 'PUBLISHED';
+    let placeId, placeProposalId, allowedCategoryIds = [], publishStatus = 'PUBLISHED';
     if (hasPlace) {
       const place = state.places.find(item => item.id === body.placeId);
       valid(place, 'Place not found', 404, 'PLACE_NOT_FOUND');
@@ -289,18 +422,18 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
       valid(status !== 'PERMANENTLY_CLOSED' && status !== 'RELOCATED', 'Place is closed', 409, 'PLACE_CLOSED');
       if (body.postType === 'REVIEW') valid(status !== 'TEMPORARILY_CLOSED', 'Place is temporarily closed', 409, 'PLACE_CLOSED');
       placeId = place.id;
-      categoryId = place.primaryCategoryId;
+      allowedCategoryIds = [place.primaryCategoryId, ...(place.secondaryCategoryIds || [])];
     } else {
       const proposal = state.placeProposals.find(item => item.id === body.placeProposalId);
       valid(proposal, 'Proposal not found', 404, 'RESOURCE_NOT_FOUND');
       valid(proposal.proposerId === actor, 'Forbidden', 403, 'PERMISSION_DENIED');
       valid(proposal.status === 'PENDING', 'Proposal already decided', 409, 'PROPOSAL_ALREADY_DECIDED');
       placeProposalId = proposal.id;
-      categoryId = proposal.primaryCategoryId;
+      allowedCategoryIds = [proposal.primaryCategoryId, ...(proposal.secondaryCategoryIds || [])];
       publishStatus = 'PENDING_PLACE';
     }
 
-    const allowedAttributes = new Set(ATTRIBUTE_IDS[categoryId] || []);
+    const allowedAttributes = new Set(allowedCategoryIds.flatMap(cid => ATTRIBUTE_IDS[cid] || []));
     for (const attribute of (body.review && body.review.attributes) || []) {
       valid(attribute && allowedAttributes.has(attribute.attributeId) && Number.isInteger(attribute.score) && attribute.score >= 1 && attribute.score <= 5, 'Attribute does not belong to this category', 422, 'INVALID_ATTRIBUTE');
     }
@@ -425,7 +558,10 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
     if ((match = path.match(/^\/api\/users\/([^/]+)$/)) && method === 'GET') return find('profiles', match[1]);
     if (path === '/api/feed/me' && method === 'GET') return page(state.posts.filter(p => !p.groupId && !p.pageId && visibleTo(p, actor)), query).content.map(withPostPermissions);
     if (path === '/api/feed/seen' && method === 'POST') return null;
-    if (path === '/api/posts/batch' && method === 'GET') return state.posts.filter(p => (query.get('ids') || '').split(',').includes(p.id)).map(withPostPermissions);
+    if (path === '/api/posts/batch' && method === 'GET') {
+      const wanted = new Set((query.get('ids') || '').split(',').map(s => s.trim()).filter(Boolean));
+      return state.posts.filter(p => wanted.has(p.id) && (p.publishStatus || 'PUBLISHED') === 'PUBLISHED' && visibleTo(p, actor)).map(withPostPermissions);
+    }
     if (path === '/api/posts/search' && method === 'GET') return page(state.posts.filter(p => p.privacy === 'PUBLIC' && p.content.toLowerCase().includes((query.get('q') || '').toLowerCase())).map(withPostPermissions), query);
     if ((match = path.match(/^\/api\/posts\/(author|page)\/([^/]+)$/)) && method === 'GET') return page(state.posts.filter(p => p[`${match[1]}Id`] === match[2] && visibleTo(p, actor)).map(withPostPermissions), query);
     if (
@@ -575,7 +711,7 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
       }
       if (body.attributes !== undefined) {
         valid(Array.isArray(body.attributes) && body.attributes.length <= 12 && uniqueNonBlankStrings(body.attributes.map(a => a && a.attributeId)), 'Invalid attributes', 422, 'INVALID_ATTRIBUTE');
-        const allowedAttrs = new Set(ATTRIBUTE_IDS[place.primaryCategoryId] || []);
+        const allowedAttrs = new Set([place.primaryCategoryId, ...(place.secondaryCategoryIds || [])].flatMap(cid => ATTRIBUTE_IDS[cid] || []));
         for (const attr of body.attributes) {
           valid(attr && allowedAttrs.has(attr.attributeId) && Number.isInteger(attr.score) && attr.score >= 1 && attr.score <= 5, 'Invalid attribute', 422, 'INVALID_ATTRIBUTE');
         }
@@ -692,7 +828,11 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
       valid(post.authorId === actor, 'Only author may change post', 403);
       if (match[2] && ['PUT', 'DELETE'].includes(method)) { post.pinned = method === 'PUT'; return post; }
       if (method === 'PUT') { for (const field of ['content', 'mediaUrls', 'privacy', 'customAudienceUserIds', 'taggedUserIds']) if (body[field] != null) post[field] = body[field]; post.updatedAt = stamp(); return post; }
-      if (method === 'DELETE') { state.posts = state.posts.filter(p => p !== post); return null; }
+      if (method === 'DELETE') {
+        state.posts = state.posts.filter(p => p !== post);
+        state.placePosts = state.placePosts.filter(item => item.postId !== post.id);
+        return null;
+      }
     }
     // Mirrors comment-service: the public payload never carries the target owner or the soft-delete flag.
     const publicComment = ({ targetOwnerId, deleted, ...comment }) => comment;
@@ -723,19 +863,97 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
       if (method === 'DELETE') { comment.deleted = true; comment.updatedAt = stamp(); return null; }
     }
     if (path === '/api/reactions/summary' && method === 'GET') { const result = {}; for (const r of state.reactions.filter(r => r.targetType === query.get('targetType') && r.targetId === query.get('targetId'))) result[r.type] = (result[r.type] || 0) + 1; return { counts: result, total: Object.values(result).reduce((a, b) => a + b, 0) }; }
-    if (['/api/reactions', '/api/reactions/me', '/api/saved', '/api/saved/me', '/api/saved/mine'].includes(path)) {
-      const collection = path.startsWith('/api/reactions') ? 'reactions' : 'saved';
-      if (path.endsWith('/mine') && method === 'GET') return page(state[collection].filter(r => r.userId === actor), query);
-      const existing = state[collection].find(pair);
+    if (['/api/reactions', '/api/reactions/me'].includes(path)) {
+      const existing = state.reactions.find(pair);
       if (path.endsWith('/me') && method === 'GET') return existing || null;
-      if (method === 'DELETE') { state[collection] = state[collection].filter(r => !pair(r)); if (collection === 'reactions') counts(query.get('targetType'), query.get('targetId')); return null; }
+      if (method === 'DELETE') { state.reactions = state.reactions.filter(r => !pair(r)); counts(query.get('targetType'), query.get('targetId')); return null; }
       if (method === 'PUT') {
-        const content = target(body.targetType, body.targetId); if (collection === 'reactions') valid(['LIKE', 'LOVE', 'HAHA', 'WOW', 'SAD', 'ANGRY'].includes(body.type), 'Invalid reaction');
-        if (collection === 'reactions') valid(!(body.targetType === 'POST' && isPlaceInteractionLocked(content.placeId)), 'Không thể bày tỏ cảm xúc: địa điểm đã đóng cửa', 409, 'PLACE_CLOSED');
-        if (collection === 'reactions') valid(!isBlockedEitherWay(actor, content.authorId), 'Không thể bày tỏ cảm xúc: đang có chặn giữa hai bên', 403);
-        if (existing) { if (collection === 'reactions') existing.type = body.type; return existing; }
-        const row = { id: id(collection === 'saved' ? 'saved' : 'reaction'), ...body, targetOwnerId: content.authorId, userId: actor, createdAt: stamp() };
-        state[collection].unshift(row); if (collection === 'reactions') counts(body.targetType, body.targetId); return row;
+        const content = target(body.targetType, body.targetId);
+        valid(['LIKE', 'LOVE', 'HAHA', 'WOW', 'SAD', 'ANGRY'].includes(body.type), 'Invalid reaction');
+        valid(!(body.targetType === 'POST' && isPlaceInteractionLocked(content.placeId)), 'Không thể bày tỏ cảm xúc: địa điểm đã đóng cửa', 409, 'PLACE_CLOSED');
+        valid(!isBlockedEitherWay(actor, content.authorId), 'Không thể bày tỏ cảm xúc: đang có chặn giữa hai bên', 403);
+        if (existing) { existing.type = body.type; return existing; }
+        const row = { id: id('reaction'), ...body, targetOwnerId: content.authorId, userId: actor, createdAt: stamp() };
+        state.reactions.unshift(row); counts(body.targetType, body.targetId); return row;
+      }
+    }
+    if (['/api/saved', '/api/saved/me', '/api/saved/mine'].includes(path)) {
+      const validSavedTypes = ['POST', 'COMMENT', 'REEL', 'STORY'];
+      const resolveSavedAccess = (tType, tId) => {
+        if (tType === 'REEL' || tType === 'STORY') return { exists: false, accessible: false, denialCode: null, ownerId: null };
+        if (tType === 'POST') {
+          const post = state.posts.find(p => p.id === tId && (p.publishStatus || 'PUBLISHED') === 'PUBLISHED');
+          if (!post) return { exists: false, accessible: false, denialCode: null, ownerId: null };
+          const blocked = isBlockedEitherWay(actor, post.authorId);
+          if (post.postType !== undefined) {
+            if (blocked || !visibleTo(post, actor)) return { exists: false, accessible: false, denialCode: null, ownerId: null };
+          } else {
+            const readableIgnoringBlock = post.authorId === actor || post.privacy === 'PUBLIC' || (post.privacy === 'FRIENDS' && friends(actor).includes(post.authorId)) || (post.privacy === 'CUSTOM' && post.customAudienceUserIds.includes(actor));
+            if (!readableIgnoringBlock) return { exists: false, accessible: false, denialCode: null, ownerId: null };
+            if (blocked) return { exists: true, accessible: false, denialCode: null, ownerId: post.authorId };
+          }
+          if (post.placeId && isPlaceInteractionLocked(post.placeId)) {
+            return { exists: true, accessible: false, denialCode: 'PLACE_CLOSED', ownerId: post.authorId };
+          }
+          return { exists: true, accessible: true, denialCode: null, ownerId: post.authorId };
+        }
+        if (tType === 'COMMENT') {
+          const comment = state.comments.find(c => c.id === tId && !c.deleted);
+          if (!comment) return { exists: false, accessible: false, denialCode: null, ownerId: null };
+          if (comment.targetType === 'POST') {
+            const parentAccess = resolveSavedAccess('POST', comment.targetId);
+            if (!parentAccess.exists) return { exists: false, accessible: false, denialCode: null, ownerId: null };
+            if (!parentAccess.accessible && parentAccess.denialCode !== 'PLACE_CLOSED') return { exists: true, accessible: false, denialCode: null, ownerId: comment.authorId };
+            if (isBlockedEitherWay(actor, comment.authorId)) return { exists: true, accessible: false, denialCode: null, ownerId: comment.authorId };
+            if (parentAccess.denialCode === 'PLACE_CLOSED') return { exists: true, accessible: false, denialCode: 'PLACE_CLOSED', ownerId: comment.authorId };
+          }
+          if (isBlockedEitherWay(actor, comment.authorId)) return { exists: true, accessible: false, denialCode: null, ownerId: comment.authorId };
+          return { exists: true, accessible: true, denialCode: null, ownerId: comment.authorId };
+        }
+        return { exists: false, accessible: false, denialCode: null, ownerId: null };
+      };
+      const requireSavedParams = (tType, tId) => {
+        valid(validSavedTypes.includes(tType) && typeof tId === 'string' && tId.trim().length > 0, 'targetType and targetId are required', 400);
+        return [tType, tId];
+      };
+      if (path === '/api/saved/mine' && method === 'GET') {
+        const visibleRows = state.saved.filter(r => {
+          if (r.userId !== actor || !validSavedTypes.includes(r.targetType) || typeof r.targetId !== 'string' || !r.targetId.trim()) return false;
+          const access = resolveSavedAccess(r.targetType, r.targetId);
+          return access.exists && (access.accessible || access.denialCode === 'PLACE_CLOSED');
+        });
+        return page(visibleRows, query);
+      }
+      if (path === '/api/saved/me' && method === 'GET') {
+        const [tType, tId] = requireSavedParams(query.get('targetType'), query.get('targetId'));
+        const access = resolveSavedAccess(tType, tId);
+        valid(access.exists && (access.accessible || access.denialCode === 'PLACE_CLOSED'), 'Reaction target not found', 404);
+        return state.saved.find(r => r.userId === actor && r.targetType === tType && r.targetId === tId) || null;
+      }
+      if (path === '/api/saved' && method === 'DELETE') {
+        const [tType, tId] = requireSavedParams(query.get('targetType'), query.get('targetId'));
+        state.saved = state.saved.filter(r => !(r.userId === actor && r.targetType === tType && r.targetId === tId));
+        return null;
+      }
+      if (path === '/api/saved' && method === 'PUT') {
+        valid(body && typeof body === 'object' && !Array.isArray(body), 'targetType and targetId are required', 400);
+        const [tType, tId] = requireSavedParams(body.targetType, body.targetId);
+        const access = resolveSavedAccess(tType, tId);
+        valid(access.exists, 'Reaction target not found', 404);
+        if (!access.accessible) {
+          if (access.denialCode === 'PLACE_CLOSED') {
+            valid(false, 'Place is closed and no longer accepts new interactions', 409, 'PLACE_CLOSED');
+          }
+          valid(false, 'You do not have permission to interact with this content', 403);
+        }
+        const existing = state.saved.find(r => r.userId === actor && r.targetType === tType && r.targetId === tId);
+        if (existing) {
+          existing.targetOwnerId = access.ownerId;
+          return existing;
+        }
+        const row = { id: id('saved'), targetType: tType, targetId: tId, targetOwnerId: access.ownerId, userId: actor, createdAt: stamp() };
+        state.saved.unshift(row);
+        return row;
       }
     }
     if (path === '/api/moderation/reports/mine' && method === 'GET') return page(state.reports.filter(r => r.reporterId === actor), query);
@@ -1283,6 +1501,7 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
           state.placePosts.push(...body.posts);
         }
         if (body.rating) state.placeRatings[body.place.id] = body.rating;
+        if (body.attributes) state.placeAttributes[body.place.id] = body.attributes;
         reply(200, { seeded: body.place.id });
         return;
       }
@@ -1345,7 +1564,7 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
         reply(200, reviewScoringSummary(reviewTarget, actor));
         return;
       }
-      if (method === 'GET' && (path === '/api/places' || /^\/api\/places\/[^/]+(?:\/(rating|posts))?$/.test(path))) {
+      if (method === 'GET' && (path === '/api/places' || /^\/api\/places\/[^/]+(?:\/(rating|posts|attributes))?$/.test(path))) {
         let actor = null;
         if (req.headers.authorization) {
           const optToken = /^Bearer (.+)$/.exec(req.headers.authorization)?.[1];
@@ -1435,7 +1654,7 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
           reply(200, page(matches.map(m => m.view), url.searchParams));
           return;
         }
-        const placeMatch = path.match(/^\/api\/places\/([^/]+)(?:\/(rating|posts))?$/);
+        const placeMatch = path.match(/^\/api\/places\/([^/]+)(?:\/(rating|posts|attributes))?$/);
         let placeId;
         try { placeId = decodeURIComponent(placeMatch[1]); } catch { placeId = placeMatch[1]; }
         const place = state.places.find(item => item.id === placeId && (item.recordStatus || 'ACTIVE') === 'ACTIVE');
@@ -1443,7 +1662,16 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
         let data;
         if (!placeMatch[2]) data = placeView(place);
         else if (placeMatch[2] === 'rating') data = computePlaceRating(placeId);
-        else {
+        else if (placeMatch[2] === 'attributes') {
+          const expandedParam = url.searchParams.get('expanded');
+          valid(
+            expandedParam === null || expandedParam === 'true' || expandedParam === 'false',
+            'Invalid expanded parameter',
+            400,
+            'INVALID_REQUEST',
+          );
+          data = computePlaceAttributes(placeId, expandedParam === 'true');
+        } else {
           const visiblePosts = state.placePosts.filter(item => item.placeId === placeId).map(item => placePostView(item, actor)).filter(Boolean);
           data = page(visiblePosts, url.searchParams);
         }

@@ -7,6 +7,7 @@ import * as adapters from '../src/lib/adapters.ts';
 import * as placeContract from '../src/lib/place-contract.ts';
 import * as postContract from '../src/lib/place-post-contract.ts';
 import * as profileContract from '../src/lib/profile-contract.ts';
+import * as savedContract from '../src/lib/saved-contract.ts';
 import * as socialContract from '../src/lib/social-relationship-contract.ts';
 import * as notificationLink from '../src/lib/notification-link.ts';
 import { ApiError, SessionChangedError } from '../src/lib/api-client.ts';
@@ -25,7 +26,16 @@ function harness() {
     createContext: () => ({}), useContext: () => null,
     useState: initial => { const i = cursor++; if (!(i in slots)) slots[i] = initial; return [slots[i], value => { slots[i] = typeof value === 'function' ? value(slots[i]) : value; }]; },
     useRef: initial => { const i = cursor++; return slots[i] ||= { current: initial }; },
-    useCallback: callback => callback, useMemo: callback => callback(),
+    useCallback: (callback, deps) => {
+      const i = cursor++;
+      const prev = slots[i];
+      if (prev && Array.isArray(deps) && Array.isArray(prev.deps) && deps.length === prev.deps.length && deps.every((d, idx) => Object.is(d, prev.deps[idx]))) {
+        return prev.fn;
+      }
+      slots[i] = { fn: callback, deps };
+      return callback;
+    },
+    useMemo: callback => callback(),
     useEffect: callback => effects.push(callback), useSyncExternalStore: () => session,
   };
   class Socket {
@@ -40,7 +50,7 @@ function harness() {
     + '\nexport { useSocialState };';
   const exports = {};
   runInNewContext(ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText, {
-    exports, require: name => name === 'react' ? hooks : name.includes('api-client') ? { api, ApiError, SessionChangedError } : name.includes('adapters') ? adapters : name.includes('place-contract') ? placeContract : name.includes('place-post-contract') ? postContract : name.includes('profile-contract') ? profileContract : name.includes('social-relationship-contract') ? socialContract : name.includes('realtime') ? { StompConnection: Socket } : name.includes('notification-link') ? notificationLink : {},
+    exports, require: name => name === 'react' ? hooks : name.includes('api-client') ? { api, ApiError, SessionChangedError } : name.includes('adapters') ? adapters : name.includes('place-contract') ? placeContract : name.includes('place-post-contract') ? postContract : name.includes('profile-contract') ? profileContract : name.includes('saved-contract') ? savedContract : name.includes('social-relationship-contract') ? socialContract : name.includes('realtime') ? { StompConnection: Socket } : name.includes('notification-link') ? notificationLink : {},
     window: { location: { pathname: '/messages/friend', origin: 'http://localhost' } }, process: { env: {} }, URL, URLSearchParams,
     setTimeout: (...args) => { const timer = setTimeout(...args); timer.unref(); return timer; }, clearTimeout,
     setInterval: () => 1, clearInterval, FormData, Blob, File,
@@ -955,4 +965,368 @@ test('SE214-51: submitCommunityRating sends PUT, parses summary, refreshes place
   reset();
   await tick();
   assert.deepEqual(Object.keys(h.render().reviewRatingRevisions), []);
+});
+
+test('SE214-34: placeRevisions increments on published createTypedPost, attributes-only editReviewPost, and deletePost, and clears on reset', async () => {
+  const h = harness();
+  let placeRating = 4.0;
+  h.setRequest((path, options, previous) => {
+    if (path === '/api/posts' && options?.method === 'POST') {
+      return {
+        postId: 'rev-new-1',
+        postType: 'REVIEW',
+        visibility: 'PUBLIC',
+        placeId: 'place-1',
+        publishStatus: 'PUBLISHED',
+        editCount: 0,
+        version: 1,
+      };
+    }
+    if (path === '/api/posts/rev-new-1' && !options?.method) {
+      return {
+        postId: 'rev-new-1',
+        postType: 'REVIEW',
+        visibility: 'PUBLIC',
+        placeId: 'place-1',
+        publishStatus: 'PUBLISHED',
+        version: 1,
+        editCount: 0,
+        accessMode: 'FULL',
+        author: { id: 'self', displayName: 'Self' },
+        content: 'Great coffee',
+        review: { authorScore: 5, attributes: [{ attributeId: 'drink-quality', score: 5 }] },
+      };
+    }
+    if (path === '/api/reviews/rev-new-1' && options?.method === 'PATCH') {
+      return {
+        reviewId: 'rev-new-1',
+        postId: 'rev-new-1',
+        editCount: 1,
+        remainingEdits: 1,
+        version: 2,
+        ratingRecalculation: 'NOT_NEEDED',
+      };
+    }
+    if (path === '/api/posts/rev-new-1' && options?.method === 'DELETE') {
+      placeRating = 3.5;
+      return null;
+    }
+    if (path === '/api/places/place-1') return reviewPlace({ id: 'place-1' });
+    if (path === '/api/places/place-1/rating') return { placeId: 'place-1', rating: placeRating, nReview: 1, summaryVersion: 2 };
+    if (path.startsWith('/api/reactions/me')) return undefined;
+    return previous(path, options);
+  });
+
+  await h.render().createTypedPost(
+    {
+      postType: 'REVIEW',
+      visibility: 'PUBLIC',
+      placeId: 'place-1',
+      content: 'Great coffee',
+      review: { authorScore: 5, attributes: [{ attributeId: 'drink-quality', score: 5 }] },
+    },
+    'idem-attr-create-1',
+  );
+  await tick();
+  assert.equal(h.render().placeRevisions['place-1'], 1);
+
+  // Edit ONLY attributes (no authorScore) -> still bumps placeRevisions['place-1']
+  await h.render().editReviewPost(
+    'rev-new-1',
+    { expectedVersion: 1, attributes: [{ attributeId: 'drink-quality', score: 2 }] },
+    'idem-attr-edit-1',
+  );
+  await tick();
+  assert.equal(h.render().placeRevisions['place-1'], 2);
+
+  // Delete REVIEW -> bumps placeRevisions['place-1'] and refreshes placesById['place-1']
+  await h.render().deletePost('rev-new-1');
+  await tick();
+  const afterDelete = h.render();
+  assert.equal(afterDelete.placeRevisions['place-1'], 3);
+  assert.equal(afterDelete.placesById['place-1']?.rating, 3.5);
+
+  // Account reset clears placeRevisions
+  afterDelete.__test.setReady(true);
+  h.render();
+  h.setRequest(() => Promise.reject(new Error('signed out')));
+  const reset = h.effects.find(effect => effect.toString().includes('profileCache.current.clear'));
+  assert.ok(reset);
+  reset();
+  await tick();
+  assert.deepEqual(Object.keys(h.render().placeRevisions), []);
+});
+
+// --- SE214-76 Saved posts synchronization, concurrency & revocation -----------
+
+test('SE214-76: refreshSaved reconciles saved IDs against /api/posts/batch in server recency order with stable identity', async () => {
+  const h = harness();
+  let savedRows = [
+    { id: 's-3', targetType: 'POST', targetId: 'post-3', createdAt: '2026-11-26T03:00:00Z' },
+    { id: 's-ghost', targetType: 'POST', targetId: 'post-revoked', createdAt: '2026-11-26T02:00:00Z' },
+    { id: 's-reel', targetType: 'REEL', targetId: 'reel-1', createdAt: '2026-11-26T01:30:00Z' },
+    { id: 's-1', targetType: 'POST', targetId: 'post-1', createdAt: '2026-11-26T01:00:00Z' },
+  ];
+  h.setRequest((path, options, previous) => {
+    if (path.startsWith('/api/saved/mine')) return authorPage(savedRows);
+    if (path.startsWith('/api/posts/batch')) {
+      return [
+        privacyPost('post-1', 'user-2', 'PUBLIC'),
+        privacyPost('post-3', 'user-3', 'PUBLIC'),
+      ];
+    }
+    if (path.startsWith('/api/reactions/me')) return undefined;
+    return previous(path, options);
+  });
+
+  const s0 = h.render();
+  assert.equal(s0.savedSynced, false);
+  assert.equal(typeof s0.refreshSaved, 'function');
+  const firstRef = s0.refreshSaved;
+
+  const syncedIds = await s0.refreshSaved();
+  await tick();
+  const s1 = h.render();
+  assert.deepEqual(Array.from(syncedIds), ['post-3', 'post-1']);
+  assert.deepEqual(Array.from(s1.saved), ['post-3', 'post-1'], 'ghost/revoked and non-POST rows are excluded while preserving recency order');
+  assert.equal(s1.savedSynced, true);
+  assert.equal(s1.refreshSaved, firstRef, 'refreshSaved keeps a stable useCallback identity across saved state changes');
+});
+
+test('SE214-76: concurrent toggleSave shares in-flight promise, returns { saved }, and hydrates unhydrated saved post', async () => {
+  const h = harness();
+  let releasePut;
+  let putCount = 0;
+  let isSavedServer = false;
+  h.setRequest((path, options, previous) => {
+    if (path.startsWith('/api/saved/me?')) {
+      return isSavedServer ? { id: 'saved-row-1', targetType: 'POST', targetId: 'post-unhydrated' } : undefined;
+    }
+    if (path === '/api/saved' && options?.method === 'PUT') {
+      putCount++;
+      return new Promise(resolve => {
+        releasePut = () => {
+          isSavedServer = true;
+          resolve({ id: 'saved-row-1', targetType: 'POST', targetId: 'post-unhydrated' });
+        };
+      });
+    }
+    if (path.startsWith('/api/saved?') && options?.method === 'DELETE') {
+      isSavedServer = false;
+      return null;
+    }
+    if (path === '/api/posts/post-unhydrated') {
+      return privacyPost('post-unhydrated', 'user-2', 'PUBLIC');
+    }
+    if (path.startsWith('/api/reactions/me')) return undefined;
+    return previous(path, options);
+  });
+
+  const state = h.render();
+  const p1 = state.toggleSave('post-unhydrated');
+  const p2 = state.toggleSave('post-unhydrated');
+  await tick();
+  assert.equal(putCount, 1, 'concurrent double-click sends only 1 PUT /api/saved');
+  releasePut();
+  const [r1, r2] = await Promise.all([p1, p2]);
+  await tick();
+  assert.deepEqual({ ...r1 }, { saved: true });
+  assert.deepEqual({ ...r2 }, { saved: true });
+  assert.deepEqual(Array.from(h.render().saved), ['post-unhydrated']);
+  assert.ok(h.render().posts.some(p => p.id === 'post-unhydrated'), 'saving an unhydrated post loads it into posts cache');
+
+  const unsaveRes = await h.render().toggleSave('post-unhydrated');
+  await tick();
+  assert.deepEqual({ ...unsaveRes }, { saved: false });
+  assert.deepEqual(Array.from(h.render().saved), []);
+});
+
+test('SE214-76: toggleSave disambiguates 404 on /api/saved/me (revoked unsave vs missing save) and refreshes closed place on 409', async () => {
+  const h = harness();
+  let savedMine = [{ id: 's-revoked', targetType: 'POST', targetId: 'post-revoked' }];
+  let batchPosts = [privacyPost('post-revoked', 'user-2', 'FRIENDS')];
+  let deleteCalled = false;
+  h.setRequest((path, options, previous) => {
+    if (path.startsWith('/api/saved/mine')) return authorPage(savedMine);
+    if (path.startsWith('/api/posts/batch')) return batchPosts;
+    if (path === '/api/posts/post-closed') {
+      return {
+        postId: 'post-closed',
+        postType: 'SHARE',
+        visibility: 'PUBLIC',
+        placeId: 'place-closed',
+        publishStatus: 'PUBLISHED',
+        publishedAt: '2026-11-26T01:00:00Z',
+        accessMode: 'FULL',
+        author: { id: 'user-2' },
+        content: 'Archive post',
+      };
+    }
+    if (path === '/api/places/place-closed') return reviewPlace({ id: 'place-closed', businessStatus: 'PERMANENTLY_CLOSED' });
+    if (path === '/api/places/place-closed/rating') return { placeId: 'place-closed', rating: 4.0, nReview: 1, summaryVersion: 1 };
+    if (path.startsWith('/api/saved/me?')) {
+      if (path.includes('post-revoked') || path.includes('post-missing')) {
+        return Promise.reject(new ApiError('Post not found', 404));
+      }
+      return undefined;
+    }
+    if (path.startsWith('/api/saved?') && options?.method === 'DELETE') {
+      deleteCalled = true;
+      return null;
+    }
+    if (path === '/api/saved' && options?.method === 'PUT') {
+      return Promise.reject(new ApiError('Place closed', 409, 'PLACE_CLOSED'));
+    }
+    if (path.startsWith('/api/reactions/me')) return undefined;
+    return previous(path, options);
+  });
+
+  await h.render().refreshSaved();
+  await h.render().loadPost('post-closed');
+  await tick();
+  assert.deepEqual(Array.from(h.render().saved), ['post-revoked']);
+
+  // Case A: wasSaved === true and /api/saved/me throws 404 -> clean up via DELETE and resolve { saved: false }
+  const revokedRes = await h.render().toggleSave('post-revoked');
+  await tick();
+  assert.equal(deleteCalled, true, '404 while already saved triggers DELETE /api/saved cleanup');
+  assert.deepEqual({ ...revokedRes }, { saved: false });
+  assert.deepEqual(Array.from(h.render().saved), []);
+
+  // Case B: wasSaved === false and /api/saved/me throws 404 -> rethrow 404 without mutating saved
+  await assert.rejects(
+    () => h.render().toggleSave('post-missing'),
+    err => err instanceof ApiError && err.status === 404,
+  );
+  assert.deepEqual(Array.from(h.render().saved), []);
+
+  // Case C: 409 PLACE_CLOSED refreshes place summary and rethrows
+  await assert.rejects(
+    () => h.render().toggleSave('post-closed'),
+    err => err instanceof ApiError && err.code === 'PLACE_CLOSED',
+  );
+  assert.equal(h.render().placesById['place-closed']?.businessStatus, 'PERMANENTLY_CLOSED');
+});
+
+test('SE214-76: removeFriend, blockUser, and session reset purge saved posts cleanly', async () => {
+  const h = harness();
+  let feed = [
+    privacyPost('p-friend-only', 'user-2', 'FRIENDS'),
+    privacyPost('p-friend-pub', 'user-2', 'PUBLIC'),
+    privacyPost('p-other-pub', 'user-3', 'PUBLIC'),
+  ];
+  let savedMine = [
+    { id: 's1', targetType: 'POST', targetId: 'p-friend-only' },
+    { id: 's2', targetType: 'POST', targetId: 'p-friend-pub' },
+    { id: 's3', targetType: 'POST', targetId: 'p-other-pub' },
+  ];
+  h.setRequest((path, options, previous) => {
+    if (path.startsWith('/api/saved/mine')) return authorPage(savedMine);
+    if (path.startsWith('/api/posts/batch')) return feed;
+    if (path.startsWith('/api/feed/me')) return feed;
+    const stub = collectionStub(path);
+    if (stub !== undefined) return stub;
+    if (path === '/api/users/friends/user-2' && options?.method === 'DELETE') {
+      feed = feed.filter(p => p.id !== 'p-friend-only');
+      savedMine = savedMine.filter(s => s.targetId !== 'p-friend-only');
+      return null;
+    }
+    if (path === '/api/users/user-2/block' && options?.method === 'POST') {
+      feed = feed.filter(p => p.authorId !== 'user-2');
+      savedMine = savedMine.filter(s => s.targetId !== 'p-friend-pub');
+      return null;
+    }
+    if (path === '/api/users/user-2/follow' && options?.method === 'DELETE') return null;
+    if (path.startsWith('/api/reactions/me')) return undefined;
+    return previous(path, options);
+  });
+
+  await h.render().refreshData();
+  await tick();
+  assert.deepEqual(Array.from(h.render().saved), ['p-friend-only', 'p-friend-pub', 'p-other-pub']);
+  assert.equal(h.render().savedSynced, true);
+
+  await h.render().removeFriend('user-2');
+  await tick();
+  assert.deepEqual(Array.from(h.render().saved), ['p-friend-pub', 'p-other-pub'], 'unfriend drops revoked FRIENDS post from saved');
+
+  await h.render().blockUser('user-2');
+  await tick();
+  assert.deepEqual(Array.from(h.render().saved), ['p-other-pub'], 'block drops all posts by blocked author from saved');
+
+  h.render().__test.setReady(true);
+  h.render();
+  h.setRequest(() => Promise.reject(new Error('signed out')));
+  const reset = h.effects.find(effect => effect.toString().includes('profileCache.current.clear'));
+  assert.ok(reset);
+  reset();
+  await tick();
+  assert.deepEqual(Array.from(h.render().saved), []);
+  assert.equal(h.render().savedSynced, false);
+});
+
+test('SE214-76: legacy /api/posts/batch hydration in refreshSaved preserves cached typed post metadata while fresh typed loadPost updates it', async () => {
+  const h = harness();
+  let typedVersion = 2;
+  let typedScore = 5;
+  h.setRequest((path, options, previous) => {
+    if (path === '/api/posts/rev-saved-1') {
+      return {
+        postId: 'rev-saved-1',
+        postType: 'REVIEW',
+        visibility: 'PUBLIC',
+        placeId: 'place-coffee-1',
+        publishStatus: 'PUBLISHED',
+        version: typedVersion,
+        editCount: 1,
+        accessMode: 'FULL',
+        permissions: { canViewAuthor: true, canReact: true, canComment: true, canRate: true },
+        author: { id: 'user-2', displayName: 'Reviewer' },
+        content: 'Cà phê rất ngon',
+        review: { authorScore: typedScore, attributes: [{ attributeId: 'drink-quality', score: typedScore }] },
+      };
+    }
+    if (path.startsWith('/api/saved/mine')) {
+      return authorPage([{ id: 's-typed-1', targetType: 'POST', targetId: 'rev-saved-1', createdAt: '2026-11-26T04:00:00Z' }]);
+    }
+    if (path.startsWith('/api/posts/batch')) {
+      // Real post-service GET /api/posts/batch returns legacy Post entities without postType/placeId/review.
+      return [{
+        id: 'rev-saved-1',
+        authorId: 'user-2',
+        content: 'Cà phê rất ngon (synced)',
+        privacy: 'PUBLIC',
+        reactionCount: 7,
+        commentCount: 2,
+        createdAt: '2026-11-26T01:00:00Z',
+      }];
+    }
+    if (path.startsWith('/api/reactions/me')) return undefined;
+    return previous(path, options);
+  });
+
+  await h.render().loadPost('rev-saved-1');
+  await tick();
+  await h.render().refreshSaved();
+  await tick();
+
+  const afterBatch = h.render().posts.find(p => p.id === 'rev-saved-1');
+  assert.equal(afterBatch?.postType, 'REVIEW');
+  assert.equal(afterBatch?.placeId, 'place-coffee-1');
+  assert.equal(afterBatch?.authorScore, 5);
+  assert.equal(afterBatch?.version, 2);
+  assert.equal(afterBatch?.editCount, 1);
+  assert.deepEqual(Array.from(afterBatch?.reviewAttributes || [], item => ({ ...item })), [{ attributeId: 'drink-quality', score: 5 }]);
+  assert.equal(afterBatch?.permissions?.canRate, true);
+  assert.equal(afterBatch?.text, 'Cà phê rất ngon (synced)');
+  assert.equal(afterBatch?.likes, 7);
+
+  // Fresh typed read must still overwrite cached typed fields.
+  typedVersion = 3;
+  typedScore = 4;
+  await h.render().loadPost('rev-saved-1');
+  await tick();
+  const afterTypedReload = h.render().posts.find(p => p.id === 'rev-saved-1');
+  assert.equal(afterTypedReload?.version, 3);
+  assert.equal(afterTypedReload?.authorScore, 4);
 });

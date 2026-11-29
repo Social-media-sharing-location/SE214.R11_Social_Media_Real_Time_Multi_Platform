@@ -261,6 +261,29 @@ public class FanpageVerificationService {
                 .orElse(false);
     }
 
+    public com.socialapp.fanpage.dto.FanpagePlaceAccessResponse getPlaceAccess(
+            String fanpageId, String placeId, String userId) {
+        if (fanpageId == null || fanpageId.isBlank()) {
+            return new com.socialapp.fanpage.dto.FanpagePlaceAccessResponse(false, false, null);
+        }
+        Optional<Fanpage> pageOpt = fanpageRepository.findById(fanpageId);
+        if (pageOpt.isEmpty()) {
+            return new com.socialapp.fanpage.dto.FanpagePlaceAccessResponse(false, false, null);
+        }
+        Fanpage page = pageOpt.get();
+        boolean manager = userId != null && !userId.isBlank()
+                && pageAdminRepository.findByPageIdAndUserId(fanpageId, userId)
+                .map(admin -> admin.getRole() == AdminRole.OWNER
+                        || admin.getRole() == AdminRole.ADMIN
+                        || admin.getRole() == AdminRole.EDITOR)
+                .orElse(false);
+        boolean officialForPlace = placeId != null && !placeId.isBlank()
+                && page.isVerified()
+                && placeId.equals(page.getOfficialPlaceId());
+        return new com.socialapp.fanpage.dto.FanpagePlaceAccessResponse(
+                officialForPlace, manager, officialForPlace ? page.getName() : null);
+    }
+
     public Optional<Fanpage> getOfficialFanpageForPlace(String placeId) {
         if (placeId == null || placeId.isBlank()) return Optional.empty();
         return verificationRepository.findByPlaceIdAndStatus(placeId, VerificationStatus.APPROVED)

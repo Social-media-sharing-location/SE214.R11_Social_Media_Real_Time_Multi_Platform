@@ -21,6 +21,7 @@ Tài liệu này tổng hợp toàn bộ các hạng mục nợ kỹ thuật, c�
 | **`TD-AUTH-02`** | `services/auth-service` | PR #14 | `@NguyenAnhTuM10` | Thấp | **Đã xử lý** | Tham số hóa unit test refresh token cho toàn bộ trạng thái tài khoản non-ACTIVE |
 | **`TD-FE-01`** | `frontend-web` | PR #14 | `@NguyenAnhTuM10` | Thấp | **Đã xử lý** | Không tự đăng xuất khi gặp 403 tạm thời và bổ sung exponential backoff khi refresh |
 | **`TD-FE-02`** | `services/user-service` | PR #64 (SE214-38) | `@NguyenAnhTuM10` | Thấp | Để lại cho owner | Bổ sung tự động hủy quan hệ Follow hai chiều khi thực hiện Block ở Backend |
+| **`TD-REACTION-01`** | `services/reaction-service` | PR #122 (SE214-76) | `@NguyenAnhTuM10` | Thấp | Hoãn (chờ batch access RPC) | Thay kiểm quyền từng mục trong `SavedItemService.listMine` bằng batch access endpoint ở `post-service` |
 
 ---
 
@@ -136,3 +137,15 @@ Tài liệu này tổng hợp toàn bộ các hạng mục nợ kỹ thuật, c�
 - **Phân hệ / Module:** `services/user-service` (`FriendshipService.block()`)
 - **Nguồn:** Thảo luận PR #64 (`SE214-38`) giữa `@NguyenAnhTuM10` và `@BoyinGlasses`.
 - **Ghi chú:** Cần ticket BE riêng cho `user-service` để xóa Follow 2 chiều nguyên tử khi chặn.
+
+---
+
+### Nhóm F: Tương tác & Lưu bài viết (`reaction-service`)
+
+#### 14. `TD-REACTION-01`: Thay kiểm quyền từng mục trong `SavedItemService.listMine` bằng batch access endpoint — **Hoãn (chờ batch access RPC)**
+- **Phân hệ / Module:** `services/reaction-service` (`SavedItemService.listMine`) và `services/post-service` (endpoint batch access nội bộ mới)
+- **Nguồn:** Review PR #122 (`SE214-76`) bởi `@NguyenAnhTuM10`.
+- **Hiện trạng & giới hạn đã ghi nhận (`shortcut:`):**
+  - `SavedItemService.listMine` hiện kiểm quyền từng mục bằng RPC tuần tự và chặn trên số bản ghi thô được quét (`maxRawScan = Math.min(1000, Math.max(200, targetNeeded * 4))`) để tránh N+1 không giới hạn khi chưa chạm vào `post-service`.
+  - Hai hệ quả đi kèm của giới hạn này: (1) `Page.totalElements` trả về chỉ là **cận dưới** (tối đa `offset + pageSize + 1` trong phạm vi `maxRawScan`) đủ để báo `hasNext()`, không phải tổng số mục hợp lệ toàn bảng; (2) nếu toàn bộ 200 bản ghi thô mới nhất ở trang đầu đều bị ẩn/xóa/thu hồi quyền, trang đầu có thể trả rỗng dù phía sau còn mục hợp lệ.
+- **Hướng xử lý tiếp theo:** Bổ sung endpoint kiểm quyền theo lô (batch access) ở `post-service` (hoặc dọn bản ghi saved mồ côi) trong một đợt follow-up riêng khi danh sách lưu lớn hoặc có số liệu đo độ trễ thực tế.

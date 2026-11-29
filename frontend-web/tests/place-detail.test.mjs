@@ -6,15 +6,16 @@ import ts from 'typescript';
 import * as i18n from '../src/lib/i18n.ts';
 import * as placeContract from '../src/lib/place-contract.ts';
 import * as placePostContract from '../src/lib/place-post-contract.ts';
+import * as savedContract from '../src/lib/saved-contract.ts';
 
 const test = (name, run) => nodeTest(name, { timeout: 1500 }, run);
 const jsx = (type, props) => ({ type, props });
 const flatten = tree => Array.isArray(tree) ? tree.flatMap(flatten) : tree && typeof tree === 'object' ? [tree, ...flatten(tree.props?.children)] : [];
 const tick = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
 
-function mountPlaceDetail({ responder, session = null, locale = 'vi' }) {
+function mountPlaceDetail({ responder, session = null, locale = 'vi', placeRevisions: initialPlaceRevisions = {} }) {
   const slots = [], pendingEffects = [], calls = [], requests = [], listeners = new Set(), opened = [];
-  let cursor = 0, version = 1;
+  let cursor = 0, version = 1, placeRevisions = { ...initialPlaceRevisions };
   const hooks = {
     useRef: v => (slots[cursor++] ??= { current: v }),
     useState: v => {
@@ -62,14 +63,16 @@ function mountPlaceDetail({ responder, session = null, locale = 'vi' }) {
         if (name === 'react/jsx-runtime') return { jsx, jsxs: jsx, Fragment: 'fragment' };
         if (name === 'next/link') return { default: 'a' };
         if (name === '@/lib/api-client') return { api, ApiError, SessionChangedError };
-        if (name === './social-provider' || name === '@/components/social-provider') return { useSocial: () => ({ session, locale, setLocale() {}, openComposerForPlace: place => opened.push(place) }) };
+        if (name === './social-provider' || name === '@/components/social-provider') return { useSocial: () => ({ session, locale, placeRevisions, setLocale() {}, openComposerForPlace: place => opened.push(place) }) };
         if (name === '@/lib/i18n') return i18n;
         if (name === './place-map' || name === '@/components/place-map') return { PlaceMap: 'PlaceMap' };
+        if (name === './place-attributes-summary' || name === '@/components/place-attributes-summary') return { PlaceAttributesSummary: 'PlaceAttributesSummary' };
         if (name === './secure-media' || name === '@/components/secure-media') return { SecureImage: 'SecureImage' };
         if (name === './review-community-rating' || name === '@/components/review-community-rating') return { ReviewCommunityRating: 'ReviewCommunityRating' };
         if (name === '@/components/ui/button' || name === './ui/button') return { Button: 'button' };
         if (name === '@/lib/place-contract') return placeContract;
         if (name === '@/lib/place-post-contract') return placePostContract;
+        if (name === '@/lib/saved-contract' || name.includes('saved-contract')) return savedContract;
         return new Proxy({}, { get: (_, k) => k });
       },
     },
@@ -78,6 +81,7 @@ function mountPlaceDetail({ responder, session = null, locale = 'vi' }) {
     calls, requests, opened, ApiError,
     get subscriberCount() { return listeners.size; },
     bumpVersion: () => { version++; listeners.forEach(fn => fn()); },
+    bumpPlaceRevision: placeId => { placeRevisions = { ...placeRevisions, [placeId]: (placeRevisions[placeId] ?? 0) + 1 }; },
     setSession: next => { session = next; },
     render(id) {
       cursor = 0;
@@ -555,4 +559,60 @@ test('SE214-51: PERMANENTLY_CLOSED and RELOCATED Places show archive banner, hid
     const ratingWidget = nodes.find(n => n.type === 'ReviewCommunityRating');
     assert.equal(ratingWidget?.props?.placeClosed, true, `${status} passes placeClosed: true`);
   }
+});
+
+test('SE214-34: mounts PlaceAttributesSummary with placeId/authenticated/locale/revision and re-fetches /rating and /posts when placeRevisions[id] increments', async () => {
+  let ratingCalls = 0;
+  let postsCalls = 0;
+  const active = mountPlaceDetail({
+    locale: 'en',
+    session: { accountId: 'user-1', email: 'son@example.test', accessToken: 'tok', refreshToken: 'ref' },
+    responder: async path => {
+      if (path === '/api/places/place-attr') return { ...PLACE_A, id: 'place-attr' };
+      if (path === '/api/places/place-attr/rating') {
+        ratingCalls++;
+        return { placeId: 'place-attr', rating: ratingCalls === 1 ? 4.0 : 4.5, nReview: ratingCalls, summaryVersion: ratingCalls };
+      }
+      if (path.startsWith('/api/places/place-attr/posts')) {
+        postsCalls++;
+        return { content: [], page: 0, size: 20, totalElements: 0, totalPages: 0, last: true };
+      }
+      throw new active.ApiError('Not found', 404);
+    },
+  });
+
+  active.render('place-attr');
+  await tick();
+  const initialNodes = active.render('place-attr');
+  const attrWidget = initialNodes.find(n => n.type === 'PlaceAttributesSummary');
+  assert.ok(attrWidget, 'PlaceAttributesSummary mounts inside PlaceDetail');
+  assert.equal(attrWidget.props.placeId, 'place-attr');
+  assert.equal(attrWidget.props.authenticated, true);
+  assert.equal(attrWidget.props.locale, 'en');
+  assert.equal(attrWidget.props.revision, 0);
+  assert.equal(ratingCalls, 1);
+  assert.equal(postsCalls, 1);
+
+  active.bumpPlaceRevision('place-attr');
+  active.render('place-attr');
+  await tick();
+  const refreshedNodes = active.render('place-attr');
+  const refreshedWidget = refreshedNodes.find(n => n.type === 'PlaceAttributesSummary');
+  assert.equal(refreshedWidget?.props?.revision, 1);
+  assert.equal(ratingCalls, 2);
+  assert.equal(postsCalls, 2);
+  assert.ok(JSON.stringify(refreshedNodes).includes('4.5 / 5'));
+
+  const closed = mountPlaceDetail({
+    session: null,
+    responder: async path => {
+      if (path === '/api/places/place-arch') return { ...PLACE_A, id: 'place-arch', businessStatus: 'PERMANENTLY_CLOSED' };
+      throw new closed.ApiError('Not found', 404);
+    },
+  });
+  closed.render('place-arch');
+  await tick();
+  const closedAttr = closed.render('place-arch').find(n => n.type === 'PlaceAttributesSummary');
+  assert.ok(closedAttr, 'AT-49: historical Pros/Cons remain mounted on PERMANENTLY_CLOSED archive pages');
+  assert.equal(closedAttr.props.authenticated, false);
 });

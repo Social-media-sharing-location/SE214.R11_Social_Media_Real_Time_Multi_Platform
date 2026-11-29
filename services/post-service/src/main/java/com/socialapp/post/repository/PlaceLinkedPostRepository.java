@@ -1,14 +1,19 @@
 package com.socialapp.post.repository;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.socialapp.post.dto.FanpageReviewReplyResponse;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.stream.Collectors;
 
 @Repository
 public class PlaceLinkedPostRepository {
@@ -48,6 +53,11 @@ public class PlaceLinkedPostRepository {
                 (rs, row) -> rs.getString(1), id).stream().findFirst();
     }
 
+    public Optional<String> postAuthor(String id) {
+        return jdbc.query("select author_id from " + schema + "posts where id = ?",
+                (rs, row) -> rs.getString(1), id).stream().findFirst();
+    }
+
     public Optional<Map<String, Object>> proposal(String id) {
         return jdbc.queryForList("select * from " + schema + "place_proposals where id = ? for update", id).stream().findFirst();
     }
@@ -81,6 +91,84 @@ public class PlaceLinkedPostRepository {
     public boolean attributeAllowed(String category, String attribute) {
         return Boolean.TRUE.equals(jdbc.queryForObject("select exists(select 1 from " + schema
                 + "category_attributes where category_id = ? and attribute_id = ?)", Boolean.class, category, attribute));
+    }
+
+    /** True when the attribute belongs to the Place's primary category or any of its secondary categories. */
+    public boolean attributeAllowedForPlace(String placeId, String attribute) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("""
+                select exists(
+                    select 1
+                    from %1$scategory_attributes ca
+                    where ca.attribute_id = ?
+                      and (
+                          ca.category_id = (select primary_category_id from %1$splaces where id = ?)
+                          or exists (
+                              select 1 from %1$splace_secondary_categories sc
+                              where sc.place_id = ? and sc.category_id = ca.category_id
+                          )
+                      )
+                )
+                """.formatted(schema), Boolean.class, attribute, placeId, placeId));
+    }
+
+    /** True when the attribute belongs to the Proposal's primary category or any of its secondary categories. */
+    public boolean attributeAllowedForProposal(String proposalId, String attribute) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("""
+                select exists(
+                    select 1
+                    from %1$scategory_attributes ca
+                    where ca.attribute_id = ?
+                      and (
+                          ca.category_id = (select primary_category_id from %1$splace_proposals where id = ?)
+                          or exists (
+                              select 1 from %1$splace_proposal_secondary_categories sc
+                              where sc.proposal_id = ? and sc.category_id = ca.category_id
+                          )
+                      )
+                )
+                """.formatted(schema), Boolean.class, attribute, proposalId, proposalId));
+    }
+
+    public Optional<String> reviewPlaceId(String postId) {
+        return jdbc.query("select place_id from " + schema + "posts where id = ? and post_type = 'REVIEW' and place_id is not null",
+                (rs, row) -> rs.getString(1), postId).stream().findFirst();
+    }
+
+    /**
+     * SE214-33: recomputes and persists {@code place_attribute_summary} for a Place using
+     * each author's latest PUBLISHED REVIEW that answered each attribute.
+     */
+    @org.springframework.transaction.annotation.Transactional
+    public void recalculateAttributeSummary(String placeId) {
+        if (placeId == null || placeId.isBlank()) {
+            return;
+        }
+        lock("place-attribute-summary:" + placeId);
+        jdbc.update("delete from " + schema + "place_attribute_summary where place_id = ?", placeId);
+        jdbc.update("""
+                with effective as (
+                    select distinct on (p.author_id collate "C", a.attribute_id collate "C")
+                           a.attribute_id,
+                           a.score
+                    from %1$sposts p
+                    join %1$sreview_attribute_answers a on a.review_post_id = p.id
+                    where p.place_id = ?
+                      and p.post_type = 'REVIEW'
+                      and p.publish_status = 'PUBLISHED'
+                      and p.published_at is not null
+                    order by p.author_id collate "C", a.attribute_id collate "C", p.published_at desc, p.id collate "C" desc
+                )
+                insert into %1$splace_attribute_summary
+                    (place_id, attribute_id, respondents, average_score, positive_count, negative_count)
+                select ?,
+                       e.attribute_id,
+                       count(*)::int,
+                       round(avg(e.score::numeric), 4),
+                       count(*) filter (where e.score >= 4)::int,
+                       count(*) filter (where e.score <= 2)::int
+                from effective e
+                group by e.attribute_id
+                """.formatted(schema), placeId, placeId);
     }
 
     public void insert(String id, String actor, JsonNode body, List<String> mediaUrls, Instant now) {
@@ -194,6 +282,56 @@ public class PlaceLinkedPostRepository {
         return jdbc.queryForList("select distinct author_id from " + schema + "posts where place_id=? and post_type='REVIEW' "
                 + "and publish_status='PUBLISHED' and published_at<=? order by author_id", String.class,
                 placeId, java.sql.Timestamp.from(until));
+    }
+
+    public List<FanpageReviewReplyResponse> fanpageReplies(String reviewId) {
+        return jdbc.query(
+                "select id, review_post_id, place_id, fanpage_id, fanpage_name, content, created_at, updated_at "
+                        + "from " + schema + "fanpage_review_replies "
+                        + "where review_post_id = ? "
+                        + "order by created_at asc, id asc",
+                (rs, rowNum) -> new FanpageReviewReplyResponse(
+                        rs.getString("id"),
+                        rs.getString("review_post_id"),
+                        rs.getString("place_id"),
+                        rs.getString("fanpage_id"),
+                        rs.getString("fanpage_name"),
+                        true,
+                        rs.getString("content"),
+                        rs.getTimestamp("created_at").toInstant(),
+                        rs.getTimestamp("updated_at").toInstant()
+                ),
+                reviewId);
+    }
+
+    public Map<String, List<FanpageReviewReplyResponse>> fanpageRepliesByReviewIds(List<String> reviewIds) {
+        if (reviewIds == null || reviewIds.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        String placeholders = reviewIds.stream().map(id -> "?").collect(Collectors.joining(", "));
+        Map<String, List<FanpageReviewReplyResponse>> grouped = new LinkedHashMap<>();
+        jdbc.query(
+                "select id, review_post_id, place_id, fanpage_id, fanpage_name, content, created_at, updated_at "
+                        + "from " + schema + "fanpage_review_replies "
+                        + "where review_post_id in (" + placeholders + ") "
+                        + "order by created_at asc, id asc",
+                rs -> {
+                    String reviewId = rs.getString("review_post_id");
+                    grouped.computeIfAbsent(reviewId, k -> new ArrayList<>())
+                            .add(new FanpageReviewReplyResponse(
+                                    rs.getString("id"),
+                                    reviewId,
+                                    rs.getString("place_id"),
+                                    rs.getString("fanpage_id"),
+                                    rs.getString("fanpage_name"),
+                                    true,
+                                    rs.getString("content"),
+                                    rs.getTimestamp("created_at").toInstant(),
+                                    rs.getTimestamp("updated_at").toInstant()
+                            ));
+                },
+                reviewIds.toArray());
+        return grouped;
     }
 
     public void enqueue(String id, String json) {
