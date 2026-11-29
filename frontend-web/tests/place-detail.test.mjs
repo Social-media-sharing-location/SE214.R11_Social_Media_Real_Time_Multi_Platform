@@ -994,3 +994,85 @@ test('SE214-43 Task 15: /places/[id]/page.tsx forwards decoded id key and first 
   assert.equal(plainEl.key, 'place-2');
   assert.equal(plainEl.props.initialActingFanpageId, undefined);
 });
+
+test('SE214-43 AC3: PlaceDetail forces canRate=false in Fanpage mode even when backend permissions.canRate is true', async () => {
+  const m = mountPlaceDetail({
+    locale: 'en',
+    session: { accountId: 'owner-1', email: 'owner@example.test', accessToken: 'tok', refreshToken: 'ref' },
+    fanpageResponder: async fn => {
+      if (fn === 'getPlaceFanpageProfile') {
+        return {
+          fanpageId: 'pg-1',
+          fanpageName: 'Góc Sân Official',
+          placeId: 'place-fp',
+          officialVerified: true,
+          dataSource: 'FANPAGE_SELF_DECLARED',
+          openingHours: {},
+          galleryImages: [],
+          menuImages: [],
+          catalogImages: [],
+          menuItems: [],
+          catalogItems: [],
+          amenities: [],
+          amenityIds: [],
+          updatedAt: '2026-11-28T07:00:00.000Z',
+        };
+      }
+      if (fn === 'isManagedFanpage') return true;
+      return null;
+    },
+    responder: async path => {
+      if (path === '/api/places/place-fp') return { ...PLACE_A, id: 'place-fp' };
+      if (path === '/api/places/place-fp/rating') return { placeId: 'place-fp', rating: 4.5, nReview: 1, summaryVersion: 1 };
+      if (path.includes('/posts')) {
+        return {
+          content: [
+            {
+              postId: 'rev-other-user',
+              postType: 'REVIEW',
+              visibility: 'PUBLIC',
+              placeId: 'place-fp',
+              publishStatus: 'PUBLISHED',
+              publishedAt: '2026-11-28T07:30:00.000Z',
+              accessMode: 'FULL',
+              author: { id: 'other-user-9', displayName: 'Other Reviewer' },
+              content: 'Solid espresso',
+              review: { authorScore: 5 },
+              fanpageReplies: [],
+              permissions: {
+                canViewAuthor: true,
+                canReact: true,
+                canComment: true,
+                canRate: true,
+                canFanpageReply: true,
+              },
+            },
+          ],
+          page: 0,
+          size: 20,
+          totalElements: 1,
+          totalPages: 1,
+          last: true,
+        };
+      }
+      throw new m.ApiError('Not found', 404);
+    },
+  });
+
+  m.render('place-fp', 'pg-1');
+  await tick();
+  m.render('place-fp', 'pg-1');
+  await tick();
+  const nodes = m.render('place-fp', 'pg-1');
+
+  const ratingWidget = nodes.find(n => n.type === 'ReviewCommunityRating');
+  assert.ok(ratingWidget, 'Renders ReviewCommunityRating for non-own PUBLIC review');
+  assert.equal(ratingWidget.props.own, false);
+  assert.equal(ratingWidget.props.actingFanpageId, 'pg-1');
+  assert.equal(
+    ratingWidget.props.canRate,
+    false,
+    'AC3: PlaceDetail must override permissions.canRate=true to false while acting as Fanpage',
+  );
+  assert.ok(ratingWidget.props.fanpageModeHint);
+});
