@@ -228,7 +228,7 @@ export function resolvePersonalThreadState(input: {
   if (input.hasConversation && input.lockedReason !== "CHAT_REQUEST_REQUIRED") {
     return { kind: "active" };
   }
-  if (input.isFriend) {
+  if (input.isFriend && input.lockedReason !== "CHAT_REQUEST_REQUIRED") {
     return { kind: "active" };
   }
   if (
