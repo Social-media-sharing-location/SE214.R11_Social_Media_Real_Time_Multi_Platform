@@ -16,55 +16,57 @@
 
 ## Chức năng P0 trong bản phát hành
 
-Danh sách dưới đây là các chức năng đã merge vào `main` tính đến commit `fdbe220` (26/11/2026). Trước khi phát hành, đối chiếu lại với ma trận #90: dòng nào Fail hoặc chưa kiểm thì chuyển xuống mục "Hạn chế".
+Danh sách dưới đây là các chức năng P0 đã merge vào `main` tính đến commit `33a7e7f` (28/11/2026). Trước khi phát hành, đối chiếu lại với kết quả E2E live của ma trận #90: dòng nào Fail hoặc chưa chạy live phải giữ ở mục "Hạn chế".
 
 **Tài khoản**
 - Đăng ký bằng email và số điện thoại; kiểm trạng thái tài khoản khi cấp token.
 - Quên/đổi mật khẩu bằng OTP qua email.
-- Giữ phiên khi refresh token gặp lỗi tạm thời.
+- Giữ phiên khi refresh token gặp lỗi tạm thời và áp dụng exponential backoff (`TD-FE-01`, PR #123).
 
 **Địa điểm**
 - Danh mục 3 lĩnh vực và Place theo chi nhánh.
-- Tìm Place theo tên hoặc địa chỉ, không phân biệt dấu.
+- Tìm Place theo tên hoặc địa chỉ, không phân biệt dấu; bộ lọc Place Phase 1 theo `q`, `categoryId`, `minRating` (PR #125, thuộc #80).
 - Đề xuất Place có ảnh và ghim tọa độ trên Google Maps.
 - Admin duyệt/từ chối đề xuất; bài gắn đề xuất được đăng hoặc loại theo quyết định, có thông báo khi bài bị loại.
 - Trang chi tiết Place: ghim bản đồ, nút Chỉ đường, danh sách bài theo quyền xem.
 - Quy tắc Place tạm đóng và đóng vĩnh viễn.
 
-**SHARE và REVIEW**
+**SHARE, REVIEW và 12 Thuộc tính**
 - SHARE/REVIEW bắt buộc gắn Place hoặc đề xuất đang chờ; chế độ Công khai/Bạn bè, chỉ nâng quyền một chiều.
 - Điểm REVIEW P = 50% điểm tác giả + 50% điểm cộng đồng; điểm Place trọng số log₂.
 - Cooldown 30 ngày cho REVIEW mới cùng Place; SHARE và REVIEW tối đa 2 lượt sửa.
+- 12 thuộc tính chuyên sâu (4 thuộc tính/lĩnh vực MVP, `V6_1__seed_place_attributes.sql`, PR #128 / #78) và thẻ hiển thị Ưu/Nhược điểm (`>50%`, mặc định ≤5 Ưu & ≤2 Nhược, nút `+` mở rộng, PR #124 / #79).
 - REVIEW Bạn bè hiển thị ẩn danh, chỉ đọc với người ngoài.
 - Ảnh/video bài Bạn bè được bảo vệ khi truy cập bằng URL.
 
-**Xã hội**
+**Xã hội, Fanpage, Chat và Kiểm duyệt**
 - Kết bạn, theo dõi, Block; Block áp dụng xuyên module ở backend.
-- Bình luận, reaction, Feed theo dõi.
+- Bình luận, reaction, Feed theo dõi; thông báo theo quyền tại thời điểm xem và chống trùng khi giao lại sự kiện (PR #113, #89).
 - Hồ sơ cá nhân và ma trận truy cập.
-- Xác minh Fanpage theo từng chi nhánh (backend, PR #54) và giao diện quản lý Fanpage Phase 1: Fanpage Hub, xác minh chi nhánh, quản trị vai trò và hàng đợi duyệt (PR #109, thuộc #83).
+- Xác minh Fanpage 1:1 theo chi nhánh (PR #54), giao diện Fanpage Phase 1 (PR #109, #83) và backend Fanpage phản hồi REVIEW (`V7__fanpage_review_replies.sql`), phân quyền vai trò & hồ sơ tự khai báo (PR #131, #82).
+- Backend yêu cầu tin nhắn từ người lạ/Fanpage và bảo vệ WebSocket STOMP (PR #130 / #84, bộ kiểm thử G4 PR #133 / #87).
+- Xử lý báo cáo vi phạm, khóa tài khoản và nhật ký kiểm duyệt quản trị (`moderation-service`, PR #129 / #86).
 
-**Vận hành**
+**Vận hành & Kiểm thử**
 - Rate limiting và envelope lỗi tại API Gateway, `X-Trace-Id`, giám sát.
-- CI kiểm tra PR cho frontend và backend; bộ đóng gói và kiểm tra phát hành backend.
+- CI kiểm tra PR cho frontend và backend; bộ đóng gói và kiểm tra phát hành backend; bộ kiểm thử tích hợp Cổng G2 (PR #77), G3 (PR #132, #81) và G4 (PR #133, #87).
 
-`⟨Bổ sung các PR P0 merge sau commit fdbe220 (26/11/2026), ví dụ thông báo cơ bản (#89 / PR #113), Fanpage phản hồi REVIEW (#82), sửa lỗi UI (#92 / PR #123), nếu đã merge và Pass ở #90.⟩`
+`⟨Bổ sung các PR P0 merge sau commit 33a7e7f (28/11/2026) như #80 Phase 2 (PR #135), #83 Phase 2 (PR #136), #85 UI Chat (PR #134), #92 gỡ gate /proposals (PR #140), #88, #91 khi đã merge và Pass E2E ở #90.⟩`
 
 ## Hạn chế (P0 chưa có hoặc chưa kiểm thử live)
 
-Cập nhật theo trạng thái thực tế ngày phát hành. Tại commit `fdbe220` (26/11/2026):
+Cập nhật theo `origin/main` (`33a7e7f`, `28/11/2026`) và kết quả hiện hành của ma trận hồi quy `#90` (PR `#138`):
 
-- 12 thuộc tính REVIEW, hiển thị Ưu/Nhược điểm, bộ lọc theo thuộc tính: chưa có (#78, #79, #80).
-- Fanpage phản hồi REVIEW và cập nhật thông tin tự khai báo: chưa có (#82). Phần giao diện quản lý Fanpage Phase 1 (Hub, xác minh chi nhánh, quản trị vai trò, hàng đợi duyệt) đã merge ở PR #109 (#83) nhưng chưa có smoke live trên môi trường thật.
-- Yêu cầu tin nhắn từ người lạ/Fanpage và giao diện hộp yêu cầu: chưa có (#84, #85). Chat chưa có smoke live.
-- Xử lý báo cáo vi phạm, khóa tài khoản, nhật ký quản trị: chưa có (#86).
-- Thông báo cơ bản và kiểm soát quyền riêng tư: đang review (PR #113, issue #89).
-- Giao diện đề xuất Place (`/proposals`) và duyệt đề xuất (`/proposals/admin`) hiện bị chặn bởi cờ build-time `NEXT_PUBLIC_PROPOSALS_FIXTURE_PREVIEW`; cần gỡ cờ này thuộc #92/#93 trước khi phát hành chính thức (hoặc ghi rõ nếu luồng #4 chỉ kiểm tra qua API).
-- Các chức năng chỉ có kiểm thử tự động, chưa chạy trên môi trường thật: `⟨lấy từ #90⟩`.
+- **Bộ lọc Place Phase 2 (`attributeIds`, `amenityIds`):** đang mở **PR #135** (`#80`); trên `main` hiện trả `400` theo rào tạm thời (`TC-N04` `BLOCKED`).
+- **Giao diện Fanpage Phase 2 (phản hồi REVIEW, vai trò, hồ sơ tự khai báo):** backend (`#82`, PR #131) đã merge nhưng UI hoàn chỉnh đang mở **PR #136** (`#83`); chưa có smoke live trên môi trường thật.
+- **Giao diện Chat & hộp yêu cầu tin nhắn (`#85`):** đang mở **PR #134**. Backend Chat (`#84`, PR #130 & `#87`, PR #133) đã merge và `G4ChatStompLiveAcceptanceTest` đã xác minh cục bộ **3/3 PASS** trên `33a7e7f` sau fix `2aa1d81`/`bf2a455`, nhưng chưa re-run CI (do quota Actions tổ chức) và chưa có smoke live trên MongoDB/backend thật (`AT-35`–`AT-37` giữ `BLOCKED` theo `NFR-12`).
+- **Giao diện `/proposals` và `/proposals/admin`:** hiện bị chặn bởi cờ build-time `NEXT_PUBLIC_PROPOSALS_FIXTURE_PREVIEW`; bản sửa gỡ cờ đang mở tại **PR #140** (`#92`), cần merge trước khi phát hành chính thức (hoặc ghi rõ nếu luồng #4 chỉ kiểm tra qua API).
+- **Review bảo mật tổng thể G4 (`#88`) và sửa lỗi P0 backend (`#91`):** đang mở — cần chốt 2 điểm mở Privacy từ PR `#74`, `TD-FE-02` (hủy Follow 2 chiều nguyên tử khi Block), `TD-POST-04` (`summaryVersion` khi xóa cứng) và `TD-POST-05`.
+- **Kết quả hồi quy `#90` (PR `#138`) và kiểm thử live:** CI GitHub Actions đã xác minh **48/50 AT PASS** (2 AT `AT-35`/`AT-36` chờ re-run CI do hạn mức Actions tổ chức; cục bộ `33a7e7f` đạt 15/15 module Maven `BUILD SUCCESS`, 445/445 unit & 16/16 Chrome E2E PASS). Toàn bộ **50/50 AT ở tầng E2E live trên hạ tầng thật** vẫn đang `BLOCKED` chờ bật VM Azure (`#93`, PR #137), Google Maps API key thật (`AT-42`, `AT-45`, `AT-46`) và chạy bù **10 ca tích hợp MongoDB/MinIO đang `skipped` trên CI** (`LegacyPostMediaMigrationMinioTest`: 1, `PostDiscardedMongoTest`: 3, `NotificationOwnershipMongoTest`: 3, `ChatRequestStompSmokeTest`: 3).
 
 ## Chức năng P1 chưa có trong v1.0
 
-Gộp địa điểm trùng (#99), tranh chấp và chuyển quyền Fanpage (#100), bài quảng bá/ưu đãi/sự kiện của Fanpage (#101), dashboard quản trị nâng cao (#102), bộ lọc giá và khu vực (#105) chưa triển khai. Giao diện lưu bài viết (#104, PR #122) và thông báo cho tác giả REVIEW khi Fanpage tiếp quản Place (#103, PR #116) đang review; chỉ đưa vào v1.0 nếu đã merge và Pass ở #90.
+Gộp địa điểm trùng (#99), tranh chấp và chuyển quyền Fanpage (#100), bài quảng bá/ưu đãi/sự kiện của Fanpage (#101), bộ lọc giá và khu vực (#105) chưa triển khai. Dashboard quản trị nâng cao (#102, PR #141) và thông báo cho tác giả REVIEW khi Fanpage tiếp quản Place (#103, PR #116 Draft) đang mở PR. Giao diện lưu bài viết (#104, `SE214-76`) đã merge vào `main` tại PR #122 (`526a196`, kèm ghi nhận nợ `TD-REACTION-01`), nhưng thuộc phạm vi mở rộng P1 và không nằm trong điều kiện nghiệm thu cốt lõi MVP P0.
 
 ## Lỗi đã biết
 

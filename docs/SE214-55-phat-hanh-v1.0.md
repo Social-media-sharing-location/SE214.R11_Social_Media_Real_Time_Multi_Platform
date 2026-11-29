@@ -6,16 +6,18 @@
 - Phụ thuộc: kiểm thử hồi quy [#90](https://github.com/Social-media-sharing-location/SE214.R11_Social_Media_Real_Time_Multi_Platform/issues/90), production Azure [#93](https://github.com/Social-media-sharing-location/SE214.R11_Social_Media_Real_Time_Multi_Platform/issues/93).
 - Ghi chú phát hành (bản nháp): [RELEASE_NOTES_v1.0.md](RELEASE_NOTES_v1.0.md).
 
-## Trạng thái ngày 26/11/2026: chưa đủ điều kiện gắn tag
+## Trạng thái ngày 29/11/2026 (baseline `main` `33a7e7f`): chưa đủ điều kiện gắn tag
 
 Tag `v1.0` **chưa được tạo**. Repo chưa có tag nào. Các điều kiện ở mục 1 chưa đạt:
 
 | Điều kiện | Trạng thái |
 |---|---|
-| Hồi quy tích hợp toàn hệ thống #90 | Mở |
-| Production Azure #93 | Mở |
+| Hồi quy tích hợp toàn hệ thống #90 | Mở (PR #138 khóa ma trận 50 AT + 9 TC; CI Actions 48/50 AT PASS, cục bộ `33a7e7f` đã xác minh 15/15 module Maven + `G4ChatStompLiveAcceptanceTest` 3/3 PASS + 445/445 unit & 16/16 Chrome E2E PASS; E2E live trên hạ tầng thật vẫn `BLOCKED`) |
+| Production Azure #93 | Mở (PR #137 đã mở; VM Azure chưa bật & chưa smoke live) |
+| Review bảo mật JWT & hợp nhất G4 #88 | Mở |
 | Lỗi P0 backend về riêng tư/toàn vẹn dữ liệu #91 | Mở |
-| Lỗi P0 giao diện #92 (gồm gỡ gate UI `/proposals`) | Mở (PR #123 đang review) |
+| Lỗi P0 giao diện #92 (gồm gỡ gate UI `/proposals`) | Mở (PR #108, #123 đã merge `TD-FE-01`; gỡ cờ preview `/proposals` đang mở tại **PR #140**) |
+| Hạn mức GitHub Actions tổ chức | Đang chạm giới hạn (`steps = 0` từ `27/11/2026`; cần mở lại để xác nhận CI xanh trên commit ứng viên) |
 | Xác nhận PO và TL | Chưa có |
 
 Tài liệu này chốt trước cách gắn tag, nội dung release notes và phương án rollback để khi đủ điều kiện chỉ cần điền số liệu và thực hiện.
@@ -101,7 +103,7 @@ Chi tiết lệnh thu thập `vm-status.json`, `vm-health.json` và tạo `.runt
 
 **Cơ sở dữ liệu và migration:**
 
-- Các migration Flyway hiện có tại `services/auth-service/src/main/resources/db/migration/` (`V1`–`V3`) và `services/post-service/src/main/resources/db/migration/` (`V1`–`V6`) không xóa hay đổi tên bảng/cột, nên runtime bản trước vẫn chạy được trên schema mới. Trước khi gắn tag `v1.0` thực tế, TL/DevOps kiểm tra lại toàn bộ migration mới bổ sung trong Flyway (`services/*/src/main/resources/db/migration/`) và mọi script migration phát sinh dưới `infra/azure/` (nếu có); nếu có thay đổi phá vỡ tương thích ngược, phải chốt phương án xử lý dữ liệu trước khi phát hành.
+- Các migration Flyway hiện có tại `services/auth-service/src/main/resources/db/migration/` (`V1`–`V3`) và `services/post-service/src/main/resources/db/migration/` (`V1`–`V7`, gồm `V6_1__seed_place_attributes.sql` và `V7__fanpage_review_replies.sql`) không xóa hay đổi tên bảng/cột, nên runtime bản trước vẫn chạy được trên schema mới. Trước khi gắn tag `v1.0` thực tế, TL/DevOps kiểm tra lại toàn bộ migration mới bổ sung trong Flyway (`services/*/src/main/resources/db/migration/`) và mọi script migration phát sinh dưới `infra/azure/` (nếu có); nếu có thay đổi phá vỡ tương thích ngược, phải chốt phương án xử lý dữ liệu trước khi phát hành.
 - Với lần deploy production đầu tiên, rollback target có thể chưa tồn tại (`null`): khi đó phương án là dừng dịch vụ và giữ nguyên dữ liệu, ghi rõ trong release notes.
 
 ## 6. Xác nhận phát hành
