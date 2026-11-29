@@ -16,9 +16,9 @@ Nội dung từng slide cho buổi nghiệm thu, đi kèm [kịch bản demo](SE
 
 **Nội dung**
 - Tìm Place theo chi nhánh; chưa có thì đề xuất có ảnh và ghim bản đồ.
-- SHARE để chia sẻ, REVIEW để chấm sao và đánh giá; Công khai hoặc Bạn bè.
+- SHARE để chia sẻ, REVIEW để chấm sao, chấm 12 thuộc tính chuyên sâu (Ưu/Nhược điểm); Công khai hoặc Bạn bè.
 - Điểm REVIEW = 50% điểm tác giả + 50% điểm cộng đồng; điểm Place trọng số log₂.
-- Tương tác xã hội quanh địa điểm: kết bạn, theo dõi, Block, bình luận, reaction, Fanpage chính thức.
+- Tương tác xã hội quanh địa điểm: kết bạn, theo dõi, Block, bình luận, reaction, thông báo theo quyền, Fanpage chính thức và kiểm duyệt.
 
 **Ghi chú người nói**: căn cứ SRS v1.4; P0 là phạm vi nghiệm thu, P1 nêu ở slide giới hạn.
 
@@ -37,8 +37,8 @@ Nội dung từng slide cho buổi nghiệm thu, đi kèm [kịch bản demo](SE
 
 **Nội dung**
 - Next.js (Cloudflare Workers) → API Gateway (rate limiting, `X-Trace-Id`) → 11 service Spring Boot.
-- `post-service`: Place, đề xuất, SHARE/REVIEW, điểm — PostgreSQL + Flyway; outbox phát sự kiện qua Kafka.
-- Feed, Notification (MongoDB), Media (object storage private, kiểm quyền theo bài), Chat (WebSocket STOMP).
+- `post-service`: Place, đề xuất, SHARE/REVIEW, điểm, 12 thuộc tính, phản hồi Fanpage — PostgreSQL + Flyway (`V1`–`V7`); outbox phát sự kiện qua Kafka.
+- Feed, Notification (MongoDB), Media (object storage private, kiểm quyền theo bài), Chat (WebSocket STOMP), Moderation (kiểm duyệt & audit).
 - Eureka, Config Server; CI GitHub Actions cho frontend và backend.
 
 **Ghi chú người nói** (Tú): một hình kiến trúc; nhấn vào quyết định D-06 (Place/Review chung `post-service`).
@@ -87,10 +87,10 @@ Nội dung từng slide cho buổi nghiệm thu, đi kèm [kịch bản demo](SE
 
 ## Slide 11 — Giới hạn và phần còn thiếu
 
-**Nội dung** (cập nhật theo bảng mục 2 ở T-1)
-- P0 chưa có: `⟨ví dụ: 12 thuộc tính và bộ lọc (#78–#80), Fanpage phản hồi REVIEW (#82), xử lý báo cáo (#86), yêu cầu tin nhắn (#84–#85); giao diện /proposals nếu chưa gỡ gate preview (#92/#93)⟩`.
-- P0 chỉ có kiểm thử tự động, chưa chạy live: `⟨…⟩`.
-- P1 chưa làm: gộp Place trùng (#99), tranh chấp Fanpage (#100), bài quảng bá (#101), dashboard nâng cao (#102), bộ lọc giá và khu vực (#105). Giao diện lưu bài viết (#104, PR #122) và thông báo tiếp quản Place (#103, PR #116) đang review — chỉ nêu là "đã có" nếu đã merge.
+**Nội dung** (cập nhật theo bảng mục 2 tại `main` `33a7e7f` và đối chiếu lại ở T-1)
+- P0 còn ở PR mở / chưa merge trên `main` (`33a7e7f`): bộ lọc thuộc tính & tiện ích Phase 2 (`#80`, PR #135), UI Fanpage Phase 2 phản hồi REVIEW & hồ sơ tự khai báo (`#83`, PR #136), UI Chat & hộp yêu cầu tin nhắn (`#85`, PR #134), gỡ cờ preview `/proposals` (`#92`, PR #140), review bảo mật tổng thể G4 (`#88`) và sửa lỗi P0 backend (`#91`).
+- P0 đã có kiểm thử tự động nhưng chưa chạy live: môi trường production Azure (`#93`, PR #137), E2E 7 chặng G5 (`#90`, PR #138), smoke live Google Maps API key thật và kiểm thử MongoDB/MinIO thật (10 ca đang skip trên CI), đặc biệt Chat P0 (`AT-35`–`AT-37`, `NFR-12`).
+- P1 ngoài phạm vi MVP P0: chưa triển khai gộp Place trùng (`#99`), tranh chấp Fanpage (`#100`), bài quảng bá (`#101`), bộ lọc giá và khu vực (`#105`); đang mở PR cho dashboard quản trị nâng cao (`#102`, PR #141) và thông báo tiếp quản Place (`#103`, PR #116 Draft). Giao diện lưu bài viết (`#104`, PR #122) đã merge vào `main` nhưng giữ tách biệt khỏi điều kiện nghiệm thu MVP P0 theo kế hoạch Sprint.
 
 **Ghi chú người nói** (Trường Sơn): nói thẳng phần thiếu; không demo phần này.
 

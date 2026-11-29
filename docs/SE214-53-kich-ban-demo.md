@@ -4,7 +4,7 @@
 - Người phụ trách: Trường Sơn (PO, `@robinson1712`). Reviewer chính: Tú (`@NguyenAnhTuM10`); phụ: Thiên Sơn (`@BoyinGlasses`), Tiến Sơn (`@Jandz01`).
 - Phụ thuộc: kiểm thử hồi quy [#90](https://github.com/Social-media-sharing-location/SE214.R11_Social_Media_Real_Time_Multi_Platform/issues/90), môi trường production Azure [#93](https://github.com/Social-media-sharing-location/SE214.R11_Social_Media_Real_Time_Multi_Platform/issues/93).
 - Slide: [SE214-53-slide-nghiem-thu.md](SE214-53-slide-nghiem-thu.md).
-- Trạng thái: **bản chuẩn bị ngày 26/11/2026**. Bảng trạng thái ở mục 2 phải được cập nhật lại vào ngày T-1 (xem checklist mục 7); chỉ được trình bày "chạy được" những dòng đã đối chiếu lại.
+- Trạng thái: **bản cập nhật ngày 29/11/2026 theo `origin/main` (`33a7e7f`)**. Bảng trạng thái ở mục 2 phải được đối chiếu lại một lần nữa vào ngày T-1 (xem checklist mục 7); chỉ được trình bày "chạy được" những dòng đã kiểm chứng trên môi trường demo.
 
 ## 1. Nguyên tắc trình bày
 
@@ -13,33 +13,32 @@
 3. Chat chỉ demo khi smoke live đạt (AC của issue). Nếu không, chuyển sang slide giới hạn.
 4. Không đưa dữ liệu thật của người dùng vào demo; chỉ dùng tài khoản và dữ liệu seed ở mục 4.
 
-## 2. Trạng thái chức năng tại `main` (`fdbe220`, 26/11/2026)
+## 2. Trạng thái chức năng tại `main` (`33a7e7f`, 28/11/2026)
 
 | Luồng | P | Trạng thái | Tầng | Bằng chứng |
 |---|---|---|---|---|
-| Đăng ký / đăng nhập / quên mật khẩu OTP | P0 | Đã merge | Auto | PR #21, #23 |
-| Tìm Place theo tên/địa chỉ không dấu | P0 | Đã merge | Auto | `docs/SE214-35-nghiem-thu.md` |
-| Đề xuất Place có ảnh + ghim Google Maps | P0 | Đã merge | Auto | PR #22, #32 |
-| Admin duyệt/từ chối đề xuất, xử lý bài chờ | P0 | Đã merge | Auto | `docs/SE214-25-nghiem-thu.md` |
-| Trang Place, ghim, nút Chỉ đường | P0 | Đã merge | Auto (Maps key thật chưa kiểm live) | PR #55 |
+| Đăng ký / đăng nhập / quên mật khẩu OTP | P0 | Đã merge | Auto | PR #21, #23 (`docs/SE214-20-nghiem-thu.md`) |
+| Tìm Place theo tên/địa chỉ không dấu & bộ lọc Phase 1 (`q`, `categoryId`, `minRating`) | P0 | Đã merge (Phase 1); Phase 2 lọc `attributeIds`/`amenityIds` đang mở **PR #135** | Auto | `docs/SE214-35-nghiem-thu.md`, PR #125 (#80) |
+| Đề xuất Place có ảnh + ghim Google Maps | P0 | Đã merge (UI `/proposals` đang chờ **PR #140** gỡ gate preview) | Auto | PR #22, #32 |
+| Admin duyệt/từ chối đề xuất, xử lý bài chờ | P0 | Đã merge | Auto | `docs/SE214-25-nghiem-thu.md`, `docs/SE214-29-nghiem-thu.md` |
+| Trang Place, ghim, nút Chỉ đường | P0 | Đã merge | Auto (Maps key thật chưa kiểm live) | PR #55, `docs/SE214-29-nghiem-thu.md` |
 | SHARE/REVIEW, Công khai/Bạn bè, nâng quyền 1 chiều | P0 | Đã merge | Auto | PR #60, #74 |
-| Chấm điểm cộng đồng P = 50% A + 50% C, điểm Place log₂ | P0 | Đã merge (BE + UI) | Auto | PR #63, #108 |
-| Cooldown REVIEW 30 ngày, SHARE/REVIEW tối đa 2 lượt sửa | P0 | Đã merge | Auto | PR #53, #70 |
-| REVIEW Bạn bè ẩn danh, chỉ đọc với người ngoài | P0 | Đã merge | Auto | PR #74 |
-| Kết bạn, theo dõi, Block xuyên module | P0 | Đã merge | Auto | PR #61, #64 |
-| Bảo vệ ảnh/video bài Bạn bè qua URL | P0 | Đã merge | Auto | `docs/SE214-62-nghiem-thu.md` |
+| Chấm điểm cộng đồng P = 50% A + 50% C, điểm Place log₂ | P0 | Đã merge (BE + UI) | Auto | PR #63, #108, `docs/SE214-40-nghiem-thu.md` |
+| Cooldown REVIEW 30 ngày, SHARE/REVIEW tối đa 2 lượt sửa | P0 | Đã merge | Auto | PR #53, #70, `docs/SE214-40-nghiem-thu.md` |
+| 12 thuộc tính chuyên sâu & hiển thị Ưu–Nhược điểm kèm `n` | P0 | **Đã merge (BE + UI)** | Auto | PR #128 (#78), PR #124 (#79), `docs/SE214-40-nghiem-thu.md` |
+| REVIEW Bạn bè ẩn danh, chỉ đọc với người ngoài | P0 | Đã merge | Auto | PR #74, `docs/SE214-40-nghiem-thu.md` |
+| Kết bạn, theo dõi, Block xuyên module | P0 | Đã merge | Auto | PR #61, #64, `docs/SE214-40-nghiem-thu.md` |
+| Bảo vệ ảnh/video bài Bạn bè qua URL | P0 | Đã merge | Auto (MinIO thật chờ live) | `docs/SE214-62-nghiem-thu.md`, `docs/SE214-40-nghiem-thu.md` |
 | Bình luận, Reaction, Feed Follow | P0 | Đã merge | Auto | `docs/SE214-65-nghiem-thu.md`, `docs/SE214-74-nghiem-thu.md` |
-| Place tạm đóng / đóng vĩnh viễn | P0 | Đã merge | Auto | PR #69 |
-| Xác minh Fanpage theo chi nhánh (backend) | P0 | Đã merge | Auto | PR #54 |
-| Giao diện quản lý Fanpage (Phase 1: Hub, xác minh chi nhánh, quản trị vai trò, hàng đợi duyệt) | P0 | Đã merge (Phase 1 — chưa gồm phản hồi REVIEW thuộc #82) | Auto | PR #109 (#83) |
-| Fanpage phản hồi REVIEW và cập nhật thông tin tự khai báo | P0 | **Chưa có** | — | #82 |
-| 12 thuộc tính / Ưu–Nhược điểm / bộ lọc thuộc tính | P0 | **Chưa có** | — | #78, #79, #80 |
-| Thông báo cơ bản + quyền riêng tư | P0 | **PR mở** (#113) | Chưa có trên `main` | #89 |
-| Chat và hộp yêu cầu tin nhắn | P0 | **Chưa có** phần yêu cầu tin nhắn; chat cơ bản chưa có smoke live | Chỉ demo khi smoke live đạt | #84, #85, #87 |
-| Báo cáo vi phạm, khóa tài khoản, nhật ký quản trị | P0 | **Chưa có** | — | #86 |
-| Môi trường production Azure | P0 | **Chưa có** | — | #93 |
-| Gộp Place trùng, tranh chấp Fanpage, bài quảng bá, dashboard nâng cao, bộ lọc giá và khu vực | P1 | **Chưa có** | Chỉ nêu trong slide giới hạn | #99–#102, #105 |
-| Giao diện lưu bài viết (#104) và thông báo cho tác giả REVIEW khi Fanpage tiếp quản Place (#103) | P1 | **PR mở** (#122, #116) | Chưa có trên `main` | #104, #103 |
+| Thông báo theo quyền & chống trùng giao lại sự kiện | P0 | **Đã merge** | Auto (6 ca MongoDB thật chờ live) | PR #113 (#89), `docs/SE214-75-nghiem-thu.md` |
+| Place tạm đóng / đóng vĩnh viễn | P0 | Đã merge | Auto | PR #69, `docs/SE214-40-nghiem-thu.md` |
+| Xác minh Fanpage, phản hồi REVIEW & hồ sơ tự khai báo | P0 | **Backend đã merge** (xác minh + phản hồi REVIEW + vai trò + hồ sơ tự khai báo); UI Phase 1 đã merge, **UI Phase 2 đang mở PR #136** | Auto | PR #54, #109, PR #131 (#82), `docs/SE214-47-nghiem-thu.md` |
+| Báo cáo vi phạm, khóa tài khoản, nhật ký quản trị | P0 | **Đã merge** | Auto | PR #129 (#86) (`ModerationAuditPostgresTest`, `AccountAdminPostgresTest`) |
+| Chat và hộp yêu cầu tin nhắn (Stranger / Fanpage) | P0 | **Backend đã merge** (PR #130, #133); **UI Chat đang mở PR #134** (#85); chưa có smoke live trên MongoDB/backend thật | Chỉ demo khi smoke live đạt (`NFR-12`) | PR #130 (#84), PR #133 (#87), `docs/SE214-47-nghiem-thu.md` |
+| Kiểm thử hồi quy G5 (#90) & Môi trường production Azure (#93) | P0 | **PR đang mở** (#138, #137); chưa chạy E2E live trên VM Azure | Chưa chạy live | #90 (PR #138), #93 (PR #137) |
+| Gộp Place trùng (#99), tranh chấp Fanpage (#100), bài quảng bá (#101), bộ lọc giá và khu vực (#105) | P1 | **Chưa có** | Chỉ nêu trong slide giới hạn | #99–#101, #105 |
+| Dashboard quản trị nâng cao (#102) & thông báo tiếp quản Place (#103) | P1 | **PR mở** (#141, #116 Draft) | Ngoài phạm vi demo P0 | #102, #103 |
+| Giao diện lưu bài viết (#104) | P1 | **Đã merge** (PR #122 `526a196`) | Ngoài phạm vi nghiệm thu MVP P0 (nêu gọn ở slide giới hạn) | #104, PR #122 |
 
 ## 3. Môi trường demo
 
@@ -88,10 +87,10 @@ Tạo qua UI/API trên môi trường demo trước buổi (T-1). Không dùng e
 | 6 | SHARE / REVIEW | Thiên Sơn | An đăng 1 REVIEW Công khai tại **Place mới `PL-NEW` vừa duyệt ở Bước 4** (hoặc tại `PL-02` nếu Bước 3–4 dùng dự phòng chưa tạo Place mới — tránh `PL-01` nơi An đã có REVIEW seed để không chạm cooldown 30 ngày), rồi sửa nội dung 1 lần | Đăng thành công (không bị `409 REVIEW_COOLDOWN`); hiển thị số lượt sửa còn lại (còn 1/2 lượt) | AT-05, AT-47 |
 | 7 | Rating 50/50 | Tú | Bình chấm điểm cộng đồng cho REVIEW Công khai An vừa đăng ở Bước 6 | Điểm REVIEW (P = 50% A + 50% C) và điểm Place cập nhật theo công thức log₂ | AT-10–14 |
 | 8 | Privacy | Tú | Mở REVIEW Bạn bè đã seed (có ảnh đính kèm) của An tại `PL-01` (`P-01`) lần lượt trên cửa sổ của Bình, Chi và Dũng (`U-DUNG`), rồi mở trực tiếp URL ảnh bài Bạn bè (lấy từ phiên `U-AN`/`U-BINH`) trên cửa sổ Chi và Dũng | Bình thấy đủ (gồm ảnh); Chi thấy ẩn danh chỉ đọc; Dũng không thấy; mở trực tiếp URL ảnh bài Bạn bè bằng Chi/Dũng nhận 404 | AT-06–09, AT-30, AT-37 |
-| 9 | Thuộc tính | Tú | **Không demo** — chưa có (#78–#80). Nêu trong slide giới hạn | — | AT-25–29 |
-| 10 | Fanpage | Hoàng | U-ADMIN duyệt đơn xác minh F-01 trên hàng đợi duyệt; U-OWNER mở Fanpage Hub (Phase 1 đã merge ở PR #109) kiểm tra trạng thái xác minh chi nhánh và phân quyền vai trò | Fanpage thành chính thức của PL-01; một Place không có 2 Fanpage chính thức; hiển thị vai trò quản trị trên Fanpage Hub (không demo phản hồi REVIEW vì thuộc #82 chưa có) | AT-31, AT-32 |
-| 11 | Thông báo | Trường Sơn | Chỉ demo nếu #89 (PR #113) đã merge: An xem thông báo duyệt đề xuất và bài chờ đã đăng | Thông báo đúng người nhận | FR-03, FR-06 |
-| 12 | Chat | Minh | Chỉ demo nếu smoke live chat đạt ở T-1 | Tin nhắn realtime 2 chiều | AT-35, AT-36 |
+| 9 | Thuộc tính & Ưu/Nhược điểm | Tú | Trên `REVIEW` Công khai An tạo ở Bước 6 (hoặc lần sửa đầu tiên trong 2 lượt sửa), mở mục đánh giá chuyên sâu (mặc định đóng, mở ra 1 thuộc tính gợi ý của danh mục Café theo `D-04`), chấm điểm 1–2 thuộc tính (ví dụ *Chất lượng đồ uống*, *Không gian yên tĩnh*), lưu rồi mở thẻ **Ưu/Nhược điểm** trên trang Place và nhấn nút `+` mở rộng *(bộ lọc theo thuộc tính/tiện ích chỉ demo thêm nếu PR `#135` của `#80` Phase 2 đã merge trước T-1)* | Đáp ứng AC1 (`SE214-53`) và tiêu chí `(c)` SRS §1.1.6: mục chuyên sâu đóng mặc định, không tự điền 3; thống kê Ưu/Nhược (`>50%`) cập nhật `n` và điểm trung bình; bấm `+` hiện đủ 2 nhóm Ưu/Nhược, ẩn thuộc tính 50%/chưa phân loại | AT-25–29, TC-N03 |
+| 10 | Fanpage | Hoàng | U-ADMIN duyệt đơn xác minh F-01 trên hàng đợi duyệt; U-OWNER mở Fanpage Hub (PR #109) kiểm tra trạng thái xác minh 1:1 và vai trò quản trị, đồng thời đăng phản hồi chính thức của Fanpage lên `REVIEW` trên `PL-01` *(backend `#82` đã merge tại PR `#131`; dùng trực tiếp UI nếu PR `#136` của `#83` Phase 2 đã merge trước T-1, hoặc gọi API `POST /api/reviews/{id}/fanpage-reply` dự phòng)* | Fanpage thành chính thức của PL-01; một Place không có 2 Fanpage chính thức; phản hồi hiển thị đúng quyền (Friend thấy đủ, outsider thấy ẩn danh không lộ `authorId`) và Fanpage không sửa/xóa được REVIEW của User | AT-31–34, AT-48 |
+| 11 | Thông báo & Kiểm duyệt | Trường Sơn | An kiểm tra thông báo duyệt đề xuất/bài chờ (`#89` PR #113 đã merge); nếu còn thời gian, trình bày thêm luồng Admin xử lý báo cáo vi phạm & nhật ký audit (`#86` PR #129 đã merge) | Thông báo đúng người nhận, không lộ danh tính tác giả `REVIEW FRIENDS` với outsider; hành động kiểm duyệt có bản ghi audit | FR-03, FR-06, AT-40, TC-N02 |
+| 12 | Chat (P0 có điều kiện) | Minh | Chỉ demo nếu UI `#85` (PR `#134`) đã merge và smoke live chat đạt ở T-1 (`NFR-12`): người lạ/Fanpage gửi yêu cầu chat → An chấp nhận → nhắn tin realtime 2 chiều | Chặn nhắn trực tiếp trước khi chấp nhận; sau Accept gửi/nhận tin nhắn realtime 2 chiều qua WebSocket STOMP | AT-35, AT-36 |
 | 13 | Kiểm thử và hạ tầng | Tiến Sơn, Minh | Slide kết quả CI/kiểm thử hồi quy (#90), kiến trúc triển khai (#93) | Số liệu lấy từ run CI của commit được tag | — |
 | 14 | Giới hạn và kế hoạch | Trường Sơn | Slide giới hạn P0/P1 | — | — |
 
