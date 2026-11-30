@@ -6,20 +6,20 @@ import ts from 'typescript';
 import * as i18n from '../src/lib/i18n.ts';
 
 const jsx = (type, props) => ({ type, props });
-function load(file, flag, mocks = {}) {
+function load(file, mocks = {}) {
   const exports = {};
   runInNewContext(ts.transpileModule(readFileSync(new URL(file, import.meta.url), 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
-  }).outputText, { exports, process: { env: flag === undefined ? {} : { NEXT_PUBLIC_PROPOSALS_FIXTURE_PREVIEW: flag } }, require: name => {
+  }).outputText, { exports, process: { env: {} }, require: name => {
     if (name === 'react/jsx-runtime') return { jsx, jsxs: jsx };
     if (name in mocks) return mocks[name];
     return new Proxy({}, { get: (_, key) => key });
   } });
   return exports;
 }
-function nav(flag, authorized = false, path = '/proposals', pathname = '/') {
+function nav(authorized = false, path = '/proposals', pathname = '/') {
   const social = { self: { id: 'user-1', name: 'Fixture User' }, people: [], following: [], requests: [], conversations: [], notifications: [], topics: [], categories: [], ready: true, session: {}, theme: 'light', locale: 'en' };
-  const component = load('../src/components/app-shell.tsx', flag, {
+  const component = load('../src/components/app-shell.tsx', {
     'react': {
       createContext: def => ({ Provider: 'provider', _defaultValue: def }),
       useContext: ctx => ctx?._defaultValue ?? { activePlaceId: null, setActivePlaceId() {} },
@@ -55,7 +55,7 @@ function shellNodes(pathname = '/proposals', authorized = true) {
   };
   let refIdx = 0;
   const refs = [];
-  const component = load('../src/components/app-shell.tsx', undefined, {
+  const component = load('../src/components/app-shell.tsx', {
     'react': {
       createContext: def => ({ Provider: 'provider', _defaultValue: def }),
       useContext: ctx => ctx?._defaultValue ?? { activePlaceId: null, setActivePlaceId() {} },
@@ -89,30 +89,26 @@ function shellNodes(pathname = '/proposals', authorized = true) {
 }
 
 test('/proposals server route and navigation render unconditionally without a build flag', () => {
-  for (const flag of [undefined, '', '0', 'true', '1']) {
-    const route = load('../src/app/proposals/page.tsx', flag, {
-      'next/navigation': { notFound() { throw new Error('NEXT_HTTP_ERROR_FALLBACK;404'); } },
-      '@/components/place-proposal-form': { PlaceProposalForm: 'proposal-form' },
-    });
-    assert.equal(route.default().type, 'proposal-form');
-    assert.equal(nav(flag).length, 1);
-  }
-  assert.equal(nav(undefined, false, '/proposals', '/proposals')[0]?.props['aria-current'], 'page');
+  const route = load('../src/app/proposals/page.tsx', {
+    'next/navigation': { notFound() { throw new Error('NEXT_HTTP_ERROR_FALLBACK;404'); } },
+    '@/components/place-proposal-form': { PlaceProposalForm: 'proposal-form' },
+  });
+  assert.equal(route.default().type, 'proposal-form');
+  assert.equal(nav().length, 1);
+  assert.equal(nav(false, '/proposals', '/proposals')[0]?.props['aria-current'], 'page');
 });
 
 test('/proposals/admin server route renders unconditionally and nav requires authenticated system ADMIN', () => {
-  for (const flag of [undefined, '', '0', 'true', '1']) {
-    const route = load('../src/app/proposals/admin/page.tsx', flag, {
-      'next/navigation': { notFound() { throw new Error('NEXT_HTTP_ERROR_FALLBACK;404'); } },
-      '@/components/place-proposal-admin': { PlaceProposalAdmin: 'proposal-admin' },
-    });
-    assert.equal(route.default().type, 'proposal-admin');
-    for (const authorized of [false, true]) {
-      assert.equal(nav(flag, authorized, '/proposals/admin').length, authorized ? 1 : 0);
-    }
+  const route = load('../src/app/proposals/admin/page.tsx', {
+    'next/navigation': { notFound() { throw new Error('NEXT_HTTP_ERROR_FALLBACK;404'); } },
+    '@/components/place-proposal-admin': { PlaceProposalAdmin: 'proposal-admin' },
+  });
+  assert.equal(route.default().type, 'proposal-admin');
+  for (const authorized of [false, true]) {
+    assert.equal(nav(authorized, '/proposals/admin').length, authorized ? 1 : 0);
   }
-  assert.equal(nav(undefined, true, '/proposals/admin', '/proposals/admin')[0]?.props['aria-current'], 'page');
-  assert.equal(nav(undefined, true, '/proposals', '/proposals/admin')[0]?.props['aria-current'], undefined);
+  assert.equal(nav(true, '/proposals/admin', '/proposals/admin')[0]?.props['aria-current'], 'page');
+  assert.equal(nav(true, '/proposals', '/proposals/admin')[0]?.props['aria-current'], undefined);
 });
 
 test('CI workflow and environment example do not reference obsolete NEXT_PUBLIC_PROPOSALS_FIXTURE_PREVIEW gate', () => {
