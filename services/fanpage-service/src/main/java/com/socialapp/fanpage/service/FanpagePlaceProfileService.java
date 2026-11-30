@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.socialapp.common.dto.ApiResponse;
 import com.socialapp.common.event.KafkaTopics;
 import com.socialapp.common.event.PageEvent;
+import com.socialapp.common.exception.BadRequestException;
 import com.socialapp.common.moderation.ProfanityFilter;
 import com.socialapp.common.security.CurrentUserContext;
 import com.socialapp.fanpage.client.FanpageMediaClient;
@@ -437,6 +438,14 @@ public class FanpagePlaceProfileService {
         }
         if (normalized.isEmpty()) {
             return new PlacesByAmenitiesResponse(List.of(), List.of());
+        }
+        if (normalized.size() > MAX_AMENITIES) {
+            throw new BadRequestException("Too many amenityIds (max " + MAX_AMENITIES + ")");
+        }
+        Set<String> validIds = allAmenityCatalog().keySet();
+        List<String> invalid = normalized.stream().filter(id -> !validIds.contains(id)).toList();
+        if (!invalid.isEmpty()) {
+            throw new BadRequestException("Unsupported amenity IDs: " + String.join(", ", invalid));
         }
         List<String> amenityList = new ArrayList<>(normalized);
         List<String> placeIds = declaredAmenityRepository.findPlaceIdsHavingAllAmenities(

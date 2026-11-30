@@ -5,6 +5,7 @@ import { useEffect, useState, type ChangeEvent, type FormEvent } from "react";
 import {
   BadgeCheck,
   ImagePlus,
+  Mail,
   MapPin,
   Send,
   Store,
@@ -172,6 +173,7 @@ export function FanpageDetail({ id }: { id: string }) {
 
   const isOwner = Boolean(selfId) && page.ownerId === selfId;
   const canPost = isOwner || isManager;
+  const isOfficial = Boolean(page.verified && page.officialPlaceId?.trim());
 
   async function handleToggleFollow() {
     if (!page || followPending) return;
@@ -367,6 +369,21 @@ export function FanpageDetail({ id }: { id: string }) {
                 </Link>
               )}
 
+              {canPost && isOfficial && (
+                <Link
+                  href={`/messages?fanpage=${encodeURIComponent(page.id)}`}
+                  data-testid="fanpage-inbox-link"
+                  className="inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-semibold border no-underline shrink-0"
+                  style={{
+                    backgroundColor: "var(--surface-subtle)",
+                    borderColor: "var(--border-accent)",
+                    color: "var(--accent-ink)",
+                  }}
+                >
+                  <Mail size={14} aria-hidden="true" />
+                  <span>{t("fanpage.openInbox")}</span>
+                </Link>
+              )}
               <Button
                 type="button"
                 data-testid="fanpage-follow-toggle"

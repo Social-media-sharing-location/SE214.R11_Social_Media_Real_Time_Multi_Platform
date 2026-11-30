@@ -4,8 +4,21 @@ import { MotionConfig } from "motion/react";
 import { api, ApiError, SessionChangedError } from "@/lib/api-client";
 import { normalizePostDto, privacyToApi, toComment, toMessage, toPerson, toPost } from "@/lib/adapters";
 import { buildProfileUpdatePayload, validateProfileImageFile, type ProfileUpdateInput } from "@/lib/profile-contract";
-import { StompConnection } from "@/lib/realtime";
+import { StompConnection, type StompConnectionState } from "@/lib/realtime";
 import { notificationHref } from "@/lib/notification-link";
+import { decodeRoute } from "@/lib/route";
+import { createChatRequestApi } from "@/lib/chat-request-api";
+import type { FanpageDto } from "@/lib/fanpage-contract";
+import {
+  isFanpageConversationId,
+  isFanpageRevokedError,
+  mapChatRequestError,
+  parseChatRequest,
+  parseChatSendError,
+  parseFanpageConversationId,
+  type ChatRequestView,
+  type ThreadLockReason,
+} from "@/lib/chat-request-contract";
 import {
   normalizeAudiencePreference,
   openComposerDraftForPlace,
@@ -51,7 +64,7 @@ const subscribeSession = (listener: () => void) => api.subscribe(listener);
 const sessionSnapshot = () => api.getSession();
 const serverSessionSnapshot = () => null;
 type NotificationView = { id: string; actorId?: string; name: string; href: string; text: string; detail: string; unread: boolean };
-type PendingSend = { text: string; mediaUrl?: string; knownIds: Set<string>; resolve: () => void; reject: (error: Error) => void; timeout: ReturnType<typeof setTimeout> };
+type PendingSend = { clientMessageId: string; ownIdentityId: string; text: string; mediaUrl?: string; knownIds: Set<string>; resolve: () => void; reject: (error: Error) => void; timeout: ReturnType<typeof setTimeout> };
 const query = (values: Record<string, string | number>) => new URLSearchParams(Object.entries(values).map(([key, value]) => [key, String(value)])).toString();
 const unique = <T extends { id: string }>(items: T[]) => [...new Map(items.map(item => [item.id, item])).values()];
 const mergeMessages = (current: Message[], incoming: Message[]) => [...new Map([...current, ...incoming].map(message => [message.id || message, message])).values()]
@@ -141,14 +154,24 @@ function useSocialState() {
     });
   }, []);
   const [locale, setLocaleState] = useState<Locale>(DEFAULT_LOCALE);
+  const localeRef = useRef<Locale>(DEFAULT_LOCALE ?? "vi");
   const setLocale = useCallback((next: Locale | ((current: Locale) => Locale)) => {
     setLocaleState(current => {
       const resolved = normalizeLocale(typeof next === "function" ? next(current) : next);
+      localeRef.current = resolved;
       saveStoredLocale(resolved);
       if (typeof document !== "undefined") document.documentElement.lang = resolved;
       return resolved;
     });
   }, []);
+  const chatRequestApi = useMemo(() => createChatRequestApi(api), []);
+  const [incomingChatRequests, setIncomingChatRequests] = useState<ChatRequestView[]>([]);
+  const [outgoingChatRequests, setOutgoingChatRequests] = useState<ChatRequestView[]>([]);
+  const [fanpageOutgoingChatRequests, setFanpageOutgoingChatRequests] = useState<Record<string, ChatRequestView[]>>({});
+  const [chatConnectionState, setChatConnectionState] = useState<StompConnectionState>("disconnected");
+  const [threadLocks, setThreadLocks] = useState<Record<string, ThreadLockReason>>({});
+  const [fanpageProfiles, setFanpageProfiles] = useState<Record<string, FanpageDto>>({});
+  const [fanpageConversations, setFanpageConversations] = useState<Record<string, Record<string, Conversation>>>({});
   const [composerDraft, setComposerDraft] = useState<ComposerDraft>({ text: "", attachments: [], audience: null });
   const [composerSignal, setComposerSignal] = useState(0);
   const [messageDrafts, setMessageDrafts] = useState<Record<string, string>>({}), [draftAccount, setDraftAccount] = useState("");
@@ -159,6 +182,9 @@ function useSocialState() {
   const [shareFlight, setShareFlight] = useState<{ id: number; from: { x: number; y: number } } | null>(null), shareCounter = useRef(0);
   const [chatConnected, setChatConnected] = useState(false);
   const profileCache = useRef(new Map<string, Person>()), profilePending = useRef(new Map<string, Promise<Person>>());
+  const fanpageProfileCache = useRef(new Map<string, FanpageDto>()), fanpageProfilePending = useRef(new Map<string, Promise<FanpageDto>>());
+  const loadedFanpageIdsRef = useRef(new Set<string>());
+  const sendSeqRef = useRef(0);
   const profileLoadSeqRef = useRef(new Map<string, number>());
   const blockedRef = useRef(new Set<string>());
   const requestCache = useRef(new Map<string, FriendshipDto>());
@@ -414,37 +440,223 @@ function useSocialState() {
     const result = await api.request<PageDto<ProfileDto>>(`/api/users/search?${query({ q: text.trim(), page: 0, size: 50 })}`);
     result.content.forEach(profile => profileCache.current.set(profile.id, toPerson(profile))); syncPeople();
   }), [perform, syncPeople]);
+  const isReadingThread = useCallback((threadKey: string) => {
+    if (typeof window === "undefined") return false;
+    const path = window.location.pathname;
+    if (!path.startsWith("/messages/")) return false;
+    return decodeRoute(path.slice("/messages/".length)) === threadKey;
+  }, []);
+  const clearChatLock = useCallback((keys: (string | null | undefined)[], reason: ThreadLockReason) => {
+    const targets = keys.filter((k): k is string => Boolean(k));
+    if (!targets.length) return;
+    setThreadLocks(current => {
+      let changed = false;
+      const next = { ...current };
+      for (const key of targets) {
+        if (next[key] === reason) {
+          delete next[key];
+          changed = true;
+        }
+      }
+      return changed ? next : current;
+    });
+  }, []);
+  const ensureFanpageProfile = useCallback(async (fanpageId: string): Promise<FanpageDto | null> => {
+    if (!fanpageId) return null;
+    const cached = fanpageProfileCache.current.get(fanpageId);
+    if (cached) return cached;
+    const version = api.getVersion();
+    let pending = fanpageProfilePending.current.get(fanpageId);
+    if (!pending) {
+      pending = chatRequestApi.getFanpageProfile(fanpageId);
+      fanpageProfilePending.current.set(fanpageId, pending);
+    }
+    try {
+      const page = await pending;
+      if (api.getVersion() === version) {
+        fanpageProfileCache.current.set(fanpageId, page);
+        setFanpageProfiles(current => ({ ...current, [fanpageId]: page }));
+      }
+      return page;
+    } catch (failure) {
+      if (failure instanceof SessionChangedError) throw failure;
+      return null;
+    } finally {
+      fanpageProfilePending.current.delete(fanpageId);
+    }
+  }, [chatRequestApi]);
   const renderNotifications = useCallback(async (data: NotificationDto[]) => {
-    await ensureProfiles(data.map(item => item.actorId ?? undefined));
+    const selfId = api.getSession()?.accountId || "";
+    const fanpageIds = new Set<string>();
+    const userIds: (string | undefined)[] = [];
+    for (const item of data) {
+      const fpTarget =
+        (item.type === "MESSAGE" || item.type === "CHAT_REQUEST_ACCEPTED") && item.targetId
+          ? parseFanpageConversationId(item.targetId)
+          : null;
+      if (fpTarget) {
+        fanpageIds.add(fpTarget.fanpageId);
+        if (item.actorId && item.actorId !== fpTarget.fanpageId) {
+          userIds.push(item.actorId);
+        }
+      } else {
+        userIds.push(item.actorId ?? undefined);
+      }
+    }
+    await Promise.all([
+      ensureProfiles(userIds),
+      ...[...fanpageIds].map(fpId => ensureFanpageProfile(fpId).catch(() => null)),
+    ]);
     setNotifications(data.map(item => {
+      const fpTarget =
+        (item.type === "MESSAGE" || item.type === "CHAT_REQUEST_ACCEPTED") && item.targetId
+          ? parseFanpageConversationId(item.targetId)
+          : null;
       const other = item.targetId ? conversationIndex.current.get(item.targetId) : undefined;
-      const href = notificationHref(item, other);
-      return { id: item.id, actorId: item.actorId ?? undefined, name: profileCache.current.get(item.actorId || "")?.name || "Thông báo", href, text: item.message || item.type, detail: new Date(item.createdAt).toLocaleString("vi"), unread: !item.read };
+      const href = notificationHref(item, other, selfId || undefined);
+      const name = fpTarget && item.actorId === fpTarget.fanpageId
+        ? (fanpageProfileCache.current.get(fpTarget.fanpageId)?.name || "Fanpage")
+        : (profileCache.current.get(item.actorId || "")?.name || "Thông báo");
+      return { id: item.id, actorId: item.actorId ?? undefined, name, href, text: item.message || item.type, detail: new Date(item.createdAt).toLocaleString("vi"), unread: !item.read };
     }));
-  }, [ensureProfiles]);
+  }, [ensureProfiles, ensureFanpageProfile]);
   const refreshNotifications = useCallback(async () => { await renderNotifications(await pages<NotificationDto>("/api/notifications/me")); }, [renderNotifications]);
   const loadConversations = useCallback(async () => {
     const selfId = api.getSession()?.accountId || "", data = await api.request<ConversationDto[]>("/api/chat/conversations"), chats = data.filter(item => item.type === "PRIVATE");
-    await ensureProfiles(chats.flatMap(item => item.participantIds));
+    const userIds: string[] = [];
+    const fanpageIds = new Set<string>();
+    for (const item of chats) {
+      const fpTarget = parseFanpageConversationId(item.id);
+      const fpId = item.fanpageId || fpTarget?.fanpageId || null;
+      if (fpId) {
+        fanpageIds.add(fpId);
+        for (const pid of item.participantIds) if (pid !== fpId) userIds.push(pid);
+      } else {
+        userIds.push(...item.participantIds);
+      }
+    }
+    await Promise.all([
+      ensureProfiles(userIds),
+      ...[...fanpageIds].map(fpId => ensureFanpageProfile(fpId).catch(() => null)),
+    ]);
     const entries = await Promise.all(chats.map(async item => {
-      const other = item.participantIds.find(id => id !== selfId)!;
-      const data = await pages<MessageDto>(`/api/chat/conversations/${encodeURIComponent(item.id)}/messages`);
-      const reading = window.location.pathname === `/messages/${encodeURIComponent(other)}`;
+      const fpTarget = parseFanpageConversationId(item.id);
+      const fpId = item.fanpageId || fpTarget?.fanpageId || undefined;
+      const threadKey = fpId ? item.id : item.participantIds.find(id => id !== selfId)!;
+      const participantId = fpId ? (fpTarget?.recipientId || item.participantIds.find(id => id !== fpId) || selfId) : threadKey;
+      const msgs = await pages<MessageDto>(`/api/chat/conversations/${encodeURIComponent(item.id)}/messages`);
+      const reading = isReadingThread(threadKey);
       if (reading) await api.request(`/api/chat/conversations/${encodeURIComponent(item.id)}/read`, { method: "POST" });
-      data.forEach(message => knownMessageIds.current.add(message.id));
-      conversationIndex.current.set(item.id, other);
-      return [other, { id: item.id, participantId: other, unread: reading ? 0 : data.filter(message => message.senderId !== selfId && !message.readBy?.includes(selfId)).length, messages: data.slice().reverse().map(message => toMessage(message, selfId)) }] as const;
+      msgs.forEach(message => knownMessageIds.current.add(message.id));
+      conversationIndex.current.set(item.id, threadKey);
+      return [threadKey, {
+        id: item.id,
+        participantId,
+        ...(fpId ? { fanpageId: fpId } : {}),
+        ...(item.chatRequestId ? { chatRequestId: item.chatRequestId } : {}),
+        unread: reading ? 0 : msgs.filter(message => message.senderId !== selfId && !message.readBy?.includes(selfId)).length,
+        messages: msgs.slice().reverse().map(message => toMessage(message, selfId)),
+      }] as const;
     }));
     setConversations(current => {
       const next = { ...current };
-      for (const [other, snapshot] of entries) {
-        const live = current[other]?.messages || [], ids = new Set(snapshot.messages.map(message => message.id));
-        const reading = window.location.pathname === `/messages/${encodeURIComponent(other)}`;
-        next[other] = { ...snapshot, messages: mergeMessages(live, snapshot.messages), unread: reading ? 0 : snapshot.unread + live.filter(message => !message.own && !ids.has(message.id)).length };
+      for (const [key, snapshot] of entries) {
+        const live = current[key]?.messages || [], ids = new Set(snapshot.messages.map(message => message.id));
+        const reading = isReadingThread(key);
+        next[key] = { ...snapshot, messages: mergeMessages(live, snapshot.messages), unread: reading ? 0 : snapshot.unread + live.filter(message => !message.own && !ids.has(message.id)).length };
       }
       return next;
     });
-  }, [ensureProfiles]);
+  }, [ensureProfiles, ensureFanpageProfile, isReadingThread]);
+  const refreshChatRequests = useCallback(async () => {
+    if (!api.getSession()) return;
+    const [incoming, outgoing] = await Promise.all([
+      chatRequestApi.listIncomingChatRequests(),
+      chatRequestApi.listOutgoingChatRequests(),
+    ]);
+    const fpIds = new Set<string>();
+    const userIds: string[] = [];
+    for (const req of incoming) {
+      if (req.fanpageId) fpIds.add(req.fanpageId);
+      else if (req.senderId) userIds.push(req.senderId);
+    }
+    for (const req of outgoing) {
+      userIds.push(req.recipientId);
+      if (req.fanpageId) fpIds.add(req.fanpageId);
+    }
+    await Promise.all([
+      ensureProfiles(userIds),
+      ...[...fpIds].map(fpId => ensureFanpageProfile(fpId).catch(() => null)),
+    ]);
+    setIncomingChatRequests(incoming);
+    setOutgoingChatRequests(outgoing);
+  }, [chatRequestApi, ensureProfiles, ensureFanpageProfile]);
+  const loadFanpageInbox = useCallback(async (fanpageId: string) => {
+    if (!fanpageId) return;
+    loadedFanpageIdsRef.current.add(fanpageId);
+    try {
+      await ensureFanpageProfile(fanpageId).catch(() => null);
+      const [rawConvs, rawOutgoing] = await Promise.all([
+        chatRequestApi.listFanpageConversations(fanpageId),
+        chatRequestApi.listOutgoingChatRequests(fanpageId),
+      ]);
+      const chats = rawConvs.filter(item => item.type === "PRIVATE");
+      const customerIds = [
+        ...chats.flatMap(item => item.participantIds.filter(id => id !== fanpageId)),
+        ...rawOutgoing.map(req => req.recipientId),
+      ];
+      await ensureProfiles(customerIds);
+      const entries = await Promise.all(chats.map(async item => {
+        const fpTarget = parseFanpageConversationId(item.id);
+        const recipientId = fpTarget?.recipientId || item.participantIds.find(id => id !== fanpageId) || "";
+        const msgs = await pages<MessageDto>(`/api/chat/conversations/${encodeURIComponent(item.id)}/messages`);
+        const reading = isReadingThread(item.id);
+        if (reading) await api.request(`/api/chat/conversations/${encodeURIComponent(item.id)}/read`, { method: "POST" });
+        msgs.forEach(message => knownMessageIds.current.add(message.id));
+        conversationIndex.current.set(item.id, item.id);
+        return [item.id, {
+          id: item.id,
+          participantId: recipientId,
+          fanpageId,
+          ...(item.chatRequestId ? { chatRequestId: item.chatRequestId } : {}),
+          unread: reading ? 0 : msgs.filter(message => message.senderId !== fanpageId && !message.readBy?.includes(fanpageId)).length,
+          messages: msgs.slice().reverse().map(message => toMessage(message, fanpageId)),
+        }] as const;
+      }));
+      setFanpageConversations(current => {
+        const existingMap = current[fanpageId] || {};
+        const nextMap: Record<string, Conversation> = { ...existingMap };
+        for (const [convId, snapshot] of entries) {
+          const live = existingMap[convId]?.messages || [];
+          const ids = new Set(snapshot.messages.map(m => m.id));
+          const reading = isReadingThread(convId);
+          nextMap[convId] = {
+            ...snapshot,
+            messages: mergeMessages(live, snapshot.messages),
+            unread: reading ? 0 : snapshot.unread + live.filter(m => !m.own && !ids.has(m.id)).length,
+          };
+        }
+        return { ...current, [fanpageId]: nextMap };
+      });
+      setFanpageOutgoingChatRequests(current => ({ ...current, [fanpageId]: rawOutgoing }));
+    } catch (failure) {
+      if (failure instanceof SessionChangedError) throw failure;
+      if (isFanpageRevokedError(failure)) {
+        setThreadLocks(current => {
+          const next = { ...current };
+          for (const key of Object.keys(next)) {
+            if (key.startsWith(`dm-page:${fanpageId}:`)) next[key] = "FANPAGE_CHAT_NOT_ALLOWED";
+          }
+          return next;
+        });
+      }
+      const translated = mapChatRequestError(failure, "fanpage_inbox", localeRef.current);
+      writeToast(translated);
+      const status = failure instanceof ApiError ? failure.status : 0;
+      const code = failure instanceof ApiError ? failure.code : undefined;
+      throw new ApiError(translated, status, code);
+    }
+  }, [chatRequestApi, ensureFanpageProfile, ensureProfiles, isReadingThread]);
   const refreshData = useCallback(async () => {
     if (!api.getSession()) return;
     const version = api.getVersion(); if (refreshPending.current?.version === version) return refreshPending.current.promise;
@@ -498,7 +710,7 @@ function useSocialState() {
             setSavedSynced(true);
           }
         }
-        const extra = await Promise.allSettled([refreshNotifications(), loadConversations(),
+        const extra = await Promise.allSettled([refreshNotifications(), loadConversations(), refreshChatRequests(),
           // FriendshipService.block keeps the Follow row, so polling a blocked id would re-add it.
           ...[...profileCache.current.keys()].filter(id => id !== self.id && !blockedSet.has(id)).map(async id => { const status = await api.request<{ following: boolean }>(`/api/users/${encodeURIComponent(id)}/follow-status`); setFollowing(current => status.following ? [...new Set([...current, id])] : current.filter(user => user !== id)); }),
         ]);
@@ -508,7 +720,7 @@ function useSocialState() {
       } catch (failure) { if (version === api.getVersion()) setError(failure instanceof Error ? failure.message : "Không tải được dữ liệu backend."); throw failure; }
       finally { if (version === api.getVersion()) setLoading(false); if (refreshPending.current?.version === version) refreshPending.current = null; }
     })(); refreshPending.current = { version, promise }; return promise;
-  }, [ensureProfiles, hydratePosts, hydrateSavedIds, updateSaved, refreshNotifications, loadConversations]);
+  }, [ensureProfiles, hydratePosts, hydrateSavedIds, updateSaved, refreshNotifications, loadConversations, refreshChatRequests]);
   const loadMoreFeed = useCallback(() => perform(async () => {
     if (feedPending.current) return;
     feedPending.current = true;
@@ -801,7 +1013,8 @@ function useSocialState() {
     const friendshipId = await friendshipIdOf(id);
     await api.request(`/api/users/friend-requests/${encodeURIComponent(friendshipId)}/accept`, { method: "PUT" });
     setFriends(current => [...new Set([...current, id])]); setFollowing(current => [...new Set([...current, id])]); setRequests(current => current.filter(user => user !== id)); requestCache.current.delete(id); setRelation(id, { status: "FRIENDS", friendshipId });
-  }), [perform, friendshipIdOf, setRelation]);
+    clearChatLock([id], "CHAT_REQUEST_REQUIRED");
+  }), [perform, friendshipIdOf, setRelation, clearChatLock]);
   const declineFriend = useCallback((id: string) => perform(async () => {
     const friendshipId = await friendshipIdOf(id);
     await api.request(`/api/users/friend-requests/${encodeURIComponent(friendshipId)}/decline`, { method: "PUT" });
@@ -859,23 +1072,158 @@ function useSocialState() {
     await api.request(`/api/users/${encodeURIComponent(id)}/block`, { method: "DELETE" });
     blockedRef.current.delete(id);
     setBlocked(current => current.filter(user => user !== id));
+    setThreadLocks(current => {
+      let changed = false;
+      const next = { ...current };
+      for (const [key, lock] of Object.entries(next)) {
+        if (lock === "BLOCKED" && (key === id || key.endsWith(`:${id}`))) {
+          delete next[key];
+          changed = true;
+        }
+      }
+      return changed ? next : current;
+    });
     void refreshData().catch(() => { /* the blocked list already dropped the row */ });
     writeToast("Đã bỏ chặn người dùng.");
   }), [perform, refreshData]);
-  const openConversation = useCallback((userId: string) => perform(async () => {
-    const selfId = api.getSession()?.accountId || ""; await ensureProfiles([userId]);
-    const dto = await api.request<ConversationDto>("/api/chat/conversations", { method: "POST", body: { participantIds: [userId] } }), data = await pages<MessageDto>(`/api/chat/conversations/${encodeURIComponent(dto.id)}/messages`);
-    await api.request(`/api/chat/conversations/${encodeURIComponent(dto.id)}/read`, { method: "POST" }); conversationIndex.current.set(dto.id, userId);
-    data.forEach(message => knownMessageIds.current.add(message.id));
-    // ponytail: existing UI renders full history; add windowed pagination when conversations grow.
-    setConversations(current => ({ ...current, [userId]: { id: dto.id, participantId: userId, unread: 0, messages: mergeMessages(current[userId]?.messages || [], data.slice().reverse().map(message => toMessage(message, selfId))) } }));
-  }), [perform, ensureProfiles]);
+  const openConversation = useCallback((targetKey: string) => perform(async () => {
+    const selfId = api.getSession()?.accountId || "";
+    const fpTarget = parseFanpageConversationId(targetKey);
+    if (fpTarget) {
+      const { fanpageId, recipientId } = fpTarget;
+      const isCustomer = recipientId === selfId;
+      const ownIdentityId = isCustomer ? selfId : fanpageId;
+      await ensureFanpageProfile(fanpageId).catch(() => null);
+      if (!isCustomer) await ensureProfiles([recipientId]);
+      try {
+        const data = await pages<MessageDto>(`/api/chat/conversations/${encodeURIComponent(targetKey)}/messages`);
+        await api.request(`/api/chat/conversations/${encodeURIComponent(targetKey)}/read`, { method: "POST" });
+        conversationIndex.current.set(targetKey, targetKey);
+        data.forEach(message => knownMessageIds.current.add(message.id));
+        clearChatLock([targetKey], "FANPAGE_CHAT_NOT_ALLOWED");
+        const mapped = data.slice().reverse().map(message => toMessage(message, ownIdentityId));
+        if (isCustomer) {
+          setConversations(current => ({
+            ...current,
+            [targetKey]: {
+              id: targetKey,
+              participantId: recipientId,
+              fanpageId,
+              unread: 0,
+              messages: mergeMessages(current[targetKey]?.messages || [], mapped),
+            },
+          }));
+        } else {
+          setFanpageConversations(current => {
+            const fpMap = current[fanpageId] || {};
+            return {
+              ...current,
+              [fanpageId]: {
+                ...fpMap,
+                [targetKey]: {
+                  id: targetKey,
+                  participantId: recipientId,
+                  fanpageId,
+                  unread: 0,
+                  messages: mergeMessages(fpMap[targetKey]?.messages || [], mapped),
+                },
+              },
+            };
+          });
+        }
+      } catch (failure) {
+        if (failure instanceof SessionChangedError) throw failure;
+        if (isFanpageRevokedError(failure, targetKey)) {
+          setThreadLocks(current => ({ ...current, [targetKey]: "FANPAGE_CHAT_NOT_ALLOWED" }));
+          writeToast(mapChatRequestError(failure, "open_conversation", localeRef.current, targetKey));
+          return;
+        }
+        if (failure instanceof ApiError && failure.code === "BLOCKED") {
+          setThreadLocks(current => ({ ...current, [targetKey]: "BLOCKED" }));
+          throw new ApiError(mapChatRequestError(failure, "open_conversation", localeRef.current, targetKey), failure.status, failure.code);
+        }
+        throw failure;
+      }
+      return;
+    }
+
+    await ensureProfiles([targetKey]);
+    try {
+      const dto = await api.request<ConversationDto>("/api/chat/conversations", { method: "POST", body: { participantIds: [targetKey] } });
+      const data = await pages<MessageDto>(`/api/chat/conversations/${encodeURIComponent(dto.id)}/messages`);
+      await api.request(`/api/chat/conversations/${encodeURIComponent(dto.id)}/read`, { method: "POST" });
+      conversationIndex.current.set(dto.id, targetKey);
+      data.forEach(message => knownMessageIds.current.add(message.id));
+      clearChatLock([targetKey, dto.id], "CHAT_REQUEST_REQUIRED");
+      // ponytail: existing UI renders full history; add windowed pagination when conversations grow.
+      setConversations(current => ({ ...current, [targetKey]: { id: dto.id, participantId: targetKey, unread: 0, messages: mergeMessages(current[targetKey]?.messages || [], data.slice().reverse().map(message => toMessage(message, selfId))) } }));
+    } catch (failure) {
+      if (failure instanceof SessionChangedError) throw failure;
+      if (failure instanceof ApiError && failure.status === 403 && failure.code === "CHAT_REQUEST_REQUIRED") {
+        setThreadLocks(current => ({ ...current, [targetKey]: "CHAT_REQUEST_REQUIRED" }));
+        void refreshChatRequests().catch(() => {});
+        return;
+      }
+      if (failure instanceof ApiError && failure.status === 403 && failure.code === "BLOCKED") {
+        setThreadLocks(current => ({ ...current, [targetKey]: "BLOCKED" }));
+        void refreshChatRequests().catch(() => {});
+        throw new ApiError(mapChatRequestError(failure, "open_conversation", localeRef.current), 403, "BLOCKED");
+      }
+      throw failure;
+    }
+  }), [perform, ensureProfiles, ensureFanpageProfile, clearChatLock, refreshChatRequests]);
   const receiveMessage = useCallback(async (dto: MessageDto) => {
     const selfId = api.getSession()?.accountId; if (!selfId) return;
+    const fpTarget = parseFanpageConversationId(dto.conversationId);
+    if (fpTarget) {
+      const { fanpageId, recipientId } = fpTarget;
+      const isCustomer = recipientId === selfId;
+      const ownIdentityId = isCustomer ? selfId : fanpageId;
+      const message = toMessage(dto, ownIdentityId);
+      knownMessageIds.current.add(dto.id);
+      conversationIndex.current.set(dto.conversationId, dto.conversationId);
+      void ensureFanpageProfile(fanpageId).catch(() => null);
+      if (!isCustomer) void ensureProfiles([recipientId]).catch(() => {});
+      const reading = isReadingThread(dto.conversationId);
+      const isUnread = isCustomer
+        ? (!message.own && !dto.readBy?.includes(selfId))
+        : (dto.senderId !== fanpageId && !dto.readBy?.includes(fanpageId));
+      if (reading && isUnread) {
+        void api.request(`/api/chat/conversations/${encodeURIComponent(dto.conversationId)}/read`, { method: "POST" }).catch(failure => {
+          if (!(failure instanceof SessionChangedError)) writeToast("Đã nhận tin. Chưa đồng bộ được trạng thái đã đọc.");
+        });
+      }
+      if (isCustomer) {
+        setConversations(current => {
+          const chat = current[dto.conversationId] || { id: dto.conversationId, participantId: recipientId, fanpageId, unread: 0, messages: [] };
+          if (chat.messages.some(item => item.id === dto.id)) return current;
+          return { ...current, [dto.conversationId]: { ...chat, messages: [...chat.messages, message], unread: reading ? 0 : chat.unread + (isUnread ? 1 : 0) } };
+        });
+      } else {
+        setFanpageConversations(current => {
+          const fpMap = current[fanpageId] || {};
+          const chat = fpMap[dto.conversationId] || { id: dto.conversationId, participantId: recipientId, fanpageId, unread: 0, messages: [] };
+          if (chat.messages.some(item => item.id === dto.id)) return current;
+          return {
+            ...current,
+            [fanpageId]: {
+              ...fpMap,
+              [dto.conversationId]: { ...chat, messages: [...chat.messages, message], unread: reading ? 0 : chat.unread + (isUnread ? 1 : 0) },
+            },
+          };
+        });
+      }
+      const pending = pendingSends.current.get(dto.conversationId);
+      if (pending && !pending.knownIds.has(dto.id) && dto.senderId === pending.ownIdentityId && (dto.content || "") === pending.text && (dto.mediaUrl || undefined) === pending.mediaUrl) {
+        clearTimeout(pending.timeout); pending.resolve(); pendingSends.current.delete(dto.conversationId);
+      }
+      return;
+    }
+
     let userId = conversationIndex.current.get(dto.conversationId); if (!userId) { await loadConversations(); userId = conversationIndex.current.get(dto.conversationId); } if (!userId) return;
     const key = userId, message = toMessage(dto, selfId);
     knownMessageIds.current.add(dto.id);
-    const reading = window.location.pathname === `/messages/${encodeURIComponent(key)}`;
+    const reading = isReadingThread(key);
     if (reading && !message.own) {
       void api.request(`/api/chat/conversations/${encodeURIComponent(dto.conversationId)}/read`, { method: "POST" }).catch(failure => {
         if (!(failure instanceof SessionChangedError)) writeToast("Đã nhận tin. Chưa đồng bộ được trạng thái đã đọc.");
@@ -883,16 +1231,187 @@ function useSocialState() {
     }
     setConversations(current => { const chat = current[key] || { id: dto.conversationId, participantId: key, unread: 0, messages: [] }; if (chat.messages.some(item => item.id === dto.id)) return current; return { ...current, [key]: { ...chat, messages: [...chat.messages, message], unread: reading ? 0 : chat.unread + (message.own ? 0 : 1) } }; });
     const pending = pendingSends.current.get(dto.conversationId);
-    if (pending && !pending.knownIds.has(dto.id) && dto.senderId === selfId && (dto.content || "") === pending.text && (dto.mediaUrl || undefined) === pending.mediaUrl) { clearTimeout(pending.timeout); pending.resolve(); pendingSends.current.delete(dto.conversationId); }
-  }, [loadConversations]);
-  const sendMessage = useCallback((userId: string, text: string, metadata: { mediaUrl?: string } = {}) => perform(async () => {
-    await ensureProfiles([userId]); const conversation = await api.request<ConversationDto>("/api/chat/conversations", { method: "POST", body: { participantIds: [userId] } }); conversationIndex.current.set(conversation.id, userId);
+    if (pending && !pending.knownIds.has(dto.id) && dto.senderId === pending.ownIdentityId && (dto.content || "") === pending.text && (dto.mediaUrl || undefined) === pending.mediaUrl) { clearTimeout(pending.timeout); pending.resolve(); pendingSends.current.delete(dto.conversationId); }
+  }, [loadConversations, ensureFanpageProfile, ensureProfiles, isReadingThread]);
+  const receiveChatError = useCallback((raw: unknown) => {
+    const err = parseChatSendError(raw);
+    if (!err) return;
+    let matchedKey: string | null = null;
+    let matchedPending: PendingSend | undefined;
+    if (err.clientMessageId) {
+      for (const [key, pending] of pendingSends.current.entries()) {
+        if (pending.clientMessageId === err.clientMessageId) {
+          matchedKey = key;
+          matchedPending = pending;
+          break;
+        }
+      }
+    }
+    if (!matchedPending && err.conversationId) {
+      const pending = pendingSends.current.get(err.conversationId);
+      if (pending) {
+        matchedKey = err.conversationId;
+        matchedPending = pending;
+      }
+    }
+    const lockReason: ThreadLockReason | null = isFanpageRevokedError(err, err.conversationId)
+      ? "FANPAGE_CHAT_NOT_ALLOWED"
+      : err.code === "BLOCKED" || err.code === "CHAT_REQUEST_REQUIRED" || err.code === "FANPAGE_CHAT_NOT_ALLOWED"
+        ? err.code
+        : null;
+    if (lockReason && err.conversationId) {
+      const lockKey = isFanpageConversationId(err.conversationId)
+        ? err.conversationId
+        : (conversationIndex.current.get(err.conversationId) ?? err.conversationId);
+      setThreadLocks(current => ({ ...current, [lockKey]: lockReason }));
+    }
+    const translated = mapChatRequestError(err, "send_message", localeRef.current, err.conversationId);
+    writeToast(translated);
+    if (matchedPending && matchedKey) {
+      clearTimeout(matchedPending.timeout);
+      pendingSends.current.delete(matchedKey);
+      matchedPending.reject(new ApiError(translated, err.status, err.code ?? undefined));
+    }
+  }, []);
+  const receiveChatRequest = useCallback((raw: unknown) => {
+    const req = parseChatRequest(raw);
+    if (!req) return;
+    const selfId = api.getSession()?.accountId || "";
+    if (req.status === "PENDING" && req.recipientId === selfId) {
+      setIncomingChatRequests(current => [req, ...current.filter(item => item.id !== req.id)]);
+      if (req.fanpageId) {
+        void ensureFanpageProfile(req.fanpageId).catch(() => null);
+      } else if (req.senderId) {
+        void ensureProfiles([req.senderId]).catch(() => {});
+      }
+      return;
+    }
+    if (req.status === "ACCEPTED") {
+      setIncomingChatRequests(current => current.filter(item => item.id !== req.id));
+      setOutgoingChatRequests(current => current.filter(item => item.id !== req.id));
+      if (req.fanpageId) {
+        const fpId = req.fanpageId;
+        setFanpageOutgoingChatRequests(current => {
+          const list = current[fpId];
+          if (!list) return current;
+          return { ...current, [fpId]: list.filter(item => item.id !== req.id) };
+        });
+      }
+      const mappedKey = req.conversationId ? conversationIndex.current.get(req.conversationId) : undefined;
+      clearChatLock(
+        [req.conversationId, mappedKey, req.recipientId, req.fanpageId === null ? req.senderId : undefined],
+        "CHAT_REQUEST_REQUIRED",
+      );
+      void loadConversations().catch(() => {});
+      if (req.fanpageId && loadedFanpageIdsRef.current.has(req.fanpageId)) {
+        void loadFanpageInbox(req.fanpageId).catch(() => {});
+      }
+    }
+  }, [ensureFanpageProfile, ensureProfiles, clearChatLock, loadConversations, loadFanpageInbox]);
+  const sendChatRequest = useCallback(async (input: { recipientId: string; fanpageId?: string; note?: string }) => {
+    try {
+      const created = await chatRequestApi.sendChatRequest(input);
+      if (created.status === "PENDING") {
+        if (created.fanpageId != null) {
+          const fpId = created.fanpageId;
+          setFanpageOutgoingChatRequests(current => {
+            const list = current[fpId] || [];
+            return { ...current, [fpId]: [created, ...list.filter(item => item.id !== created.id)] };
+          });
+        } else {
+          setOutgoingChatRequests(current => [created, ...current.filter(item => item.id !== created.id)]);
+        }
+      }
+      return created;
+    } catch (failure) {
+      if (failure instanceof SessionChangedError) throw failure;
+      const code = failure instanceof ApiError ? failure.code : undefined;
+      const status = failure instanceof ApiError ? failure.status : 0;
+      const translated = mapChatRequestError(failure, "send_request", localeRef.current);
+      if (code !== "REVERSE_REQUEST_PENDING" && code !== "ALREADY_FRIENDS" && code !== "CHAT_ALREADY_OPEN") {
+        writeToast(translated);
+      }
+      if (code === "BLOCKED") {
+        setThreadLocks(current => ({ ...current, [input.recipientId]: "BLOCKED" }));
+      }
+      throw new ApiError(translated, status, code);
+    }
+  }, [chatRequestApi]);
+  const acceptChatRequest = useCallback(async (id: string) => {
+    try {
+      const accepted = await chatRequestApi.acceptChatRequest(id);
+      setIncomingChatRequests(current => current.filter(item => item.id !== id));
+      if (accepted.senderId) {
+        setOutgoingChatRequests(current =>
+          current.filter(item => !(item.fanpageId === null && item.recipientId === accepted.senderId)),
+        );
+      }
+      const mappedKey = accepted.conversationId ? conversationIndex.current.get(accepted.conversationId) : undefined;
+      clearChatLock(
+        [accepted.conversationId, mappedKey, accepted.fanpageId === null ? accepted.senderId : undefined],
+        "CHAT_REQUEST_REQUIRED",
+      );
+      if (accepted.fanpageId) {
+        await ensureFanpageProfile(accepted.fanpageId).catch(() => null);
+      }
+      await loadConversations().catch(() => {});
+      return accepted;
+    } catch (failure) {
+      if (failure instanceof SessionChangedError) throw failure;
+      const code = failure instanceof ApiError ? failure.code : undefined;
+      const status = failure instanceof ApiError ? failure.status : 0;
+      const translated = mapChatRequestError(failure, "accept_request", localeRef.current);
+      writeToast(translated);
+      throw new ApiError(translated, status, code);
+    }
+  }, [chatRequestApi, clearChatLock, ensureFanpageProfile, loadConversations]);
+  const rejectChatRequest = useCallback(async (id: string) => {
+    try {
+      const rejected = await chatRequestApi.rejectChatRequest(id);
+      setIncomingChatRequests(current => current.filter(item => item.id !== id));
+      return rejected;
+    } catch (failure) {
+      if (failure instanceof SessionChangedError) throw failure;
+      const code = failure instanceof ApiError ? failure.code : undefined;
+      const status = failure instanceof ApiError ? failure.status : 0;
+      const translated = mapChatRequestError(failure, "reject_request", localeRef.current);
+      writeToast(translated);
+      throw new ApiError(translated, status, code);
+    }
+  }, [chatRequestApi]);
+  const reconnectChat = useCallback(async () => {
+    await chatSocket.current?.reconnect();
+  }, []);
+  const sendMessage = useCallback((targetKey: string, text: string, metadata: { mediaUrl?: string } = {}) => perform(async () => {
+    const selfId = api.getSession()?.accountId || "";
+    const fpTarget = parseFanpageConversationId(targetKey);
+    let conversationId = targetKey;
+    let ownIdentityId = selfId;
+    if (fpTarget) {
+      ownIdentityId = fpTarget.recipientId === selfId ? selfId : fpTarget.fanpageId;
+    } else {
+      await ensureProfiles([targetKey]);
+      try {
+        const conversation = await api.request<ConversationDto>("/api/chat/conversations", { method: "POST", body: { participantIds: [targetKey] } });
+        conversationId = conversation.id;
+        conversationIndex.current.set(conversationId, targetKey);
+      } catch (failure) {
+        if (failure instanceof SessionChangedError) throw failure;
+        if (failure instanceof ApiError && failure.status === 403 && (failure.code === "CHAT_REQUEST_REQUIRED" || failure.code === "BLOCKED")) {
+          const code = failure.code;
+          setThreadLocks(current => ({ ...current, [targetKey]: code }));
+          throw new ApiError(mapChatRequestError(failure, "send_message", localeRef.current), 403, code);
+        }
+        throw failure;
+      }
+    }
     const socket = chatSocket.current; if (!socket) throw new ApiError("Chat đang khởi tạo kết nối. Nội dung vẫn được giữ lại, hãy thử lại.", 0); await socket.connect();
-    if (pendingSends.current.has(conversation.id)) throw new ApiError("Tin nhắn trước đang chờ backend xác nhận.", 0);
+    if (pendingSends.current.has(conversationId)) throw new ApiError("Tin nhắn trước đang chờ backend xác nhận.", 0);
+    const clientMessageId = globalThis.crypto?.randomUUID?.() ?? `cm-${Date.now()}-${++sendSeqRef.current}`;
     await new Promise<void>((resolve, reject) => {
-      const timeout = setTimeout(() => { pendingSends.current.delete(conversation.id); reject(new ApiError("Chưa nhận được xác nhận gửi tin. Hãy kiểm tra lịch sử trước khi thử lại.", 0)); }, 12_000);
-      pendingSends.current.set(conversation.id, { text: text.trim(), ...metadata, knownIds: new Set(knownMessageIds.current), resolve, reject, timeout });
-      try { socket.send("/app/chat.send", { conversationId: conversation.id, content: text.trim(), ...metadata }); } catch (failure) { clearTimeout(timeout); pendingSends.current.delete(conversation.id); reject(failure); }
+      const timeout = setTimeout(() => { pendingSends.current.delete(conversationId); reject(new ApiError("Chưa nhận được xác nhận gửi tin. Hãy kiểm tra lịch sử trước khi thử lại.", 0)); }, 12_000);
+      pendingSends.current.set(conversationId, { clientMessageId, ownIdentityId, text: text.trim(), ...metadata, knownIds: new Set(knownMessageIds.current), resolve, reject, timeout });
+      try { socket.send("/app/chat.send", { conversationId, content: text.trim(), ...metadata, clientMessageId }); } catch (failure) { clearTimeout(timeout); pendingSends.current.delete(conversationId); reject(failure); }
     });
   }), [perform, ensureProfiles]);
   const sharePost = useCallback((id: string, recipients: string[], from: { x: number; y: number }) => perform(async () => {
@@ -903,6 +1422,7 @@ function useSocialState() {
     void Promise.resolve().then(() => {
       api.restoreSession();
       const storedLocale = loadStoredLocale();
+      localeRef.current = storedLocale;
       setLocaleState(storedLocale);
       if (typeof document !== "undefined") document.documentElement.lang = storedLocale;
       try {
@@ -919,6 +1439,7 @@ function useSocialState() {
     void Promise.resolve().then(async () => {
       if (!active) return;
       profileCache.current.clear(); profilePending.current.clear(); profileLoadSeqRef.current.clear(); blockedRef.current.clear(); conversationIndex.current.clear(); requestCache.current.clear();
+      fanpageProfileCache.current.clear(); fanpageProfilePending.current.clear(); loadedFanpageIdsRef.current.clear();
       fetchedPlaceIds.current.clear();
       savedInFlightRef.current.clear();
       savedLoadSeqRef.current++;
@@ -926,6 +1447,7 @@ function useSocialState() {
       uploadedFiles.current = new WeakMap();
       setPeople([emptySelf]); setPosts([]); setFeedIds([]); setConversations({}); setPlacesById({}); setPlaceRevisions({}); setReviewRatingRevisions({});
       setFriends([]); setRequests([]); setFollowing([]); updateSaved([]); setSavedSynced(false); setNotifications([]); setError(""); setLoading(false);
+      setIncomingChatRequests([]); setOutgoingChatRequests([]); setFanpageOutgoingChatRequests({}); setThreadLocks({}); setFanpageProfiles({}); setFanpageConversations({}); setChatConnectionState("disconnected");
       // Review Focus #5: Account A's blocks and relations must never survive into Account B.
       setBlocked([]); setFriendshipStatuses({}); setProfilePostIds({});
       writePreview(null); setDraftAccount(""); setPreferences({ audience: "Public", notifications: true });
@@ -953,24 +1475,41 @@ function useSocialState() {
     };
     const boot = () => { void api.request("/api/auth/me").then(() => {
       if (!active) return;
-      const chat = new StompConnection({ url: () => endpoint("/ws"), destination: "/user/queue/messages", onStatus: connected => {
-        setChatConnected(connected);
-        if (connected) void loadConversations().catch(failure => { if (!(failure instanceof SessionChangedError)) writeToast("Đã nối lại chat. Chưa tải bù được lịch sử; hãy mở lại cuộc trò chuyện để thử lại."); });
-        if (!connected) {
-          pendingSends.current.forEach(pending => { clearTimeout(pending.timeout); pending.reject(new ApiError("Kết nối chat bị ngắt trước khi xác nhận. Nội dung vẫn được giữ lại.", 0)); });
+      const chat = new StompConnection({
+        url: () => endpoint("/ws"),
+        destination: "/user/queue/messages",
+        subscriptions: [
+          { id: "user-messages", destination: "/user/queue/messages", onMessage: data => { void receiveMessage(data as MessageDto).catch(() => {}); } },
+          { id: "user-errors", destination: "/user/queue/errors", onMessage: data => { receiveChatError(data); } },
+          { id: "user-chat-requests", destination: "/user/queue/chat-requests", onMessage: data => { receiveChatRequest(data); } },
+        ],
+        onStateChange: state => setChatConnectionState(state),
+        onStatus: connected => {
+          setChatConnected(connected);
+          if (connected) {
+            void loadConversations().catch(failure => { if (!(failure instanceof SessionChangedError)) writeToast("Đã nối lại chat. Chưa tải bù được lịch sử; hãy mở lại cuộc trò chuyện để thử lại."); });
+            void refreshChatRequests().catch(() => {});
+            for (const fpId of loadedFanpageIdsRef.current) {
+              void loadFanpageInbox(fpId).catch(() => {});
+            }
+          }
+          if (!connected) {
+            pendingSends.current.forEach(pending => { clearTimeout(pending.timeout); pending.reject(new ApiError("Kết nối chat bị ngắt trước khi xác nhận. Nội dung vẫn được giữ lại.", 0)); });
+            pendingSends.current.clear();
+          }
+        },
+        onMessage: data => { void receiveMessage(data as MessageDto).catch(() => {}); },
+        // AT-37: a remote block arrives as a STOMP ERROR frame and the socket closes immediately after,
+        // so the reason has to be attached to every in-flight send before onStatus(false) overwrites it
+        // with the generic disconnect copy. A real network drop never carries a reason.
+        onError: message => {
+          const translated = mapRelationshipError(message, "message");
+          writeToast(translated);
+          const status = /block|blocked|chặn/i.test(message) ? 403 : 0;
+          pendingSends.current.forEach(pending => { clearTimeout(pending.timeout); pending.reject(new ApiError(translated, status)); });
           pendingSends.current.clear();
-        }
-      }, onMessage: data => { void receiveMessage(data as MessageDto).catch(() => {}); },
-      // AT-37: a remote block arrives as a STOMP ERROR frame and the socket closes immediately after,
-      // so the reason has to be attached to every in-flight send before onStatus(false) overwrites it
-      // with the generic disconnect copy. A real network drop never carries a reason.
-      onError: message => {
-        const translated = mapRelationshipError(message, "message");
-        writeToast(translated);
-        const status = /block|blocked|chặn/i.test(message) ? 403 : 0;
-        pendingSends.current.forEach(pending => { clearTimeout(pending.timeout); pending.reject(new ApiError(translated, status)); });
-        pendingSends.current.clear();
-      } });
+        },
+      });
       const notify = new StompConnection({ url: () => endpoint("/ws-notifications"), destination: "/user/queue/notifications", onMessage: () => { void refreshNotifications().catch(() => {}); } });
       chatSocket.current = chat; notificationSocket.current = notify; void chat.connect().catch(() => {}); void notify.connect().catch(() => {});
     }).catch(failure => {
@@ -980,7 +1519,11 @@ function useSocialState() {
     }); }; boot();
     const polling = setInterval(() => {
       if (!active || !api.getSession()) return;
-      void refreshNotifications().catch(() => {}); if (!chatSocket.current?.isConnected()) void loadConversations().catch(() => {});
+      void refreshNotifications().catch(() => {});
+      if (!chatSocket.current?.isConnected()) {
+        void loadConversations().catch(() => {});
+        void refreshChatRequests().catch(() => {});
+      }
     }, 15_000);
     const sends = pendingSends.current;
     return () => {
@@ -988,7 +1531,7 @@ function useSocialState() {
       sends.forEach(pending => { clearTimeout(pending.timeout); pending.reject(new SessionChangedError()); }); sends.clear();
     };
     // Reconnect reads the latest token; do not restart sockets on token refresh.
-  }, [ready, session?.accountId, receiveMessage, refreshNotifications, loadConversations]);
+  }, [ready, session?.accountId, receiveMessage, receiveChatError, receiveChatRequest, refreshNotifications, loadConversations, refreshChatRequests, loadFanpageInbox]);
   useEffect(() => {
     if (!draftAccount || draftAccount !== session?.accountId) return;
     try { localStorage.setItem(`vibesocial.drafts.${draftAccount}`, JSON.stringify({ text: composerDraft.text, audience: composerDraft.audience, messages: messageDrafts, preferences })); }
@@ -1016,7 +1559,7 @@ function useSocialState() {
     );
   }, [ready, posts, loadPlaceSummary]);
   useEffect(() => { document.documentElement.dataset.theme = theme; document.documentElement.classList.toggle("dark", theme === "dark"); }, [theme]);
-  useEffect(() => { document.documentElement.lang = locale; }, [locale]);
+  useEffect(() => { localeRef.current = locale; document.documentElement.lang = locale; }, [locale]);
   useEffect(() => { if (!toast) return; const timer = setTimeout(() => writeToast(""), 4200); return () => clearTimeout(timer); }, [toast]);
   const setPreview = useCallback((value: Preview | null) => { if (value) previewFocus.current = document.activeElement as HTMLElement; writePreview(value); }, []);
   const trackObjectURL = useCallback((url: string, blob: Blob) => { objectURLs.current.set(url, blob); }, []);
@@ -1051,7 +1594,9 @@ function useSocialState() {
     storageStatus: locale === "en"
       ? "Drafts & preferences stay in this browser; account and social data live on the backend."
       : "Bản nháp/tùy chọn lưu theo tài khoản trên trình duyệt; dữ liệu nghiệp vụ lưu ở backend.", storageError,
-    toast, setToast, shareFlight, clearShareFlight, chatConnected,
+    toast, setToast, shareFlight, clearShareFlight, chatConnected, chatConnectionState,
+    incomingChatRequests, outgoingChatRequests, fanpageOutgoingChatRequests, threadLocks, fanpageProfiles, fanpageConversations,
+    refreshChatRequests, sendChatRequest, acceptChatRequest, rejectChatRequest, loadFanpageInbox, reconnectChat, ensureFanpageProfile,
     createPost, createTypedPost, upgradePostVisibility, openComposer, openComposerForPlace, composerSignal,
     editPost, editSharePost, editReviewPost, submitCommunityRating, refreshPlaceSummary, deletePost, addComment, loadComments, editComment, deleteComment, reactToPost, toggleSave, reportPost,
     loadPost, loadProfile, clearProfilePosts, searchPeople, updateProfile, updateAvatar, updateCover, toggleFollow, acceptFriend, declineFriend, cancelFriendRequest, requestFriend, removeFriend, blockUser, unblockUser,
@@ -1074,6 +1619,20 @@ export type SocialContextValue = Omit<
   | "savedSynced"
   | "refreshSaved"
   | "toggleSave"
+  | "incomingChatRequests"
+  | "outgoingChatRequests"
+  | "fanpageOutgoingChatRequests"
+  | "chatConnectionState"
+  | "threadLocks"
+  | "fanpageProfiles"
+  | "fanpageConversations"
+  | "refreshChatRequests"
+  | "sendChatRequest"
+  | "acceptChatRequest"
+  | "rejectChatRequest"
+  | "loadFanpageInbox"
+  | "reconnectChat"
+  | "ensureFanpageProfile"
 > & {
   clearProfilePosts?: RawSocialState["clearProfilePosts"];
   placesById?: RawSocialState["placesById"];
@@ -1087,6 +1646,20 @@ export type SocialContextValue = Omit<
   savedSynced?: RawSocialState["savedSynced"];
   refreshSaved?: RawSocialState["refreshSaved"];
   toggleSave: (id: string) => Promise<ToggleSaveResult | void>;
+  incomingChatRequests?: RawSocialState["incomingChatRequests"];
+  outgoingChatRequests?: RawSocialState["outgoingChatRequests"];
+  fanpageOutgoingChatRequests?: RawSocialState["fanpageOutgoingChatRequests"];
+  chatConnectionState?: RawSocialState["chatConnectionState"];
+  threadLocks?: RawSocialState["threadLocks"];
+  fanpageProfiles?: RawSocialState["fanpageProfiles"];
+  fanpageConversations?: RawSocialState["fanpageConversations"];
+  refreshChatRequests?: RawSocialState["refreshChatRequests"];
+  sendChatRequest?: RawSocialState["sendChatRequest"];
+  acceptChatRequest?: RawSocialState["acceptChatRequest"];
+  rejectChatRequest?: RawSocialState["rejectChatRequest"];
+  loadFanpageInbox?: RawSocialState["loadFanpageInbox"];
+  reconnectChat?: RawSocialState["reconnectChat"];
+  ensureFanpageProfile?: RawSocialState["ensureFanpageProfile"];
 };
 const SocialContext = createContext<SocialContextValue | null>(null);
 export function SocialProvider({ children }: { children: ReactNode }) {

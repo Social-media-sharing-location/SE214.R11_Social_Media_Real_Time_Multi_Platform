@@ -10,12 +10,13 @@ import * as placePostContract from '../src/lib/place-post-contract.ts';
 const jsx = (type, props) => ({ type, props });
 const flatten = tree => Array.isArray(tree) ? tree.flatMap(flatten) : tree && typeof tree === 'object' ? [tree, ...flatten(tree.props?.children)] : [];
 
-function renderShell({ pathname, session = null, ready = true, selfId = '', locale = 'vi', people = [] }) {
+function renderShell({ pathname, session = null, ready = true, selfId = '', locale = 'vi', people = [], conversations = {}, incomingChatRequests = undefined }) {
   const redirects = [];
   const effects = [];
   const social = {
     self: { id: selfId, name: selfId ? 'Nguyễn Thiên Sơn' : '', avatar: 'share_avatar_circle.png' },
-    people, following: [], blocked: [], requests: [], conversations: {}, notifications: [],
+    people, following: [], blocked: [], requests: [], conversations, notifications: [],
+    ...(incomingChatRequests !== undefined ? { incomingChatRequests } : {}),
     feedPosts: [],
     theme: 'light', setTheme() {}, locale, setLocale() {}, toast: '', shareFlight: null, clearShareFlight() {},
     storageError: '', session, ready, loading: false, error: '', logout: async () => {},
@@ -192,4 +193,29 @@ test('SE214-36: SpatialMapRail exposes /places discovery CTA link in vi and en',
     assert.equal(exploreLink?.props?.href, '/places');
     assert.ok(JSON.stringify(exploreLink).includes(expected));
   }
+});
+
+test('SE214-45: #messagesBadge sums unread messages and incomingChatRequests count when > 0', () => {
+  const withRequests = renderShell({
+    pathname: '/',
+    session: { accountId: 'u1', accessToken: 'tok' },
+    ready: true,
+    selfId: 'u1',
+    conversations: { u2: { unread: 2, messages: [] } },
+    incomingChatRequests: [{ id: 'cr-1', status: 'PENDING' }],
+  });
+  const badge = withRequests.nodes.find(n => n.props?.id === 'messagesBadge');
+  assert.ok(badge, '#messagesBadge rendered when unread + incomingChatRequests > 0');
+  assert.equal(badge.props.children, 3);
+
+  const onlyRequest = renderShell({
+    pathname: '/',
+    session: { accountId: 'u1', accessToken: 'tok' },
+    ready: true,
+    selfId: 'u1',
+    conversations: {},
+    incomingChatRequests: [{ id: 'cr-1', status: 'PENDING' }],
+  });
+  const reqOnlyBadge = onlyRequest.nodes.find(n => n.props?.id === 'messagesBadge');
+  assert.equal(reqOnlyBadge?.props?.children, 1);
 });

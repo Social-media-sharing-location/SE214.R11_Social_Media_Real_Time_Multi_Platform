@@ -1,3 +1,4 @@
+import type { ThreadLockReason } from "./chat-request-contract.ts";
 import type { FanpageReviewReply } from "./place-contract.ts";
 import type { DeepReviewDraftRow, PlaceTarget } from "./place-post-contract.ts";
 import type { ProfileGender } from "./profile-contract.ts";
@@ -30,7 +31,15 @@ export type Message = {
   own: boolean;
   sharedPost?: SharedPost;
 };
-export type Conversation = { id?: string; participantId?: string; unread: number; messages: Message[] };
+export type Conversation = {
+  id?: string;
+  participantId?: string;
+  fanpageId?: string;
+  chatRequestId?: string;
+  lockedReason?: ThreadLockReason;
+  unread: number;
+  messages: Message[];
+};
 export type Attachment = {
   file?: File;
   url: string;

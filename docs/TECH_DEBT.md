@@ -22,6 +22,7 @@ Tài liệu này tổng hợp toàn bộ các hạng mục nợ kỹ thuật, c�
 | **`TD-FE-01`** | `frontend-web` | PR #14 | `@NguyenAnhTuM10` | Thấp | **Đã xử lý** | Không tự đăng xuất khi gặp 403 tạm thời và bổ sung exponential backoff khi refresh |
 | **`TD-FE-02`** | `services/user-service` | PR #64 (SE214-38) | `@NguyenAnhTuM10` | Thấp | Để lại cho owner | Bổ sung tự động hủy quan hệ Follow hai chiều khi thực hiện Block ở Backend |
 | **`TD-REACTION-01`** | `services/reaction-service` | PR #122 (SE214-76) | `@NguyenAnhTuM10` | Thấp | Hoãn (chờ batch access RPC) | Thay kiểm quyền từng mục trong `SavedItemService.listMine` bằng batch access endpoint ở `post-service` |
+| **`TD-NOTIF-01`** | `fanpage-service` / `notification-service` | PR #116 (SE214-66) | `@NguyenAnhTuM10`, `@BoyinGlasses` | Trung bình | Chấp nhận có điều kiện | Sự kiện tiếp quản Place gửi Kafka sau commit, chưa có outbox: broker lỗi lúc gửi thì thông báo bị mất (chỉ ghi log) |
 
 ---
 
@@ -149,3 +150,15 @@ Tài liệu này tổng hợp toàn bộ các hạng mục nợ kỹ thuật, c�
   - `SavedItemService.listMine` hiện kiểm quyền từng mục bằng RPC tuần tự và chặn trên số bản ghi thô được quét (`maxRawScan = Math.min(1000, Math.max(200, targetNeeded * 4))`) để tránh N+1 không giới hạn khi chưa chạm vào `post-service`.
   - Hai hệ quả đi kèm của giới hạn này: (1) `Page.totalElements` trả về chỉ là **cận dưới** (tối đa `offset + pageSize + 1` trong phạm vi `maxRawScan`) đủ để báo `hasNext()`, không phải tổng số mục hợp lệ toàn bảng; (2) nếu toàn bộ 200 bản ghi thô mới nhất ở trang đầu đều bị ẩn/xóa/thu hồi quyền, trang đầu có thể trả rỗng dù phía sau còn mục hợp lệ.
 - **Hướng xử lý tiếp theo:** Bổ sung endpoint kiểm quyền theo lô (batch access) ở `post-service` (hoặc dọn bản ghi saved mồ côi) trong một đợt follow-up riêng khi danh sách lưu lớn hoặc có số liệu đo độ trễ thực tế.
+
+### Nhóm G: Thông báo (`fanpage-service` / `notification-service`)
+
+#### 15. `TD-NOTIF-01`: Bảo đảm gửi sự kiện tiếp quản Place bằng outbox — **Chấp nhận có điều kiện**
+- **Phân hệ / Module:** `services/fanpage-service` (`FanpageVerificationService.sendTakeover`), topic `fanpage-place-verified-events`, `services/notification-service` (`FanpageTakeoverListener`).
+- **Nguồn:** Review PR #116 (`SE214-66`) bởi `@NguyenAnhTuM10` và `@BoyinGlasses`.
+- **Hiện trạng & giới hạn đã ghi nhận (`shortcut:`):**
+  - Sự kiện được gửi trong `afterCommit` sau khi hồ sơ xác minh chuyển `APPROVED`, nên không bao giờ phát sự kiện cho một lần duyệt bị rollback.
+  - Nếu Kafka lỗi đúng lúc gửi (lỗi ném ra ngay hoặc lỗi broker/metadata trả về qua `CompletableFuture`), lần duyệt vẫn trả `APPROVED`, lỗi được ghi `log.error` kèm `verificationId`/`placeId`, nhưng **không có cơ chế gửi lại**: các tác giả REVIEW của Place đó không nhận thông báo tiếp quản.
+  - Phía nhận đã chống trùng theo `fanpage-takeover:{verificationId}:{authorId}`, nên gửi lại cùng sự kiện là an toàn.
+- **Lý do chấp nhận:** Thông báo tiếp quản là thông tin, không ảnh hưởng quyền sở hữu Place hay dữ liệu REVIEW; trạng thái tiếp quản vẫn đúng trên Place dù thông báo bị mất.
+- **Hướng xử lý tiếp theo:** Ghi sự kiện vào bảng outbox trong cùng transaction duyệt, có job gửi lại định kỳ (đánh dấu đã gửi khi Kafka xác nhận). Khóa chống trùng phía `notification-service` giữ nguyên nên không cần đổi listener.
