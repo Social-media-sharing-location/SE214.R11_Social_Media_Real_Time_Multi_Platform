@@ -39,7 +39,7 @@ Rà soát Notification hiện có cho thấy bốn chỗ hở so với AC: (1) s
 **frontend-web**
 
 - Tải danh sách theo `last`/`totalPages`: một trang rỗng do lọc Block không còn làm dừng việc tải các trang cũ hơn.
-- `notificationHref`: thông báo `restricted` hoặc thiếu target chỉ trỏ về `/notifications`; thêm link cho `PLACE` (`/places/{id}`) và `PROPOSAL` (`/proposals` khi bật `NEXT_PUBLIC_PROPOSALS_FIXTURE_PREVIEW=1`, mặc định `/notifications`). Không có actor thì hiển thị "Thông báo".
+- `notificationHref`: thông báo `restricted` hoặc thiếu target chỉ trỏ về `/notifications`; thêm link cho `PLACE` (`/places/{id}`) và `PROPOSAL` (`/proposals`). Không có actor thì hiển thị "Thông báo".
 
 ## Đối chiếu AC
 
