@@ -10,5 +10,6 @@ post-tagged-events
 follow-events
 post-discarded-events
 place-moderation-events
+fanpage-place-verified-events
 admin-audit-events
 chat-request-events
