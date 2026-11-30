@@ -239,4 +239,18 @@ class FanpagePlaceProfileServiceTest {
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.code").value("PERMISSION_DENIED"));
     }
+
+    @Test
+    void internalPlacesByAmenitiesRejectsUnknownAndOversizedAmenityIds() throws Exception {
+        mvc.perform(get("/internal/fanpages/places-by-amenities").param("amenityIds", "wifi,unknown-amenity"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.success").value(false));
+
+        String twentyOne = java.util.stream.IntStream.rangeClosed(1, 21)
+                .mapToObj(i -> "amenity-" + i)
+                .collect(java.util.stream.Collectors.joining(","));
+        mvc.perform(get("/internal/fanpages/places-by-amenities").param("amenityIds", twentyOne))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.success").value(false));
+    }
 }

@@ -1,5 +1,11 @@
 package com.socialapp.fanpage.service;
 
+import com.socialapp.common.event.FanpagePlaceVerifiedEvent;
+import com.socialapp.common.event.KafkaTopics;
+import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.kafka.support.SendResult;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import com.socialapp.common.dto.ApiResponse;
 import com.socialapp.common.dto.ContentAccessResponse;
 import com.socialapp.common.exception.BadRequestException;
@@ -35,6 +41,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 
 @Service
 @RequiredArgsConstructor
@@ -47,6 +54,7 @@ public class FanpageVerificationService {
     private final PlaceClient placeClient;
     private final JdbcTemplate jdbcTemplate;
     private final EntityManager entityManager;
+    private final KafkaTemplate<String, Object> kafkaTemplate;
 
     @Transactional
     public VerificationResponse submitVerification(SubmitVerificationRequest request) {
@@ -196,17 +204,26 @@ public class FanpageVerificationService {
             Fanpage page = fanpageRepository.findById(verification.getFanpageId())
                     .orElseThrow(() -> new ResourceNotFoundException("Fanpage not found: " + verification.getFanpageId()));
 
+            // The takeover moment is taken after the lock and the Place check, so REVIEWs published while
+            // those ran still count as earlier than the takeover.
+            Instant approvedAt = Instant.now();
+
             // Update verification status to APPROVED
             verification.setStatus(VerificationStatus.APPROVED);
             verification.setReviewedBy(adminId);
-            verification.setReviewedAt(now);
+            verification.setReviewedAt(approvedAt);
             verificationRepository.save(verification);
 
             // Grant official status to Fanpage
             page.setVerified(true);
             page.setOfficialPlaceId(verification.getPlaceId());
-            page.setVerifiedAt(now);
+            page.setVerifiedAt(approvedAt);
             fanpageRepository.save(page);
+
+            // Only this first approval announces the takeover; replays returned earlier above.
+            FanpagePlaceVerifiedEvent event = new FanpagePlaceVerifiedEvent(verification.getId(), page.getId(),
+                    verification.getPlaceId(), adminId, approvedAt);
+            afterCommit(() -> sendTakeover(event));
 
             return VerificationResponse.from(verification);
         } else {
@@ -300,6 +317,48 @@ public class FanpageVerificationService {
             log.error("Place lookup error for place {}: {}", placeId, ex.getMessage(), ex);
             throw new BadRequestException("Cannot verify place: Place service is unavailable or encountered an error");
         }
+    }
+
+    /**
+     * A rolled-back approval must not tell anyone that the Fanpage took over the Place.
+     */
+    private static void afterCommit(Runnable action) {
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    action.run();
+                }
+            });
+        } else {
+            action.run();
+        }
+    }
+
+    /**
+     * Runs after the approval committed, so a failing send is logged rather than turning the saved
+     * approval into an error response. {@code send} usually reports broker or metadata errors (such as
+     * a missing topic) through the returned future, not by throwing, so both paths are logged.
+     */
+    private void sendTakeover(FanpagePlaceVerifiedEvent event) {
+        try {
+            CompletableFuture<SendResult<String, Object>> result =
+                    kafkaTemplate.send(KafkaTopics.FANPAGE_PLACE_VERIFIED, event.placeId(), event);
+            if (result != null) {
+                result.whenComplete((sent, failure) -> {
+                    if (failure != null) {
+                        logTakeoverSendFailure(event, failure);
+                    }
+                });
+            }
+        } catch (RuntimeException failure) {
+            logTakeoverSendFailure(event, failure);
+        }
+    }
+
+    private static void logTakeoverSendFailure(FanpagePlaceVerifiedEvent event, Throwable failure) {
+        log.error("Fanpage takeover event for verification {} (place {}) could not be sent after the approval committed",
+                event.verificationId(), event.placeId(), failure);
     }
 
     private boolean isFood(String category) {

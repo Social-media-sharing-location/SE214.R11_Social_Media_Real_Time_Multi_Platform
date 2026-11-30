@@ -126,6 +126,12 @@ test('SE214-36 Place discovery & filter keys exist in both vi and en dictionarie
     'places.seamAttributesHint',
     'places.seamAmenitiesTitle',
     'places.seamAmenitiesHint',
+    'places.filterAttributesLabel',
+    'places.filterAmenitiesLabel',
+    'places.amenitiesLoading',
+    'places.amenitiesFallbackNotice',
+    'places.activeFiltersLabel',
+    'places.removeFilter',
   ];
   for (const key of required) {
     assert.ok(DICTIONARY.vi[key]?.trim(), `vi missing ${key}`);
@@ -137,6 +143,8 @@ test('SE214-36 Place discovery & filter keys exist in both vi and en dictionarie
   assert.match(translate('en', 'places.resultsSummary', { total: 12 }), /12/);
   assert.match(translate('vi', 'places.pageIndicator', { page: 2, total: 5 }), /2.*5/);
   assert.match(translate('en', 'places.pageIndicator', { page: 2, total: 5 }), /2.*5/);
+  assert.match(translate('vi', 'places.removeFilter', { label: 'Wi-Fi' }), /Wi-Fi/);
+  assert.match(translate('en', 'places.removeFilter', { label: 'Wi-Fi' }), /Wi-Fi/);
 });
 
 test('SE214-34 place pros/cons keys exist in both vi and en dictionaries and interpolate {count}/{pct}', () => {
@@ -190,4 +198,45 @@ test('SE214-76 Saved UI keys exist in both vi and en dictionaries', () => {
     assert.ok(DICTIONARY.vi[key]?.trim(), `vi missing ${key}`);
     assert.ok(DICTIONARY.en[key]?.trim(), `en missing ${key}`);
   }
+});
+
+test('SE214-45 chat request & Fanpage inbox keys exist in both vi and en dictionaries', () => {
+  const required = [
+    'messages.tabChats',
+    'messages.tabRequests',
+    'messages.incomingTab',
+    'messages.outgoingTab',
+    'messages.statusPending',
+    'messages.statusAccepted',
+    'messages.statusRejected',
+    'messages.acceptRequest',
+    'messages.rejectRequest',
+    'messages.openConversation',
+    'messages.retryRequest',
+    'messages.sendRequest',
+    'messages.sendingRequest',
+    'messages.noteLabel',
+    'messages.notePlaceholder',
+    'messages.noteLimit',
+    'messages.gateTitle',
+    'messages.gateSubtitle',
+    'messages.gatePendingOutgoing',
+    'messages.gatePendingIncoming',
+    'messages.gateRevokedFanpage',
+    'messages.emptyIncoming',
+    'messages.emptyOutgoing',
+    'messages.inboxPersonal',
+    'messages.inboxSwitcherLabel',
+    'messages.sendFromFanpage',
+    'messages.reconnectAction',
+    'messages.disconnected',
+    'messages.fanpageThreadSubtitle',
+    'fanpage.openInbox',
+  ];
+  for (const key of required) {
+    assert.ok(DICTIONARY.vi[key]?.trim(), `vi missing ${key}`);
+    assert.ok(DICTIONARY.en[key]?.trim(), `en missing ${key}`);
+  }
+  assert.match(translate('vi', 'messages.noteLimit', { count: 12 }), /12.*500/);
+  assert.match(translate('en', 'messages.noteLimit', { count: 12 }), /12.*500/);
 });

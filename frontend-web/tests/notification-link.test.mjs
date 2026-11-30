@@ -40,3 +40,68 @@ test('a POST notification without a target id stays on the list instead of /post
   assert.equal(notificationHref({ type: 'TAG', targetType: 'POST', targetId: null }), '/notifications');
   assert.equal(notificationHref({ type: 'FOLLOW', targetType: 'USER' }), '/notifications');
 });
+
+test('SE214-45 chat request and Fanpage DM notification links', () => {
+  assert.equal(
+    notificationHref({ type: 'CHAT_REQUEST', targetType: 'CHAT_REQUEST', targetId: 'req-1', actorId: 'u2' }),
+    '/messages?tab=requests',
+  );
+  assert.equal(
+    notificationHref({ type: 'CHAT_REQUEST', targetType: 'CHAT_REQUEST', targetId: 'req-1', restricted: true }),
+    '/notifications',
+  );
+  assert.equal(
+    notificationHref({ type: 'CHAT_REQUEST_ACCEPTED', targetType: 'CONVERSATION', targetId: 'dm:u1:u2', actorId: 'u2', restricted: true }, 'u2', 'u1'),
+    '/notifications',
+  );
+
+  // Personal CHAT_REQUEST_ACCEPTED
+  assert.equal(
+    notificationHref({ type: 'CHAT_REQUEST_ACCEPTED', targetType: 'CONVERSATION', targetId: 'dm:u1:u2', actorId: 'u2' }, 'u2'),
+    '/messages/u2',
+  );
+  assert.equal(
+    notificationHref({ type: 'CHAT_REQUEST_ACCEPTED', targetType: 'CONVERSATION', targetId: 'dm:u1:u2', actorId: 'u2' }),
+    '/messages/u2',
+  );
+  assert.equal(
+    notificationHref({ type: 'CHAT_REQUEST_ACCEPTED', targetType: 'CONVERSATION', targetId: 'dm:u1:u2', actorId: null }),
+    '/messages',
+  );
+
+  // Fanpage CHAT_REQUEST_ACCEPTED: customer vs manager
+  assert.equal(
+    notificationHref(
+      { type: 'CHAT_REQUEST_ACCEPTED', targetType: 'CONVERSATION', targetId: 'dm-page:fp-1:u-4', actorId: 'u-4' },
+      undefined,
+      'u-4',
+    ),
+    '/messages/dm-page%3Afp-1%3Au-4',
+  );
+  assert.equal(
+    notificationHref(
+      { type: 'CHAT_REQUEST_ACCEPTED', targetType: 'CONVERSATION', targetId: 'dm-page:fp-1:u-4', actorId: 'u-4' },
+      undefined,
+      'u-1',
+    ),
+    '/messages/dm-page%3Afp-1%3Au-4?fanpage=fp-1',
+  );
+
+  // Fanpage MESSAGE: customer vs manager
+  assert.equal(
+    notificationHref(
+      { type: 'MESSAGE', targetType: 'CONVERSATION', targetId: 'dm-page:fp-1:u-4', actorId: 'fp-1' },
+      undefined,
+      'u-4',
+    ),
+    '/messages/dm-page%3Afp-1%3Au-4',
+  );
+  assert.equal(
+    notificationHref(
+      { type: 'MESSAGE', targetType: 'CONVERSATION', targetId: 'dm-page:fp-1:u-4', actorId: 'u-4' },
+      undefined,
+      'u-1',
+    ),
+    '/messages/dm-page%3Afp-1%3Au-4?fanpage=fp-1',
+  );
+});

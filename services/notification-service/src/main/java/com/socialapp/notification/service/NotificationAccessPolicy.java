@@ -27,8 +27,8 @@ import java.util.Set;
  *       author of a FRIENDS REVIEW), no target id or link, a neutral message.</li>
  *   <li>If a check cannot be completed the notification is restricted too (fail closed).</li>
  * </ul>
- * System notifications about the recipient's own proposal or pending Post come from an Admin decision
- * and need no check.
+ * System notifications about the recipient's own proposal, pending Post or a Place they reviewed come from
+ * an Admin decision and need no check.
  */
 @Slf4j
 @Component
@@ -37,7 +37,8 @@ public class NotificationAccessPolicy {
 
     /** Notifications about the recipient's own content from an Admin decision; never filtered. */
     public static final Set<NotificationType> SYSTEM =
-            EnumSet.of(NotificationType.POST_DISCARDED, NotificationType.PLACE_PROPOSAL, NotificationType.PENDING_POST);
+            EnumSet.of(NotificationType.POST_DISCARDED, NotificationType.PLACE_PROPOSAL, NotificationType.PENDING_POST,
+                    NotificationType.FANPAGE_TAKEOVER);
 
     private final PostReadAccessClient posts;
     private final CommentReadAccessClient comments;

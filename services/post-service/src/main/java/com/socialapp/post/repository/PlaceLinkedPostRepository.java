@@ -277,6 +277,13 @@ public class PlaceLinkedPostRepository {
                 (rs, row) -> Map.<String,Object>of("attributeId", rs.getString(1), "score", rs.getInt(2)), id);
     }
 
+    /** Authors of REVIEWs published at the Place no later than {@code until}, each listed once. */
+    public List<String> reviewAuthorsAt(String placeId, Instant until) {
+        return jdbc.queryForList("select distinct author_id from " + schema + "posts where place_id=? and post_type='REVIEW' "
+                + "and publish_status='PUBLISHED' and published_at<=? order by author_id", String.class,
+                placeId, java.sql.Timestamp.from(until));
+    }
+
     public List<FanpageReviewReplyResponse> fanpageReplies(String reviewId) {
         return jdbc.query(
                 "select id, review_post_id, place_id, fanpage_id, fanpage_name, content, created_at, updated_at "

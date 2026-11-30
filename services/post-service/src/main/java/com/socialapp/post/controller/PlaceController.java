@@ -20,6 +20,9 @@ import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 
 @RestController
@@ -33,17 +36,36 @@ public class PlaceController {
     public ApiResponse<PageResponse<PlaceResponse>> listPlaces(@RequestParam MultiValueMap<String, String> params) {
         Set<String> supported = Set.of("q", "categoryId", "page", "size", "minRating", "attributeIds", "amenityIds");
         if (!supported.containsAll(params.keySet())) throw new BadRequestException("Unsupported Place filter");
-        // shortcut: attributeIds and amenityIds wait on SE214-33 (#78) and SE214-42 (#82).
-        for (String filter : new String[]{"attributeIds", "amenityIds"}) {
-            if (params.containsKey(filter)) throw new BadRequestException("Place filter not yet supported: " + filter);
-        }
         for (String single : new String[]{"q", "categoryId", "minRating", "page", "size"}) {
-            if (params.getOrDefault(single, java.util.List.of()).size() > 1) {
+            if (params.getOrDefault(single, List.of()).size() > 1) {
                 throw new BadRequestException("Duplicate Place parameter: " + single);
             }
         }
-        return ApiResponse.success(places.search(params.getFirst("q"), params.getFirst("categoryId"),
-                doubleParam(params, "minRating"), integerParam(params, "page", 0), integerParam(params, "size", 20)));
+        return ApiResponse.success(places.search(
+                params.getFirst("q"),
+                params.getFirst("categoryId"),
+                doubleParam(params, "minRating"),
+                listParam(params, "attributeIds", false),
+                listParam(params, "amenityIds", true),
+                integerParam(params, "page", 0),
+                integerParam(params, "size", 20)));
+    }
+
+    private static List<String> listParam(MultiValueMap<String, String> params, String name, boolean lowercase) {
+        if (!params.containsKey(name)) return List.of();
+        List<String> rawValues = params.get(name);
+        if (rawValues == null || rawValues.isEmpty()) throw new BadRequestException("Invalid " + name);
+        LinkedHashSet<String> ids = new LinkedHashSet<>();
+        for (String raw : rawValues) {
+            if (raw == null || raw.isBlank()) throw new BadRequestException("Invalid " + name);
+            for (String segment : raw.split(",", -1)) {
+                String token = segment.trim();
+                if (token.isEmpty() || token.length() > 255) throw new BadRequestException("Invalid " + name);
+                ids.add(lowercase ? token.toLowerCase(Locale.ROOT) : token);
+            }
+        }
+        if (ids.size() > 20) throw new BadRequestException("Too many " + name);
+        return List.copyOf(ids);
     }
 
     private static Double doubleParam(MultiValueMap<String, String> params, String name) {

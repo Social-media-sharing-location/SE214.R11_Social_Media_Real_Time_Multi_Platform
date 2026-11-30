@@ -70,6 +70,7 @@ export function toPost(dto: PostDto, people: Person[], currentUserId: string): P
 export function toComment(dto: CommentDto, people: Person[]): PostComment {
   return { id: dto.id, authorId: dto.authorId, author: people.find(person => person.id === dto.authorId)?.name || dto.authorId, text: dto.content, createdAt: dto.createdAt, parentId: dto.parentCommentId || undefined };
 }
-export function toMessage(dto: MessageDto, currentUserId: string): Message {
-  return { id: dto.id, conversationId: dto.conversationId, senderId: dto.senderId, text: dto.content || (dto.mediaUrl ? "Tệp đính kèm" : ""), own: dto.senderId === currentUserId, sentAt: dto.sentAt, mediaUrl: dto.mediaUrl };
+/** Generalizes own-identity ownership check for both personal (`selfId`) and Fanpage (`fanpageId`) threads. */
+export function toMessage(dto: MessageDto, ownIdentityId: string): Message {
+  return { id: dto.id, conversationId: dto.conversationId, senderId: dto.senderId, text: dto.content || (dto.mediaUrl ? "Tệp đính kèm" : ""), own: dto.senderId === ownIdentityId, sentAt: dto.sentAt, mediaUrl: dto.mediaUrl };
 }
