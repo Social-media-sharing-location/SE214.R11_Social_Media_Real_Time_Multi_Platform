@@ -126,6 +126,12 @@ test('SE214-36 Place discovery & filter keys exist in both vi and en dictionarie
     'places.seamAttributesHint',
     'places.seamAmenitiesTitle',
     'places.seamAmenitiesHint',
+    'places.filterAttributesLabel',
+    'places.filterAmenitiesLabel',
+    'places.amenitiesLoading',
+    'places.amenitiesFallbackNotice',
+    'places.activeFiltersLabel',
+    'places.removeFilter',
   ];
   for (const key of required) {
     assert.ok(DICTIONARY.vi[key]?.trim(), `vi missing ${key}`);
@@ -137,6 +143,8 @@ test('SE214-36 Place discovery & filter keys exist in both vi and en dictionarie
   assert.match(translate('en', 'places.resultsSummary', { total: 12 }), /12/);
   assert.match(translate('vi', 'places.pageIndicator', { page: 2, total: 5 }), /2.*5/);
   assert.match(translate('en', 'places.pageIndicator', { page: 2, total: 5 }), /2.*5/);
+  assert.match(translate('vi', 'places.removeFilter', { label: 'Wi-Fi' }), /Wi-Fi/);
+  assert.match(translate('en', 'places.removeFilter', { label: 'Wi-Fi' }), /Wi-Fi/);
 });
 
 test('SE214-34 place pros/cons keys exist in both vi and en dictionaries and interpolate {count}/{pct}', () => {

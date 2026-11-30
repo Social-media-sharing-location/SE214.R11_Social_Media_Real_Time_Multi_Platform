@@ -31,6 +31,19 @@ const PLACE_CATEGORY_NAMES = new Map([
   ['bakery', 'Tiệm bánh'],
   ['study', 'Học tập & Làm việc'],
 ]);
+const CANONICAL_AMENITIES = [
+  { id: 'wifi', name: 'Wi-Fi miễn phí' },
+  { id: 'parking', name: 'Chỗ đỗ xe' },
+  { id: 'air-conditioning', name: 'Máy lạnh' },
+  { id: 'power-outlets', name: 'Ổ cắm điện' },
+  { id: 'outdoor-seating', name: 'Chỗ ngồi ngoài trời' },
+  { id: 'card-payment', name: 'Thanh toán thẻ / QR' },
+  { id: 'delivery', name: 'Giao hàng' },
+  { id: 'takeaway', name: 'Mang đi' },
+  { id: 'fitting-room', name: 'Phòng thử đồ' },
+  { id: 'pet-friendly', name: 'Thân thiện thú cưng' },
+];
+const CANONICAL_AMENITY_IDS = new Set(CANONICAL_AMENITIES.map(a => a.id));
 const placeCategorySummary = categoryId => (categoryId ? { id: categoryId, name: PLACE_CATEGORY_NAMES.get(categoryId) || categoryId } : null);
 const foldVietnamese = value => String(value ?? '').normalize('NFC').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd');
 const extractPlaceKeywords = raw => {
@@ -82,7 +95,7 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
     state = {
       requests: [], wsEvents: [], profiles: [profile(own, 'Thiên Sơn'), profile('user-2', 'Bạn Kiểm Thử'), profile('user-3', 'Người gửi lời mời'), profile('user-4', 'Người Lạ Kiểm Thử'), profile('admin-1', 'Fixture Admin')],
       posts: [post('post-1', 'user-2', 'Bài viết từ backend'), post('post-2', own, 'Bài viết của Thiên Sơn')],
-      comments: [], reactions: [], saved: [], reports: [], uploads: [], placeProposals: [], places: [], placePosts: [], pendingPlacePosts: [], placeRatings: Object.create(null), placeAttributes: Object.create(null), reviewRatings: [], reviewRatingVersions: Object.create(null), placeRatingVersions: Object.create(null), proposalIdempotency: Object.create(null), postIdempotency: Object.create(null),
+      comments: [], reactions: [], saved: [], reports: [], uploads: [], placeProposals: [], places: [], placePosts: [], pendingPlacePosts: [], placeRatings: Object.create(null), placeAttributes: Object.create(null), placeAmenities: Object.create(null), reviewRatings: [], reviewRatingVersions: Object.create(null), placeRatingVersions: Object.create(null), proposalIdempotency: Object.create(null), postIdempotency: Object.create(null),
       fanpages: [], pageAdmins: [], pageFollowers: [], fanpageVerifications: [],
       friendships: [{ id: 'friendship-1', requesterId: 'user-3', addresseeId: own, status: 'PENDING', createdAt: now, respondedAt: null }, { id: 'friendship-2', requesterId: 'user-2', addresseeId: own, status: 'ACCEPTED', createdAt: now, respondedAt: now }],
       follows: [{ followerId: own, followeeId: 'user-2' }, { followerId: 'user-2', followeeId: own }], blocks: [], dismissed: [],
@@ -1502,6 +1515,13 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
         }
         if (body.rating) state.placeRatings[body.place.id] = body.rating;
         if (body.attributes) state.placeAttributes[body.place.id] = body.attributes;
+        if (Array.isArray(body.amenities)) {
+          state.placeAmenities[body.place.id] = [
+            ...new Set(body.amenities.map(a => String(a).trim().toLowerCase()).filter(Boolean)),
+          ];
+        } else {
+          delete state.placeAmenities[body.place.id];
+        }
         reply(200, { seeded: body.place.id });
         return;
       }
@@ -1522,7 +1542,15 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
       }
       if (path === '/__test/state' && method === 'GET') { res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(state)); return; }
       if (path.startsWith('/media/') && method === 'GET') { res.writeHead(200, { 'Content-Type': 'image/png' }); res.end(png); return; }
-      entry = { method, path, query: Object.fromEntries(url.searchParams), headers: { idempotencyKey: req.headers['idempotency-key'] ?? null }, body, status: 0 }; state.requests.push(entry);
+      entry = {
+        method,
+        path,
+        query: Object.fromEntries(url.searchParams),
+        queryAll: Object.fromEntries([...new Set(url.searchParams.keys())].map(k => [k, url.searchParams.getAll(k)])),
+        headers: { idempotencyKey: req.headers['idempotency-key'] ?? null },
+        body,
+        status: 0,
+      }; state.requests.push(entry);
       const failIndex = failures.findIndex(f => f.method === method && f.path === path);
       const failure = failIndex === -1 ? null : failures.splice(failIndex, 1)[0];
       if (failure && failure.phase !== 'after-write') throw Object.assign(new Error(failure.message || 'Lỗi backend kiểm thử'), { status: failure.status || 500 });
@@ -1564,6 +1592,18 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
         reply(200, reviewScoringSummary(reviewTarget, actor));
         return;
       }
+      if (method === 'GET' && path === '/api/amenities') {
+        let actor = null;
+        if (req.headers.authorization) {
+          const optToken = /^Bearer (.+)$/.exec(req.headers.authorization)?.[1];
+          valid(accessTokens.includes(optToken), 'Missing or invalid access token', 401, 'UNAUTHENTICATED');
+          actor = optToken.replace('access-', '');
+        }
+        entry.actor = actor;
+        entry.status = 200;
+        reply(200, CANONICAL_AMENITIES);
+        return;
+      }
       if (method === 'GET' && (path === '/api/places' || /^\/api\/places\/[^/]+(?:\/(rating|posts|attributes))?$/.test(path))) {
         let actor = null;
         if (req.headers.authorization) {
@@ -1577,13 +1617,30 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
           for (const key of url.searchParams.keys()) {
             valid(supported.has(key), 'Unsupported Place filter', 400, 'INVALID_REQUEST');
           }
-          // shortcut: attributeIds and amenityIds wait on SE214-33 (#78) and SE214-42 (#82).
-          for (const deferred of ['attributeIds', 'amenityIds']) {
-            valid(!url.searchParams.has(deferred), `Place filter not yet supported: ${deferred}`, 400, 'INVALID_REQUEST');
-          }
           for (const single of ['q', 'categoryId', 'minRating', 'page', 'size']) {
             valid(url.searchParams.getAll(single).length <= 1, `Duplicate Place parameter: ${single}`, 400, 'INVALID_REQUEST');
           }
+          const parsePlaceFilterIds = (name, validSet, lowercase) => {
+            if (!url.searchParams.has(name)) return [];
+            const rawValues = url.searchParams.getAll(name);
+            valid(rawValues.length > 0, `Invalid ${name}`, 400, 'INVALID_REQUEST');
+            const ids = new Set();
+            for (const raw of rawValues) {
+              valid(typeof raw === 'string' && raw.trim().length > 0, `Invalid ${name}`, 400, 'INVALID_REQUEST');
+              for (const segment of raw.split(',')) {
+                const token = segment.trim();
+                valid(token.length > 0 && token.length <= 255, `Invalid ${name}`, 400, 'INVALID_REQUEST');
+                ids.add(lowercase ? token.toLowerCase() : token);
+              }
+            }
+            valid(ids.size <= 20, `Too many ${name}`, 400, 'INVALID_REQUEST');
+            for (const itemId of ids) {
+              valid(validSet.has(itemId), `Unknown ${name}: ${itemId}`, 400, 'INVALID_REQUEST');
+            }
+            return [...ids];
+          };
+          const attributeIds = parsePlaceFilterIds('attributeIds', new Set(Object.keys(ATTRIBUTE_LABELS)), false);
+          const amenityIds = parsePlaceFilterIds('amenityIds', CANONICAL_AMENITY_IDS, true);
           if (url.searchParams.has('page')) {
             const rawPage = url.searchParams.get('page').trim();
             valid(/^-?\d+$/.test(rawPage) && Number(rawPage) >= 0, 'Invalid page', 400, 'INVALID_REQUEST');
@@ -1628,6 +1685,14 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
               if (foldedKeywords.length) {
                 const haystack = `${foldedName} ${foldedAddress}`;
                 if (!foldedKeywords.every(kw => haystack.includes(kw))) return false;
+              }
+              if (attributeIds.length) {
+                const advIds = new Set(computePlaceAttributes(item.id, true).advantages.map(a => a.attributeId));
+                if (!attributeIds.every(attrId => advIds.has(attrId))) return false;
+              }
+              if (amenityIds.length) {
+                const declared = new Set(state.placeAmenities[item.id] || []);
+                if (!amenityIds.every(amenId => declared.has(amenId))) return false;
               }
               return true;
             });
