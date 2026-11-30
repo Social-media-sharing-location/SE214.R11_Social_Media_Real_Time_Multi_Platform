@@ -4,9 +4,14 @@ import { runInNewContext } from 'node:vm';
 import { test } from 'node:test';
 import ts from 'typescript';
 import * as adapters from '../src/lib/adapters.ts';
+import * as chatRequestApi from '../src/lib/chat-request-api.ts';
+import * as chatRequestContract from '../src/lib/chat-request-contract.ts';
+import * as fanpageContract from '../src/lib/fanpage-contract.ts';
+import * as i18n from '../src/lib/i18n.ts';
 import * as placeContract from '../src/lib/place-contract.ts';
 import * as postContract from '../src/lib/place-post-contract.ts';
 import * as profileContract from '../src/lib/profile-contract.ts';
+import * as route from '../src/lib/route.ts';
 import * as savedContract from '../src/lib/saved-contract.ts';
 import * as socialContract from '../src/lib/social-relationship-contract.ts';
 import * as notificationLink from '../src/lib/notification-link.ts';
@@ -17,6 +22,11 @@ import { ApiError, SessionChangedError } from '../src/lib/api-client.ts';
 function harness() {
   const session = { accountId: 'self', accessToken: 'test' }, slots = [], effects = [], sockets = [], calls = [];
   let cursor = 0, request = async (path, options) => {
+    if (path.startsWith('/api/chat/requests')) return [];
+    if (path.startsWith('/api/pages/')) {
+      const id = path.split('/').at(-1);
+      return { id, name: `Fanpage ${id}`, category: 'Cafe', description: null, avatarUrl: null, coverUrl: null, ownerId: 'self', followerCount: 0, verified: true, officialPlaceId: 'place-1', verifiedAt: '2026-11-28T00:00:00Z', createdAt: '2026-11-28T00:00:00Z' };
+    }
     if (path.startsWith('/api/users/')) return { id: path.split('/').at(-1), fullName: 'Person' };
     if (path === '/api/chat/conversations') { const chat = { id: 'chat', type: 'PRIVATE', participantIds: ['self', 'friend'] }; return options?.method === 'POST' ? chat : [chat]; }
     if (path.includes('/messages')) return { content: [], last: true };
@@ -39,18 +49,19 @@ function harness() {
     useEffect: callback => effects.push(callback), useSyncExternalStore: () => session,
   };
   class Socket {
-    constructor(options) { this.options = options; sockets.push(this); }
+    constructor(options) { this.options = options; this.sent = []; sockets.push(this); }
     connect() { return Promise.resolve(); }
-    send() {}
+    reconnect() { return Promise.resolve(); }
+    send(dest, payload) { this.sent.push([dest, payload]); }
     isConnected() { return true; }
     disconnect() {}
   }
   const source = readFileSync(new URL('../src/components/social-provider.tsx', import.meta.url), 'utf8')
-    .replace('    session, ready, loading:', '    __test: { receiveMessage, loadConversations, renderNotifications, refreshNotifications, setReady, chatSocket }, session, ready, loading:')
+    .replace('    session, ready, loading:', '    __test: { receiveMessage, receiveChatError, receiveChatRequest, refreshChatRequests, loadConversations, renderNotifications, refreshNotifications, setReady, chatSocket }, session, ready, loading:')
     + '\nexport { useSocialState };';
   const exports = {};
   runInNewContext(ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText, {
-    exports, require: name => name === 'react' ? hooks : name.includes('api-client') ? { api, ApiError, SessionChangedError } : name.includes('adapters') ? adapters : name.includes('place-contract') ? placeContract : name.includes('place-post-contract') ? postContract : name.includes('profile-contract') ? profileContract : name.includes('saved-contract') ? savedContract : name.includes('social-relationship-contract') ? socialContract : name.includes('realtime') ? { StompConnection: Socket } : name.includes('notification-link') ? notificationLink : {},
+    exports, require: name => name === 'react' ? hooks : name.includes('api-client') ? { api, ApiError, SessionChangedError } : name.includes('adapters') ? adapters : name.includes('chat-request-contract') ? chatRequestContract : name.includes('chat-request-api') ? chatRequestApi : name.includes('fanpage-contract') ? fanpageContract : name.includes('i18n') ? i18n : name.includes('route') ? route : name.includes('place-contract') ? placeContract : name.includes('place-post-contract') ? postContract : name.includes('profile-contract') ? profileContract : name.includes('saved-contract') ? savedContract : name.includes('social-relationship-contract') ? socialContract : name.includes('realtime') ? { StompConnection: Socket } : name.includes('notification-link') ? notificationLink : {},
     window: { location: { pathname: '/messages/friend', origin: 'http://localhost' } }, process: { env: {} }, URL, URLSearchParams,
     setTimeout: (...args) => { const timer = setTimeout(...args); timer.unref(); return timer; }, clearTimeout,
     setInterval: () => 1, clearInterval, FormData, Blob, File,
@@ -1329,4 +1340,266 @@ test('SE214-76: legacy /api/posts/batch hydration in refreshSaved preserves cach
   const afterTypedReload = h.render().posts.find(p => p.id === 'rev-saved-1');
   assert.equal(afterTypedReload?.version, 3);
   assert.equal(afterTypedReload?.authorScore, 4);
+});
+
+// --- SE214-45 (#85) Chat requests, multi-queue STOMP & Official Fanpage inbox ---
+
+const makeChatReq = (id, overrides = {}) => ({
+  id,
+  senderId: 'u-4',
+  fanpageId: null,
+  recipientId: 'self',
+  note: 'Xin chào',
+  status: 'PENDING',
+  conversationId: null,
+  createdAt: '2026-11-28T02:00:00Z',
+  respondedAt: null,
+  ...overrides,
+});
+
+test('SE214-45: chatSocket subscribes to all 3 user queues and /user/queue/errors rejects matching clientMessageId without mutating history', async () => {
+  const h = harness();
+  h.render().__test.setReady(true);
+  const state = h.render();
+  const socketEffect = h.effects.find(effect => effect.toString().includes('new realtime_1.StompConnection'));
+  assert.ok(socketEffect);
+  socketEffect();
+  await tick();
+
+  const subs = h.sockets[0].options.subscriptions;
+  assert.deepEqual(
+    Array.from(subs, s => s.destination),
+    ['/user/queue/messages', '/user/queue/errors', '/user/queue/chat-requests'],
+  );
+
+  const sentFrames = [];
+  state.__test.chatSocket.current = {
+    connect: async () => {},
+    send: (dest, body) => { sentFrames.push([dest, body]); },
+    reconnect: async () => {},
+  };
+  await state.__test.loadConversations();
+  await tick();
+
+  let caught;
+  const sending = state.sendMessage('friend', 'Blocked msg').catch(e => { caught = e; });
+  await tick();
+
+  const sentPayload = sentFrames[0][1];
+  assert.ok(typeof sentPayload.clientMessageId === 'string' && sentPayload.clientMessageId.length > 0);
+
+  state.__test.receiveChatError({
+    conversationId: 'chat',
+    clientMessageId: sentPayload.clientMessageId,
+    status: 403,
+    code: 'CHAT_REQUEST_REQUIRED',
+    message: 'Chat request required',
+  });
+  await sending;
+  await tick();
+
+  assert.equal(caught instanceof ApiError, true);
+  assert.equal(caught.status, 403);
+  assert.equal(caught.code, 'CHAT_REQUEST_REQUIRED');
+  assert.equal(h.render().threadLocks.friend, 'CHAT_REQUEST_REQUIRED');
+  assert.deepEqual(Array.from(h.render().conversations.friend.messages), []);
+
+  // Review Focus #2: 403 code=null on dm-page: locks as FANPAGE_CHAT_NOT_ALLOWED
+  state.__test.receiveChatError({
+    conversationId: 'dm-page:fp-1:u-4',
+    clientMessageId: null,
+    status: 403,
+    code: null,
+    message: 'Not a participant of this conversation',
+  });
+  await tick();
+  assert.equal(h.render().threadLocks['dm-page:fp-1:u-4'], 'FANPAGE_CHAT_NOT_ALLOWED');
+});
+
+test('SE214-45: /user/queue/chat-requests hydrates incoming Fanpage without /api/users/{fanpageId} and unlocks on ACCEPTED', async () => {
+  const h = harness();
+  h.setRequest((path, options, previous) => {
+    if (path === '/api/pages/fp-1') return { id: 'fp-1', name: 'Saigon Roastery', verified: true, officialPlaceId: 'pl-1', ownerId: 'u-9', followerCount: 5, category: 'Cafe', description: null, avatarUrl: null, coverUrl: null, verifiedAt: null, createdAt: null };
+    return previous(path, options);
+  });
+  const state = h.render();
+
+  state.__test.receiveChatRequest(makeChatReq('cr-fp', { senderId: null, fanpageId: 'fp-1', recipientId: 'self' }));
+  await tick();
+
+  const afterIn = h.render();
+  assert.equal(afterIn.incomingChatRequests.length, 1);
+  assert.equal(afterIn.fanpageProfiles['fp-1']?.name, 'Saigon Roastery');
+  assert.equal(h.calls.some(([path]) => path === '/api/users/fp-1'), false, 'never fetch /api/users/{fanpageId}');
+
+  // Accepting / STOMP ACCEPTED clears lock & reloads conversations
+  state.__test.receiveChatRequest(makeChatReq('cr-out', {
+    id: 'cr-fp',
+    senderId: null,
+    fanpageId: 'fp-1',
+    recipientId: 'self',
+    status: 'ACCEPTED',
+    conversationId: 'dm-page:fp-1:self',
+  }));
+  await tick();
+  assert.equal(h.render().incomingChatRequests.length, 0);
+  assert.ok(h.calls.some(([path]) => path === '/api/chat/conversations'));
+});
+
+test('SE214-45: imperative sendChatRequest, acceptChatRequest, rejectChatRequest update state immediately without STOMP push', async () => {
+  const h = harness();
+  h.setRequest((path, options, previous) => {
+    if (path === '/api/chat/requests' && options?.method === 'POST') {
+      return makeChatReq('cr-new', { senderId: 'self', fanpageId: options.body.fanpageId ?? null, recipientId: options.body.recipientId });
+    }
+    if (path === '/api/chat/requests/cr-in/accept' && options?.method === 'POST') {
+      return makeChatReq('cr-in', { senderId: 'u-4', recipientId: 'self', status: 'ACCEPTED', conversationId: 'dm:self:u-4' });
+    }
+    if (path === '/api/chat/requests/cr-rej/reject' && options?.method === 'POST') {
+      return makeChatReq('cr-rej', { senderId: 'u-5', recipientId: 'self', status: 'REJECTED' });
+    }
+    if (path === '/api/chat/conversations' && !options?.method) {
+      return [{ id: 'dm:self:u-4', type: 'PRIVATE', participantIds: ['self', 'u-4'] }];
+    }
+    return previous(path, options);
+  });
+
+  const state = h.render();
+  state.__test.receiveChatRequest(makeChatReq('cr-in', { senderId: 'u-4', recipientId: 'self' }));
+  state.__test.receiveChatRequest(makeChatReq('cr-rej', { senderId: 'u-5', recipientId: 'self' }));
+  await tick();
+
+  // Personal + Fanpage outgoing send
+  await h.render().sendChatRequest({ recipientId: 'u-4', note: 'Hi' });
+  await h.render().sendChatRequest({ recipientId: 'u-6', fanpageId: 'fp-1', note: 'Page hello' });
+  await tick();
+  assert.equal(h.render().outgoingChatRequests.length, 1);
+  assert.equal(h.render().fanpageOutgoingChatRequests['fp-1'].length, 1);
+
+  // Accept incoming -> clears incoming + reverse outgoing to u-4 + loads conversations
+  await h.render().acceptChatRequest('cr-in');
+  await tick();
+  const afterAccept = h.render();
+  assert.equal(afterAccept.incomingChatRequests.some(r => r.id === 'cr-in'), false);
+  assert.equal(afterAccept.outgoingChatRequests.some(r => r.recipientId === 'u-4'), false, 'reverse outgoing settled');
+  assert.ok(afterAccept.conversations['u-4'], 'accepted conversation hydrated');
+
+  // Reject incoming -> removes cr-rej
+  await h.render().rejectChatRequest('cr-rej');
+  await tick();
+  assert.equal(h.render().incomingChatRequests.some(r => r.id === 'cr-rej'), false);
+});
+
+test('SE214-45: loadFanpageInbox uses fanpageId for readBy/own, skips POST /conversations, and correlates manager echo', async () => {
+  const h = harness();
+  h.setRequest((path, options, previous) => {
+    if (path === '/api/chat/conversations?fanpageId=fp-1') {
+      return [{ id: 'dm-page:fp-1:u-4', type: 'PRIVATE', participantIds: ['fp-1', 'u-4'], fanpageId: 'fp-1' }];
+    }
+    if (path === '/api/chat/requests?box=outgoing&fanpageId=fp-1') return [];
+    if (path.startsWith('/api/chat/conversations/dm-page%3Afp-1%3Au-4/messages')) {
+      return {
+        content: [
+          { id: 'm-1', conversationId: 'dm-page:fp-1:u-4', senderId: 'u-4', content: 'Customer hi', sentAt: '2026-11-28T01:00:00Z', readBy: ['u-4'] },
+          { id: 'm-2', conversationId: 'dm-page:fp-1:u-4', senderId: 'fp-1', content: 'Page reply', sentAt: '2026-11-28T01:01:00Z', readBy: ['fp-1'] },
+        ],
+        last: true,
+      };
+    }
+    return previous(path, options);
+  });
+
+  const state = h.render();
+  await state.loadFanpageInbox('fp-1');
+  await tick();
+
+  const fpConv = h.render().fanpageConversations['fp-1']['dm-page:fp-1:u-4'];
+  assert.equal(fpConv.unread, 1, 'readBy checks fanpageId, so m-1 is unread for fp-1');
+  assert.equal(fpConv.messages[0].own, false);
+  assert.equal(fpConv.messages[1].own, true, 'own uses fanpageId for manager');
+
+  // Send as Fanpage manager -> does NOT call POST /api/chat/conversations or GET /api/users/dm-page...
+  const sentFrames = [];
+  h.render().__test.chatSocket.current = {
+    connect: async () => {},
+    send: (dest, body) => { sentFrames.push([dest, body]); },
+    reconnect: async () => {},
+  };
+  let confirmed = false;
+  const sending = h.render().sendMessage('dm-page:fp-1:u-4', 'Xin chào quý khách').then(() => { confirmed = true; });
+  await tick();
+  assert.equal(h.calls.some(([path, opts]) => path === '/api/chat/conversations' && opts?.method === 'POST'), false);
+  assert.equal(h.calls.some(([path]) => path.includes('/api/users/dm-page')), false);
+  assert.equal(sentFrames[0][1].conversationId, 'dm-page:fp-1:u-4');
+
+  // Manager echo arrives with senderId === 'fp-1'
+  await h.render().__test.receiveMessage({
+    id: 'm-3',
+    conversationId: 'dm-page:fp-1:u-4',
+    senderId: 'fp-1',
+    content: 'Xin chào quý khách',
+    sentAt: '2026-11-28T01:02:00Z',
+  });
+  await sending;
+  assert.equal(confirmed, true);
+});
+
+test('SE214-45: renderNotifications skips /api/users/{fanpageId} and routes customer vs manager links', async () => {
+  const h = harness();
+  h.setRequest((path, options, previous) => {
+    if (path === '/api/pages/fp-1') return { id: 'fp-1', name: 'Cà Phê Official', verified: true, officialPlaceId: 'pl-1', ownerId: 'u-9', followerCount: 5, category: null, description: null, avatarUrl: null, coverUrl: null, verifiedAt: null, createdAt: null };
+    return previous(path, options);
+  });
+  const state = h.render();
+  await state.__test.renderNotifications([
+    { id: 'n-cust', type: 'MESSAGE', actorId: 'fp-1', targetType: 'CONVERSATION', targetId: 'dm-page:fp-1:self', message: 'Tin nhắn từ Fanpage', read: false, createdAt: '2026-11-28T01:00:00Z' },
+    { id: 'n-mgr', type: 'MESSAGE', actorId: 'u-4', targetType: 'CONVERSATION', targetId: 'dm-page:fp-1:u-4', message: 'Tin nhắn từ khách', read: false, createdAt: '2026-11-28T01:01:00Z' },
+  ]);
+  await tick();
+
+  assert.equal(h.calls.some(([path]) => path === '/api/users/fp-1'), false);
+  const notifs = h.render().notifications;
+  assert.equal(notifs[0].name, 'Cà Phê Official');
+  assert.equal(notifs[0].href, '/messages/dm-page%3Afp-1%3Aself');
+  assert.equal(notifs[1].href, '/messages/dm-page%3Afp-1%3Au-4?fanpage=fp-1');
+});
+
+test('SE214-45: unblockUser and acceptFriend clear threadLocks and account reset clears all SE214-45 state', async () => {
+  const h = harness();
+  h.setRequest((path, options, previous) => {
+    if (path === '/api/users/u-2/block' && options?.method === 'DELETE') return null;
+    if (path === '/api/users/u-3/friendship-status') return { status: 'PENDING_RECEIVED', friendshipId: 'fr-3' };
+    if (path === '/api/users/friend-requests/fr-3/accept' && options?.method === 'PUT') return null;
+    const stub = collectionStub(path); if (stub !== undefined) return stub;
+    return previous(path, options);
+  });
+  const state = h.render();
+  state.__test.receiveChatError({ conversationId: 'u-2', clientMessageId: null, status: 403, code: 'BLOCKED', message: 'Blocked' });
+  state.__test.receiveChatError({ conversationId: 'u-3', clientMessageId: null, status: 403, code: 'CHAT_REQUEST_REQUIRED', message: 'Required' });
+  state.__test.receiveChatRequest(makeChatReq('cr-1'));
+  await tick();
+  assert.equal(h.render().threadLocks['u-2'], 'BLOCKED');
+  assert.equal(h.render().threadLocks['u-3'], 'CHAT_REQUEST_REQUIRED');
+
+  await h.render().unblockUser('u-2');
+  await h.render().acceptFriend('u-3');
+  await tick();
+  assert.equal(h.render().threadLocks['u-2'], undefined);
+  assert.equal(h.render().threadLocks['u-3'], undefined);
+
+  // Account reset clears incoming/outgoing/fanpage/locks
+  h.render().__test.setReady(true);
+  h.render();
+  h.setRequest(() => Promise.reject(new Error('signed out')));
+  const reset = h.effects.find(effect => effect.toString().includes('profileCache.current.clear'));
+  assert.ok(reset);
+  reset();
+  await tick();
+  const cleared = h.render();
+  assert.deepEqual(Array.from(cleared.incomingChatRequests), []);
+  assert.deepEqual(Array.from(cleared.outgoingChatRequests), []);
+  assert.deepEqual(Object.keys(cleared.fanpageOutgoingChatRequests), []);
+  assert.deepEqual(Object.keys(cleared.threadLocks), []);
+  assert.deepEqual(Object.keys(cleared.fanpageProfiles), []);
+  assert.deepEqual(Object.keys(cleared.fanpageConversations), []);
 });

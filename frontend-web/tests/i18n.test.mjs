@@ -199,3 +199,44 @@ test('SE214-76 Saved UI keys exist in both vi and en dictionaries', () => {
     assert.ok(DICTIONARY.en[key]?.trim(), `en missing ${key}`);
   }
 });
+
+test('SE214-45 chat request & Fanpage inbox keys exist in both vi and en dictionaries', () => {
+  const required = [
+    'messages.tabChats',
+    'messages.tabRequests',
+    'messages.incomingTab',
+    'messages.outgoingTab',
+    'messages.statusPending',
+    'messages.statusAccepted',
+    'messages.statusRejected',
+    'messages.acceptRequest',
+    'messages.rejectRequest',
+    'messages.openConversation',
+    'messages.retryRequest',
+    'messages.sendRequest',
+    'messages.sendingRequest',
+    'messages.noteLabel',
+    'messages.notePlaceholder',
+    'messages.noteLimit',
+    'messages.gateTitle',
+    'messages.gateSubtitle',
+    'messages.gatePendingOutgoing',
+    'messages.gatePendingIncoming',
+    'messages.gateRevokedFanpage',
+    'messages.emptyIncoming',
+    'messages.emptyOutgoing',
+    'messages.inboxPersonal',
+    'messages.inboxSwitcherLabel',
+    'messages.sendFromFanpage',
+    'messages.reconnectAction',
+    'messages.disconnected',
+    'messages.fanpageThreadSubtitle',
+    'fanpage.openInbox',
+  ];
+  for (const key of required) {
+    assert.ok(DICTIONARY.vi[key]?.trim(), `vi missing ${key}`);
+    assert.ok(DICTIONARY.en[key]?.trim(), `en missing ${key}`);
+  }
+  assert.match(translate('vi', 'messages.noteLimit', { count: 12 }), /12.*500/);
+  assert.match(translate('en', 'messages.noteLimit', { count: 12 }), /12.*500/);
+});
