@@ -7,7 +7,9 @@ import com.socialapp.post.controller.PostController;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import com.socialapp.common.enums.Privacy;
+import com.socialapp.common.exception.BadRequestException;
 import com.socialapp.common.exception.ResourceNotFoundException;
+import com.socialapp.post.client.FanpageAmenitiesClient;
 import com.socialapp.post.client.UserServiceClient;
 import com.socialapp.post.entity.Post;
 import com.socialapp.post.controller.PlaceController;
@@ -197,8 +199,13 @@ class PostMigrationPostgresTest {
             execute(schema, "insert into place_secondary_categories values ('b','study')");
             execute(schema, "insert into places(id, name, primary_category_id, address) values ('literal','Cafe 100%', 'food', 'Percent Street')");
             var jdbc = new JdbcTemplate(new DriverManagerDataSource(url, user, password));
+            var fanpageAmenities = mock(FanpageAmenitiesClient.class);
+            when(fanpageAmenities.getPlacesByAmenities(List.of("wifi")))
+                    .thenReturn(new FanpageAmenitiesClient.PlacesByAmenitiesResponse(List.of("wifi"), List.of("a", "hidden")));
+            when(fanpageAmenities.getPlacesByAmenities(List.of("unknown-amenity")))
+                    .thenThrow(new BadRequestException("Unsupported amenity ID"));
             var mvc = MockMvcBuilders.standaloneSetup(new PlaceController(new PlaceQueryService(
-                            new PlaceReadRepository(jdbc, schema)), new com.fasterxml.jackson.databind.ObjectMapper()))
+                            new PlaceReadRepository(jdbc, schema), fanpageAmenities), new com.fasterxml.jackson.databind.ObjectMapper()))
                     .setControllerAdvice(new GlobalExceptionHandler()).build();
 
             mvc.perform(get("/api/places/a")).andExpect(status().isOk())
@@ -231,7 +238,13 @@ class PostMigrationPostgresTest {
                     .andExpect(status().isBadRequest()).andExpect(jsonPath("$.success").value(false));
             mvc.perform(get("/api/places").param("attributeIds", "study"))
                     .andExpect(status().isBadRequest()).andExpect(jsonPath("$.success").value(false));
+            mvc.perform(get("/api/places").param("attributeIds", "drink-quality"))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.data.totalElements").value(0));
             mvc.perform(get("/api/places").param("amenityIds", "wifi"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.totalElements").value(1))
+                    .andExpect(jsonPath("$.data.content[0].id").value("a"));
+            mvc.perform(get("/api/places").param("amenityIds", "unknown-amenity"))
                     .andExpect(status().isBadRequest()).andExpect(jsonPath("$.success").value(false));
             mvc.perform(get("/api/places").param("branch", "district-1")).andExpect(status().isBadRequest());
             mvc.perform(get("/api/places").param("q", "Cafe").param("q", "Food"))

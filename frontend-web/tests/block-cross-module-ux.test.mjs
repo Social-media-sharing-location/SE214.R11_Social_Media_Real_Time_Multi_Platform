@@ -5,6 +5,9 @@ import { test } from 'node:test';
 import ts from 'typescript';
 import * as postContract from '../src/lib/place-post-contract.ts';
 import * as placeContract from '../src/lib/place-contract.ts';
+import * as chatRequestContract from '../src/lib/chat-request-contract.ts';
+import * as chatRequestApi from '../src/lib/chat-request-api.ts';
+import * as fanpageContract from '../src/lib/fanpage-contract.ts';
 import * as adapters from '../src/lib/adapters.ts';
 import * as i18n from '../src/lib/i18n.ts';
 import * as savedContract from '../src/lib/saved-contract.ts';
@@ -78,9 +81,29 @@ function makeRequire(hooks, social) {
                                 : name.includes('place-contract') ? placeContract
                                   : name.includes('place-post-contract') ? postContract
                                     : name.includes('saved-contract') ? savedContract
-                                      : name.includes('social-relationship-contract') ? socialContract
-                                      : name.includes('lucide-react') ? iconsStub
-                                        : {});
+                                      : name.includes('chat-request-contract') ? chatRequestContract
+                                        : name.includes('chat-request-api') ? chatRequestApi
+                                          : name.includes('fanpage-contract') ? fanpageContract
+                                            : name.includes('chat-request-inbox') ? loadModuleStub('chat-request-inbox.tsx', hooks, social)
+                                              : name.includes('chat-request-gate') ? loadModuleStub('chat-request-gate.tsx', hooks, social)
+                                                : name.includes('social-relationship-contract') ? socialContract
+                                                  : name.includes('lucide-react') ? iconsStub
+                                                    : {});
+}
+
+function loadModuleStub(component, hooks, social) {
+  const exports = {};
+  runInNewContext(
+    ts.transpileModule(readFileSync(new URL(`../src/components/${component}`, import.meta.url), 'utf8'), {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
+      fileName: component,
+    }).outputText,
+    {
+      exports,
+      require: makeRequire(hooks, social),
+    },
+  );
+  return exports;
 }
 
 const person = (id, name) => ({ id, name, avatar: 'share_avatar_circle.png', bio: '', location: '' });

@@ -240,6 +240,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const {
     self,
     requests,
+    incomingChatRequests,
     conversations,
     notifications,
     theme,
@@ -424,6 +425,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   }, [pathname, router, setTheme]);
 
   const unread = Object.values(conversations).reduce((total, c) => total + c.unread, 0);
+  const messageBadgeCount = unread + (incomingChatRequests?.length ?? 0);
   const unreadNotifications = notifications.filter((item) => item.unread).length;
 
   function triggerNewExperience() {
@@ -618,13 +620,13 @@ export function AppShell({ children }: { children: ReactNode }) {
                   >
                     <Icon size={14} className="shrink-0" aria-hidden="true" />
                     <span className="nav-label whitespace-nowrap">{t(labelKey)}</span>
-                    {path === "messages" && unread > 0 && (
+                    {path === "messages" && messageBadgeCount > 0 && (
                       <span
                         className="badge tabular-nums rounded-full px-1.5 text-[10.5px] font-bold"
                         id="messagesBadge"
                         style={{ backgroundColor: "var(--accent)", color: "var(--accent-fg)" }}
                       >
-                        {unread}
+                        {messageBadgeCount}
                       </span>
                     )}
                     {path === "friends" && requests.length > 0 && (

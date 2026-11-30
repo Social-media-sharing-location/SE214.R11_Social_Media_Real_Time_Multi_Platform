@@ -235,6 +235,17 @@ class FanpageGovernanceAndProfilePostgresTest {
                 .andExpect(jsonPath("$.placeIds.length()").value(1))
                 .andExpect(jsonPath("$.placeIds[0]").value("place-a"));
 
+        mvc.perform(get("/internal/fanpages/places-by-amenities").param("amenityIds", "unknown-amenity"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.success").value(false));
+
+        String twentyOne = java.util.stream.IntStream.rangeClosed(1, 21)
+                .mapToObj(i -> "amenity-" + i)
+                .collect(java.util.stream.Collectors.joining(","));
+        mvc.perform(get("/internal/fanpages/places-by-amenities").param("amenityIds", twentyOne))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.success").value(false));
+
         // Revoking fp-b and verifying replacement fp-b-new for place-b must replace prior place_id profile cleanly
         new TransactionTemplate(txManager).executeWithoutResult(status -> {
             Fanpage oldB = fanpageRepo.findById("fp-b").orElseThrow();

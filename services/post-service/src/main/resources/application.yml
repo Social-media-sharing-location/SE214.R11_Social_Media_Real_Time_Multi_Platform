@@ -83,6 +83,15 @@ resilience4j:
         wait-duration-in-open-state: 10s
         permitted-number-of-calls-in-half-open-state: 3
         automatic-transition-from-open-to-half-open-enabled: true
+      fanpageAmenitiesClient:
+        base-config: default
+        ignore-exceptions:
+          - feign.FeignException$BadRequest
+          - com.socialapp.common.exception.BadRequestException
     instances:
       user-service:
         base-config: default
+  timelimiter:
+    configs:
+      fanpageAmenitiesClient:
+        timeout-duration: 4s
