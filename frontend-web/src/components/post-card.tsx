@@ -31,6 +31,7 @@ import { assetUrl } from "@/lib/adapters";
 import { DEFAULT_LOCALE, resolveLocaleTools, translate, type CopyKey, type Locale } from "@/lib/i18n";
 import { SecureImage, SecureVideo } from "./secure-media";
 import { ReviewCommunityRating } from "./review-community-rating";
+import { FanpageRepliesList } from "./fanpage-review-replies";
 import { DeepReviewSection } from "./deep-review-section";
 import { isPlaceInteractionClosed, type ReviewRatingSummary } from "@/lib/place-contract";
 import {
@@ -1122,6 +1123,13 @@ export function PostCard({
             submitRating={social.submitCommunityRating}
           />
         )}
+
+        {isReview &&
+          (!post.publishStatus || post.publishStatus === "PUBLISHED") &&
+          post.fanpageReplies &&
+          post.fanpageReplies.length > 0 && (
+            <FanpageRepliesList replies={post.fanpageReplies} locale={locale} />
+          )}
 
         {/* Footer Actions */}
         <div

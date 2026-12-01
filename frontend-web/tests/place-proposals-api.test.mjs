@@ -105,6 +105,7 @@ test('CORS preflight advertises Idempotency-Key and valid create/decision smoke 
   assert.ok(allowedHeaders.includes('Content-Type'));
   assert.ok(allowedHeaders.includes('Authorization'));
   assert.ok(allowedHeaders.includes('Idempotency-Key'));
+  assert.ok(allowedHeaders.includes('X-Fanpage-Id'));
 
   const uploaded = await upload();
   assert.equal(uploaded.response.status, 200);
