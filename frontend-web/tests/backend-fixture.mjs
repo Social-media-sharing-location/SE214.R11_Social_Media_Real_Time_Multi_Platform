@@ -43,7 +43,34 @@ const CANONICAL_AMENITIES = [
   { id: 'fitting-room', name: 'Phòng thử đồ' },
   { id: 'pet-friendly', name: 'Thân thiện thú cưng' },
 ];
+const FIXTURE_AMENITIES = CANONICAL_AMENITIES;
 const CANONICAL_AMENITY_IDS = new Set(CANONICAL_AMENITIES.map(a => a.id));
+const VALID_AMENITY_IDS = CANONICAL_AMENITY_IDS;
+const OPENING_HOURS_KEYS = new Set(['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun', 'note']);
+const FORBIDDEN_CANONICAL_PLACE_FIELDS = new Set([
+  'name',
+  'placeName',
+  'address',
+  'location',
+  'latitude',
+  'longitude',
+  'primaryCategoryId',
+  'secondaryCategoryIds',
+  'businessStatus',
+  'recordStatus',
+  'rating',
+  'nReview',
+  'attributes',
+  'placeAttributes',
+  'reviews',
+  'authorScore',
+  'communityRating',
+  'ownerId',
+  'placeId',
+  'officialPlaceId',
+  'officialVerified',
+  'verified',
+]);
 const placeCategorySummary = categoryId => (categoryId ? { id: categoryId, name: PLACE_CATEGORY_NAMES.get(categoryId) || categoryId } : null);
 const foldVietnamese = value => String(value ?? '').normalize('NFC').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd');
 const extractPlaceKeywords = raw => {
@@ -98,6 +125,7 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
       posts: [post('post-1', 'user-2', 'Bài viết từ backend'), post('post-2', own, 'Bài viết của Thiên Sơn')],
       comments: [], reactions: [], saved: [], reports: [], auditLogs: [], accountStatuses: Object.fromEntries(accounts.map(account => [account.id, 'ACTIVE'])), uploads: [], placeProposals: [], places: [], placePosts: [], pendingPlacePosts: [], placeRatings: Object.create(null), placeAttributes: Object.create(null), placeAmenities: Object.create(null), reviewRatings: [], reviewRatingVersions: Object.create(null), placeRatingVersions: Object.create(null), proposalIdempotency: Object.create(null), postIdempotency: Object.create(null),
       fanpages: [], pageAdmins: [], pageFollowers: [], fanpageVerifications: [],
+      fanpagePlaceProfiles: Object.create(null), fanpageReviewReplies: [], fanpageReplyIdempotency: Object.create(null),
       friendships: [{ id: 'friendship-1', requesterId: 'user-3', addresseeId: own, status: 'PENDING', createdAt: now, respondedAt: null }, { id: 'friendship-2', requesterId: 'user-2', addresseeId: own, status: 'ACCEPTED', createdAt: now, respondedAt: now }],
       follows: [{ followerId: own, followeeId: 'user-2' }, { followerId: 'user-2', followeeId: own }], blocks: [], dismissed: [],
       conversations: [{ id: 'conversation-1', type: 'PRIVATE', fanpageId: null, participantIds: [own, 'user-2'], lastMessagePreview: 'Tin nhắn từ backend', lastMessageAt: now, createdAt: now }],
@@ -231,9 +259,98 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
       reviewCount: summary?.nReview ?? 0,
     };
   };
-  const placePostView = (post, actor) => {
+  const repliesForReview = reviewId =>
+    state.fanpageReviewReplies
+      .filter(item => item.reviewId === reviewId)
+      .sort((a, b) => compareStrings(a.createdAt, b.createdAt) || compareStrings(a.id, b.id))
+      .map(item => ({ ...item }));
+  const parseOptionalFanpageContext = ({ query, headerFanpageId, bodyFanpageId } = {}) => {
+    const rawHeader = Array.isArray(headerFanpageId) ? headerFanpageId[0] : headerFanpageId;
+    const candidates = [rawHeader, query?.get('actingFanpageId'), bodyFanpageId];
+    const normalized = [];
+    for (const candidate of candidates) {
+      if (candidate === undefined || candidate === null) continue;
+      valid(typeof candidate === 'string' && candidate.trim().length > 0, 'Invalid actingFanpageId', 400, 'INVALID_REQUEST');
+      const trimmed = candidate.trim();
+      if (!normalized.includes(trimmed)) normalized.push(trimmed);
+    }
+    valid(normalized.length <= 1, 'Conflicting fanpage identity context', 400, 'INVALID_REQUEST');
+    return normalized[0] ?? null;
+  };
+  const assertActingFanpageAuthorized = (fanpageId, actor, { requireVerifiedPlace = false, placeId = null } = {}) => {
+    valid(Boolean(actor), 'Missing or invalid access token', 401, 'UNAUTHENTICATED');
+    const fanpage = state.fanpages.find(item => item.id === fanpageId);
+    valid(fanpage, 'Fanpage not authorized for actor', 403, 'PERMISSION_DENIED');
+    const isManager = fanpage.ownerId === actor || state.pageAdmins.some(item => item.pageId === fanpage.id && item.userId === actor);
+    valid(isManager, 'Only Fanpage managers may act as this Fanpage', 403, 'PERMISSION_DENIED');
+    valid(fanpage.verified && fanpage.officialPlaceId, 'Only verified Official Fanpage may use fanpage identity mode', 403, 'FANPAGE_NOT_VERIFIED');
+    if (requireVerifiedPlace && placeId) {
+      valid(fanpage.officialPlaceId === placeId, 'Fanpage is not verified official page of this Place', 403, 'PERMISSION_DENIED');
+    }
+    return fanpage;
+  };
+  const resolveProfileImage = mediaId => {
+    const upload = state.uploads.find(item => item.id === mediaId);
+    return {
+      mediaId,
+      url: upload?.url || `${origin}/media/PAGE/profile/${mediaId}`,
+    };
+  };
+  const buildFanpagePlaceProfileDto = fanpage => {
+    const stored = state.fanpagePlaceProfiles[fanpage.id] || {
+      openingHours: {},
+      galleryImageIds: [],
+      menuImageIds: [],
+      catalogImageIds: [],
+      menuItems: [],
+      catalogItems: [],
+      amenityIds: [],
+      updatedAt: null,
+    };
+    const amenityIds = [...(stored.amenityIds || [])];
+    return {
+      fanpageId: fanpage.id,
+      fanpageName: fanpage.name ?? null,
+      placeId: fanpage.officialPlaceId ?? '',
+      officialVerified: Boolean(fanpage.verified),
+      dataSource: 'FANPAGE_SELF_DECLARED',
+      openingHours: { ...(stored.openingHours || {}) },
+      galleryImages: (stored.galleryImageIds || []).map(resolveProfileImage),
+      menuImages: (stored.menuImageIds || []).map(resolveProfileImage),
+      catalogImages: (stored.catalogImageIds || []).map(resolveProfileImage),
+      menuItems: (stored.menuItems || []).map(item => ({
+        name: item.name,
+        price: item.price ?? null,
+        currency: item.currency ?? null,
+        description: item.description ?? null,
+        mediaId: item.mediaId ?? null,
+        imageUrl: item.mediaId ? resolveProfileImage(item.mediaId).url : null,
+      })),
+      catalogItems: (stored.catalogItems || []).map(item => ({
+        name: item.name,
+        price: item.price ?? null,
+        currency: item.currency ?? null,
+        description: item.description ?? null,
+        mediaId: item.mediaId ?? null,
+        imageUrl: item.mediaId ? resolveProfileImage(item.mediaId).url : null,
+      })),
+      amenities: amenityIds.map(aid => FIXTURE_AMENITIES.find(a => a.id === aid) || { id: aid, name: aid }),
+      amenityIds,
+      updatedAt: stored.updatedAt ?? null,
+    };
+  };
+  const placePostView = (post, actor, actingFanpage = null) => {
     if (actor && isBlockedEitherWay(post.authorId, actor)) return null;
-    const canSeeFull = post.visibility === 'PUBLIC' || (actor && (actor === post.authorId || friends(actor).includes(post.authorId)));
+    const replies = post.postType === 'REVIEW' ? repliesForReview(post.postId) : [];
+    const fanpageSeesFriendsReview = Boolean(
+      actingFanpage &&
+      post.postType === 'REVIEW' &&
+      actingFanpage.verified &&
+      actingFanpage.officialPlaceId === post.placeId,
+    );
+    const canSeeFull = actingFanpage
+      ? post.visibility === 'PUBLIC' || fanpageSeesFriendsReview
+      : post.visibility === 'PUBLIC' || (actor && (actor === post.authorId || friends(actor).includes(post.authorId)));
     if (!canSeeFull) {
       if (post.postType !== 'REVIEW') return null;
       return {
@@ -246,11 +363,20 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
         author: null,
         authorDisplay: 'Người dùng ẩn danh',
         ...(post.content !== undefined ? { content: post.content } : {}),
+        ...(replies.length ? { fanpageReplies: replies } : {}),
         permissions: { canViewAuthor: false, canReact: false, canComment: false, canRate: false },
       };
     }
     const authorProfile = state.profiles.find(item => item.id === post.authorId);
     const canInteract = Boolean(actor) && !isPlaceInteractionLocked(post.placeId);
+    const fanpageInteractive = actingFanpage ? actor === post.authorId && canInteract : canInteract;
+    const canFanpageReply = Boolean(
+      actingFanpage &&
+      post.postType === 'REVIEW' &&
+      actingFanpage.verified &&
+      actingFanpage.officialPlaceId === post.placeId &&
+      !isPlaceInteractionLocked(post.placeId),
+    );
     return {
       postId: post.postId,
       postType: post.postType,
@@ -263,13 +389,29 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
       ...(post.publishedAt !== undefined ? { publishedAt: post.publishedAt } : {}),
       ...(post.mediaUrls !== undefined ? { mediaUrls: [...post.mediaUrls] } : {}),
       ...(post.review !== undefined ? { review: post.review } : {}),
-      permissions: { canViewAuthor: true, canReact: canInteract, canComment: canInteract, canRate: canInteract && actor !== post.authorId && post.postType === 'REVIEW' },
+      ...(replies.length ? { fanpageReplies: replies } : {}),
+      permissions: {
+        canViewAuthor: true,
+        canReact: fanpageInteractive,
+        canComment: fanpageInteractive,
+        canRate: actingFanpage ? false : canInteract && actor !== post.authorId && post.postType === 'REVIEW',
+        ...(actingFanpage ? { canFanpageReply } : {}),
+      },
     };
   };
   // Typed posts answer with the PB-02 `PostFull` shape (postId / visibility / publishedAt / author).
-  const postFullView = (post, actor = null) => {
+  const postFullView = (post, actor = null, actingFanpage = null) => {
     const authorProfile = state.profiles.find(item => item.id === post.authorId);
     const canInteract = !isPlaceInteractionLocked(post.placeId);
+    const fanpageInteractive = actingFanpage ? actor === post.authorId && canInteract : canInteract;
+    const replies = post.postType === 'REVIEW' ? repliesForReview(post.id) : [];
+    const canFanpageReply = Boolean(
+      actingFanpage &&
+      post.postType === 'REVIEW' &&
+      actingFanpage.verified &&
+      actingFanpage.officialPlaceId === post.placeId &&
+      canInteract,
+    );
     return {
       postId: post.id,
       postType: post.postType,
@@ -285,7 +427,14 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
       ...(post.content !== undefined ? { content: post.content } : {}),
       ...(post.mediaUrls?.length ? { mediaUrls: [...post.mediaUrls] } : {}),
       ...(post.review !== undefined ? { review: post.review } : {}),
-      permissions: { canViewAuthor: true, canReact: canInteract, canComment: canInteract, canRate: canInteract && Boolean(actor) && actor !== post.authorId && post.postType === 'REVIEW' },
+      ...(replies.length ? { fanpageReplies: replies } : {}),
+      permissions: {
+        canViewAuthor: true,
+        canReact: fanpageInteractive,
+        canComment: fanpageInteractive,
+        canRate: actingFanpage ? false : canInteract && Boolean(actor) && actor !== post.authorId && post.postType === 'REVIEW',
+        ...(actingFanpage ? { canFanpageReply } : {}),
+      },
     };
   };
   const isAdmin = uid => accounts.find(item => item.id === uid)?.role === 'ADMIN';
@@ -567,6 +716,30 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
   }
   async function dispatch(method, path, query, body, actor, mediaBytes, headers = {}) {
     let match;
+    const fpCtx = parseOptionalFanpageContext({ query, headerFanpageId: headers.xFanpageId });
+    const hasBodyPageId = Boolean(body && body.pageId != null && String(body.pageId).trim().length > 0);
+    const isTypedPostPayload = Boolean(
+      body &&
+      typeof body === 'object' &&
+      !Array.isArray(body) &&
+      ['postType', 'placeId', 'placeProposalId', 'visibility', 'review', 'mediaIds'].some(field => body[field] !== undefined),
+    );
+    if (path === '/api/posts' && method === 'POST') {
+      if ((fpCtx || hasBodyPageId) && body?.postType === 'REVIEW') {
+        valid(false, 'Official Fanpage cannot submit REVIEW posts', 403, 'FANPAGE_REVIEW_FORBIDDEN');
+      }
+      if (fpCtx && isTypedPostPayload) {
+        valid(false, 'Official Fanpage cannot create place-linked user posts', 403, 'PERMISSION_DENIED');
+      }
+    }
+    if (fpCtx) {
+      if (/^\/api\/reviews\/[^/]+\/community-rating$/.test(path) && method === 'PUT') {
+        valid(false, 'Official Fanpage cannot submit community ratings', 403, 'PERMISSION_DENIED');
+      }
+      if ((/^\/api\/(reviews|shares)\/[^/]+$/.test(path) && method === 'PATCH') || (/^\/api\/posts\/[^/]+$/.test(path) && ['PUT', 'DELETE'].includes(method))) {
+        valid(false, 'Official Fanpage cannot edit or delete posts', 403, 'PERMISSION_DENIED');
+      }
+    }
     const pair = item => item.targetType === (body.targetType || query.get('targetType')) && item.targetId === (body.targetId || query.get('targetId')) && item.userId === actor;
     if (path === '/api/auth/me' && method === 'GET') { const account = accounts.find(item => item.id === actor); return { id: actor, email: account.email, roles: [account.role], status: state.accountStatuses[actor] || 'ACTIVE' }; }
     if ((match = path.match(/^\/api\/auth\/admin\/accounts\/([^/]+)\/(ban|unban)$/)) && method === 'PUT') {
@@ -665,13 +838,7 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
     }
     if (path === '/api/posts/search' && method === 'GET') return page(state.posts.filter(p => p.privacy === 'PUBLIC' && p.content.toLowerCase().includes((query.get('q') || '').toLowerCase())).map(withPostPermissions), query);
     if ((match = path.match(/^\/api\/posts\/(author|page)\/([^/]+)$/)) && method === 'GET') return page(state.posts.filter(p => p[`${match[1]}Id`] === match[2] && visibleTo(p, actor)).map(withPostPermissions), query);
-    if (
-      path === '/api/posts' &&
-      method === 'POST' &&
-      body &&
-      typeof body === 'object' &&
-      ['postType', 'placeId', 'placeProposalId', 'visibility', 'review', 'mediaIds'].some(field => body[field] !== undefined)
-    ) return createTypedPost(body, actor, headers);
+    if (path === '/api/posts' && method === 'POST' && isTypedPostPayload) return createTypedPost(body, actor, headers);
     if ((match = path.match(/^\/api\/reviews\/([^/]+)\/community-rating$/)) && method === 'PUT') {
       const key = requireIdempotencyKey(headers.idempotencyKey);
       valid(body && typeof body === 'object' && !Array.isArray(body) && Object.keys(body).length === 1 && Number.isInteger(body.score) && body.score >= 1 && body.score <= 5, 'score must be integer 1..5', 422, 'INVALID_REVIEW_SCORE');
@@ -919,6 +1086,14 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
       }
       const post = find('posts', match[1]);
       if (method === 'GET' && !match[2]) {
+        const actingFanpage = fpCtx ? assertActingFanpageAuthorized(fpCtx, actor) : null;
+        if (actingFanpage) {
+          const fanpageCanRead =
+            post.privacy === 'PUBLIC' ||
+            (post.postType === 'REVIEW' && actingFanpage.verified && actingFanpage.officialPlaceId === post.placeId);
+          valid(fanpageCanRead && !isBlockedEitherWay(post.authorId, actor), 'Post not found', 404, 'RESOURCE_NOT_FOUND');
+          return post.postType !== undefined ? postFullView(post, actor, actingFanpage) : withPostPermissions(post);
+        }
         // Mirrors PlaceLinkedPostService.read: typed posts and blocked authors return 404 when unauthorized.
         // Legacy non-typed PRIVATE posts keep their metadata bypass for test_connected_private_media.py.
         if (post.postType !== undefined || isBlockedEitherWay(post.authorId, actor)) {
@@ -1714,16 +1889,27 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
       const fanpage = find('fanpages', decodeURIComponent(match[1]));
       return page(state.pageFollowers.filter(item => item.pageId === fanpage.id), query);
     }
+    if ((match = path.match(/^\/api\/pages\/([^/]+)\/admins$/)) && method === 'GET') {
+      const fanpage = find('fanpages', decodeURIComponent(match[1]));
+      const roster = state.pageAdmins.filter(item => item.pageId === fanpage.id);
+      const isPageManager = fanpage.ownerId === actor || roster.some(item => item.userId === actor);
+      valid(isAdmin(actor) || isPageManager, 'Forbidden', 403, 'PERMISSION_DENIED');
+      const hasOwnerRow = roster.some(item => item.userId === fanpage.ownerId && item.role === 'OWNER');
+      const normalizedRoster = hasOwnerRow
+        ? roster
+        : [{ id: `padmin-owner-${fanpage.id}`, pageId: fanpage.id, userId: fanpage.ownerId, role: 'OWNER', addedAt: fanpage.createdAt }, ...roster];
+      return [...normalizedRoster].sort((a, b) => (a.role === 'OWNER' ? -1 : b.role === 'OWNER' ? 1 : compareStrings(a.addedAt, b.addedAt)));
+    }
     if ((match = path.match(/^\/api\/pages\/([^/]+)\/admins$/)) && method === 'POST') {
       const fanpage = find('fanpages', decodeURIComponent(match[1]));
-      valid(fanpage.ownerId === actor, 'Only page owner may manage admins', 403);
-      valid(body.role !== 'OWNER', 'Cannot assign OWNER role', 403);
+      valid(fanpage.ownerId === actor, 'Only page owner may manage admins', 403, 'PERMISSION_DENIED');
+      valid(body.role !== 'OWNER', 'Cannot assign OWNER role', 403, 'OWNER_ESCALATION_FORBIDDEN');
       valid(typeof body.userId === 'string' && body.userId.trim().length > 0, 'userId is required', 400);
       valid(body.role === 'ADMIN' || body.role === 'EDITOR', 'Role must be ADMIN or EDITOR', 400);
       const targetUserId = body.userId.trim();
       const existing = state.pageAdmins.find(item => item.pageId === fanpage.id && item.userId === targetUserId);
+      valid(targetUserId !== fanpage.ownerId && existing?.role !== 'OWNER', 'Cannot modify OWNER role', 403, 'OWNER_MODIFICATION_FORBIDDEN');
       if (existing) {
-        valid(existing.role !== 'OWNER', 'Cannot change OWNER role', 403);
         existing.role = body.role;
         return existing;
       }
@@ -1734,12 +1920,233 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
     if ((match = path.match(/^\/api\/pages\/([^/]+)\/admins\/([^/]+)$/)) && method === 'DELETE') {
       const fanpage = find('fanpages', decodeURIComponent(match[1]));
       const targetUserId = decodeURIComponent(match[2]);
-      valid(fanpage.ownerId === actor, 'Only page owner may remove admins', 403);
       const existing = state.pageAdmins.find(item => item.pageId === fanpage.id && item.userId === targetUserId);
+      if (targetUserId === actor) {
+        valid(fanpage.ownerId !== actor && existing?.role !== 'OWNER', 'Cannot remove page OWNER', 400);
+        valid(existing, 'Only Fanpage admins may self-leave', 403, 'PERMISSION_DENIED');
+        state.pageAdmins = state.pageAdmins.filter(item => item !== existing);
+        return null;
+      }
+      valid(fanpage.ownerId === actor, 'Only page owner may remove admins', 403, 'PERMISSION_DENIED');
       valid(existing, 'Admin not found', 404);
       valid(existing.role !== 'OWNER', 'Cannot remove page OWNER', 400);
       state.pageAdmins = state.pageAdmins.filter(item => item !== existing);
       return null;
+    }
+    if ((match = path.match(/^\/api\/pages\/([^/]+)\/owner-transfer$/)) && method === 'POST') {
+      valid(isAdmin(actor), 'System ADMIN required', 403, 'PERMISSION_DENIED');
+      const fanpage = find('fanpages', decodeURIComponent(match[1]));
+      valid(typeof body?.newOwnerUserId === 'string' && body.newOwnerUserId.trim().length > 0, 'newOwnerUserId is required', 400, 'INVALID_REQUEST');
+      const newOwnerUserId = body.newOwnerUserId.trim();
+      find('profiles', newOwnerUserId);
+      valid(newOwnerUserId !== fanpage.ownerId, 'Target user is already the OWNER', 400, 'INVALID_REQUEST');
+      const demoteRole = body?.demotePreviousOwnerTo ?? 'ADMIN';
+      valid(demoteRole === 'ADMIN' || demoteRole === 'EDITOR', 'demotePreviousOwnerTo must be ADMIN or EDITOR', 400, 'INVALID_REQUEST');
+      if (body?.reason !== undefined && body.reason !== null) {
+        valid(typeof body.reason === 'string' && body.reason.trim().length <= 500, 'reason cannot exceed 500 chars', 400, 'INVALID_REQUEST');
+      }
+      const previousOwnerId = fanpage.ownerId;
+      const now = stamp();
+      fanpage.ownerId = newOwnerUserId;
+      state.pageAdmins = state.pageAdmins.filter(item => !(item.pageId === fanpage.id && (item.userId === previousOwnerId || item.userId === newOwnerUserId)));
+      state.pageAdmins.unshift(
+        { id: id('padmin'), pageId: fanpage.id, userId: newOwnerUserId, role: 'OWNER', addedAt: now },
+        { id: id('padmin'), pageId: fanpage.id, userId: previousOwnerId, role: demoteRole, addedAt: now },
+      );
+      return {
+        pageId: fanpage.id,
+        previousOwnerId,
+        newOwnerId: newOwnerUserId,
+        previousOwnerNewRole: demoteRole,
+        transferredBy: actor,
+        reason: typeof body?.reason === 'string' && body.reason.trim() ? body.reason.trim() : null,
+        transferredAt: now,
+      };
+    }
+    if ((match = path.match(/^\/api\/pages\/([^/]+)\/place-profile$/)) && method === 'PUT') {
+      const fanpage = state.fanpages.find(item => item.id === decodeURIComponent(match[1]));
+      valid(fanpage, 'Fanpage not found', 404, 'FANPAGE_NOT_FOUND');
+      const isManager = fanpage.ownerId === actor || state.pageAdmins.some(item => item.pageId === fanpage.id && item.userId === actor);
+      valid(isManager, 'Only Fanpage managers may update branch profile', 403, 'PERMISSION_DENIED');
+      valid(body && typeof body === 'object' && !Array.isArray(body), 'Invalid payload', 400, 'INVALID_REQUEST');
+      const forbiddenFields = Object.keys(body).filter(k => FORBIDDEN_CANONICAL_PLACE_FIELDS.has(k));
+      valid(forbiddenFields.length === 0, 'Canonical Place fields cannot be mutated via Fanpage profile', 403, 'CANONICAL_PLACE_FIELD_FORBIDDEN', { forbiddenFields: [...forbiddenFields].sort() });
+      valid(fanpage.verified && fanpage.officialPlaceId, 'Fanpage must be verified first', 403, 'FANPAGE_NOT_VERIFIED');
+      const ALLOWED_PROFILE_FIELDS = new Set(['openingHours', 'galleryImageIds', 'menuImageIds', 'catalogImageIds', 'menuItems', 'catalogItems', 'amenityIds']);
+      const ALLOWED_ITEM_FIELDS = new Set(['name', 'price', 'currency', 'description', 'mediaId']);
+      const unknownFields = Object.keys(body).filter(k => !ALLOWED_PROFILE_FIELDS.has(k));
+      valid(unknownFields.length === 0, `Unsupported field in self-declared profile: ${unknownFields.sort().join(', ')}`, 400, 'INVALID_REQUEST');
+
+      const prevProfile = state.fanpagePlaceProfiles[fanpage.id];
+      const existingMediaIds = new Set([
+        ...(prevProfile?.galleryImageIds || []),
+        ...(prevProfile?.menuImageIds || []),
+        ...(prevProfile?.catalogImageIds || []),
+        ...(prevProfile?.menuItems || []).map(i => i.mediaId).filter(Boolean),
+        ...(prevProfile?.catalogItems || []).map(i => i.mediaId).filter(Boolean),
+      ]);
+      const resolveVerifiedMediaId = (mediaId) => {
+        if (existingMediaIds.has(mediaId)) return mediaId;
+        const upload = state.uploads.find(item => item.id === mediaId);
+        valid(upload && images.includes(upload.contentType), 'Only valid JPEG, PNG, GIF or WebP images are accepted', 422, 'INVALID_MEDIA');
+        valid(upload.ownerId === actor, 'Cannot attach media belonging to another account', 403, 'FORBIDDEN');
+        return upload.id;
+      };
+
+      const openingHours = {};
+      if (body.openingHours !== undefined && body.openingHours !== null) {
+        valid(typeof body.openingHours === 'object' && !Array.isArray(body.openingHours), 'openingHours must be a JSON object', 422, 'VALIDATION_ERROR');
+        for (const [rawKey, dayVal] of Object.entries(body.openingHours)) {
+          const dayKey = rawKey.trim().toLowerCase();
+          valid(OPENING_HOURS_KEYS.has(dayKey), `Invalid openingHours key: ${rawKey}`, 422, 'VALIDATION_ERROR');
+          if (dayVal === undefined || dayVal === null) continue;
+          valid(typeof dayVal === 'string', `openingHours value for '${dayKey}' must be a string`, 422, 'VALIDATION_ERROR');
+          const trimmed = dayVal.trim();
+          if (trimmed) {
+            valid(trimmed.length <= 120, `openingHours value for '${dayKey}' must not exceed 120 characters`, 422, 'VALIDATION_ERROR');
+            valid(!profanityRe.test(trimmed), 'openingHours content violates community guidelines', 422, 'VALIDATION_ERROR');
+            openingHours[dayKey] = trimmed;
+          }
+        }
+      }
+
+      const requestedAmenities = new Set();
+      if (body.amenityIds !== undefined && body.amenityIds !== null) {
+        valid(Array.isArray(body.amenityIds), 'amenityIds must be an array of amenity IDs', 422, 'VALIDATION_ERROR');
+        for (const rawAid of body.amenityIds) {
+          valid(typeof rawAid === 'string' && rawAid.trim().length > 0, 'Amenity ID must not be blank', 422, 'INVALID_AMENITY');
+          requestedAmenities.add(rawAid.trim().toLowerCase());
+        }
+        valid(requestedAmenities.size <= 20, 'Cannot exceed 20 amenities', 422, 'INVALID_AMENITY');
+        const invalidAmenityIds = [...requestedAmenities].filter(aid => !VALID_AMENITY_IDS.has(aid));
+        valid(invalidAmenityIds.length === 0, `Unsupported amenity IDs: ${invalidAmenityIds.join(', ')}`, 422, 'INVALID_AMENITY', { invalidAmenityIds });
+      }
+
+      const validateImageIds = (arr, label) => {
+        if (arr === undefined || arr === null) return [];
+        valid(Array.isArray(arr), `${label} must be an array of media IDs`, 422, 'VALIDATION_ERROR');
+        const ids = new Set();
+        for (const rawMid of arr) {
+          valid(typeof rawMid === 'string' && rawMid.trim().length > 0, `Media ID in ${label} must not be blank`, 422, 'INVALID_MEDIA');
+          ids.add(rawMid.trim());
+        }
+        valid(ids.size <= 20, `${label} must not exceed 20 images`, 422, 'INVALID_MEDIA');
+        return [...ids].map(resolveVerifiedMediaId);
+      };
+
+      const validateItems = (arr, label) => {
+        if (arr === undefined || arr === null) return [];
+        valid(Array.isArray(arr), `${label} must be an array of items`, 422, 'VALIDATION_ERROR');
+        valid(arr.length <= 100, `${label} must not exceed 100 items`, 422, 'VALIDATION_ERROR');
+        return arr.map(item => {
+          valid(item && typeof item === 'object' && !Array.isArray(item), `Each entry in ${label} must be a JSON object`, 422, 'VALIDATION_ERROR');
+          for (const k of Object.keys(item)) {
+            valid(ALLOWED_ITEM_FIELDS.has(k), `Unsupported field in ${label}: ${k}`, 400, 'INVALID_REQUEST');
+          }
+          valid(typeof item.name === 'string' && item.name.trim().length > 0, `Item name in ${label} is required`, 422, 'VALIDATION_ERROR');
+          const name = item.name.trim();
+          valid(name.length <= 120 && !profanityRe.test(name), `Item name in ${label} is invalid or exceeds 120 characters`, 422, 'VALIDATION_ERROR');
+          let price = null;
+          if (item.price !== undefined && item.price !== null) {
+            valid(typeof item.price === 'number' && Number.isFinite(item.price) && item.price >= 0, `Item price in ${label} must be a non-negative number`, 422, 'VALIDATION_ERROR');
+            price = item.price;
+          }
+          let currency = null;
+          if (item.currency !== undefined && item.currency !== null) {
+            valid(typeof item.currency === 'string' && item.currency.trim().length <= 10, 'Invalid currency code', 422, 'VALIDATION_ERROR');
+            currency = item.currency.trim().toUpperCase();
+          } else if (price !== null) {
+            currency = 'VND';
+          }
+          let description = null;
+          if (item.description !== undefined && item.description !== null) {
+            valid(typeof item.description === 'string', 'Item description must be a string', 422, 'VALIDATION_ERROR');
+            const trimmedDesc = item.description.trim();
+            valid(trimmedDesc.length <= 500 && !profanityRe.test(trimmedDesc), 'Item description is invalid or exceeds 500 characters', 422, 'VALIDATION_ERROR');
+            description = trimmedDesc.length === 0 ? null : trimmedDesc;
+          }
+          let mediaId = null;
+          if (item.mediaId !== undefined && item.mediaId !== null) {
+            valid(typeof item.mediaId === 'string' && item.mediaId.trim().length > 0, `Invalid mediaId in ${label}`, 422, 'INVALID_MEDIA');
+            mediaId = resolveVerifiedMediaId(item.mediaId.trim());
+          }
+          return { name, price, currency, description, mediaId };
+        });
+      };
+
+      state.fanpagePlaceProfiles[fanpage.id] = {
+        openingHours,
+        galleryImageIds: validateImageIds(body.galleryImageIds, 'galleryImageIds'),
+        menuImageIds: validateImageIds(body.menuImageIds, 'menuImageIds'),
+        catalogImageIds: validateImageIds(body.catalogImageIds, 'catalogImageIds'),
+        menuItems: validateItems(body.menuItems, 'menuItems'),
+        catalogItems: validateItems(body.catalogItems, 'catalogItems'),
+        amenityIds: [...requestedAmenities],
+        updatedAt: stamp(),
+      };
+      return buildFanpagePlaceProfileDto(fanpage);
+    }
+    if ((match = path.match(/^\/api\/reviews\/([^/]+)\/fanpage-reply$/)) && method === 'POST') {
+      const key = typeof headers.idempotencyKey === 'string' && headers.idempotencyKey.trim().length > 0 && headers.idempotencyKey.length <= 128
+        ? headers.idempotencyKey
+        : null;
+      valid(Boolean(key), 'Idempotency-Key is required (1–128 characters)', 400, 'BAD_REQUEST');
+      valid(body && typeof body === 'object' && !Array.isArray(body), 'Expected a JSON object', 400, 'BAD_REQUEST');
+      const ALLOWED_REPLY_KEYS = new Set(['fanpageId', 'content']);
+      for (const field of Object.keys(body)) {
+        valid(ALLOWED_REPLY_KEYS.has(field), `Unsupported field: ${field}`, 400, 'BAD_REQUEST');
+      }
+      if (body.fanpageId !== undefined && body.fanpageId !== null) {
+        valid(typeof body.fanpageId === 'string', 'fanpageId must be a string', 400, 'BAD_REQUEST');
+      }
+      const rawHeader = Array.isArray(headers.xFanpageId) ? headers.xFanpageId[0] : headers.xFanpageId;
+      const replyCandidates = [
+        typeof body.fanpageId === 'string' ? body.fanpageId.trim() : '',
+        typeof rawHeader === 'string' ? rawHeader.trim() : '',
+        typeof query?.get('actingFanpageId') === 'string' ? query.get('actingFanpageId').trim() : '',
+      ].filter(Boolean);
+      valid(new Set(replyCandidates).size <= 1, 'Conflicting fanpageId / X-Fanpage-Id / actingFanpageId', 400, 'BAD_REQUEST');
+      const replyFanpageId = replyCandidates[0] || null;
+      valid(Boolean(replyFanpageId), 'Only the verified Official Fanpage of this Place branch may reply to a REVIEW', 403, 'PERMISSION_DENIED');
+
+      valid(typeof body.content === 'string' && body.content.trim().length > 0, 'Reply content must not be blank', 422, 'VALIDATION_ERROR');
+      const content = body.content.trim();
+      valid(content.length <= 2000, 'Reply content must not exceed 2000 characters', 422, 'VALIDATION_ERROR');
+      valid(!profanityRe.test(content), 'Reply content violates community guidelines', 422, 'VALIDATION_ERROR');
+
+      const reviewId = decodeURIComponent(match[1]);
+      const idemKey = `${actor}:fanpage-reply:${reviewId}:${key}`;
+      const fingerprint = JSON.stringify({ fanpageId: replyFanpageId, content });
+      const previous = state.fanpageReplyIdempotency[idemKey];
+      if (previous) {
+        valid(previous.fingerprint === fingerprint, 'Idempotency key reused', 409, 'IDEMPOTENCY_KEY_REUSED');
+        return previous.response;
+      }
+
+      const reviewTarget = findReviewTarget(reviewId);
+      valid(reviewTarget, 'Review not found', 404, 'RESOURCE_NOT_FOUND');
+      const fanpage = assertActingFanpageAuthorized(replyFanpageId, actor, { requireVerifiedPlace: true, placeId: reviewTarget.placeId });
+      valid(!isBlockedEitherWay(reviewTarget.authorId, actor), 'Cannot reply to blocked user', 403, 'PERMISSION_DENIED');
+      const place = state.places.find(item => item.id === reviewTarget.placeId);
+      valid(place && (place.recordStatus || 'ACTIVE') === 'ACTIVE', 'Place not found', 404, 'PLACE_NOT_FOUND');
+      if (['PERMANENTLY_CLOSED', 'RELOCATED'].includes(place.businessStatus)) {
+        valid(false, 'Place is closed', 409, 'PLACE_CLOSED', { businessStatus: place.businessStatus || 'PERMANENTLY_CLOSED' });
+      }
+      const now = stamp();
+      const createdReply = {
+        id: id('reply'),
+        reviewId: reviewTarget.id,
+        placeId: reviewTarget.placeId,
+        fanpageId: fanpage.id,
+        fanpageName: fanpage.name ?? null,
+        official: true,
+        content,
+        createdAt: now,
+        updatedAt: now,
+      };
+      state.fanpageReviewReplies.push(createdReply);
+      state.fanpageReplyIdempotency[idemKey] = { fingerprint, response: createdReply };
+      return createdReply;
     }
     if ((match = path.match(/^\/api\/pages\/([^/]+)\/verifications$/)) && method === 'POST') {
       return submitVerification(decodeURIComponent(match[1]), body);
@@ -1943,45 +2350,75 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
         valid((state.accountStatuses[refreshedId] || 'ACTIVE') !== 'BANNED', 'Tài khoản đã bị khóa', 403, 'ACCOUNT_BANNED');
         entry.status = 200; reply(200, { accessToken: `access-${refreshedId}` }); return;
       }
-      if (method === 'GET' && /^\/api\/reviews\/([^/]+)\/rating-summary$/.test(path)) {
-        let actor = null;
-        if (req.headers.authorization) {
-          const optToken = /^Bearer (.+)$/.exec(req.headers.authorization)?.[1];
-          valid(accessTokens.includes(optToken), 'Missing or invalid access token', 401, 'UNAUTHENTICATED');
-          actor = optToken.replace('access-', '');
-        }
+      const resolveOptionalActor = () => {
+        if (!req.headers.authorization) return null;
+        const optToken = /^Bearer (.+)$/.exec(req.headers.authorization)?.[1];
+        valid(accessTokens.includes(optToken), 'Missing or invalid access token', 401, 'UNAUTHENTICATED');
+        return optToken.replace('access-', '');
+      };
+      if (method === 'GET' && path === '/api/amenities') {
+        entry.actor = resolveOptionalActor();
+        entry.status = 200;
+        reply(200, FIXTURE_AMENITIES);
+        return;
+      }
+      if (method === 'GET' && /^\/api\/places\/([^/]+)\/fanpage-profile$/.test(path)) {
+        entry.actor = resolveOptionalActor();
+        const placeId = decodeURIComponent(path.match(/^\/api\/places\/([^/]+)\/fanpage-profile$/)[1]);
+        const place = state.places.find(item => item.id === placeId && (item.recordStatus || 'ACTIVE') === 'ACTIVE');
+        valid(place, 'Place not found', 404, 'PLACE_NOT_FOUND');
+        const fanpage = state.fanpages.find(item => item.verified && item.officialPlaceId === place.id);
+        valid(fanpage, 'Official Fanpage profile not found', 404, 'FANPAGE_PROFILE_NOT_FOUND');
+        entry.status = 200;
+        reply(200, buildFanpagePlaceProfileDto(fanpage));
+        return;
+      }
+      if (method === 'GET' && /^\/api\/pages\/([^/]+)\/place-profile$/.test(path)) {
+        entry.actor = resolveOptionalActor();
+        const pageId = decodeURIComponent(path.match(/^\/api\/pages\/([^/]+)\/place-profile$/)[1]);
+        const fanpage = find('fanpages', pageId);
+        valid(fanpage.verified && fanpage.officialPlaceId, 'Official Fanpage profile not found', 404, 'FANPAGE_PROFILE_NOT_FOUND');
+        entry.status = 200;
+        reply(200, buildFanpagePlaceProfileDto(fanpage));
+        return;
+      }
+      if (method === 'GET' && /^\/api\/reviews\/([^/]+)\/fanpage-replies$/.test(path)) {
+        const actor = resolveOptionalActor();
         entry.actor = actor;
+        const reviewId = decodeURIComponent(path.match(/^\/api\/reviews\/([^/]+)\/fanpage-replies$/)[1]);
+        const reviewTarget = findReviewTarget(reviewId);
+        valid(reviewTarget && reviewTarget.placeId, 'Review not found', 404, 'RESOURCE_NOT_FOUND');
+        const place = state.places.find(item => item.id === reviewTarget.placeId);
+        valid(place && (place.recordStatus || 'ACTIVE') === 'ACTIVE', 'Place not found', 404, 'PLACE_NOT_FOUND');
+        valid(!actor || !isBlockedEitherWay(reviewTarget.authorId, actor), 'Review not found', 404, 'RESOURCE_NOT_FOUND');
+        entry.status = 200;
+        reply(200, repliesForReview(reviewId));
+        return;
+      }
+      if (method === 'GET' && /^\/api\/reviews\/([^/]+)\/rating-summary$/.test(path)) {
+        const actor = resolveOptionalActor();
+        entry.actor = actor;
+        const fpCtx = parseOptionalFanpageContext({ query: url.searchParams, headerFanpageId: req.headers['x-fanpage-id'] });
+        if (fpCtx) valid(Boolean(actor), 'Missing or invalid access token', 401, 'UNAUTHENTICATED');
         const reviewId = decodeURIComponent(path.match(/^\/api\/reviews\/([^/]+)\/rating-summary$/)[1]);
         const reviewTarget = findReviewTarget(reviewId);
         valid(reviewTarget, 'Review not found', 404, 'RESOURCE_NOT_FOUND');
-        const readable =
-          reviewTarget.visibility === 'PUBLIC' ||
-          (actor && (actor === reviewTarget.authorId || friends(actor).includes(reviewTarget.authorId)));
-        valid(readable && (!actor || !isBlockedEitherWay(reviewTarget.authorId, actor)), 'Review not found', 404, 'RESOURCE_NOT_FOUND');
+        valid(!actor || !isBlockedEitherWay(reviewTarget.authorId, actor), 'Review not found', 404, 'RESOURCE_NOT_FOUND');
+        if (fpCtx) {
+          assertActingFanpageAuthorized(fpCtx, actor, { requireVerifiedPlace: true, placeId: reviewTarget.placeId });
+        } else {
+          const readable =
+            reviewTarget.visibility === 'PUBLIC' ||
+            (actor && (actor === reviewTarget.authorId || friends(actor).includes(reviewTarget.authorId)));
+          valid(readable, 'Review not found', 404, 'RESOURCE_NOT_FOUND');
+        }
         entry.status = 200;
         res.setHeader('Cache-Control', 'no-store, private');
-        reply(200, reviewScoringSummary(reviewTarget, actor));
-        return;
-      }
-      if (method === 'GET' && path === '/api/amenities') {
-        let actor = null;
-        if (req.headers.authorization) {
-          const optToken = /^Bearer (.+)$/.exec(req.headers.authorization)?.[1];
-          valid(accessTokens.includes(optToken), 'Missing or invalid access token', 401, 'UNAUTHENTICATED');
-          actor = optToken.replace('access-', '');
-        }
-        entry.actor = actor;
-        entry.status = 200;
-        reply(200, CANONICAL_AMENITIES);
+        reply(200, reviewScoringSummary(reviewTarget, fpCtx ? null : actor));
         return;
       }
       if (method === 'GET' && (path === '/api/places' || /^\/api\/places\/[^/]+(?:\/(rating|posts|attributes))?$/.test(path))) {
-        let actor = null;
-        if (req.headers.authorization) {
-          const optToken = /^Bearer (.+)$/.exec(req.headers.authorization)?.[1];
-          valid(accessTokens.includes(optToken), 'Missing or invalid access token', 401, 'UNAUTHENTICATED');
-          actor = optToken.replace('access-', '');
-        }
+        const actor = resolveOptionalActor();
         entry.actor = actor;
         if (path === '/api/places') {
           const supported = new Set(['q', 'categoryId', 'minRating', 'page', 'size', 'attributeIds', 'amenityIds']);
@@ -2108,7 +2545,14 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
           );
           data = computePlaceAttributes(placeId, expandedParam === 'true');
         } else {
-          const visiblePosts = state.placePosts.filter(item => item.placeId === placeId).map(item => placePostView(item, actor)).filter(Boolean);
+          const fpCtx = parseOptionalFanpageContext({ query: url.searchParams, headerFanpageId: req.headers['x-fanpage-id'] });
+          const actingFanpage = fpCtx
+            ? assertActingFanpageAuthorized(fpCtx, actor, { requireVerifiedPlace: true, placeId })
+            : null;
+          const visiblePosts = state.placePosts
+            .filter(item => item.placeId === placeId)
+            .map(item => placePostView(item, actor, actingFanpage))
+            .filter(Boolean);
           data = page(visiblePosts, url.searchParams);
         }
         entry.status = 200;
@@ -2116,6 +2560,8 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
         return;
       }
       if (method === 'GET' && !req.headers.authorization && /^\/api\/posts\/([^/]+)$/.test(path) && !['/api/posts/batch', '/api/posts/search'].includes(path)) {
+        const fpCtx = parseOptionalFanpageContext({ query: url.searchParams, headerFanpageId: req.headers['x-fanpage-id'] });
+        valid(!fpCtx, 'Missing or invalid access token', 401, 'UNAUTHENTICATED');
         const postId = path.slice('/api/posts/'.length);
         if (state.pendingPlacePosts.some(item => item.postId === postId)) {
           entry.actor = null;
@@ -2142,7 +2588,11 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
         res.writeHead(200, { 'Content-Type': upload.contentType, 'Cache-Control': 'private, no-store' }); res.end(png); return;
       }
       if (path === '/api/auth/logout' && method === 'POST') { entry.status = 200; reply(200, null); return; }
-      const data = await dispatch(method, path, url.searchParams, body, actor, mediaBytes, { idempotencyKey: req.headers['idempotency-key'], fanpageId: req.headers['x-fanpage-id'] });
+      const data = await dispatch(method, path, url.searchParams, body, actor, mediaBytes, {
+        idempotencyKey: req.headers['idempotency-key'],
+        xFanpageId: req.headers['x-fanpage-id'],
+        fanpageId: req.headers['x-fanpage-id'],
+      });
       if (failure?.phase === 'after-write') {
         entry.committed = true; entry.response = failure.response;
         if (failure.delayMs) await new Promise(resolve => setTimeout(resolve, failure.delayMs));
@@ -2152,7 +2602,8 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
       }
       entry.status = (createdResponses.has(data) || method === 'POST' && (
         ['/api/posts', '/api/comments', '/api/chat/conversations', '/api/moderation/reports', '/api/place-proposals', '/api/pages', '/api/fanpage-verifications'].includes(path) ||
-        /^\/api\/pages\/[^/]+\/(follow|verifications)$/.test(path)
+        /^\/api\/pages\/[^/]+\/(follow|verifications)$/.test(path) ||
+        /^\/api\/reviews\/[^/]+\/fanpage-reply$/.test(path)
       )) ? 201 : 200;
       if (/^\/api\/users\/[^/]+\/friend-ids$/.test(path)) { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(data)); } else reply(entry.status, data);
     } catch (error) { if (entry) entry.status = error.status || 500; reply(error.status || 500, error.message, false, error.code, error.details); }
