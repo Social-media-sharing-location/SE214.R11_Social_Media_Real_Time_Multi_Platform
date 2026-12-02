@@ -40,6 +40,8 @@ const SAMPLE_PLACES = [
     secondaryCategories: [{ id: 'study', name: 'Học tập' }],
     rating: 4.5,
     reviewCount: 12,
+    priceLevel: 'MODERATE',
+    area: { id: 'hcm-quan-1', name: 'Quận 1', city: 'TP.HCM' },
   },
   {
     id: 'place-closed-unrated',
@@ -51,6 +53,8 @@ const SAMPLE_PLACES = [
     location: { address: '26 Xuân Thủy, Thảo Điền', latitude: null, longitude: null },
     rating: null,
     reviewCount: 0,
+    priceLevel: null,
+    area: null,
   },
 ];
 
@@ -71,15 +75,19 @@ const DEFAULT_AMENITIES_RESPONSE = placeFilterContract.CANONICAL_AMENITY_OPTIONS
   name: option.labelVi,
 }));
 
-function mountPlaceDiscovery({ responder, amenitiesResponder, locale = 'vi' } = {}) {
+const DEFAULT_AREAS_RESPONSE = [...placeFilterContract.CANONICAL_AREA_OPTIONS];
+
+function mountPlaceDiscovery({ responder, amenitiesResponder, areasResponder, locale = 'vi' } = {}) {
   const slots = [];
   const effects = [];
   const calls = [];
   const amenityCalls = [];
+  const areaCalls = [];
   let cursor = 0;
   let geoAccessed = 0;
   let nodes = [];
   const resolveAmenities = amenitiesResponder ?? (async () => DEFAULT_AMENITIES_RESPONSE);
+  const resolveAreas = areasResponder ?? (async () => DEFAULT_AREAS_RESPONSE);
 
   const hooks = {
     useRef: v => (slots[cursor++] ??= { current: v }),
@@ -146,6 +154,7 @@ function mountPlaceDiscovery({ responder, amenitiesResponder, locale = 'vi' } = 
   const h = {
     calls,
     amenityCalls,
+    areaCalls,
     getGeoAccessed: () => geoAccessed,
     render() {
       cursor = 0;
@@ -157,6 +166,10 @@ function mountPlaceDiscovery({ responder, amenitiesResponder, locale = 'vi' } = 
         requestAmenities: async options => {
           amenityCalls.push({ options });
           return resolveAmenities(options);
+        },
+        requestAreas: async options => {
+          areaCalls.push({ options });
+          return resolveAreas(options);
         },
       });
       for (const run of effects.splice(0)) run();
@@ -173,7 +186,7 @@ function mountPlaceDiscovery({ responder, amenitiesResponder, locale = 'vi' } = 
   return h;
 }
 
-test('PlaceDiscovery renders interactive Phase-2 attribute and amenity chips, bilingual labels, and zero price/area filters', async () => {
+test('PlaceDiscovery renders interactive attribute, amenity, price, and area chips, bilingual labels, and card badges', async () => {
   for (const locale of ['vi', 'en']) {
     const h = mountPlaceDiscovery({
       locale,
@@ -199,14 +212,28 @@ test('PlaceDiscovery renders interactive Phase-2 attribute and amenity chips, bi
     assert.equal(h.allByTestIdPrefix('place-seam-amenity-').length, 0);
     assert.ok(h.byTestId('place-filter-attributes-group'));
     assert.ok(h.byTestId('place-filter-amenities-group'));
+    assert.ok(h.byTestId('place-filter-price-group'));
+    assert.ok(h.byTestId('place-filter-area-group'));
     const attrChips = h.allByTestIdPrefix('place-filter-attr-');
     const amenityChips = h.allByTestIdPrefix('place-filter-amenity-');
+    const priceChips = h.allByTestIdPrefix('place-filter-price-').filter(n => n.props?.['data-testid'] !== 'place-filter-price-group');
+    const areaChips = h.allByTestIdPrefix('place-filter-area-').filter(n => n.props?.['data-testid'] !== 'place-filter-area-group');
     assert.equal(attrChips.length, 12);
     assert.equal(amenityChips.length, 10);
+    assert.equal(priceChips.length, 4);
+    assert.equal(areaChips.length, 13);
     assert.ok(attrChips.every(n => !n.props?.disabled));
     assert.ok(amenityChips.every(n => !n.props?.disabled));
-    assert.equal(h.allByTestIdPrefix('place-filter-price-').length, 0);
-    assert.equal(h.allByTestIdPrefix('place-filter-area-').length, 0);
+    assert.ok(priceChips.every(n => !n.props?.disabled));
+    assert.ok(areaChips.every(n => !n.props?.disabled));
+
+    const priceBadge = h.byTestId('place-card-price-place-cafe-high');
+    const areaBadge = h.byTestId('place-card-area-place-cafe-high');
+    assert.ok(priceBadge && areaBadge, 'renders price and area badges when non-null');
+    assert.ok(textOf(priceBadge).includes(locale === 'vi' ? 'Trung bình' : 'Moderate'));
+    assert.ok(textOf(areaBadge).includes(locale === 'vi' ? 'Quận 1' : 'District 1'));
+    assert.equal(h.byTestId('place-card-price-place-closed-unrated'), undefined);
+    assert.equal(h.byTestId('place-card-area-place-closed-unrated'), undefined);
 
     const renderedText = h.text();
     assert.ok(renderedText.includes('Cà phê Góc Sân'));
@@ -506,4 +533,91 @@ test('PlaceDiscovery renders non-blocking amenities loading state, fallback noti
   assert.equal(h.byTestId('place-amenities-loading'), undefined);
   assert.equal(h.byTestId('place-amenities-fallback'), undefined);
   assert.equal(h.amenityCalls.length, 2);
+});
+
+test('PlaceDiscovery builds multi-select priceLevels and areaIds queries, removes pills, clears all, and handles areas fallback and slow races', async () => {
+  let rejectAreasFirst;
+  let areaAttempt = 0;
+  let resolveSlowPrice;
+  const h = mountPlaceDiscovery({
+    locale: 'en',
+    areasResponder: async () => {
+      areaAttempt += 1;
+      if (areaAttempt === 1) {
+        return new Promise((_, reject) => {
+          rejectAreasFirst = reject;
+        });
+      }
+      return DEFAULT_AREAS_RESPONSE;
+    },
+    responder: async path => {
+      if (path.includes('priceLevels=BUDGET') && !path.includes('priceLevels=MODERATE')) {
+        return new Promise(resolve => {
+          resolveSlowPrice = resolve;
+        });
+      }
+      if (path.includes('priceLevels=BUDGET&priceLevels=MODERATE')) {
+        return pageOf([SAMPLE_PLACES[0]]);
+      }
+      return pageOf(SAMPLE_PLACES);
+    },
+  });
+
+  assert.ok(h.byTestId('place-areas-loading'));
+  assert.equal(
+    h.allByTestIdPrefix('place-filter-area-').filter(n => n.props?.['data-testid'] !== 'place-filter-area-group').length,
+    13,
+  );
+
+  rejectAreasFirst(new apiClient.ApiError('Areas unavailable', 503));
+  await tick();
+  h.render();
+  assert.equal(h.byTestId('place-areas-loading'), undefined);
+  assert.ok(h.byTestId('place-areas-fallback'));
+  assert.ok(h.byTestId('place-areas-retry'));
+
+  h.byTestId('place-areas-retry').props.onClick();
+  h.render();
+  await tick();
+  h.render();
+  assert.equal(h.byTestId('place-areas-fallback'), undefined);
+  assert.equal(h.areaCalls.length, 2);
+
+  // Trigger slow BUDGET response, then newer MODERATE + area + P0 selection before resolving slow.
+  h.byTestId('place-filter-price-BUDGET').props.onClick();
+  h.render();
+  h.byTestId('place-filter-price-MODERATE').props.onClick();
+  h.render();
+  h.byTestId('place-filter-area-hcm-quan-1').props.onClick();
+  h.render();
+  h.byTestId('place-filter-category-cafe').props.onClick();
+  h.render();
+  await tick();
+  h.render();
+
+  assert.equal(
+    h.calls.at(-1).path,
+    '/api/places?categoryId=cafe&priceLevels=BUDGET&priceLevels=MODERATE&areaIds=hcm-quan-1&page=0&size=12',
+  );
+  resolveSlowPrice(pageOf([SAMPLE_PLACES[1]]));
+  await tick();
+  h.render();
+  assert.ok(h.text().includes('Cà phê Góc Sân'));
+  assert.equal(h.text().includes('Lụa Nhỏ Studio'), false);
+
+  h.byTestId('place-filter-remove-price-BUDGET').props.onClick();
+  h.render();
+  h.byTestId('place-filter-remove-area-hcm-quan-1').props.onClick();
+  h.render();
+  await tick();
+  h.render();
+  assert.equal(h.byTestId('place-filter-remove-price-BUDGET'), undefined);
+  assert.equal(h.byTestId('place-filter-remove-area-hcm-quan-1'), undefined);
+  assert.equal(h.calls.at(-1).path, '/api/places?categoryId=cafe&priceLevels=MODERATE&page=0&size=12');
+
+  h.byTestId('place-filter-clear').props.onClick();
+  h.render();
+  await tick();
+  h.render();
+  assert.equal(h.calls.at(-1).path, '/api/places?page=0&size=12');
 });
