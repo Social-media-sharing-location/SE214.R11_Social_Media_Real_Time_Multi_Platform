@@ -440,6 +440,7 @@ test('SE214-58 fanpage promotions and admin target keys exist in both vi and en 
     'fanpage.promoVoucherCopied',
     'fanpage.promoReportCta',
     'fanpage.promoReportSent',
+    'fanpage.promoReportError',
     'fanpage.promoEmpty',
     'fanpage.promoRemovedNotice',
     'place.officialPromotionsHeading',
