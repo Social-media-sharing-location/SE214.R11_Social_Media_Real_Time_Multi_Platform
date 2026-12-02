@@ -3,14 +3,19 @@ import { test } from 'node:test';
 import {
   AMENITY_SEAM_OPTIONS,
   amenityDisplayName,
+  areaDisplayName,
   attributeOptionsForCategory,
   attributeSeamOptionsForCategory,
   buildPlaceSearchPath,
   CANONICAL_AMENITY_OPTIONS,
+  CANONICAL_AREA_OPTIONS,
+  CANONICAL_PRICE_OPTIONS,
   DEFAULT_PLACE_FILTER_CAPABILITIES,
   hasActivePlaceFilters,
   parseAmenityList,
+  parseAreaList,
   PLACE_RATING_THRESHOLDS,
+  priceLevelDisplayLabel,
   pruneAttributeIdsForCategory,
   toggleFilterId,
   validatePlaceSearchQuery,
@@ -38,10 +43,12 @@ test('buildPlaceSearchPath rejects invalid minRating, page, and size bounds', ()
   assert.throws(() => buildPlaceSearchPath({ size: 101 }), RangeError);
 });
 
-test('Phase 2 capability flags default to enabled and gate attributeIds and amenityIds on the wire', () => {
+test('Phase 2 capability flags default to enabled and gate attributeIds, amenityIds, priceLevels, and areaIds on the wire', () => {
   assert.deepEqual(DEFAULT_PLACE_FILTER_CAPABILITIES, {
     attributesEnabled: true,
     amenitiesEnabled: true,
+    priceEnabled: true,
+    areaEnabled: true,
   });
   const filter = {
     categoryId: 'cafe',
@@ -171,4 +178,54 @@ test('buildPlaceSearchPath normalizes amenityIds before dedup and gates max-20 c
     ),
     '/api/places?page=0&size=12',
   );
+});
+
+test('SE214-77 canonical price/area catalogs, parseAreaList, localization, and buildPlaceSearchPath validation work', () => {
+  assert.equal(CANONICAL_PRICE_OPTIONS.length, 4);
+  assert.equal(CANONICAL_AREA_OPTIONS.length, 13);
+  assert.equal(CANONICAL_AREA_OPTIONS[0].id, 'hcm-quan-1');
+  assert.equal(CANONICAL_AREA_OPTIONS[12].id, 'dn-hai-chau');
+
+  assert.deepEqual(
+    parseAreaList([
+      { id: ' HCM-Quan-1 ', name: ' Quận 1 ', city: ' TP.HCM ' },
+      { id: 'hcm-quan-1', name: 'Duplicate', city: 'TP.HCM' },
+      { id: 'dl-da-lat', name: 'TP. Đà Lạt', city: 'Lâm Đồng' },
+    ]),
+    [
+      { id: 'hcm-quan-1', name: 'Quận 1', city: 'TP.HCM' },
+      { id: 'dl-da-lat', name: 'TP. Đà Lạt', city: 'Lâm Đồng' },
+    ],
+  );
+  for (const bad of [null, undefined, {}, [], 'hcm-quan-1', [{ id: '', name: 'Q1', city: 'HCM' }], [{ id: 'a', name: 'Q1', city: ' ' }]]) {
+    assert.equal(parseAreaList(bad), null);
+  }
+
+  assert.equal(areaDisplayName({ id: 'hcm-quan-1', name: 'Quận 1', city: 'TP.HCM' }, 'vi'), 'Quận 1 · TP.HCM');
+  assert.equal(areaDisplayName({ id: 'hcm-quan-1', name: 'Quận 1', city: 'TP.HCM' }, 'en'), 'District 1 · HCMC');
+  assert.equal(priceLevelDisplayLabel('UPSCALE', 'en'), '$$$ · Upscale (150k–500k)');
+  assert.equal(priceLevelDisplayLabel('BUDGET', 'vi'), '$ · Bình dân (< 50k)');
+
+  assert.equal(hasActivePlaceFilters({ priceLevels: ['BUDGET'] }), true);
+  assert.equal(hasActivePlaceFilters({ areaIds: ['hcm-quan-1'] }), true);
+  assert.equal(hasActivePlaceFilters({ priceLevels: ['   '], areaIds: [''] }), false);
+
+  assert.equal(
+    buildPlaceSearchPath({
+      priceLevels: ['budget', 'MODERATE', 'BUDGET'],
+      areaIds: ['HCM-Quan-1', 'dl-da-lat', 'hcm-quan-1'],
+    }),
+    '/api/places?priceLevels=BUDGET&priceLevels=MODERATE&areaIds=hcm-quan-1&areaIds=dl-da-lat&page=0&size=12',
+  );
+  assert.equal(
+    buildPlaceSearchPath(
+      { priceLevels: ['BUDGET'], areaIds: ['hcm-quan-1'] },
+      { attributesEnabled: true, amenitiesEnabled: true, priceEnabled: false, areaEnabled: false },
+    ),
+    '/api/places?page=0&size=12',
+  );
+
+  assert.throws(() => buildPlaceSearchPath({ priceLevels: ['CHEAP'] }), RangeError);
+  assert.throws(() => buildPlaceSearchPath({ priceLevels: Array.from({ length: 21 }, () => 'BUDGET') }), RangeError);
+  assert.throws(() => buildPlaceSearchPath({ areaIds: Array.from({ length: 21 }, (_, i) => `area-${i + 1}`) }), RangeError);
 });
