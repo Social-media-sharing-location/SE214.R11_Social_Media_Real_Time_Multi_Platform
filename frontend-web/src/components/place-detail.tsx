@@ -29,6 +29,7 @@ import {
   parsePlaceDetail,
   parsePlacePostPage,
   parsePlaceRating,
+  priceLevelLabel,
   type FanpageReviewReply,
   type PlaceDetail as PlaceDetailData,
   type PlacePostPage,
@@ -36,6 +37,7 @@ import {
   type PlaceRating,
   type ReviewRatingSummary,
 } from "@/lib/place-contract";
+import { areaDisplayName } from "@/lib/place-filter-contract";
 import { canPostToTarget } from "@/lib/place-post-contract";
 import { canSavePost, mapSavedError } from "@/lib/saved-contract";
 
@@ -791,6 +793,22 @@ export function PlaceDetail({
                 <span className="rounded-full border border-border px-3 py-0.5 text-xs font-semibold text-foreground">
                   {businessStatusLabel(place.businessStatus, locale)}
                 </span>
+                {place.priceLevel && (
+                  <span
+                    data-testid="place-detail-price"
+                    className="rounded-full border border-border px-3 py-0.5 text-xs font-semibold text-foreground break-words"
+                  >
+                    {priceLevelLabel(place.priceLevel, locale)}
+                  </span>
+                )}
+                {place.area && (
+                  <span
+                    data-testid="place-detail-area"
+                    className="rounded-full bg-secondary px-3 py-0.5 text-xs font-medium text-foreground break-words"
+                  >
+                    {areaDisplayName(place.area, locale)}
+                  </span>
+                )}
                 {fanpageProfile?.officialVerified && (
                   <Link
                     href={`/pages/${encodeURIComponent(fanpageProfile.fanpageId)}`}
