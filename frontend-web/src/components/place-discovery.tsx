@@ -10,18 +10,25 @@ import {
   businessStatusLabel,
   categoryDisplayName,
   parsePlacePage,
+  priceLevelLabel,
+  type PlaceAreaSummary,
   type PlaceDetail,
   type PlacePage,
 } from "@/lib/place-contract";
 import {
   amenityDisplayName,
+  areaDisplayName,
   attributeSeamOptionsForCategory,
   buildPlaceSearchPath,
   CANONICAL_AMENITY_OPTIONS,
+  CANONICAL_AREA_OPTIONS,
+  CANONICAL_PRICE_OPTIONS,
   DEFAULT_PLACE_FILTER_CAPABILITIES,
   hasActivePlaceFilters,
   parseAmenityList,
+  parseAreaList,
   PLACE_RATING_THRESHOLDS,
+  priceLevelDisplayLabel,
   pruneAttributeIdsForCategory,
   toggleFilterId,
   validatePlaceSearchQuery,
@@ -105,6 +112,32 @@ function renderPlaceCard(place: PlaceDetail, locale: Locale, t: (key: CopyKey, p
                   }
                 >
                   {businessStatusLabel(place.businessStatus, locale)}
+                </span>
+              )}
+              {place.priceLevel && (
+                <span
+                  data-testid={`place-card-price-${place.id}`}
+                  className="inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-semibold border break-words"
+                  style={{
+                    backgroundColor: "var(--surface-subtle)",
+                    borderColor: "var(--border-subtle)",
+                    color: "var(--text-main)",
+                  }}
+                >
+                  {priceLevelLabel(place.priceLevel, locale)}
+                </span>
+              )}
+              {place.area && (
+                <span
+                  data-testid={`place-card-area-${place.id}`}
+                  className="inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-medium border break-words"
+                  style={{
+                    backgroundColor: "var(--surface-subtle)",
+                    borderColor: "var(--border-subtle)",
+                    color: "var(--text-sub)",
+                  }}
+                >
+                  {areaDisplayName(place.area, locale)}
                 </span>
               )}
             </div>
@@ -191,9 +224,11 @@ function renderPlaceCard(place: PlaceDetail, locale: Locale, t: (key: CopyKey, p
 export function PlaceDiscovery({
   requestPlaces,
   requestAmenities,
+  requestAreas,
 }: {
   requestPlaces?: (path: string, options?: { signal?: AbortSignal }) => Promise<unknown>;
   requestAmenities?: (options?: { signal?: AbortSignal }) => Promise<unknown>;
+  requestAreas?: (options?: { signal?: AbortSignal }) => Promise<unknown>;
 }) {
   const social = useSocial();
   const { locale, t } = safeLocale(social);
@@ -204,11 +239,16 @@ export function PlaceDiscovery({
   const [minRating, setMinRating] = useState<number | null>(null);
   const [selectedAttributeIds, setSelectedAttributeIds] = useState<string[]>([]);
   const [selectedAmenityIds, setSelectedAmenityIds] = useState<string[]>([]);
+  const [selectedPriceLevels, setSelectedPriceLevels] = useState<string[]>([]);
+  const [selectedAreaIds, setSelectedAreaIds] = useState<string[]>([]);
   const [amenityOptions, setAmenityOptions] = useState<AmenityDefinition[]>(() =>
     CANONICAL_AMENITY_OPTIONS.map(option => ({ id: option.id, name: option.labelVi })),
   );
   const [amenitiesStatus, setAmenitiesStatus] = useState<"loading" | "ready" | "fallback">("loading");
   const [amenitiesReloadToken, setAmenitiesReloadToken] = useState(0);
+  const [areaOptions, setAreaOptions] = useState<PlaceAreaSummary[]>(() => [...CANONICAL_AREA_OPTIONS]);
+  const [areasStatus, setAreasStatus] = useState<"loading" | "ready" | "fallback">("loading");
+  const [areasReloadToken, setAreasReloadToken] = useState(0);
   const [page, setPage] = useState(0);
   const [reloadToken, setReloadToken] = useState(0);
   const [resultState, setResultState] = useState<ResultState | null>(null);
@@ -223,6 +263,11 @@ export function PlaceDiscovery({
   useEffect(() => {
     amenitiesFetcherRef.current = requestAmenities;
   }, [requestAmenities]);
+
+  const areasFetcherRef = useRef(requestAreas);
+  useEffect(() => {
+    areasFetcherRef.current = requestAreas;
+  }, [requestAreas]);
 
   useEffect(() => {
     let active = true;
@@ -254,6 +299,36 @@ export function PlaceDiscovery({
     };
   }, [amenitiesReloadToken]);
 
+  useEffect(() => {
+    let active = true;
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    const call =
+      areasFetcherRef.current ??
+      ((options?: { signal?: AbortSignal }) => api.request<unknown>("/api/areas", options));
+
+    void call(controller ? { signal: controller.signal } : undefined)
+      .then(raw => {
+        if (!active) return;
+        const parsed = parseAreaList(raw);
+        if (!parsed) {
+          setAreasStatus("fallback");
+          return;
+        }
+        setAreaOptions(parsed);
+        setAreasStatus("ready");
+      })
+      .catch(cause => {
+        if (!active) return;
+        if (cause instanceof SessionChangedError || isAbortError(cause)) return;
+        setAreasStatus("fallback");
+      });
+
+    return () => {
+      active = false;
+      controller?.abort();
+    };
+  }, [areasReloadToken]);
+
   const queryValidationError = validatePlaceSearchQuery(searchInput, locale);
 
   useEffect(() => {
@@ -266,7 +341,7 @@ export function PlaceDiscovery({
     return () => clearTimeout(timer);
   }, [searchInput, appliedQuery, locale]);
 
-  const requestKey = `${appliedQuery}\0${categoryId}\0${minRating ?? ""}\0${selectedAttributeIds.join(",")}\0${selectedAmenityIds.join(",")}\0${page}\0${reloadToken}`;
+  const requestKey = `${appliedQuery}\0${categoryId}\0${minRating ?? ""}\0${selectedAttributeIds.join(",")}\0${selectedAmenityIds.join(",")}\0${selectedPriceLevels.join(",")}\0${selectedAreaIds.join(",")}\0${page}\0${reloadToken}`;
   const queryPath = buildPlaceSearchPath(
     {
       q: appliedQuery,
@@ -274,6 +349,8 @@ export function PlaceDiscovery({
       minRating,
       attributeIds: selectedAttributeIds,
       amenityIds: selectedAmenityIds,
+      priceLevels: selectedPriceLevels,
+      areaIds: selectedAreaIds,
       page,
       size: PAGE_SIZE,
     },
@@ -316,11 +393,18 @@ export function PlaceDiscovery({
     minRating,
     attributeIds: selectedAttributeIds,
     amenityIds: selectedAmenityIds,
+    priceLevels: selectedPriceLevels,
+    areaIds: selectedAreaIds,
   });
   const attributeOptions = attributeSeamOptionsForCategory(categoryId, locale);
   const allAttributeOptions = attributeSeamOptionsForCategory("all", locale);
   const hasActiveFilterPills =
-    categoryId !== "all" || minRating !== null || selectedAttributeIds.length > 0 || selectedAmenityIds.length > 0;
+    categoryId !== "all" ||
+    minRating !== null ||
+    selectedAttributeIds.length > 0 ||
+    selectedAmenityIds.length > 0 ||
+    selectedPriceLevels.length > 0 ||
+    selectedAreaIds.length > 0;
 
   function handleSearchSubmit(event: FormEvent) {
     event.preventDefault();
@@ -350,9 +434,24 @@ export function PlaceDiscovery({
     setPage(0);
   }
 
+  function handleTogglePriceLevel(id: string) {
+    setSelectedPriceLevels(prev => toggleFilterId(prev, id));
+    setPage(0);
+  }
+
+  function handleToggleArea(id: string) {
+    setSelectedAreaIds(prev => toggleFilterId(prev, id));
+    setPage(0);
+  }
+
   function handleRetryAmenities() {
     setAmenitiesStatus("loading");
     setAmenitiesReloadToken(current => current + 1);
+  }
+
+  function handleRetryAreas() {
+    setAreasStatus("loading");
+    setAreasReloadToken(current => current + 1);
   }
 
   function handleClearAll() {
@@ -362,6 +461,8 @@ export function PlaceDiscovery({
     setMinRating(null);
     setSelectedAttributeIds([]);
     setSelectedAmenityIds([]);
+    setSelectedPriceLevels([]);
+    setSelectedAreaIds([]);
     setPage(0);
   }
 
@@ -660,6 +761,122 @@ export function PlaceDiscovery({
             </div>
           </div>
 
+          {/* Price Tier filter chips */}
+          <div className="flex flex-col gap-2 min-w-0">
+            <div className="flex flex-wrap items-baseline justify-between gap-2 min-w-0">
+              <span className="text-xs font-bold uppercase tracking-wider" style={{ color: "var(--text-sub)" }}>
+                {t("places.filterPriceLabel")}
+              </span>
+              <p id="place-filter-price-hint" className="m-0 text-[11px] break-words" style={{ color: "var(--text-sub)" }}>
+                {t("places.seamPriceHint")}
+              </p>
+            </div>
+            <div
+              role="group"
+              data-testid="place-filter-price-group"
+              aria-label={t("places.filterPriceLabel")}
+              aria-describedby="place-filter-price-hint"
+              className="flex flex-wrap gap-1.5 min-w-0"
+            >
+              {CANONICAL_PRICE_OPTIONS.map(option => {
+                const active = selectedPriceLevels.includes(option.id);
+                return (
+                  <button
+                    key={option.id}
+                    type="button"
+                    data-testid={`place-filter-price-${option.id}`}
+                    aria-pressed={active}
+                    onClick={() => handleTogglePriceLevel(option.id)}
+                    className="rounded-full px-3 py-1.5 text-xs font-semibold tabular-nums border cursor-pointer break-words"
+                    style={{
+                      backgroundColor: active ? "var(--accent)" : "var(--surface-subtle)",
+                      borderColor: active ? "var(--accent)" : "var(--border-subtle)",
+                      color: active ? "var(--accent-fg)" : "var(--text-main)",
+                    }}
+                  >
+                    {locale === "en" ? option.labelEn : option.labelVi}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Area filter chips */}
+          <div className="flex flex-col gap-2 min-w-0">
+            <div className="flex flex-wrap items-baseline justify-between gap-2 min-w-0">
+              <span className="text-xs font-bold uppercase tracking-wider" style={{ color: "var(--text-sub)" }}>
+                {t("places.filterAreaLabel")}
+              </span>
+              <p id="place-filter-area-hint" className="m-0 text-[11px] break-words" style={{ color: "var(--text-sub)" }}>
+                {t("places.seamAreaHint")}
+              </p>
+            </div>
+            {areasStatus === "loading" && (
+              <p
+                role="status"
+                data-testid="place-areas-loading"
+                className="m-0 text-[11px] break-words"
+                style={{ color: "var(--text-sub)" }}
+              >
+                {t("places.areasLoading")}
+              </p>
+            )}
+            {areasStatus === "fallback" && (
+              <div
+                data-testid="place-areas-fallback"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-1.5 text-[11px] min-w-0"
+                style={{
+                  backgroundColor: "var(--surface-subtle)",
+                  borderColor: "var(--border-subtle)",
+                  color: "var(--text-sub)",
+                }}
+              >
+                <span className="break-words min-w-0">{t("places.areasFallbackNotice")}</span>
+                <button
+                  type="button"
+                  data-testid="place-areas-retry"
+                  onClick={handleRetryAreas}
+                  className="rounded-full px-2.5 py-0.5 text-[11px] font-semibold border cursor-pointer shrink-0"
+                  style={{
+                    backgroundColor: "var(--surface-card)",
+                    borderColor: "var(--border-subtle)",
+                    color: "var(--accent-ink)",
+                  }}
+                >
+                  {t("shell.retry")}
+                </button>
+              </div>
+            )}
+            <div
+              role="group"
+              data-testid="place-filter-area-group"
+              aria-label={t("places.filterAreaLabel")}
+              aria-describedby="place-filter-area-hint"
+              className="flex flex-wrap gap-1.5 min-w-0"
+            >
+              {areaOptions.map(area => {
+                const active = selectedAreaIds.includes(area.id);
+                return (
+                  <button
+                    key={area.id}
+                    type="button"
+                    data-testid={`place-filter-area-${area.id}`}
+                    aria-pressed={active}
+                    onClick={() => handleToggleArea(area.id)}
+                    className="rounded-full px-3 py-1.5 text-xs font-semibold border cursor-pointer break-words"
+                    style={{
+                      backgroundColor: active ? "var(--accent)" : "var(--surface-subtle)",
+                      borderColor: active ? "var(--accent)" : "var(--border-subtle)",
+                      color: active ? "var(--accent-fg)" : "var(--text-main)",
+                    }}
+                  >
+                    {areaDisplayName(area, locale)}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           {hasActiveFilterPills && (
             <div
               data-testid="place-filter-active-pills"
@@ -750,6 +967,49 @@ export function PlaceDiscovery({
                     aria-label={t("places.removeFilter", { label })}
                     onClick={() => handleToggleAmenity(id)}
                     className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold border cursor-pointer"
+                    style={{
+                      backgroundColor: "var(--accent-soft)",
+                      borderColor: "var(--accent)",
+                      color: "var(--accent-ink)",
+                    }}
+                  >
+                    <span>{label}</span>
+                    <X size={11} aria-hidden="true" />
+                  </button>
+                );
+              })}
+              {selectedPriceLevels.map(id => {
+                const label = priceLevelDisplayLabel(id, locale);
+                return (
+                  <button
+                    key={`price-${id}`}
+                    type="button"
+                    data-testid={`place-filter-remove-price-${id}`}
+                    aria-label={t("places.removeFilter", { label })}
+                    onClick={() => handleTogglePriceLevel(id)}
+                    className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold border cursor-pointer break-words"
+                    style={{
+                      backgroundColor: "var(--accent-soft)",
+                      borderColor: "var(--accent)",
+                      color: "var(--accent-ink)",
+                    }}
+                  >
+                    <span>{label}</span>
+                    <X size={11} aria-hidden="true" />
+                  </button>
+                );
+              })}
+              {selectedAreaIds.map(id => {
+                const area = areaOptions.find(item => item.id === id) ?? { id };
+                const label = areaDisplayName(area, locale);
+                return (
+                  <button
+                    key={`area-${id}`}
+                    type="button"
+                    data-testid={`place-filter-remove-area-${id}`}
+                    aria-label={t("places.removeFilter", { label })}
+                    onClick={() => handleToggleArea(id)}
+                    className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold border cursor-pointer break-words"
                     style={{
                       backgroundColor: "var(--accent-soft)",
                       borderColor: "var(--accent)",
