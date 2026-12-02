@@ -34,7 +34,9 @@ public class PlaceController {
 
     @GetMapping
     public ApiResponse<PageResponse<PlaceResponse>> listPlaces(@RequestParam MultiValueMap<String, String> params) {
-        Set<String> supported = Set.of("q", "categoryId", "page", "size", "minRating", "attributeIds", "amenityIds");
+        Set<String> supported = Set.of(
+                "q", "categoryId", "page", "size", "minRating",
+                "attributeIds", "amenityIds", "priceLevels", "areaIds");
         if (!supported.containsAll(params.keySet())) throw new BadRequestException("Unsupported Place filter");
         for (String single : new String[]{"q", "categoryId", "minRating", "page", "size"}) {
             if (params.getOrDefault(single, List.of()).size() > 1) {
@@ -45,22 +47,31 @@ public class PlaceController {
                 params.getFirst("q"),
                 params.getFirst("categoryId"),
                 doubleParam(params, "minRating"),
-                listParam(params, "attributeIds", false),
-                listParam(params, "amenityIds", true),
+                listParam(params, "attributeIds", false, false),
+                listParam(params, "amenityIds", true, false),
+                listParam(params, "priceLevels", false, true),
+                listParam(params, "areaIds", true, true),
                 integerParam(params, "page", 0),
                 integerParam(params, "size", 20)));
     }
 
-    private static List<String> listParam(MultiValueMap<String, String> params, String name, boolean lowercase) {
+    private static List<String> listParam(
+            MultiValueMap<String, String> params,
+            String name,
+            boolean lowercase,
+            boolean enforceRawTokenLimit) {
         if (!params.containsKey(name)) return List.of();
         List<String> rawValues = params.get(name);
         if (rawValues == null || rawValues.isEmpty()) throw new BadRequestException("Invalid " + name);
         LinkedHashSet<String> ids = new LinkedHashSet<>();
+        int rawTokenCount = 0;
         for (String raw : rawValues) {
             if (raw == null || raw.isBlank()) throw new BadRequestException("Invalid " + name);
             for (String segment : raw.split(",", -1)) {
                 String token = segment.trim();
                 if (token.isEmpty() || token.length() > 255) throw new BadRequestException("Invalid " + name);
+                rawTokenCount++;
+                if (enforceRawTokenLimit && rawTokenCount > 20) throw new BadRequestException("Too many " + name);
                 ids.add(lowercase ? token.toLowerCase(Locale.ROOT) : token);
             }
         }
@@ -120,12 +131,13 @@ public class PlaceController {
     @PatchMapping("/{id}")
     public ApiResponse<PlaceResponse> updatePlace(@PathVariable String id, @RequestBody JsonNode body) {
         if (body == null || !body.isObject() || body.isEmpty()) throw new BadRequestException("Invalid Place patch");
-        Set<String> allowed = Set.of("name", "primaryCategoryId", "secondaryCategoryIds", "businessStatus", "location");
+        Set<String> allowed = Set.of(
+                "name", "primaryCategoryId", "secondaryCategoryIds", "businessStatus", "location", "priceLevel", "areaId");
         body.fieldNames().forEachRemaining(key -> {
             if (!allowed.contains(key)) throw new BadRequestException("Unsupported Place field: " + key);
             if (body.get(key).isNull()) throw new BadRequestException("Place fields cannot be null");
         });
-        for (String field : Set.of("name", "primaryCategoryId", "businessStatus")) {
+        for (String field : Set.of("name", "primaryCategoryId", "businessStatus", "priceLevel", "areaId")) {
             if (body.has(field) && !body.get(field).isTextual()) {
                 throw new BadRequestException("Invalid Place field: " + field);
             }
