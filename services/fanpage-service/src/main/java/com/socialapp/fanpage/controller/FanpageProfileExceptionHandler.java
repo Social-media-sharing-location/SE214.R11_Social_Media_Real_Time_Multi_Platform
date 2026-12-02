@@ -2,9 +2,11 @@ package com.socialapp.fanpage.controller;
 
 import com.socialapp.fanpage.exception.FanpageProfileException;
 import org.springframework.core.annotation.Order;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 
 import java.time.Instant;
 import java.util.LinkedHashMap;
@@ -12,6 +14,7 @@ import java.util.Map;
 
 @RestControllerAdvice(assignableTypes = {
         FanpagePlaceProfileController.class,
+        FanpagePromotionController.class,
         AmenityController.class,
         FanpageController.class
 })
@@ -29,5 +32,15 @@ public class FanpageProfileExceptionHandler {
         }
         body.put("timestamp", Instant.now().toString());
         return ResponseEntity.status(ex.getStatus()).body(body);
+    }
+
+    @ExceptionHandler(MethodArgumentTypeMismatchException.class)
+    public ResponseEntity<Map<String, Object>> handleTypeMismatch(MethodArgumentTypeMismatchException ex) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("success", false);
+        body.put("message", "Invalid parameter '" + ex.getName() + "': " + ex.getValue());
+        body.put("code", "INVALID_REQUEST");
+        body.put("timestamp", Instant.now().toString());
+        return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(body);
     }
 }
