@@ -14,6 +14,8 @@ import {
   parsePlaceDetail,
   parsePlacePostPage,
   parsePlacePostRead,
+  parseFanpageReviewReply,
+  parseFanpageReviewReplies,
   parsePlaceRating,
   parseReviewRatingSummary,
 } from '../src/lib/place-contract.ts';
@@ -349,4 +351,133 @@ test('SE214-36: categoryDisplayName localizes known categories and falls back cl
   assert.equal(categoryDisplayName('fashion-store', 'en'), 'Fashion Store');
   assert.equal(categoryDisplayName('study', 'vi', 'Học tập'), 'Học tập');
   assert.equal(categoryDisplayName('study', 'vi'), 'study');
+});
+
+test('SE214-43 Task 1: fanpageReplies and canFanpageReply contract on ANONYMOUS_READ_ONLY and FULL posts', () => {
+  const reply1 = {
+    id: 'rep-1',
+    reviewId: 'rev-1',
+    placeId: 'place-1',
+    fanpageId: 'fp-1',
+    fanpageName: 'Roastery',
+    official: true,
+    content: 'Cảm ơn bạn đã ghé thăm!',
+    createdAt: '2026-11-26T10:00:00Z',
+    updatedAt: '2026-11-26T10:00:00Z',
+  };
+  const replyNullName = {
+    id: 'rep-2',
+    reviewId: 'rev-1',
+    placeId: 'place-1',
+    fanpageId: 'fp-1',
+    fanpageName: null,
+    official: true,
+    content: 'Hẹn gặp lại bạn!',
+    createdAt: '2026-11-26T10:05:00Z',
+    updatedAt: '2026-11-26T10:05:00Z',
+  };
+
+  assert.deepEqual(parseFanpageReviewReply(reply1), reply1);
+  assert.deepEqual(parseFanpageReviewReply(replyNullName), replyNullName);
+  assert.deepEqual(parseFanpageReviewReplies([reply1, replyNullName]), [reply1, replyNullName]);
+  assert.equal(parseFanpageReviewReply({ ...reply1, responderUserId: 'u-99' }), null);
+  assert.equal(parseFanpageReviewReply({ ...reply1, fanpageName: 123 }), null);
+
+  const anonWithReplies = {
+    postId: 'rev-1',
+    postType: 'REVIEW',
+    visibility: 'FRIENDS',
+    placeId: 'place-1',
+    accessMode: 'ANONYMOUS_READ_ONLY',
+    author: null,
+    authorDisplay: 'Người dùng ẩn danh',
+    content: 'Quán yên tĩnh',
+    publishStatus: 'PUBLISHED',
+    permissions: { canViewAuthor: false, canReact: false, canComment: false, canRate: false, canFanpageReply: false },
+    fanpageReplies: [reply1, replyNullName],
+  };
+  assert.deepEqual(parsePlacePostRead(anonWithReplies), anonWithReplies);
+
+  const anonWithoutOptional = {
+    postId: 'rev-1',
+    postType: 'REVIEW',
+    visibility: 'FRIENDS',
+    placeId: 'place-1',
+    accessMode: 'ANONYMOUS_READ_ONLY',
+    author: null,
+    authorDisplay: 'Người dùng ẩn danh',
+    publishStatus: 'PUBLISHED',
+    permissions: { canViewAuthor: false, canReact: false, canComment: false, canRate: false },
+  };
+  const parsedNoOptional = parsePlacePostRead(anonWithoutOptional);
+  assert.deepEqual(parsedNoOptional, anonWithoutOptional);
+  assert.equal('fanpageReplies' in parsedNoOptional, false);
+  assert.equal('canFanpageReply' in parsedNoOptional.permissions, false);
+
+  // Reject ANONYMOUS_READ_ONLY privilege escalation or private metadata leaks
+  assert.equal(
+    parsePlacePostRead({ ...anonWithReplies, permissions: { ...anonWithReplies.permissions, canFanpageReply: true } }),
+    null,
+  );
+  for (const leakedKey of ['authorId', 'responderUserId', 'mediaUrls', 'publishedAt']) {
+    assert.equal(
+      parsePlacePostRead({
+        ...anonWithReplies,
+        fanpageReplies: [{ ...reply1, [leakedKey]: 'leak-value' }],
+      }),
+      null,
+      `must reject leaked key ${leakedKey}`,
+    );
+  }
+
+  // Reject mismatched reply reviewId / placeId / official !== true
+  assert.equal(
+    parsePlacePostRead({ ...anonWithReplies, fanpageReplies: [{ ...reply1, reviewId: 'other-rev' }] }),
+    null,
+  );
+  assert.equal(
+    parsePlacePostRead({ ...anonWithReplies, fanpageReplies: [{ ...reply1, placeId: 'other-place' }] }),
+    null,
+  );
+  assert.equal(
+    parsePlacePostRead({ ...anonWithReplies, fanpageReplies: [{ ...reply1, official: false }] }),
+    null,
+  );
+
+  // FULL REVIEW with canFanpageReply: true and fanpageReplies
+  const fullReview = {
+    postId: 'rev-1',
+    postType: 'REVIEW',
+    visibility: 'FRIENDS',
+    placeId: 'place-1',
+    accessMode: 'FULL',
+    author: { id: 'u2', displayName: 'Reviewer' },
+    content: 'Ngon',
+    publishedAt: '2026-11-26T09:00:00Z',
+    publishStatus: 'PUBLISHED',
+    permissions: { canViewAuthor: true, canReact: false, canComment: false, canRate: false, canFanpageReply: true },
+    review: { authorScore: 5 },
+    fanpageReplies: [reply1],
+  };
+  assert.deepEqual(parsePlacePostRead(fullReview), fullReview);
+  assert.equal(
+    parsePlacePostRead({ ...fullReview, permissions: { ...fullReview.permissions, canFanpageReply: 'yes' } }),
+    null,
+  );
+
+  // Reject fanpageReplies on SHARE posts
+  const shareWithReplies = {
+    postId: 'rev-1',
+    postType: 'SHARE',
+    visibility: 'PUBLIC',
+    placeId: 'place-1',
+    accessMode: 'FULL',
+    author: { id: 'u2', displayName: 'Sharer' },
+    content: 'Check in',
+    publishedAt: '2026-11-26T09:00:00Z',
+    publishStatus: 'PUBLISHED',
+    permissions: { canViewAuthor: true, canReact: true, canComment: true, canRate: false },
+    fanpageReplies: [{ ...reply1, reviewId: 'rev-1' }],
+  };
+  assert.equal(parsePlacePostRead(shareWithReplies), null);
 });

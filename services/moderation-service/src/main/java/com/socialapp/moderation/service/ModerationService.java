@@ -7,6 +7,7 @@ import com.socialapp.common.exception.BadRequestException;
 import com.socialapp.common.exception.ConflictException;
 import com.socialapp.common.exception.ForbiddenException;
 import com.socialapp.common.exception.ResourceNotFoundException;
+import com.socialapp.common.exception.ServiceUnavailableException;
 import com.socialapp.common.exception.UnauthorizedException;
 import com.socialapp.common.security.CurrentUserContext;
 import com.socialapp.moderation.dto.CreateReportRequest;
@@ -26,9 +27,13 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.EnumSet;
 import java.util.Set;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 @Slf4j
 @Service
@@ -42,6 +47,9 @@ public class ModerationService {
 
     static final String AUDIT_TARGET_REPORT = "REPORT";
     public static final String REPORT_ALREADY_RESOLVED = "REPORT_ALREADY_RESOLVED";
+    private static final String EVENT_PUBLISH_FAILED = "EVENT_PUBLISH_FAILED";
+    /** Longest wait for the broker to acknowledge ContentRemovedEvent. */
+    private static final Duration PUBLISH_TIMEOUT = Duration.ofSeconds(10);
 
     private final ReportRepository reportRepository;
     private final KafkaTemplate<String, Object> kafkaTemplate;
@@ -94,6 +102,9 @@ public class ModerationService {
      * conditional UPDATE, so of two concurrent or repeated decisions only one moves the
      * report; the other gets 409 REPORT_ALREADY_RESOLVED and publishes nothing. A PENDING
      * report has no effect on content or ratings: removal happens only on REMOVE_CONTENT.
+     * ContentRemovedEvent is acknowledged by the broker before the decision commits; if it
+     * is not, the transaction rolls back, the report stays PENDING and can be retried.
+     * Delivery is therefore at least once.
      * Every attempt (success, failure, permission denied) is written to admin_audit_logs.
      */
     @Transactional
@@ -137,6 +148,10 @@ public class ModerationService {
             throw alreadyResolved(actorId, action, id, request.note());
         }
 
+        if (remove) {
+            publishContentRemoved(actorId, action, report, request.note());
+        }
+
         report.setStatus(newStatus);
         report.setReviewedBy(actorId);
         report.setReviewedAt(reviewedAt);
@@ -144,7 +159,7 @@ public class ModerationService {
 
         String contentRef = report.getTargetType().name() + ":" + report.getTargetId();
         afterCommit(() -> {
-            // Isolate audit persistence so a transient DB error never drops ContentRemovedEvent.
+            // The decision is committed: an audit failure must not turn it into an error response.
             try {
                 auditService.recordLocal(actorId, action, AUDIT_TARGET_REPORT, id,
                         AdminAuditEvent.OUTCOME_SUCCESS, request.note(), contentRef);
@@ -152,32 +167,42 @@ public class ModerationService {
                 log.error("Could not record admin audit log for report {} ({}): {}",
                         id, action, ex.getClass().getSimpleName());
             }
-            if (remove) {
-                ContentRemovedEvent event = new ContentRemovedEvent(
-                        report.getTargetType().name(), report.getTargetId(), report.getId(),
-                        report.getReason().name(), Instant.now());
-                publishContentRemoved(id, contentRef, report.getTargetId(), event);
-            }
         });
         return report;
     }
 
-    private void publishContentRemoved(String reportId, String contentRef, String targetId, ContentRemovedEvent event) {
+    /** Blocks until the broker acknowledges the event; throws so the caller's transaction rolls back. */
+    private void publishContentRemoved(String actorId, String action, Report report, String note) {
+        ContentRemovedEvent event = new ContentRemovedEvent(
+                report.getTargetType().name(), report.getTargetId(), report.getId(),
+                report.getReason().name(), Instant.now());
         try {
-            var future = kafkaTemplate.send(KafkaTopics.CONTENT_REMOVED, targetId, event);
-            if (future != null) {
-                future.whenComplete((res, ex) -> {
-                    if (ex != null) {
-                        Throwable cause = ex.getCause() != null ? ex.getCause() : ex;
-                        log.error("Async publish of content-removed event failed for report {} ({}): {}",
-                                reportId, contentRef, cause.getClass().getSimpleName());
-                    }
-                });
-            }
-        } catch (RuntimeException ex) {
-            log.error("Could not publish content-removed event for report {} ({}): {}",
-                    reportId, contentRef, ex.getClass().getSimpleName());
+            kafkaTemplate.send(KafkaTopics.CONTENT_REMOVED, report.getTargetId(), event)
+                    .get(PUBLISH_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ex) {
+            ServiceUnavailableException failure = publishFailed(actorId, action, report, note, ex);
+            // Restored after the audit write, which could not get a connection on an interrupted thread.
+            Thread.currentThread().interrupt();
+            throw failure;
+        } catch (ExecutionException | TimeoutException | RuntimeException ex) {
+            throw publishFailed(actorId, action, report, note, ex);
         }
+    }
+
+    private ServiceUnavailableException publishFailed(String actorId, String action, Report report, String note,
+                                                      Exception ex) {
+        Throwable cause = ex.getCause() != null ? ex.getCause() : ex;
+        log.error("Could not publish content-removed event for report {} ({}:{}): {}",
+                report.getId(), report.getTargetType(), report.getTargetId(), cause.getClass().getSimpleName());
+        try {
+            // Runs in its own transaction, so the row survives the rollback.
+            auditService.recordLocal(actorId, action, AUDIT_TARGET_REPORT, report.getId(),
+                    AdminAuditEvent.OUTCOME_FAILED, note, EVENT_PUBLISH_FAILED);
+        } catch (RuntimeException auditEx) {
+            log.error("Could not record admin audit log for report {} ({}): {}",
+                    report.getId(), action, auditEx.getClass().getSimpleName());
+        }
+        return new ServiceUnavailableException("Cannot remove the content right now; please retry");
     }
 
     /** Admin-only query over admin_audit_logs, newest first. */
@@ -198,7 +223,7 @@ public class ModerationService {
                 ? "REPORT_REMOVE_CONTENT" : "REPORT_DISMISS";
     }
 
-    // Kafka and the SUCCESS audit row must only reflect a decision that actually committed.
+    // The SUCCESS audit row must only reflect a decision that actually committed.
     private static void afterCommit(Runnable action) {
         if (TransactionSynchronizationManager.isSynchronizationActive()) {
             TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {

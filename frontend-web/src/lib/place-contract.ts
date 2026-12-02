@@ -83,6 +83,19 @@ export type PostPermissions = {
   canReact: boolean;
   canComment: boolean;
   canRate: boolean;
+  canFanpageReply?: boolean;
+};
+
+export type FanpageReviewReply = {
+  id: string;
+  reviewId: string;
+  placeId: string;
+  fanpageId: string;
+  fanpageName: string | null;
+  official: boolean;
+  content: string;
+  createdAt: string;
+  updatedAt: string;
 };
 
 export type PlacePostAuthor = {
@@ -115,6 +128,7 @@ export type PlacePostFull = {
   review?: PlaceReviewDetail;
   editCount?: number;
   version?: number;
+  fanpageReplies?: FanpageReviewReply[];
 };
 
 export type PlaceAnonymousReview = {
@@ -131,8 +145,10 @@ export type PlaceAnonymousReview = {
     canReact: false;
     canComment: false;
     canRate: false;
+    canFanpageReply?: false;
   };
   content?: string;
+  fanpageReplies?: FanpageReviewReply[];
 };
 
 export type PlacePostRead = PlacePostFull | PlaceAnonymousReview;
@@ -188,6 +204,19 @@ const ANONYMOUS_ALLOWED_KEYS = new Set([
   "authorDisplay",
   "permissions",
   "content",
+  "fanpageReplies",
+]);
+
+const FANPAGE_REPLY_ALLOWED_KEYS = new Set([
+  "id",
+  "reviewId",
+  "placeId",
+  "fanpageId",
+  "fanpageName",
+  "official",
+  "content",
+  "createdAt",
+  "updatedAt",
 ]);
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -495,9 +524,54 @@ export function parsePlaceAttributes(
   };
 }
 
+export function parseFanpageReviewReply(value: unknown): FanpageReviewReply | null {
+  if (!isPlainObject(value)) return null;
+  for (const key of Object.keys(value)) {
+    if (!FANPAGE_REPLY_ALLOWED_KEYS.has(key)) return null;
+  }
+  const { id, reviewId, placeId, fanpageId, fanpageName, official, content, createdAt, updatedAt } = value;
+  if (
+    !isNonBlankString(id) ||
+    !isNonBlankString(reviewId) ||
+    !isNonBlankString(placeId) ||
+    !isNonBlankString(fanpageId) ||
+    !isNonBlankString(content) ||
+    !isNonBlankString(createdAt) ||
+    !isNonBlankString(updatedAt) ||
+    typeof official !== "boolean"
+  ) {
+    return null;
+  }
+  if (fanpageName !== null && !isNonBlankString(fanpageName)) {
+    return null;
+  }
+  return {
+    id,
+    reviewId,
+    placeId,
+    fanpageId,
+    fanpageName,
+    official,
+    content,
+    createdAt,
+    updatedAt,
+  };
+}
+
+export function parseFanpageReviewReplies(value: unknown): FanpageReviewReply[] | null {
+  if (!Array.isArray(value)) return null;
+  const replies: FanpageReviewReply[] = [];
+  for (const item of value) {
+    const parsed = parseFanpageReviewReply(item);
+    if (!parsed) return null;
+    replies.push(parsed);
+  }
+  return replies;
+}
+
 function parsePermissions(value: unknown): PostPermissions | null {
   if (!isPlainObject(value)) return null;
-  const { canViewAuthor, canReact, canComment, canRate } = value;
+  const { canViewAuthor, canReact, canComment, canRate, canFanpageReply } = value;
   if (
     typeof canViewAuthor !== "boolean" ||
     typeof canReact !== "boolean" ||
@@ -506,7 +580,14 @@ function parsePermissions(value: unknown): PostPermissions | null {
   ) {
     return null;
   }
-  return { canViewAuthor, canReact, canComment, canRate };
+  if (canFanpageReply !== undefined && typeof canFanpageReply !== "boolean") {
+    return null;
+  }
+  const result: PostPermissions = { canViewAuthor, canReact, canComment, canRate };
+  if (canFanpageReply !== undefined) {
+    result.canFanpageReply = canFanpageReply;
+  }
+  return result;
 }
 
 function parseReviewDetail(value: unknown): PlaceReviewDetail | null {
@@ -551,9 +632,18 @@ export function parsePlacePostRead(value: unknown): PlacePostRead | null {
       parsedPermissions.canViewAuthor ||
       parsedPermissions.canReact ||
       parsedPermissions.canComment ||
-      parsedPermissions.canRate
+      parsedPermissions.canRate ||
+      parsedPermissions.canFanpageReply === true
     ) {
       return null;
+    }
+    let parsedAnonReplies: FanpageReviewReply[] | undefined;
+    if (value.fanpageReplies !== undefined) {
+      const replies = parseFanpageReviewReplies(value.fanpageReplies);
+      if (!replies || replies.some(r => r.reviewId !== postId || r.placeId !== placeId || r.official !== true)) {
+        return null;
+      }
+      parsedAnonReplies = replies;
     }
     const parsed: PlaceAnonymousReview = {
       postId,
@@ -569,9 +659,11 @@ export function parsePlacePostRead(value: unknown): PlacePostRead | null {
         canReact: false,
         canComment: false,
         canRate: false,
+        ...(parsedPermissions.canFanpageReply !== undefined ? { canFanpageReply: false as const } : {}),
       },
     };
     if (content !== undefined) parsed.content = content;
+    if (parsedAnonReplies !== undefined) parsed.fanpageReplies = parsedAnonReplies;
     return parsed;
   }
 
@@ -595,6 +687,15 @@ export function parsePlacePostRead(value: unknown): PlacePostRead | null {
     } else if (review !== undefined) {
       return null;
     }
+    let parsedReplies: FanpageReviewReply[] | undefined;
+    if (value.fanpageReplies !== undefined) {
+      if (postType !== "REVIEW") return null;
+      const replies = parseFanpageReviewReplies(value.fanpageReplies);
+      if (!replies || replies.some(r => r.reviewId !== postId || r.placeId !== placeId || r.official !== true)) {
+        return null;
+      }
+      parsedReplies = replies;
+    }
     const parsedAuthor: PlacePostAuthor = { id: author.id };
     if (author.displayName !== undefined) parsedAuthor.displayName = author.displayName;
     const parsed: PlacePostFull = {
@@ -613,6 +714,7 @@ export function parsePlacePostRead(value: unknown): PlacePostRead | null {
     if (parsedReview !== undefined) parsed.review = parsedReview;
     if (editCount !== undefined) parsed.editCount = editCount;
     if (version !== undefined) parsed.version = version;
+    if (parsedReplies !== undefined) parsed.fanpageReplies = parsedReplies;
     return parsed;
   }
 

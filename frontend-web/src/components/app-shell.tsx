@@ -29,6 +29,7 @@ import { monogramAvatarDataUrl, resolveAvatarSrc } from "@/lib/avatar";
 import { DEFAULT_LOCALE, resolveLocaleTools, translate, type CopyKey, type Locale } from "@/lib/i18n";
 import { useProposalAdminAccess } from "./proposal-admin-access";
 import { FanpageAdminNavItem } from "./fanpage-admin-nav";
+import { AdminDashboardNavItem } from "./admin-dashboard-nav";
 
 export type SpatialFocusValue = {
   activePlaceId: string | null;
@@ -343,6 +344,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         places: pathname === "/places" ? t("nav.places") : t("shell.guestPlaceHeading"),
         pages: pathname === "/pages/verifications/admin" ? t("fanpage.adminQueueTitle") : t("nav.pages"),
         proposals: pathname === "/proposals/admin" ? t("proposals.adminTitle") : t("proposals.pageTitle"),
+        admin: t("admin.pageTitle"),
       } as Record<string, string>
     )[section] || t("post.notFound");
 
@@ -571,7 +573,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       {/* Floating Dynamic Pill Dock */}
       <header className="sticky top-0 z-40 px-2 sm:px-4 pt-2 sm:pt-2.5 pb-1">
         <div className="mx-auto max-w-[1520px]">
-          <div className="pill-dock rounded-[22px] lg:rounded-full px-2 sm:px-3.5 py-1.5 flex flex-wrap lg:flex-nowrap items-center justify-between gap-1.5 sm:gap-2 min-w-0">
+          <div className="pill-dock rounded-[22px] lg:rounded-[26px] px-2 sm:px-3.5 py-1.5 flex flex-wrap lg:flex-nowrap items-center justify-between gap-1.5 sm:gap-2 min-w-0">
             {/* Brand Mark */}
             <Link
               href="/"
@@ -599,7 +601,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             <nav
               id="navMenu"
               aria-label={t("nav.primaryLabel")}
-              className="flex flex-nowrap items-center gap-1 overflow-x-auto no-scrollbar px-0.5 min-w-0 basis-full lg:basis-auto w-full lg:w-auto order-3 lg:order-2"
+              className="flex flex-nowrap lg:flex-wrap items-center gap-1 overflow-x-auto lg:overflow-visible no-scrollbar px-0.5 min-w-0 basis-full lg:basis-auto w-full lg:w-auto order-3 lg:order-2"
             >
               {destinations.map(([path, labelKey, Icon]) => {
                 const isActive = active === path;
@@ -651,6 +653,10 @@ export function AppShell({ children }: { children: ReactNode }) {
               <FanpageAdminNavItem
                 active={pathname === "/pages/verifications/admin"}
                 label={t("nav.fanpageAdmin")}
+              />
+              <AdminDashboardNavItem
+                active={pathname === "/admin"}
+                label={t("nav.adminDashboard")}
               />
               {process.env.NEXT_PUBLIC_PROPOSALS_FIXTURE_PREVIEW === "1" && proposalAdmin.authorized && (
                 <Link
