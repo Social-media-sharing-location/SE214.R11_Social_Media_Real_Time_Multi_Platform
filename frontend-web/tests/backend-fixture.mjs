@@ -126,6 +126,7 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
       comments: [], reactions: [], saved: [], reports: [], auditLogs: [], accountStatuses: Object.fromEntries(accounts.map(account => [account.id, 'ACTIVE'])), uploads: [], placeProposals: [], places: [], placePosts: [], pendingPlacePosts: [], placeRatings: Object.create(null), placeAttributes: Object.create(null), placeAmenities: Object.create(null), reviewRatings: [], reviewRatingVersions: Object.create(null), placeRatingVersions: Object.create(null), proposalIdempotency: Object.create(null), postIdempotency: Object.create(null),
       fanpages: [], pageAdmins: [], pageFollowers: [], fanpageVerifications: [],
       fanpagePlaceProfiles: Object.create(null), fanpageReviewReplies: [], fanpageReplyIdempotency: Object.create(null),
+      fanpagePromotions: [], fanpagePromotionIdempotency: Object.create(null),
       friendships: [{ id: 'friendship-1', requesterId: 'user-3', addresseeId: own, status: 'PENDING', createdAt: now, respondedAt: null }, { id: 'friendship-2', requesterId: 'user-2', addresseeId: own, status: 'ACCEPTED', createdAt: now, respondedAt: now }],
       follows: [{ followerId: own, followeeId: 'user-2' }, { followerId: 'user-2', followeeId: own }], blocks: [], dismissed: [],
       conversations: [{ id: 'conversation-1', type: 'PRIVATE', fanpageId: null, participantIds: [own, 'user-2'], lastMessagePreview: 'Tin nhắn từ backend', lastMessageAt: now, createdAt: now }],
@@ -142,6 +143,38 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
     return [...new Set([fp.ownerId, ...admins].filter(Boolean))];
   };
   const isFanpageManager = (fpId, uid) => Boolean(fpId && uid) && fanpageManagers(fpId).includes(uid);
+  const isFanpageFollower = (fpId, uid) => Boolean(fpId && uid) && state.pageFollowers.some(f => f.pageId === fpId && f.userId === uid);
+  const effectivePromoStatus = (promo, nowMs = Date.now()) => {
+    if (promo.status === 'SCHEDULED') {
+      const startMs = promo.startAt ? Date.parse(promo.startAt) : NaN;
+      const endMs = promo.endAt ? Date.parse(promo.endAt) : NaN;
+      if (!Number.isNaN(startMs) && nowMs >= startMs) {
+        return !Number.isNaN(endMs) && nowMs >= endMs ? 'EXPIRED' : 'ACTIVE';
+      }
+      return 'SCHEDULED';
+    }
+    if (promo.status === 'ACTIVE') {
+      const endMs = promo.endAt ? Date.parse(promo.endAt) : NaN;
+      if (!Number.isNaN(endMs) && nowMs >= endMs) return 'EXPIRED';
+      return 'ACTIVE';
+    }
+    return promo.status;
+  };
+  const projectPromotion = (promo, { privileged, authenticated, nowMs = Date.now() }) => {
+    const fanpage = state.fanpages.find(item => item.id === promo.fanpageId);
+    const media = (promo.media || []).filter(item => authenticated || !String(item.url || '').startsWith('/api/media/'));
+    return {
+      ...promo,
+      fanpageName: fanpage ? fanpage.name : promo.fanpageId,
+      status: effectivePromoStatus(promo, nowMs),
+      media,
+      createdBy: privileged ? promo.createdBy : null,
+      updatedBy: privileged ? promo.updatedBy : null,
+      moderationReason: privileged ? promo.moderationReason : null,
+      moderatedAt: privileged ? promo.moderatedAt : null,
+      version: privileged ? promo.version : null,
+    };
+  };
   const parseFanpageDm = convId => {
     if (typeof convId !== 'string' || !convId.startsWith('dm-page:')) return null;
     const parts = convId.split(':');
@@ -1235,7 +1268,7 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
     if (path === '/api/moderation/reports/mine' && method === 'GET') return page(state.reports.filter(r => r.reporterId === actor), query);
     if (path === '/api/moderation/reports' && method === 'POST') {
       const validReasons = ['SPAM', 'HARASSMENT', 'HATE_SPEECH', 'NUDITY', 'VIOLENCE', 'MISINFORMATION', 'OTHER'];
-      const validTargets = ['POST', 'COMMENT', 'REEL', 'STORY', 'USER', 'GROUP', 'FANPAGE'];
+      const validTargets = ['POST', 'COMMENT', 'REEL', 'STORY', 'USER', 'GROUP', 'FANPAGE', 'FANPAGE_PROMOTION'];
       valid(validReasons.includes(body?.reason), 'Invalid report reason');
       valid(validTargets.includes(body?.targetType), 'Invalid report targetType');
       valid(!['REEL', 'STORY', 'GROUP'].includes(body.targetType), `Reports on ${body.targetType} are no longer accepted`);
@@ -1261,7 +1294,7 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
       const statusFilter = query.get('status');
       const targetTypeFilter = query.get('targetType');
       if (statusFilter) valid(['PENDING', 'DISMISSED', 'ACTION_TAKEN'].includes(statusFilter), 'Invalid status filter');
-      if (targetTypeFilter) valid(['POST', 'COMMENT', 'REEL', 'STORY', 'USER', 'GROUP', 'FANPAGE'].includes(targetTypeFilter), 'Invalid targetType filter');
+      if (targetTypeFilter) valid(['POST', 'COMMENT', 'REEL', 'STORY', 'USER', 'GROUP', 'FANPAGE', 'FANPAGE_PROMOTION'].includes(targetTypeFilter), 'Invalid targetType filter');
       const filtered = state.reports
         .filter(r => (!statusFilter || r.status === statusFilter) && (!targetTypeFilter || r.targetType === targetTypeFilter))
         .toSorted((a, b) => compareStrings(String(b.createdAt || ''), String(a.createdAt || '')));
@@ -1294,6 +1327,15 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
       report.reviewedBy = actor;
       report.reviewedAt = reviewedAt;
       report.resolutionNote = note;
+      if (body.action === 'REMOVE_CONTENT' && report.targetType === 'FANPAGE_PROMOTION') {
+        const promo = state.fanpagePromotions.find(item => item.id === report.targetId);
+        if (promo && promo.status !== 'REMOVED') {
+          promo.status = 'REMOVED';
+          promo.moderationReason = note;
+          promo.moderatedAt = reviewedAt;
+          promo.updatedAt = reviewedAt;
+        }
+      }
       recordAudit(actor, auditAction, 'REPORT', reportId, 'SUCCESS', note, `${report.targetType}:${report.targetId}`);
       return report;
     }
@@ -2086,6 +2128,152 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
       };
       return buildFanpagePlaceProfileDto(fanpage);
     }
+    if ((match = path.match(/^\/api\/pages\/([^/]+)\/promotions$/)) && method === 'POST') {
+      const fanpage = find('fanpages', decodeURIComponent(match[1]));
+      valid(isFanpageManager(fanpage.id, actor), 'Only Fanpage managers may manage promotions', 403, 'PERMISSION_DENIED');
+      valid(fanpage.verified && fanpage.officialPlaceId, 'Fanpage must be verified first', 403, 'FANPAGE_NOT_VERIFIED');
+      valid(body && typeof body === 'object' && !Array.isArray(body), 'Invalid payload', 400, 'INVALID_REQUEST');
+      const forbidden = Object.keys(body).filter(k => k !== 'placeId' && (k === 'postType' || FORBIDDEN_CANONICAL_PLACE_FIELDS.has(k)));
+      valid(forbidden.length === 0, 'Forbidden canonical/review fields', 403, 'CANONICAL_PLACE_FIELD_FORBIDDEN', { forbiddenFields: [...forbidden].sort() });
+      if (body.placeId !== undefined && body.placeId !== null) {
+        valid(body.placeId === fanpage.officialPlaceId, 'Promotion must target officialPlaceId', 403, 'PLACE_SCOPE_MISMATCH');
+      }
+      const key = typeof headers.idempotencyKey === 'string' && headers.idempotencyKey.trim() ? headers.idempotencyKey.trim() : null;
+      const fingerprint = JSON.stringify(body);
+      if (key) {
+        const idemKey = `${fanpage.id}:${key}`;
+        const prev = state.fanpagePromotionIdempotency[idemKey];
+        if (prev) {
+          valid(prev.fingerprint === fingerprint, 'Idempotency-Key reused with different payload', 409, 'IDEMPOTENCY_KEY_REUSED');
+          const stored = state.fanpagePromotions.find(item => item.id === prev.id);
+          return projectPromotion(stored, { privileged: true, authenticated: true });
+        }
+      }
+      const place = state.places.find(item => item.id === fanpage.officialPlaceId && (item.recordStatus || 'ACTIVE') === 'ACTIVE');
+      valid(place, 'Place not found', 404, 'PLACE_NOT_FOUND');
+      valid(!['PERMANENTLY_CLOSED', 'RELOCATED'].includes(place.businessStatus), 'Place is closed', 409, 'PLACE_CLOSED', { businessStatus: place.businessStatus });
+      valid(['PROMOTION', 'OFFER', 'EVENT'].includes(body.type), 'Invalid promotion type', 422, 'VALIDATION_ERROR');
+      valid(typeof body.title === 'string' && body.title.trim().length > 0 && body.title.trim().length <= 160 && !profanityRe.test(body.title), 'Invalid title', 422, 'VALIDATION_ERROR');
+      valid(typeof body.summary === 'string' && body.summary.trim().length > 0 && body.summary.trim().length <= 2000 && !profanityRe.test(body.summary), 'Invalid summary', 422, 'VALIDATION_ERROR');
+      if (body.type === 'OFFER') {
+        valid(typeof body.discountLabel === 'string' && body.discountLabel.trim().length > 0, 'discountLabel required', 422, 'VALIDATION_ERROR');
+        if (body.publishNow) valid(Boolean(body.endAt), 'endAt required for published OFFER', 422, 'VALIDATION_ERROR');
+      }
+      if (body.type === 'EVENT') {
+        valid(Boolean(body.eventStartAt && body.eventEndAt && Date.parse(body.eventEndAt) > Date.parse(body.eventStartAt)), 'Valid event window required', 422, 'VALIDATION_ERROR');
+      }
+      const media = Array.isArray(body.mediaIds) ? body.mediaIds.slice(0, 5).map(mid => {
+        const up = state.uploads.find(item => item.id === mid);
+        valid(up && images.includes(up.contentType), 'Invalid media', 422, 'INVALID_MEDIA');
+        return { mediaId: up.id, url: `/api/media/${up.id}/content/${up.filename || 'img.png'}` };
+      }) : [];
+      const nowIso = stamp();
+      const publishNow = Boolean(body.publishNow);
+      const startAt = body.startAt ?? (publishNow ? nowIso : null);
+      const endAt = body.endAt ?? (publishNow && body.type === 'EVENT' ? body.eventEndAt : null);
+      const status = publishNow ? (Date.parse(startAt) > Date.now() ? 'SCHEDULED' : 'ACTIVE') : 'DRAFT';
+      const promo = {
+        id: id('promo'),
+        fanpageId: fanpage.id,
+        placeId: fanpage.officialPlaceId,
+        type: body.type,
+        title: body.title.trim(),
+        summary: body.summary.trim(),
+        audience: body.audience === 'FOLLOWERS_ONLY' ? 'FOLLOWERS_ONLY' : 'PUBLIC',
+        status,
+        media,
+        startAt,
+        endAt,
+        ctaLabel: body.ctaLabel?.trim() || null,
+        ctaUrl: body.ctaUrl?.trim() || null,
+        discountLabel: body.discountLabel?.trim() || null,
+        voucherCode: body.voucherCode?.trim() || null,
+        offerTerms: body.offerTerms?.trim() || null,
+        maxRedemptions: body.maxRedemptions ?? null,
+        eventStartAt: body.eventStartAt ?? null,
+        eventEndAt: body.eventEndAt ?? null,
+        eventLocationNote: body.eventLocationNote?.trim() || null,
+        eventCapacity: body.eventCapacity ?? null,
+        createdBy: actor,
+        updatedBy: actor,
+        moderationReason: null,
+        moderatedAt: null,
+        publishedAt: publishNow ? nowIso : null,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        version: 0,
+      };
+      state.fanpagePromotions.unshift(promo);
+      if (key) {
+        state.fanpagePromotionIdempotency[`${fanpage.id}:${key}`] = { id: promo.id, fingerprint };
+      }
+      const projected = projectPromotion(promo, { privileged: true, authenticated: true });
+      createdResponses.add(projected);
+      return projected;
+    }
+    if ((match = path.match(/^\/api\/pages\/([^/]+)\/promotions\/([^/]+)$/)) && method === 'PATCH') {
+      const fanpage = find('fanpages', decodeURIComponent(match[1]));
+      valid(isFanpageManager(fanpage.id, actor), 'Permission denied', 403, 'PERMISSION_DENIED');
+      valid(fanpage.verified && fanpage.officialPlaceId, 'Not verified', 403, 'FANPAGE_NOT_VERIFIED');
+      const promo = state.fanpagePromotions.find(item => item.id === decodeURIComponent(match[2]) && item.fanpageId === fanpage.id);
+      valid(promo, 'Promotion not found', 404, 'PROMOTION_NOT_FOUND');
+      const eff = effectivePromoStatus(promo);
+      valid(eff !== 'REMOVED', 'Removed by moderation', 409, 'PROMOTION_MODERATION_REMOVED');
+      valid(eff !== 'ENDED' && eff !== 'EXPIRED', 'Invalid state', 409, 'INVALID_PROMOTION_STATE');
+      const place = state.places.find(item => item.id === fanpage.officialPlaceId);
+      valid(!place || !['PERMANENTLY_CLOSED', 'RELOCATED'].includes(place.businessStatus), 'Place is closed', 409, 'PLACE_CLOSED');
+      for (const field of ['title', 'summary', 'audience', 'startAt', 'endAt', 'ctaLabel', 'ctaUrl', 'discountLabel', 'voucherCode', 'offerTerms', 'maxRedemptions', 'eventStartAt', 'eventEndAt', 'eventLocationNote', 'eventCapacity']) {
+        if (field in (body || {})) promo[field] = body[field];
+      }
+      promo.updatedBy = actor;
+      promo.updatedAt = stamp();
+      promo.version += 1;
+      return projectPromotion(promo, { privileged: true, authenticated: true });
+    }
+    if ((match = path.match(/^\/api\/pages\/([^/]+)\/promotions\/([^/]+)\/status$/)) && method === 'POST') {
+      const fanpage = find('fanpages', decodeURIComponent(match[1]));
+      valid(isFanpageManager(fanpage.id, actor), 'Permission denied', 403, 'PERMISSION_DENIED');
+      valid(fanpage.verified && fanpage.officialPlaceId, 'Not verified', 403, 'FANPAGE_NOT_VERIFIED');
+      const promo = state.fanpagePromotions.find(item => item.id === decodeURIComponent(match[2]) && item.fanpageId === fanpage.id);
+      valid(promo, 'Promotion not found', 404, 'PROMOTION_NOT_FOUND');
+      const eff = effectivePromoStatus(promo);
+      valid(eff !== 'REMOVED', 'Removed by moderation', 409, 'PROMOTION_MODERATION_REMOVED');
+      const action = body?.action;
+      const nowIso = stamp();
+      if (action === 'PUBLISH') {
+        valid(eff === 'DRAFT', 'Only DRAFT can be published', 409, 'INVALID_PROMOTION_STATE');
+        promo.startAt = promo.startAt || nowIso;
+        promo.endAt = promo.endAt || (promo.type === 'EVENT' ? promo.eventEndAt : null);
+        promo.publishedAt = promo.publishedAt || nowIso;
+        promo.status = Date.parse(promo.startAt) > Date.now() ? 'SCHEDULED' : 'ACTIVE';
+      } else if (action === 'PAUSE') {
+        valid(eff === 'ACTIVE' || eff === 'SCHEDULED', 'Cannot pause', 409, 'INVALID_PROMOTION_STATE');
+        promo.status = 'PAUSED';
+      } else if (action === 'RESUME') {
+        valid(eff === 'PAUSED', 'Cannot resume', 409, 'INVALID_PROMOTION_STATE');
+        valid(!promo.endAt || Date.parse(promo.endAt) > Date.now(), 'Promotion expired', 409, 'PROMOTION_EXPIRED');
+        promo.status = promo.startAt && Date.parse(promo.startAt) > Date.now() ? 'SCHEDULED' : 'ACTIVE';
+      } else if (action === 'END') {
+        valid(['DRAFT', 'SCHEDULED', 'ACTIVE', 'PAUSED'].includes(eff), 'Cannot end', 409, 'INVALID_PROMOTION_STATE');
+        promo.status = 'ENDED';
+      } else {
+        valid(false, 'Invalid action', 400, 'INVALID_REQUEST');
+      }
+      promo.updatedBy = actor;
+      promo.updatedAt = nowIso;
+      promo.version += 1;
+      return projectPromotion(promo, { privileged: true, authenticated: true });
+    }
+    if ((match = path.match(/^\/api\/pages\/([^/]+)\/promotions\/([^/]+)$/)) && method === 'DELETE') {
+      const fanpage = find('fanpages', decodeURIComponent(match[1]));
+      valid(isFanpageManager(fanpage.id, actor), 'Permission denied', 403, 'PERMISSION_DENIED');
+      valid(fanpage.verified && fanpage.officialPlaceId, 'Not verified', 403, 'FANPAGE_NOT_VERIFIED');
+      const idx = state.fanpagePromotions.findIndex(item => item.id === decodeURIComponent(match[2]) && item.fanpageId === fanpage.id);
+      valid(idx >= 0, 'Promotion not found', 404, 'PROMOTION_NOT_FOUND');
+      valid(effectivePromoStatus(state.fanpagePromotions[idx]) === 'DRAFT', 'Use END for published promotions', 409, 'INVALID_PROMOTION_STATE');
+      state.fanpagePromotions.splice(idx, 1);
+      return null;
+    }
     if ((match = path.match(/^\/api\/reviews\/([^/]+)\/fanpage-reply$/)) && method === 'POST') {
       const key = typeof headers.idempotencyKey === 'string' && headers.idempotencyKey.trim().length > 0 && headers.idempotencyKey.length <= 128
         ? headers.idempotencyKey
@@ -2380,6 +2568,80 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
         valid(fanpage.verified && fanpage.officialPlaceId, 'Official Fanpage profile not found', 404, 'FANPAGE_PROFILE_NOT_FOUND');
         entry.status = 200;
         reply(200, buildFanpagePlaceProfileDto(fanpage));
+        return;
+      }
+      if (method === 'GET' && /^\/api\/pages\/([^/]+)\/promotions$/.test(path)) {
+        const actor = resolveOptionalActor();
+        entry.actor = actor;
+        const pageId = decodeURIComponent(path.match(/^\/api\/pages\/([^/]+)\/promotions$/)[1]);
+        const fanpage = find('fanpages', pageId);
+        const typeFilter = url.searchParams.get('type');
+        const statusFilter = url.searchParams.get('status');
+        const privileged = Boolean(actor) && (isAdmin(actor) || isFanpageManager(pageId, actor));
+        const follower = Boolean(actor) && isFanpageFollower(pageId, actor);
+        if (!privileged && statusFilter && statusFilter !== 'ACTIVE') {
+          valid(false, 'Permission denied', 403, 'PERMISSION_DENIED');
+        }
+        if (!fanpage.verified || !fanpage.officialPlaceId) {
+          if (actor && isFanpageManager(pageId, actor)) {
+            valid(false, 'Fanpage not verified', 403, 'FANPAGE_NOT_VERIFIED');
+          }
+          entry.status = 200;
+          reply(200, page([], url.searchParams));
+          return;
+        }
+        const nowMs = Date.now();
+        const items = state.fanpagePromotions
+          .filter(item => item.fanpageId === pageId)
+          .filter(item => !typeFilter || item.type === typeFilter)
+          .map(item => projectPromotion(item, { privileged, authenticated: Boolean(actor), nowMs }))
+          .filter(item => (privileged ? !statusFilter || item.status === statusFilter : item.status === 'ACTIVE' && (item.audience === 'PUBLIC' || follower)));
+        entry.status = 200;
+        reply(200, page(items, url.searchParams));
+        return;
+      }
+      if (method === 'GET' && /^\/api\/places\/([^/]+)\/promotions$/.test(path)) {
+        const actor = resolveOptionalActor();
+        entry.actor = actor;
+        const placeId = decodeURIComponent(path.match(/^\/api\/places\/([^/]+)\/promotions$/)[1]);
+        const place = state.places.find(item => item.id === placeId && (item.recordStatus || 'ACTIVE') === 'ACTIVE');
+        valid(place, 'Place not found', 404, 'PLACE_NOT_FOUND');
+        const fanpage = state.fanpages.find(item => item.verified && item.officialPlaceId === place.id);
+        if (!fanpage || ['PERMANENTLY_CLOSED', 'RELOCATED'].includes(place.businessStatus)) {
+          entry.status = 200;
+          reply(200, page([], url.searchParams));
+          return;
+        }
+        const typeFilter = url.searchParams.get('type');
+        const privileged = Boolean(actor) && (isAdmin(actor) || isFanpageManager(fanpage.id, actor));
+        const follower = Boolean(actor) && isFanpageFollower(fanpage.id, actor);
+        const nowMs = Date.now();
+        const items = state.fanpagePromotions
+          .filter(item => item.fanpageId === fanpage.id && item.placeId === place.id)
+          .filter(item => !typeFilter || item.type === typeFilter)
+          .map(item => projectPromotion(item, { privileged, authenticated: Boolean(actor), nowMs }))
+          .filter(item => item.status === 'ACTIVE' && (privileged || item.audience === 'PUBLIC' || follower));
+        entry.status = 200;
+        reply(200, page(items, url.searchParams));
+        return;
+      }
+      if (method === 'GET' && /^\/api\/promotions\/([^/]+)$/.test(path)) {
+        const actor = resolveOptionalActor();
+        entry.actor = actor;
+        const promoId = decodeURIComponent(path.match(/^\/api\/promotions\/([^/]+)$/)[1]);
+        const promo = state.fanpagePromotions.find(item => item.id === promoId);
+        valid(promo, 'Promotion not found', 404, 'PROMOTION_NOT_FOUND');
+        const fanpage = state.fanpages.find(item => item.id === promo.fanpageId);
+        valid(fanpage, 'Promotion not found', 404, 'PROMOTION_NOT_FOUND');
+        const privileged = Boolean(actor) && (isAdmin(actor) || isFanpageManager(fanpage.id, actor));
+        const follower = Boolean(actor) && isFanpageFollower(fanpage.id, actor);
+        const projected = projectPromotion(promo, { privileged, authenticated: Boolean(actor) });
+        if (!privileged) {
+          valid(fanpage.verified && fanpage.officialPlaceId === promo.placeId && projected.status === 'ACTIVE', 'Promotion not found', 404, 'PROMOTION_NOT_FOUND');
+          valid(projected.audience === 'PUBLIC' || follower, 'Promotion not found', 404, 'PROMOTION_NOT_FOUND');
+        }
+        entry.status = 200;
+        reply(200, projected);
         return;
       }
       if (method === 'GET' && /^\/api\/reviews\/([^/]+)\/fanpage-replies$/.test(path)) {
