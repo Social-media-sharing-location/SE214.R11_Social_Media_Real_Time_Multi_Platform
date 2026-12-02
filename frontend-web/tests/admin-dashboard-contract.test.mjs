@@ -90,11 +90,11 @@ test('parseModerationReport and parseModerationReportPage validate backend DTOs 
   );
 });
 
-test('isRetiredReportTargetType identifies P0 retired types REEL, STORY, GROUP while keeping POST/COMMENT/USER/FANPAGE active', () => {
+test('isRetiredReportTargetType identifies P0 retired types REEL, STORY, GROUP while keeping POST/COMMENT/USER/FANPAGE/FANPAGE_PROMOTION active', () => {
   for (const type of ['REEL', 'STORY', 'GROUP']) {
     assert.equal(isRetiredReportTargetType(type), true);
   }
-  for (const type of ['POST', 'COMMENT', 'USER', 'FANPAGE']) {
+  for (const type of ['POST', 'COMMENT', 'USER', 'FANPAGE', 'FANPAGE_PROMOTION']) {
     assert.equal(isRetiredReportTargetType(type), false);
   }
 });
@@ -150,15 +150,18 @@ test('summarizeReports, summarizeAuditLogs, and ADMIN_METRIC_SOURCES produce acc
     sampleReport({ id: 'r1', status: 'PENDING', targetType: 'POST', reason: 'SPAM' }),
     sampleReport({ id: 'r2', status: 'ACTION_TAKEN', targetType: 'COMMENT', reason: 'HARASSMENT' }),
     sampleReport({ id: 'r3', status: 'DISMISSED', targetType: 'FANPAGE', reason: 'SPAM' }),
+    sampleReport({ id: 'r4', status: 'PENDING', targetType: 'FANPAGE_PROMOTION', reason: 'MISINFORMATION' }),
   ];
   const repSummary = summarizeReports(reports);
-  assert.equal(repSummary.total, 3);
-  assert.deepEqual(repSummary.byStatus, { PENDING: 1, DISMISSED: 1, ACTION_TAKEN: 1 });
+  assert.equal(repSummary.total, 4);
+  assert.deepEqual(repSummary.byStatus, { PENDING: 2, DISMISSED: 1, ACTION_TAKEN: 1 });
   assert.equal(repSummary.byTargetType.POST, 1);
   assert.equal(repSummary.byTargetType.COMMENT, 1);
   assert.equal(repSummary.byTargetType.FANPAGE, 1);
+  assert.equal(repSummary.byTargetType.FANPAGE_PROMOTION, 1);
   assert.equal(repSummary.byReason.SPAM, 2);
   assert.equal(repSummary.byReason.HARASSMENT, 1);
+  assert.equal(repSummary.byReason.MISINFORMATION, 1);
 
   const logs = [
     sampleAuditLog({ id: 'a1', outcome: 'SUCCESS', action: 'REPORT_DISMISS' }),
