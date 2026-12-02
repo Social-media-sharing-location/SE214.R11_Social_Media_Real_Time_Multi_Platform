@@ -11,6 +11,7 @@ export const REPORT_TARGET_TYPES = [
   "USER",
   "GROUP",
   "FANPAGE",
+  "FANPAGE_PROMOTION",
 ] as const;
 export type ReportTargetType = (typeof REPORT_TARGET_TYPES)[number];
 
@@ -297,6 +298,7 @@ export function summarizeReports(reports: readonly ModerationReportDto[]): Repor
     USER: 0,
     GROUP: 0,
     FANPAGE: 0,
+    FANPAGE_PROMOTION: 0,
   };
   const byReason: Record<ReportReason, number> = {
     SPAM: 0,
