@@ -46,6 +46,24 @@ const CANONICAL_AMENITIES = [
 const FIXTURE_AMENITIES = CANONICAL_AMENITIES;
 const CANONICAL_AMENITY_IDS = new Set(CANONICAL_AMENITIES.map(a => a.id));
 const VALID_AMENITY_IDS = CANONICAL_AMENITY_IDS;
+const VALID_PRICE_LEVELS = new Set(['BUDGET', 'MODERATE', 'UPSCALE', 'LUXURY']);
+const FIXTURE_AREAS = [
+  { id: 'hcm-quan-1', name: 'Quận 1', city: 'TP.HCM' },
+  { id: 'hcm-quan-3', name: 'Quận 3', city: 'TP.HCM' },
+  { id: 'hcm-quan-5', name: 'Quận 5', city: 'TP.HCM' },
+  { id: 'hcm-quan-10', name: 'Quận 10', city: 'TP.HCM' },
+  { id: 'hcm-binh-thanh', name: 'Bình Thạnh', city: 'TP.HCM' },
+  { id: 'hcm-phu-nhuan', name: 'Phú Nhuận', city: 'TP.HCM' },
+  { id: 'hcm-thu-duc', name: 'TP. Thủ Đức', city: 'TP.HCM' },
+  { id: 'hn-hoan-kiem', name: 'Hoàn Kiếm', city: 'Hà Nội' },
+  { id: 'hn-hai-ba-trung', name: 'Hai Bà Trưng', city: 'Hà Nội' },
+  { id: 'hn-dong-da', name: 'Đống Đa', city: 'Hà Nội' },
+  { id: 'hn-cau-giay', name: 'Cầu Giấy', city: 'Hà Nội' },
+  { id: 'dl-da-lat', name: 'TP. Đà Lạt', city: 'Lâm Đồng' },
+  { id: 'dn-hai-chau', name: 'Hải Châu', city: 'Đà Nẵng' },
+];
+const FIXTURE_AREA_BY_ID = new Map(FIXTURE_AREAS.map(a => [a.id, a]));
+const FIXTURE_AREA_IDS = new Set(FIXTURE_AREA_BY_ID.keys());
 const OPENING_HOURS_KEYS = new Set(['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun', 'note']);
 const FORBIDDEN_CANONICAL_PLACE_FIELDS = new Set([
   'name',
@@ -257,6 +275,8 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
         : { address: p.address ?? null, latitude: p.latitude ?? null, longitude: p.longitude ?? null },
       rating: summary?.rating ?? null,
       reviewCount: summary?.nReview ?? 0,
+      priceLevel: p.priceLevel ?? null,
+      area: p.area ? { ...p.area } : (p.areaId ? FIXTURE_AREA_BY_ID.get(p.areaId) ?? null : null),
     };
   };
   const repliesForReview = reviewId =>
@@ -2356,6 +2376,12 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
         valid(accessTokens.includes(optToken), 'Missing or invalid access token', 401, 'UNAUTHENTICATED');
         return optToken.replace('access-', '');
       };
+      if (method === 'GET' && path === '/api/areas') {
+        entry.actor = resolveOptionalActor();
+        entry.status = 200;
+        reply(200, FIXTURE_AREAS);
+        return;
+      }
       if (method === 'GET' && path === '/api/amenities') {
         entry.actor = resolveOptionalActor();
         entry.status = 200;
@@ -2421,24 +2447,27 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
         const actor = resolveOptionalActor();
         entry.actor = actor;
         if (path === '/api/places') {
-          const supported = new Set(['q', 'categoryId', 'minRating', 'page', 'size', 'attributeIds', 'amenityIds']);
+          const supported = new Set(['q', 'categoryId', 'minRating', 'page', 'size', 'attributeIds', 'amenityIds', 'priceLevels', 'areaIds']);
           for (const key of url.searchParams.keys()) {
             valid(supported.has(key), 'Unsupported Place filter', 400, 'INVALID_REQUEST');
           }
           for (const single of ['q', 'categoryId', 'minRating', 'page', 'size']) {
             valid(url.searchParams.getAll(single).length <= 1, `Duplicate Place parameter: ${single}`, 400, 'INVALID_REQUEST');
           }
-          const parsePlaceFilterIds = (name, validSet, lowercase) => {
+          const parsePlaceFilterIds = (name, validSet, transform, enforceRawTokenLimit = false) => {
             if (!url.searchParams.has(name)) return [];
             const rawValues = url.searchParams.getAll(name);
             valid(rawValues.length > 0, `Invalid ${name}`, 400, 'INVALID_REQUEST');
             const ids = new Set();
+            let rawTokenCount = 0;
             for (const raw of rawValues) {
               valid(typeof raw === 'string' && raw.trim().length > 0, `Invalid ${name}`, 400, 'INVALID_REQUEST');
               for (const segment of raw.split(',')) {
                 const token = segment.trim();
                 valid(token.length > 0 && token.length <= 255, `Invalid ${name}`, 400, 'INVALID_REQUEST');
-                ids.add(lowercase ? token.toLowerCase() : token);
+                rawTokenCount += 1;
+                if (enforceRawTokenLimit) valid(rawTokenCount <= 20, `Too many ${name}`, 400, 'INVALID_REQUEST');
+                ids.add(transform ? transform(token) : token);
               }
             }
             valid(ids.size <= 20, `Too many ${name}`, 400, 'INVALID_REQUEST');
@@ -2447,8 +2476,10 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
             }
             return [...ids];
           };
-          const attributeIds = parsePlaceFilterIds('attributeIds', new Set(Object.keys(ATTRIBUTE_LABELS)), false);
-          const amenityIds = parsePlaceFilterIds('amenityIds', CANONICAL_AMENITY_IDS, true);
+          const attributeIds = parsePlaceFilterIds('attributeIds', new Set(Object.keys(ATTRIBUTE_LABELS)), null, false);
+          const amenityIds = parsePlaceFilterIds('amenityIds', CANONICAL_AMENITY_IDS, t => t.toLowerCase(), false);
+          const priceLevels = parsePlaceFilterIds('priceLevels', VALID_PRICE_LEVELS, t => t.toUpperCase(), true);
+          const areaIds = parsePlaceFilterIds('areaIds', FIXTURE_AREA_IDS, t => t.toLowerCase(), true);
           if (url.searchParams.has('page')) {
             const rawPage = url.searchParams.get('page').trim();
             valid(/^-?\d+$/.test(rawPage) && Number(rawPage) >= 0, 'Invalid page', 400, 'INVALID_REQUEST');
@@ -2501,6 +2532,12 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
               if (amenityIds.length) {
                 const declared = new Set(state.placeAmenities[item.id] || []);
                 if (!amenityIds.every(amenId => declared.has(amenId))) return false;
+              }
+              if (priceLevels.length && !priceLevels.includes(view.priceLevel)) {
+                return false;
+              }
+              if (areaIds.length && (!view.area || !areaIds.includes(view.area.id))) {
+                return false;
               }
               return true;
             });
