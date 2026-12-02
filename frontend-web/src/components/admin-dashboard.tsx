@@ -34,12 +34,16 @@ import {
   REPORT_REASONS,
   REPORT_STATUSES,
   REPORT_TARGET_TYPES,
+  buildChartWindowInfo,
+  canGoToNextPage,
+  canGoToPreviousPage,
   isRetiredReportTargetType,
   mapAdminError,
   summarizeAuditLogs,
   summarizeReports,
   validateAccountReason,
   type AdminAuditLogDto,
+  type AdminChartWindowInfo,
   type AuditSummaryBreakdown,
   type ModerationAction,
   type ModerationReportDto,
@@ -204,11 +208,15 @@ function DistributionCard({
   title,
   entries,
   total,
+  windowInfo,
+  truncatedText,
 }: {
   testId: string;
   title: string;
   entries: DistributionEntry[];
   total: number;
+  windowInfo?: AdminChartWindowInfo;
+  truncatedText?: string;
 }) {
   return (
     <div className="bento-shell">
@@ -217,13 +225,28 @@ function DistributionCard({
         aria-label={title}
         className="bento-core p-4 flex flex-col gap-3 h-full min-w-0"
       >
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="m-0 text-xs font-bold uppercase tracking-wide" style={{ color: "var(--text-sub)" }}>
             {title}
           </h3>
-          <span className="text-xs font-semibold tabular-nums" style={{ color: "var(--text-sub)" }}>
-            n={total}
-          </span>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {windowInfo?.truncated && truncatedText && (
+              <span
+                data-testid={`${testId}-truncated`}
+                className="rounded-full px-2 py-0.5 text-[11px] font-semibold border tabular-nums"
+                style={{
+                  backgroundColor: "var(--surface-subtle)",
+                  borderColor: "var(--border-accent)",
+                  color: "var(--accent-ink)",
+                }}
+              >
+                {truncatedText}
+              </span>
+            )}
+            <span className="text-xs font-semibold tabular-nums" style={{ color: "var(--text-sub)" }}>
+              n={total}
+            </span>
+          </div>
         </div>
         <div className="flex flex-col gap-2">
           {entries.map((entry) => {
@@ -262,6 +285,83 @@ function DistributionCard({
           })}
         </div>
       </section>
+    </div>
+  );
+}
+
+function AdminPaginationBar({
+  testIdPrefix,
+  page,
+  totalPages,
+  totalElements,
+  last,
+  loading,
+  onPageChange,
+  t,
+}: {
+  testIdPrefix: string;
+  page: number;
+  totalPages: number;
+  totalElements: number;
+  last: boolean;
+  loading: boolean;
+  onPageChange: (nextPage: number) => void;
+  t: (key: CopyKey, params?: Record<string, string | number>) => string;
+}) {
+  if (totalPages <= 1 && page === 0) return null;
+  const safeTotalPages = Math.max(1, totalPages);
+  const canPrev = !loading && canGoToPreviousPage(page);
+  const canNext = !loading && canGoToNextPage(page, safeTotalPages, last);
+
+  return (
+    <div data-testid={`${testIdPrefix}-pagination`} className="bento-shell">
+      <div className="bento-core px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs min-w-0">
+        <span className="font-medium tabular-nums" style={{ color: "var(--text-sub)" }}>
+          {t("admin.paginationStatus", {
+            page: page + 1,
+            totalPages: safeTotalPages,
+            total: totalElements,
+          })}
+        </span>
+        <div className="flex items-center gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            data-testid={`${testIdPrefix}-prev-btn`}
+            className="rounded-full"
+            disabled={!canPrev}
+            style={{
+              backgroundColor: "var(--surface-subtle)",
+              color: "var(--text-main)",
+              borderColor: "var(--border-strong)",
+            }}
+            onClick={() => {
+              if (canGoToPreviousPage(page)) onPageChange(page - 1);
+            }}
+          >
+            {t("admin.paginationPrev")}
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            data-testid={`${testIdPrefix}-next-btn`}
+            className="rounded-full"
+            disabled={!canNext}
+            style={{
+              backgroundColor: "var(--surface-subtle)",
+              color: "var(--text-main)",
+              borderColor: "var(--border-strong)",
+            }}
+            onClick={() => {
+              if (canGoToNextPage(page, safeTotalPages, last)) onPageChange(page + 1);
+            }}
+          >
+            {t("admin.paginationNext")}
+          </Button>
+        </div>
+      </div>
     </div>
   );
 }
@@ -313,6 +413,16 @@ export function AdminDashboardContent({ version }: { version: number }) {
   // Shared feedback banners
   const [errorState, setErrorState] = useState<AdminErrorState | null>(null);
   const [noticeState, setNoticeState] = useState<AdminNoticeState>(null);
+
+  // Pagination state (appended after existing useState declarations for hook-order compatibility)
+  const [reportsPage, setReportsPage] = useState(0);
+  const [reportsTotalPages, setReportsTotalPages] = useState(1);
+  const [reportsTotalElements, setReportsTotalElements] = useState(0);
+  const [reportsLast, setReportsLast] = useState(true);
+  const [auditPage, setAuditPage] = useState(0);
+  const [auditTotalPages, setAuditTotalPages] = useState(1);
+  const [auditTotalElements, setAuditTotalElements] = useState(0);
+  const [auditLast, setAuditLast] = useState(true);
 
   const aliveRef = useRef(true);
   const detailSeqRef = useRef(0);
@@ -390,11 +500,14 @@ export function AdminDashboardContent({ version }: { version: number }) {
         const res = await listModerationReports({
           status: reportStatusFilter === "ALL" ? undefined : reportStatusFilter,
           targetType: reportTargetFilter === "ALL" ? undefined : reportTargetFilter,
-          page: 0,
+          page: reportsPage,
           size: 30,
         });
         if (!active || !aliveRef.current || api.getVersion() !== version) return;
         setReports(res.content);
+        setReportsTotalPages(res.totalPages);
+        setReportsTotalElements(res.totalElements);
+        setReportsLast(res.last);
         setSelectedReport((current) => {
           if (current) {
             const match = res.content.find((item) => item.id === current.id);
@@ -414,7 +527,7 @@ export function AdminDashboardContent({ version }: { version: number }) {
     return () => {
       active = false;
     };
-  }, [version, refreshTick, reportStatusFilter, reportTargetFilter]);
+  }, [version, refreshTick, reportStatusFilter, reportTargetFilter, reportsPage]);
 
   // Load filtered audit logs
   useEffect(() => {
@@ -429,11 +542,14 @@ export function AdminDashboardContent({ version }: { version: number }) {
           targetType: appliedAuditFilters.targetType || undefined,
           targetId: appliedAuditFilters.targetId || undefined,
           action: appliedAuditFilters.action || undefined,
-          page: 0,
+          page: auditPage,
           size: 50,
         });
         if (!active || !aliveRef.current || api.getVersion() !== version) return;
         setAuditLogs(res.content);
+        setAuditTotalPages(res.totalPages);
+        setAuditTotalElements(res.totalElements);
+        setAuditLast(res.last);
       } catch (cause) {
         if (!active || !aliveRef.current || api.getVersion() !== version) return;
         setErrorState({ kind: "api", cause });
@@ -453,6 +569,7 @@ export function AdminDashboardContent({ version }: { version: number }) {
     appliedAuditFilters.targetType,
     appliedAuditFilters.targetId,
     appliedAuditFilters.action,
+    auditPage,
   ]);
 
   const errorMessage = (() => {
@@ -531,6 +648,7 @@ export function AdminDashboardContent({ version }: { version: number }) {
   function handleAuditFilterSubmit(event: FormEvent) {
     event.preventDefault();
     setErrorState(null);
+    setAuditPage(0);
     setAppliedAuditFilters({
       actorId: auditActorInput.trim(),
       targetType: auditTargetTypeInput.trim(),
@@ -544,6 +662,7 @@ export function AdminDashboardContent({ version }: { version: number }) {
     setAuditTargetTypeInput("");
     setAuditTargetIdInput("");
     setAuditActionInput("");
+    setAuditPage(0);
     setAppliedAuditFilters({ actorId: "", targetType: "", targetId: "", action: "" });
   }
 
@@ -834,24 +953,44 @@ export function AdminDashboardContent({ version }: { version: number }) {
             title={t("admin.chartByStatus")}
             entries={statusEntries}
             total={reportSummary.total}
+            windowInfo={buildChartWindowInfo(reportSummary.total, totalReportsCount)}
+            truncatedText={t("admin.windowTruncatedBadge", {
+              loaded: reportSummary.total,
+              total: totalReportsCount ?? reportSummary.total,
+            })}
           />
           <DistributionCard
             testId="chart-audit-outcomes"
             title={t("admin.chartAuditOutcomes")}
             entries={auditOutcomeEntries}
             total={auditSummary.total}
+            windowInfo={buildChartWindowInfo(auditSummary.total, auditLogsCount)}
+            truncatedText={t("admin.windowTruncatedBadge", {
+              loaded: auditSummary.total,
+              total: auditLogsCount ?? auditSummary.total,
+            })}
           />
           <DistributionCard
             testId="chart-reports-target"
             title={t("admin.chartByTargetType")}
             entries={targetEntries}
             total={reportSummary.total}
+            windowInfo={buildChartWindowInfo(reportSummary.total, totalReportsCount)}
+            truncatedText={t("admin.windowTruncatedBadge", {
+              loaded: reportSummary.total,
+              total: totalReportsCount ?? reportSummary.total,
+            })}
           />
           <DistributionCard
             testId="chart-reports-reason"
             title={t("admin.chartByReason")}
             entries={reasonEntries}
             total={reportSummary.total}
+            windowInfo={buildChartWindowInfo(reportSummary.total, totalReportsCount)}
+            truncatedText={t("admin.windowTruncatedBadge", {
+              loaded: reportSummary.total,
+              total: totalReportsCount ?? reportSummary.total,
+            })}
           />
         </div>
       </div>
@@ -906,6 +1045,7 @@ export function AdminDashboardContent({ version }: { version: number }) {
                   value={reportStatusFilter}
                   onChange={(event) => {
                     setReportStatusFilter(event.target.value as StatusFilter);
+                    setReportsPage(0);
                     setErrorState(null);
                     setNoticeState(null);
                   }}
@@ -928,6 +1068,7 @@ export function AdminDashboardContent({ version }: { version: number }) {
                   value={reportTargetFilter}
                   onChange={(event) => {
                     setReportTargetFilter(event.target.value as TargetFilter);
+                    setReportsPage(0);
                     setErrorState(null);
                     setNoticeState(null);
                   }}
@@ -992,6 +1133,16 @@ export function AdminDashboardContent({ version }: { version: number }) {
                   );
                 })
               )}
+              <AdminPaginationBar
+                testIdPrefix="reports"
+                page={reportsPage}
+                totalPages={reportsTotalPages}
+                totalElements={reportsTotalElements}
+                last={reportsLast}
+                loading={reportsLoading}
+                onPageChange={setReportsPage}
+                t={t}
+              />
             </div>
 
             <div className="lg:col-span-7 min-w-0">
@@ -1239,6 +1390,16 @@ export function AdminDashboardContent({ version }: { version: number }) {
                 </div>
               ))
             )}
+            <AdminPaginationBar
+              testIdPrefix="audit"
+              page={auditPage}
+              totalPages={auditTotalPages}
+              totalElements={auditTotalElements}
+              last={auditLast}
+              loading={auditLoading}
+              onPageChange={setAuditPage}
+              t={t}
+            />
           </div>
         </div>
       )}
