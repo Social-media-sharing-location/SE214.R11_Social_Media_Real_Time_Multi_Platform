@@ -184,6 +184,7 @@ test('Review Focus #3 & #4: FanpageDetail renders verified badge, follow toggle,
         getOfficialPlace: async () => null,
       },
       './fanpage-info-panel': { FanpageInfoPanel: 'fanpage-info-panel' },
+      './fanpage-promotions-panel': { FanpagePromotionsPanel: 'fanpage-promotions-panel' },
       './fanpage-verification-panel': { FanpageVerificationPanel: 'fanpage-verification-panel' },
       './fanpage-admins-panel': { FanpageAdminsPanel: 'fanpage-admins-panel' },
       './secure-media': { SecureImage: 'img' },
@@ -205,10 +206,10 @@ test('Review Focus #3 & #4: FanpageDetail renders verified badge, follow toggle,
   assert.match(textOf(owner.tree), /18/);
   assert.match(textOf(owner.tree), /Theo dõi/);
 
-  // 5 semantic tabs
+  // 6 semantic tabs
   assert.ok(owner.nodes.some(n => n.props?.role === 'tablist'));
   const tabs = owner.nodes.filter(n => n.props?.role === 'tab');
-  assert.equal(tabs.length, 5);
+  assert.equal(tabs.length, 6);
   assert.equal(tabs.filter(n => n.props?.['aria-selected'] === true).length, 1);
 
   // Post composer visible for OWNER & submits legacy payload
@@ -253,6 +254,7 @@ test('Review Focus #3 & #4: FanpageDetail renders verified badge, follow toggle,
     '@/lib/place-contract': placeContract,
     '@/lib/fanpage-api': {},
     './fanpage-info-panel': { FanpageInfoPanel: 'fanpage-info-panel' },
+    './fanpage-promotions-panel': { FanpagePromotionsPanel: 'fanpage-promotions-panel' },
     './fanpage-verification-panel': { FanpageVerificationPanel: 'fanpage-verification-panel' },
     './fanpage-admins-panel': { FanpageAdminsPanel: 'fanpage-admins-panel' },
     './secure-media': { SecureImage: 'img' },
@@ -351,6 +353,7 @@ test('Finding #1: FanpageDetail does not refetch or unmount tabs on VI->EN toggl
       getOfficialPlace: async () => null,
     },
     './fanpage-info-panel': { FanpageInfoPanel: 'fanpage-info-panel' },
+    './fanpage-promotions-panel': { FanpagePromotionsPanel: 'fanpage-promotions-panel' },
     './fanpage-verification-panel': { FanpageVerificationPanel: 'fanpage-verification-panel' },
     './fanpage-admins-panel': { FanpageAdminsPanel: 'fanpage-admins-panel' },
     './secure-media': { SecureImage: 'img' },
@@ -411,6 +414,7 @@ test('Finding #1: FanpageDetail does not refetch or unmount tabs on VI->EN toggl
       getOfficialPlace: async () => null,
     },
     './fanpage-info-panel': { FanpageInfoPanel: 'fanpage-info-panel' },
+    './fanpage-promotions-panel': { FanpagePromotionsPanel: 'fanpage-promotions-panel' },
     './fanpage-verification-panel': { FanpageVerificationPanel: 'fanpage-verification-panel' },
     './fanpage-admins-panel': { FanpageAdminsPanel: 'fanpage-admins-panel' },
     './secure-media': { SecureImage: 'img' },
@@ -471,6 +475,7 @@ test('PR109-1 & PR109-3: FanpageDetail formats post/follower ISO timestamps via 
       '@/lib/place-contract': placeContract,
       '@/lib/fanpage-api': {},
       './fanpage-info-panel': { FanpageInfoPanel: 'fanpage-info-panel' },
+      './fanpage-promotions-panel': { FanpagePromotionsPanel: 'fanpage-promotions-panel' },
       './fanpage-verification-panel': { FanpageVerificationPanel: 'fanpage-verification-panel' },
       './fanpage-admins-panel': { FanpageAdminsPanel: 'fanpage-admins-panel' },
       './secure-media': { SecureImage: 'img' },
@@ -706,6 +711,7 @@ test('SE214-43 Task 9: FanpageDetail wires branch review reply link and child ta
       '@/lib/place-contract': placeContract,
       '@/lib/fanpage-api': {},
       './fanpage-info-panel': { FanpageInfoPanel: 'fanpage-info-panel' },
+      './fanpage-promotions-panel': { FanpagePromotionsPanel: 'fanpage-promotions-panel' },
       './fanpage-verification-panel': { FanpageVerificationPanel: 'fanpage-verification-panel' },
       './fanpage-admins-panel': { FanpageAdminsPanel: 'fanpage-admins-panel' },
       './secure-media': { SecureImage: 'img' },
@@ -758,4 +764,14 @@ test('SE214-43 Task 9: FanpageDetail wires branch review reply link and child ta
   adminsMount.harness.states[6] = 'posts';
   const afterLeavePosts = adminsMount.render();
   assert.equal(afterLeavePosts.nodes.some(n => n.props?.['data-form'] === 'fanpage-post'), false, 'post composer hidden after self-leave');
+
+  // 4. 6-tab bar includes promotions and mounts FanpagePromotionsPanel cleanly
+  const tabButtons = ownerView.nodes.filter(n => n.props?.role === 'tab');
+  assert.equal(tabButtons.length, 6);
+  assert.ok(tabButtons.some(btn => /Promotions & Events/i.test(textOf(btn))));
+  const promoView = mount({ selfId: 'u-admin', isManager: true, activeTab: 'promotions' }).render();
+  const promoPanel = promoView.nodes.find(n => n.type === 'fanpage-promotions-panel');
+  assert.ok(promoPanel);
+  assert.equal(promoPanel.props?.isManager, true);
+  assert.equal(promoPanel.props?.page?.id, 'pg-1');
 });
