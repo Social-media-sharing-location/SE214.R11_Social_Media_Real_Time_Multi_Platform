@@ -2,7 +2,7 @@
 
 Phạm vi: JWT, phân quyền theo vai trò, Fanpage / Review / Chat / Block. Kết luận dựa trên test chạy được (mock, MockMvc, WebTestClient) và dữ liệu PR GitHub tải sẵn trong thư mục dữ liệu PR tải sẵn (`g4/`). Không chạy backend thật, không có E2E staging.
 
-Ký hiệu: ĐẠT = có test xanh chứng minh. LỖ HỔNG = có test tái hiện đang `@Disabled`. CHƯA KIỂM = chưa có bằng chứng chạy được.
+Ký hiệu: ĐẠT = có test xanh chứng minh. LỖ HỔNG = có test tái hiện đang đỏ hoặc `@Disabled`. CHƯA KIỂM = chưa có bằng chứng chạy được.
 
 ## 1. JWT, header, internal, WebSocket
 
@@ -19,7 +19,7 @@ Ký hiệu: ĐẠT = có test xanh chứng minh. LỖ HỔNG = có test tái hi�
 | Gateway ghi đè header danh tính bằng claim của JWT hợp lệ | ĐẠT | `JwtAuthenticationFilterTest.overwritesClientIdentityWithValidatedAccessTokenClaims` (`:71`), `G4GatewayWebSocketSecurityTest.websocketUpgradeAcceptsBearerOrQueryAccessTokenAndOverwritesForgedIdentity` (`infra/api-gateway/.../G4GatewayWebSocketSecurityTest.java:82`) |
 | `/internal/**` không ra ngoài qua gateway | ĐẠT | `G4GatewayWebSocketSecurityTest.configuredPathPredicatesDoNotMatchInternalRequests` (`:218`): đọc `application.yml` thật, không route nào khớp `/internal`, discovery locator tắt. Thêm `anonymousRequestsCannotUseInternalMetadataExceptionThroughGateway` (`JwtAuthenticationFilterTest.java:187`) |
 | WebSocket / STOMP bắt buộc access JWT (`/ws`, `/ws-notifications`) | ĐẠT | `G4GatewayWebSocketSecurityTest.websocketUpgradeRequiresValidAccessJwtAndRejectsForgedHeadersOrRefreshToken` (`:60`, đã mở rộng cho `/ws-notifications`). Phía chat-service: `G4ChatWebSocketSecurityGuardTest.handshakeRejectsMissingOrBlankUserIdAndAcceptsGatewayStampedHeader` (`services/chat-service/.../G4ChatWebSocketSecurityGuardTest.java:89`) |
-| Access token còn hiệu lực sau logout | CHƯA KIỂM / rủi ro R2 | Logout chỉ thu hồi refresh token. Access token sống đến khi hết hạn (không có danh sách đen theo token). Chỉ có chặn theo tài khoản bị khoá |
+| Access token còn hiệu lực sau logout | RỦI RO R2 (đã xác nhận bằng API thật, mục 8) | Logout chỉ thu hồi refresh token. Access token sống đến khi hết hạn (không có danh sách đen theo token). Chỉ có chặn theo tài khoản bị khoá |
 
 ## 2. Phân quyền theo vai trò
 
@@ -50,7 +50,7 @@ Ký hiệu: ĐẠT = có test xanh chứng minh. LỖ HỔNG = có test tái hi�
 | AT-37: Block chặn chat request, chặn accept sau khi block | ĐẠT | `ChatRequestServiceTest.invalidTargetsAreRefused` (`:133`, có người block), `onlyTheRecipientMayDecideAndOldRequestsAreRecheckedAtAccept` (`:232`) |
 | AT-37: Block chặn tin nhắn STOMP 1-1, giữ lịch sử | ĐẠT | `ChatStompControllerTest.sendOnExistingPrivateConversationAfterBlock_storesAndBroadcastsNothing` (`:93`), `ChatServiceTest.createPrivateConversationAcrossBlock_isRejectedButHistoryStaysReadable` (`:93`), `DirectChatAccessTest.ac2_blockWinsOverAcceptedRequestAndLookupsFailClosed` (`:51`) |
 | AT-37: Block chặn follow mới (cả hai chiều) | ĐẠT | `FollowBlockEnforcementTest.follow_whenFollowerBlockedTarget_isRejectedWithoutRowOrEvent` (`services/user-service/.../FollowBlockEnforcementTest.java:47`), `follow_whenTargetBlockedFollower_isRejectedWithoutRowOrEvent` (`:57`) |
-| AT-37: Block chặn tin nhắn trong chat NHÓM | LỖ HỔNG (R1) | Test tái hiện `DirectChatAccessTest.se214_48_groupMessageIsRefusedWhenASenderIsBlockedByAnotherMember` (`DirectChatAccessTest.java:140`, `@Disabled`). Xem mục 6 |
+| AT-37: Block chặn tin nhắn trong chat NHÓM | ĐẠT (sau #142) | Lỗi R1 đã sửa ở PR #142, merge vào `main` tại `c0219f0`. Test `DirectChatAccessTest.groupSendIsRefusedWhenAnyMemberPairIsBlockedInEitherDirection` (`:138`) và `groupSendFailsClosedWhenTheRelationshipCannotBeChecked` (`:152`). Trước #142, test tái hiện của lượt review này đỏ đúng chỗ (`Expecting code to raise a throwable`) |
 
 ## 5. Bảng PR G4
 
@@ -89,7 +89,7 @@ PR #142 (nhánh SE214-50, đang mở) sửa lỗi chat nhóm bỏ qua Block; ch�
 
 | Mã | Mức | Mô tả | Cách tái hiện / bằng chứng | Hướng xử lý |
 | :--- | :--- | :--- | :--- | :--- |
-| R1 | CAO | Chat nhóm bỏ qua Block. `DirectChatAccess.requireCanSend` trả về ngay khi hội thoại không phải `PRIVATE`, chỉ kiểm tư cách thành viên. Người bị block vẫn nhắn được vào nhóm có người block họ. Vi phạm AT-37 | Bỏ `@Disabled` ở `DirectChatAccessTest.se214_48_groupMessageIsRefusedWhenASenderIsBlockedByAnotherMember` (`:140`) rồi chạy `mvn -pl services/chat-service test -Dtest=DirectChatAccessTest`; test đỏ vì không có `ForbiddenException(BLOCKED)`. Test cũ `groupMessagesOnlyNeedMembership` (`:128`) đang khẳng định hành vi hiện tại | Sửa ở PR #142 (SE214-50), chưa merge. Sau khi merge, bỏ `@Disabled` |
+| R1 | CAO, ĐÃ SỬA | Chat nhóm bỏ qua Block: `DirectChatAccess.requireCanSend` trả về ngay khi hội thoại không phải `PRIVATE`. Người bị block vẫn nhắn được vào nhóm có người block họ, vi phạm AT-37 | Trên `b935308`, test tái hiện (A, B, C cùng nhóm; A và C có Block; A gửi tin) không ném `ForbiddenException(BLOCKED)` | Đã sửa ở PR #142 (SE214-50), merge tại `c0219f0`. Test tái hiện được bỏ vì trùng test của #142 (`:138`) |
 | R2 | TRUNG BÌNH | Logout chỉ thu hồi refresh token; access token cũ còn dùng được đến khi hết hạn | `AuthServiceTest.java:325` chỉ chứng minh refresh bị thu hồi. Không có danh sách đen access token ở gateway | Giữ TTL access ngắn; cân nhắc danh sách đen theo `jti` |
 | R3 | TRUNG BÌNH | Chặn tài khoản bị khoá ở gateway "mở khi lỗi" (fail-open) nếu Redis hỏng | `RevokedAccountFilterTest.redisFailure_failsOpen` (`:106`) | Chấp nhận có điều kiện; theo dõi sức khoẻ Redis |
 | R4 | TRUNG BÌNH | 3 PR đã merge có CI đỏ (#116, #133, #134) và #61 chỉ có review bằng tự kiểm; #23, #74 chưa có APPROVED từ người khác. Tiêu chí "CI + reviewer khác tác giả" của Jira chưa đủ cho các PR này | Bảng mục 5 | Chạy lại CI khi có quota; bổ sung review cho #61, #23, #74 |
@@ -99,6 +99,7 @@ PR #142 (nhánh SE214-50, đang mở) sửa lỗi chat nhóm bỏ qua Block; ch�
 | R8 | THẤP | `TD-NOTIF-01`: sự kiện tiếp quản Place chưa gửi bằng outbox, có thể mất thông báo | `docs/TECH_DEBT.md` mục 15 ("Chấp nhận có điều kiện") | Làm outbox |
 | R9 | THẤP | Test PostgreSQL của auth-service không cô lập: `PasswordResetPostgresTest` kế thừa `ddl-auto=create-drop` và `spring.flyway.enabled=false` từ `PasswordResetApiTest` nhưng dùng chung DB `auth_bootstrap_test`. Hibernate dựng lại bảng `accounts` không có unique index `uk_accounts_active_phone` trong khi Flyway vẫn ghi v3, nên `RegisterPhonePostgresTest.concurrentRegistrationsWithOnePhoneInDifferentNotationsCommitExactlyOneAccount` đỏ khi chạy cả bộ (đăng ký trùng số được 2 tài khoản) và xanh khi chạy riêng trên DB sạch. Lỗi ở test, không phải code production; kết quả CI phụ thuộc thứ tự chạy | `mvn -pl services/auth-service -am test` với `RUN_NATIVE_POSTGRES_TESTS=true`: 87 chạy, 1 đỏ; `-Dtest=RegisterPhonePostgresTest` trên DB mới: 2/2 xanh | Cho `PasswordResetPostgresTest` bật Flyway và `ddl-auto=validate`, hoặc dùng DB riêng |
 | R10 | TRUNG BÌNH | Vẫn chưa kiểm: MinIO (media thật), E2E staging | Cần hạ tầng tương ứng | Chạy lại khi có hạ tầng |
+| R11 | THẤP | Gọi sai method vào route có sẵn (ví dụ `GET /api/auth/admin/accounts`, route chỉ có `PUT .../ban`) trả 500 thay vì 405. Không lộ dữ liệu và không vượt quyền, nhưng làm nhiễu log lỗi và giám sát | Gọi bằng token Platform ADMIN: HTTP 500 | Map `HttpRequestMethodNotSupportedException` sang 405 trong handler chung |
 
 ## 7. Lệnh đã chạy
 
@@ -109,9 +110,9 @@ PR #142 (nhánh SE214-50, đang mở) sửa lỗi chat nhóm bỏ qua Block; ch�
 | common-lib | 20 | 0 | 0 |
 | api-gateway | 74 | 0 | 0 |
 | auth-service | 87 | 0 | 20 (test bị bỏ qua theo điều kiện môi trường của repo) |
-| chat-service | 76 | 0 | 4 (gồm 1 test tái hiện R1 bị @Disabled) |
+| chat-service | 76 | 0 | 4 (gồm 1 test tái hiện R1 bị @Disabled, đã bỏ sau khi #142 merge) |
 
-Các test mới trong lượt review này: 4 test trong `JwtTokenProviderTest`, 1 test trong `AuthServiceTest`, 1 test và một mở rộng tham số trong `G4GatewayWebSocketSecurityTest`, 1 test tái hiện (`@Disabled`) trong `DirectChatAccessTest`. Không sửa mã production.
+Các test mới trong lượt review này: 4 test trong `JwtTokenProviderTest`, 1 test trong `AuthServiceTest`, 1 test và một mở rộng tham số trong `G4GatewayWebSocketSecurityTest`. Test tái hiện R1 trong `DirectChatAccessTest` đã bỏ sau khi #142 merge vì trùng test của #142. Không sửa mã production.
 
 ### Chạy lại với PostgreSQL 16 và MongoDB 7 thật (Docker)
 
@@ -126,8 +127,58 @@ Biến môi trường giống CI: `RUN_NATIVE_POSTGRES_TESTS=true`, `POST_TEST_P
 | comment-service | 54 | 0 | 0 |
 | reaction-service | 52 | 0 | 0 |
 | fanpage-service | 97 | 0 | 0 |
-| chat-service | 76 | 0 | 1 (test tái hiện R1) |
+| chat-service | 76 | 0 | 1 (test tái hiện R1, đã bỏ sau khi #142 merge) |
 | notification-service | 56 | 0 | 0 |
 | moderation-service | 31 | 0 | 0 |
 
 Các test DB liên quan G4 đều xanh: `G4FanpageAcceptancePostgresTest` 2/2, `G4FanpageVerificationAndRolePostgresTest` 3/3, `G3GateAcceptancePostgresTest` 5/5, `G3ReactionPrivacyAcceptancePostgresTest` 1/1, `ModerationAuditPostgresTest` 2/2, `ChatRequestStompSmokeTest` 3/3 (STOMP thật trên MongoDB), `NotificationOwnershipMongoTest` 3/3, `PostDiscardedMongoTest` 3/3.
+
+## 8. Gọi API thật qua gateway (nhiều actor)
+
+Môi trường: code nhánh này sau khi gộp `main` @ `c0219f0` (đã có #142). Chạy 11 service, Eureka, Config Server và Gateway trên Windows, dùng PostgreSQL 16, MongoDB 7, Redis, Kafka và MinIO trong Docker local (không dùng DB cloud). Actor: A, B (bạn của A, admin fanpage), C (bị A block), S (người lạ), Platform ADMIN (tạo qua `/internal/auth/bootstrap-admin` gọi thẳng vào auth-service). Mọi request đi qua `http://127.0.0.1:8080`.
+
+| Ca | Thao tác | HTTP | Kết quả |
+| :--- | :--- | :--- | :--- |
+| JWT | Không có token gọi /api/users/me | 401 | ĐẠT |
+| Header | Tự gửi X-User-Id/X-User-Roles, không token | 401 | ĐẠT |
+| JWT | Chữ ký bị sửa | 401 | ĐẠT |
+| JWT | alg=none tự nâng ADMIN | 401 | ĐẠT |
+| JWT | Đổi payload sang ADMIN, giữ chữ ký cũ | 401 | ĐẠT |
+| JWT | Dùng refresh token làm access token | 401 | ĐẠT |
+| Header | Token của A kèm X-User-Id của B → vẫn là A | 200 | ĐẠT (id=68dcfd59-2a26-407e-87a5-dad946488212) |
+| Internal | Gọi /internal/users/relationship qua gateway | 404 | ĐẠT |
+| Internal | Gọi /internal/auth/bootstrap-admin qua gateway | 404 | ĐẠT |
+| Internal | Gọi /internal/fanpages/x/chat-access qua gateway | 404 | ĐẠT |
+| Phân quyền | USER A gọi API ban tài khoản S | 403 | ĐẠT |
+| Phân quyền | Token alg=none mang role ADMIN gọi API ban | 401 | ĐẠT |
+| Ghi chú | Sai method (GET) vào route chỉ có PUT | 500 | ĐẠT (trả 500, nên là 405) |
+| AT-31 | A tạo fanpage | 201 | ĐẠT |
+| AT-31 | Owner A thêm B làm ADMIN | 200 | ĐẠT |
+| AT-31 | Admin B tự nâng mình lên OWNER | 403 | ĐẠT |
+| AT-31 | Admin B tự gọi owner-transfer | 403 | ĐẠT |
+| AT-31 | Owner A (không phải Platform ADMIN) gọi owner-transfer | 403 | ĐẠT |
+| AT-31 | Platform ADMIN chuyển OWNER cho B | 200 | ĐẠT |
+| Chuẩn bị | A và B thành bạn | 200 | ĐẠT (friendship=09aeb7af-a6d2-464a-a888-0a76fd383543) |
+| AT-30 | A đăng bài FRIENDS | 201 | ĐẠT |
+| AT-30 | Bạn B xem bài FRIENDS | 200 | ĐẠT |
+| AT-30 | Người lạ xem bài FRIENDS | 404 | ĐẠT (không lộ nội dung) |
+| AT-30 | Người lạ xem danh sách bài của A không thấy bài FRIENDS | 200 | ĐẠT |
+| AT-35 | Người lạ tạo thẳng hội thoại với A | 403 | ĐẠT |
+| AT-35 | Người lạ gửi chat request cho A | 201 | ĐẠT |
+| AT-36 | Người gửi tự accept request của mình | 404 | ĐẠT |
+| AT-36 | A accept → mở hội thoại | 200 | ĐẠT |
+| AT-36 | A reject request của C | 200 | ĐẠT |
+| AT-36 | Accept lại request đã reject | 409 | ĐẠT |
+| AT-37 | A block C | 200 | ĐẠT |
+| AT-37 | C bình luận bài công khai của A | 403 | ĐẠT |
+| AT-37 | C thả reaction bài của A | 403 | ĐẠT |
+| AT-37 | C gửi chat request mới cho A | 403 | ĐẠT |
+| AT-37 | C follow A | 409 | ĐẠT |
+| AT-37 | Đối chứng: người lạ (không block) bình luận được | 201 | ĐẠT |
+| R2 | Access token của B sau khi logout | 200 | ĐẠT (logout=200, me sau logout=200 (200 = còn dùng được)) |
+| JWT | Refresh token sau logout | 401 | ĐẠT |
+
+Kết luận: 38/38 ca khớp yêu cầu. Gateway chặn token thiếu, token sửa chữ ký, `alg=none`, refresh token dùng làm access token, và ghi đè `X-User-Id` do client gửi. `/internal/**` không có route ra ngoài (404). AT-30, 31, 35, 36, 37 đúng ở tầng API thật. R2 được xác nhận: sau logout, access token cũ vẫn gọi được `/api/users/me` (200) cho đến khi hết hạn, còn refresh token bị từ chối (401).
+
+AT-09, AT-33 và AT-34 cần dữ liệu địa điểm và review đã duyệt nên chưa dựng qua API ở lượt này. Hai ca này có bằng chứng ở các test PostgreSQL thật đã chạy xanh (mục 7).
+

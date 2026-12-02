@@ -11,7 +11,6 @@ import com.socialapp.chat.repository.ChatRequestRepository;
 import com.socialapp.common.exception.ApiException;
 import com.socialapp.common.exception.ForbiddenException;
 import com.socialapp.common.exception.ServiceUnavailableException;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -165,21 +164,6 @@ class DirectChatAccessTest {
                 .type(ConversationType.GROUP)
                 .participantIds(new ArrayList<>(List.of("s", "a", "c")))
                 .build();
-    }
-
-    @Test
-    @Disabled("SE214-48: chat nhóm bỏ qua Block (DirectChatAccess.requireCanSend) — chờ sửa ở PR #142 (SE214-50)")
-    void se214_48_groupMessageIsRefusedWhenASenderIsBlockedByAnotherMember() {
-        Conversation group = Conversation.builder()
-                .id("g")
-                .type(ConversationType.GROUP)
-                .participantIds(new ArrayList<>(List.of("a", "b", "c")))
-                .build();
-        // a blocked c (or c blocked a); AT-37 requires the block to stop a's messages to the group.
-        when(relationships.get("a", "c")).thenReturn(new Relationship(true, false));
-        when(relationships.get("a", "b")).thenReturn(new Relationship(false, true));
-
-        assertCode(() -> access.requireCanSend(group, "a"), DirectChatAccess.BLOCKED);
     }
 
     private static Conversation conversation(String id, String fanpageId, String requestId, String a, String b) {
