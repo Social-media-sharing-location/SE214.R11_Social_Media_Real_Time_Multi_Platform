@@ -1118,7 +1118,7 @@ public class FanpagePromotionService {
                     HttpStatus.UNPROCESSABLE_ENTITY, "INVALID_MEDIA",
                     "Only valid JPEG, PNG, GIF, or WebP images are accepted");
         }
-        if (!blank(media.ownerId()) && !actor.equals(media.ownerId()) && !isPageManager(fanpageId, media.ownerId())) {
+        if (blank(media.ownerId()) || (!actor.equals(media.ownerId()) && !isPageManager(fanpageId, media.ownerId()))) {
             throw new FanpageProfileException(
                     HttpStatus.FORBIDDEN, "PERMISSION_DENIED",
                     "Cannot attach media belonging to another account");
