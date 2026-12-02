@@ -123,7 +123,7 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
     state = {
       requests: [], wsEvents: [], profiles: [profile(own, 'Thiên Sơn'), profile('user-2', 'Bạn Kiểm Thử'), profile('user-3', 'Người gửi lời mời'), profile('user-4', 'Người Lạ Kiểm Thử'), profile('admin-1', 'Fixture Admin')],
       posts: [post('post-1', 'user-2', 'Bài viết từ backend'), post('post-2', own, 'Bài viết của Thiên Sơn')],
-      comments: [], reactions: [], saved: [], reports: [], uploads: [], placeProposals: [], places: [], placePosts: [], pendingPlacePosts: [], placeRatings: Object.create(null), placeAttributes: Object.create(null), placeAmenities: Object.create(null), reviewRatings: [], reviewRatingVersions: Object.create(null), placeRatingVersions: Object.create(null), proposalIdempotency: Object.create(null), postIdempotency: Object.create(null),
+      comments: [], reactions: [], saved: [], reports: [], auditLogs: [], accountStatuses: Object.fromEntries(accounts.map(account => [account.id, 'ACTIVE'])), uploads: [], placeProposals: [], places: [], placePosts: [], pendingPlacePosts: [], placeRatings: Object.create(null), placeAttributes: Object.create(null), placeAmenities: Object.create(null), reviewRatings: [], reviewRatingVersions: Object.create(null), placeRatingVersions: Object.create(null), proposalIdempotency: Object.create(null), postIdempotency: Object.create(null),
       fanpages: [], pageAdmins: [], pageFollowers: [], fanpageVerifications: [],
       fanpagePlaceProfiles: Object.create(null), fanpageReviewReplies: [], fanpageReplyIdempotency: Object.create(null),
       friendships: [{ id: 'friendship-1', requesterId: 'user-3', addresseeId: own, status: 'PENDING', createdAt: now, respondedAt: null }, { id: 'friendship-2', requesterId: 'user-2', addresseeId: own, status: 'ACCEPTED', createdAt: now, respondedAt: now }],
@@ -438,6 +438,20 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
     };
   };
   const isAdmin = uid => accounts.find(item => item.id === uid)?.role === 'ADMIN';
+  const recordAudit = (actorId, action, targetType, targetId, outcome, reason, detail, sourceService = 'moderation-service') => {
+    state.auditLogs.unshift({
+      id: id('audit'),
+      actorId: actorId || 'anonymous',
+      action,
+      targetType,
+      targetId,
+      outcome,
+      reason: reason == null ? null : String(reason).trim().slice(0, 500),
+      detail: detail == null ? null : String(detail).trim().slice(0, 255),
+      sourceService,
+      occurredAt: stamp(),
+    });
+  };
   // Every post — legacy or PB-02 typed — obeys the same visibility matrix (AT-07/AT-08),
   // and a block in either direction hides the author's posts even from the author's page.
   const canViewPost = (post, uid) => !isBlockedEitherWay(post.authorId, uid) && (post.authorId === uid || post.privacy === 'PUBLIC' || post.privacy === 'FRIENDS' && friends(uid).includes(post.authorId) || post.privacy === 'CUSTOM' && post.customAudienceUserIds.includes(uid));
@@ -727,7 +741,44 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
       }
     }
     const pair = item => item.targetType === (body.targetType || query.get('targetType')) && item.targetId === (body.targetId || query.get('targetId')) && item.userId === actor;
-    if (path === '/api/auth/me' && method === 'GET') { const account = accounts.find(item => item.id === actor); return { id: actor, email: account.email, roles: [account.role], status: 'ACTIVE' }; }
+    if (path === '/api/auth/me' && method === 'GET') { const account = accounts.find(item => item.id === actor); return { id: actor, email: account.email, roles: [account.role], status: state.accountStatuses[actor] || 'ACTIVE' }; }
+    if ((match = path.match(/^\/api\/auth\/admin\/accounts\/([^/]+)\/(ban|unban)$/)) && method === 'PUT') {
+      const targetAccountId = decodeURIComponent(match[1]);
+      const op = match[2];
+      const auditAction = op === 'ban' ? 'ACCOUNT_BAN' : 'ACCOUNT_UNBAN';
+      valid(
+        body && typeof body === 'object' && !Array.isArray(body) && typeof body.reason === 'string' && body.reason.trim().length > 0 && body.reason.length <= 500,
+        'reason is required and must be <= 500 characters',
+        400,
+        'VALIDATION_ERROR',
+      );
+      if (!isAdmin(actor)) {
+        recordAudit(actor, auditAction, 'ACCOUNT', targetAccountId, 'DENIED', null, 'PERMISSION_DENIED', 'auth-service');
+        valid(false, 'Admin access required', 403, 'PERMISSION_DENIED');
+      }
+      if (op === 'ban' && actor === targetAccountId) {
+        recordAudit(actor, auditAction, 'ACCOUNT', targetAccountId, 'FAILED', body.reason, 'CANNOT_BAN_SELF', 'auth-service');
+        valid(false, 'Admins cannot ban their own account', 400, 'CANNOT_BAN_SELF');
+      }
+      const targetAccount = accounts.find(item => item.id === targetAccountId);
+      if (!targetAccount) {
+        recordAudit(actor, auditAction, 'ACCOUNT', targetAccountId, 'FAILED', body.reason, 'ACCOUNT_NOT_FOUND', 'auth-service');
+        valid(false, 'Account not found', 404, 'ACCOUNT_NOT_FOUND');
+      }
+      const currentStatus = state.accountStatuses[targetAccountId] || 'ACTIVE';
+      if (op === 'ban' && currentStatus === 'BANNED') {
+        recordAudit(actor, auditAction, 'ACCOUNT', targetAccountId, 'FAILED', body.reason, 'ACCOUNT_ALREADY_BANNED', 'auth-service');
+        valid(false, 'Account is already banned', 409, 'ACCOUNT_ALREADY_BANNED');
+      }
+      if (op === 'unban' && currentStatus === 'ACTIVE') {
+        recordAudit(actor, auditAction, 'ACCOUNT', targetAccountId, 'FAILED', body.reason, 'ACCOUNT_NOT_BANNED', 'auth-service');
+        valid(false, 'Account is not banned', 409, 'ACCOUNT_NOT_BANNED');
+      }
+      const nextStatus = op === 'ban' ? 'BANNED' : 'ACTIVE';
+      state.accountStatuses[targetAccountId] = nextStatus;
+      recordAudit(actor, auditAction, 'ACCOUNT', targetAccountId, 'SUCCESS', body.reason, op === 'ban' ? 'REFRESH_TOKENS_REVOKED:1' : null, 'auth-service');
+      return { accountId: targetAccountId, status: nextStatus };
+    }
     if (path === '/api/users/me' && method === 'GET') return find('profiles', actor);
     if (path === '/api/users/me' && method === 'PUT') {
       // Mirrors Spring Jackson binding for LocalDate dob and Gender enum: blank "" is HTTP 400.
@@ -1182,7 +1233,98 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
       }
     }
     if (path === '/api/moderation/reports/mine' && method === 'GET') return page(state.reports.filter(r => r.reporterId === actor), query);
-    if (path === '/api/moderation/reports' && method === 'POST') { valid(['SPAM', 'HARASSMENT', 'HATE_SPEECH', 'NUDITY', 'VIOLENCE', 'MISINFORMATION', 'OTHER'].includes(body.reason), 'Invalid report reason'); const r = { id: id('report'), ...body, reporterId: actor, status: 'PENDING', createdAt: stamp() }; state.reports.unshift(r); return r; }
+    if (path === '/api/moderation/reports' && method === 'POST') {
+      const validReasons = ['SPAM', 'HARASSMENT', 'HATE_SPEECH', 'NUDITY', 'VIOLENCE', 'MISINFORMATION', 'OTHER'];
+      const validTargets = ['POST', 'COMMENT', 'REEL', 'STORY', 'USER', 'GROUP', 'FANPAGE'];
+      valid(validReasons.includes(body?.reason), 'Invalid report reason');
+      valid(validTargets.includes(body?.targetType), 'Invalid report targetType');
+      valid(!['REEL', 'STORY', 'GROUP'].includes(body.targetType), `Reports on ${body.targetType} are no longer accepted`);
+      valid(typeof body?.targetId === 'string' && body.targetId.trim().length > 0, 'targetId is required');
+      const r = {
+        id: id('report'),
+        reporterId: actor,
+        targetType: body.targetType,
+        targetId: body.targetId.trim(),
+        reason: body.reason,
+        description: body.description ?? null,
+        status: 'PENDING',
+        reviewedBy: null,
+        reviewedAt: null,
+        resolutionNote: null,
+        createdAt: stamp(),
+      };
+      state.reports.unshift(r);
+      return r;
+    }
+    if (path === '/api/moderation/reports' && method === 'GET') {
+      valid(isAdmin(actor), 'Admin access required', 403, 'PERMISSION_DENIED');
+      const statusFilter = query.get('status');
+      const targetTypeFilter = query.get('targetType');
+      if (statusFilter) valid(['PENDING', 'DISMISSED', 'ACTION_TAKEN'].includes(statusFilter), 'Invalid status filter');
+      if (targetTypeFilter) valid(['POST', 'COMMENT', 'REEL', 'STORY', 'USER', 'GROUP', 'FANPAGE'].includes(targetTypeFilter), 'Invalid targetType filter');
+      const filtered = state.reports
+        .filter(r => (!statusFilter || r.status === statusFilter) && (!targetTypeFilter || r.targetType === targetTypeFilter))
+        .toSorted((a, b) => compareStrings(String(b.createdAt || ''), String(a.createdAt || '')));
+      return page(filtered, query);
+    }
+    if ((match = path.match(/^\/api\/moderation\/reports\/([^/]+)\/resolve$/)) && method === 'PUT') {
+      const reportId = decodeURIComponent(match[1]);
+      valid(body && (body.action === 'DISMISS' || body.action === 'REMOVE_CONTENT'), 'Invalid moderation action');
+      const auditAction = body.action === 'REMOVE_CONTENT' ? 'REPORT_REMOVE_CONTENT' : 'REPORT_DISMISS';
+      const note = typeof body.note === 'string' ? body.note : null;
+      if (!isAdmin(actor)) {
+        recordAudit(actor, auditAction, 'REPORT', reportId, 'DENIED', null, 'PERMISSION_DENIED');
+        valid(false, 'Admin access required', 403, 'PERMISSION_DENIED');
+      }
+      const report = state.reports.find(r => r.id === reportId);
+      if (!report) {
+        recordAudit(actor, auditAction, 'REPORT', reportId, 'FAILED', note, 'REPORT_NOT_FOUND');
+        valid(false, `Report not found: ${reportId}`, 404);
+      }
+      if (report.status !== 'PENDING') {
+        recordAudit(actor, auditAction, 'REPORT', reportId, 'FAILED', note, 'REPORT_ALREADY_RESOLVED');
+        valid(false, 'Report has already been resolved', 409, 'REPORT_ALREADY_RESOLVED');
+      }
+      if (body.action === 'REMOVE_CONTENT' && ['REEL', 'STORY', 'GROUP'].includes(report.targetType)) {
+        recordAudit(actor, auditAction, 'REPORT', reportId, 'FAILED', note, 'RETIRED_TARGET_TYPE');
+        valid(false, `Cannot remove ${report.targetType} content: this feature was removed; dismiss the report instead`, 400);
+      }
+      const reviewedAt = stamp();
+      report.status = body.action === 'REMOVE_CONTENT' ? 'ACTION_TAKEN' : 'DISMISSED';
+      report.reviewedBy = actor;
+      report.reviewedAt = reviewedAt;
+      report.resolutionNote = note;
+      recordAudit(actor, auditAction, 'REPORT', reportId, 'SUCCESS', note, `${report.targetType}:${report.targetId}`);
+      return report;
+    }
+    if ((match = path.match(/^\/api\/moderation\/reports\/([^/]+)$/)) && method === 'GET') {
+      valid(isAdmin(actor), 'Admin access required', 403, 'PERMISSION_DENIED');
+      return find('reports', decodeURIComponent(match[1]));
+    }
+    if (path === '/api/moderation/audit-logs' && method === 'GET') {
+      valid(isAdmin(actor), 'Admin access required', 403, 'PERMISSION_DENIED');
+      const actorId = (query.get('actorId') || '').trim() || null;
+      const targetType = (query.get('targetType') || '').trim() || null;
+      const targetId = (query.get('targetId') || '').trim() || null;
+      const action = (query.get('action') || '').trim() || null;
+      const filtered = state.auditLogs
+        .filter(item =>
+          (!actorId || item.actorId === actorId)
+          && (!targetType || item.targetType === targetType)
+          && (!targetId || item.targetId === targetId)
+          && (!action || item.action === action))
+        .toSorted((a, b) => compareStrings(String(b.occurredAt || ''), String(a.occurredAt || '')));
+      const p = Math.max(0, Number(query.get('page') || 0));
+      const size = Math.max(1, Math.min(Number(query.get('size') || 20), 100));
+      return {
+        content: filtered.slice(p * size, (p + 1) * size),
+        page: p,
+        size,
+        totalElements: filtered.length,
+        totalPages: Math.ceil(filtered.length / size),
+        last: (p + 1) * size >= filtered.length,
+      };
+    }
     if (path === '/api/chat/conversations' && method === 'GET') {
       const headerFp = typeof headers.fanpageId === 'string' ? headers.fanpageId.trim() : '';
       const queryFp = (query.get('fanpageId') || '').trim();
@@ -2123,6 +2265,25 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
         reply(200, { seeded: body.place.id });
         return;
       }
+      if (path === '/__test/seed-report' && method === 'POST') {
+        valid(body?.report?.id, 'report.id required');
+        state.reports = state.reports.filter(item => item.id !== body.report.id);
+        state.reports.unshift({
+          reporterId: 'user-2',
+          targetType: 'POST',
+          targetId: 'post-1',
+          reason: 'SPAM',
+          description: null,
+          status: 'PENDING',
+          reviewedBy: null,
+          reviewedAt: null,
+          resolutionNote: null,
+          createdAt: stamp(),
+          ...body.report,
+        });
+        reply(200, { seeded: body.report.id });
+        return;
+      }
       if (path === '/__test/fail-next' && method === 'POST') {
         valid(body.path && body.method, 'path and method required');
         if (body.phase === 'after-write') {
@@ -2180,9 +2341,15 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
       if (path === '/api/auth/login' && method === 'POST') {
         const account = accounts.find(item => item.email === body?.email);
         valid(account && body.password === fixturePasswords.get(account.email), 'Email hoặc mật khẩu không đúng', 401);
+        valid((state.accountStatuses[account.id] || 'ACTIVE') !== 'BANNED', 'Tài khoản đã bị khóa', 403, 'ACCOUNT_BANNED');
         entry.status = 200; reply(200, { accountId: account.id, email: account.email, accessToken: `access-${account.id}`, refreshToken: `refresh-${account.id}` }); return;
       }
-      if (path === '/api/auth/refresh' && method === 'POST') { valid(refreshTokens.includes(body?.refreshToken), 'Invalid refresh token', 401); entry.status = 200; reply(200, { accessToken: body.refreshToken.replace('refresh-', 'access-') }); return; }
+      if (path === '/api/auth/refresh' && method === 'POST') {
+        valid(refreshTokens.includes(body?.refreshToken), 'Invalid refresh token', 401);
+        const refreshedId = body.refreshToken.replace('refresh-', '');
+        valid((state.accountStatuses[refreshedId] || 'ACTIVE') !== 'BANNED', 'Tài khoản đã bị khóa', 403, 'ACCOUNT_BANNED');
+        entry.status = 200; reply(200, { accessToken: `access-${refreshedId}` }); return;
+      }
       const resolveOptionalActor = () => {
         if (!req.headers.authorization) return null;
         const optToken = /^Bearer (.+)$/.exec(req.headers.authorization)?.[1];

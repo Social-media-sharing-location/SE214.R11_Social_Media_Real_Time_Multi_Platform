@@ -200,6 +200,81 @@ test('SE214-76 Saved UI keys exist in both vi and en dictionaries', () => {
   }
 });
 
+test('SE214-59 Admin Dashboard keys exist in both vi and en dictionaries and interpolate params', () => {
+  const required = [
+    'nav.adminDashboard',
+    'admin.pageTitle',
+    'admin.pageSubtitle',
+    'admin.p1ScopeBadge',
+    'admin.loadingAccess',
+    'admin.accessDenied',
+    'admin.retry',
+    'admin.refresh',
+    'admin.loadingOverview',
+    'admin.kpiPendingReports',
+    'admin.kpiTotalReports',
+    'admin.kpiAuditLogs',
+    'admin.kpiPendingQueues',
+    'admin.sourceLabel',
+    'admin.formulaLabel',
+    'admin.privacyNotice',
+    'admin.quickLinksTitle',
+    'admin.quickLinkProposals',
+    'admin.quickLinkVerifications',
+    'admin.queueCountValue',
+    'admin.queueUnavailable',
+    'admin.chartsTitle',
+    'admin.chartByStatus',
+    'admin.chartByTargetType',
+    'admin.chartByReason',
+    'admin.chartAuditOutcomes',
+    'admin.tabReports',
+    'admin.tabAuditLogs',
+    'admin.tabAccounts',
+    'admin.filterStatus',
+    'admin.filterTargetType',
+    'admin.filterAll',
+    'admin.reportsEmpty',
+    'admin.reportSelectPrompt',
+    'admin.reportDetailTitle',
+    'admin.reportReporter',
+    'admin.reportTarget',
+    'admin.reportReason',
+    'admin.reportDescription',
+    'admin.reportReviewedBy',
+    'admin.reportResolutionNote',
+    'admin.reportNotePlaceholder',
+    'admin.reportDismiss',
+    'admin.reportRemoveContent',
+    'admin.reportRetiredHint',
+    'admin.reportResolvedSuccess',
+    'admin.auditActorFilter',
+    'admin.auditTargetTypeFilter',
+    'admin.auditTargetIdFilter',
+    'admin.auditActionFilter',
+    'admin.auditApplyFilter',
+    'admin.auditClearFilter',
+    'admin.auditEmpty',
+    'admin.accountTitle',
+    'admin.accountHint',
+    'admin.accountIdLabel',
+    'admin.accountIdPlaceholder',
+    'admin.accountReasonLabel',
+    'admin.accountReasonPlaceholder',
+    'admin.accountBanBtn',
+    'admin.accountUnbanBtn',
+    'admin.accountIdRequired',
+    'admin.accountBanSuccess',
+    'admin.accountUnbanSuccess',
+  ];
+  for (const key of required) {
+    assert.ok(DICTIONARY.vi[key]?.trim(), `vi missing ${key}`);
+    assert.ok(DICTIONARY.en[key]?.trim(), `en missing ${key}`);
+  }
+  assert.match(translate('vi', 'admin.queueCountValue', { count: 4 }), /4/);
+  assert.match(translate('en', 'admin.accountBanSuccess', { accountId: 'user-2', status: 'BANNED' }), /user-2.*BANNED/);
+});
+
 test('SE214-43 Phase 2 fanpage & place reply keys exist in both vi and en dictionaries and interpolate params', () => {
   const required = [
     'fanpage.adminsRosterLoading',
