@@ -3,6 +3,7 @@ package com.socialapp.reaction.controller;
 import com.socialapp.common.dto.ApiResponse;
 import com.socialapp.common.dto.PageResponse;
 import com.socialapp.common.enums.TargetType;
+import com.socialapp.common.exception.BadRequestException;
 import com.socialapp.reaction.dto.SaveItemRequest;
 import com.socialapp.reaction.entity.SavedItem;
 import com.socialapp.reaction.service.SavedItemService;
@@ -54,6 +55,9 @@ public class SavedItemController {
     public ResponseEntity<ApiResponse<PageResponse<SavedItem>>> listMine(
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size) {
+        if (page < 0 || size < 1 || size > 100) {
+            throw new BadRequestException("Invalid page parameters");
+        }
         Pageable pageable = PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, "createdAt"));
         return ResponseEntity.ok(ApiResponse.success(PageResponse.from(savedItemService.listMine(pageable))));
     }
