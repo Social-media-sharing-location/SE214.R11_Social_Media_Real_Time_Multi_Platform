@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import {
   DEFAULT_MAX_ADVANTAGES,
   DEFAULT_MAX_DISADVANTAGES,
+  PLACE_PRICE_LEVELS,
   attributeLabel,
   buildGoogleMapsDirectionsUrl,
   businessStatusLabel,
@@ -10,6 +11,7 @@ import {
   categoryLabel,
   formatCoordinate,
   isPlaceInteractionClosed,
+  parsePlaceAreaSummary,
   parsePlaceAttributes,
   parsePlaceDetail,
   parsePlacePostPage,
@@ -18,6 +20,8 @@ import {
   parseFanpageReviewReplies,
   parsePlaceRating,
   parseReviewRatingSummary,
+  priceLevelLabel,
+  priceLevelShortLabel,
 } from '../src/lib/place-contract.ts';
 
 test('AT-43 buildGoogleMapsDirectionsUrl produces exact Google Maps URL and normalizes -0 and small exponents', () => {
@@ -55,6 +59,27 @@ test('parsePlaceDetail accepts valid Place with coords or both-null coords and r
   assert.equal(categoryLabel('cafe'), 'Café');
   assert.equal(categoryLabel('future-cat'), 'future-cat');
   assert.equal(businessStatusLabel('TEMPORARILY_CLOSED'), 'Tạm đóng cửa');
+
+  assert.deepEqual([...PLACE_PRICE_LEVELS], ['BUDGET', 'MODERATE', 'UPSCALE', 'LUXURY']);
+  assert.equal(priceLevelShortLabel('UPSCALE'), '$$$');
+  assert.equal(priceLevelLabel('BUDGET', 'vi'), '$ · Bình dân (< 50k)');
+  assert.equal(priceLevelLabel('BUDGET', 'en'), '$ · Budget (< 50k)');
+  assert.deepEqual(parsePlaceAreaSummary({ id: ' hcm-quan-1 ', name: ' Quận 1 ', city: ' TP.HCM ' }), {
+    id: 'hcm-quan-1',
+    name: 'Quận 1',
+    city: 'TP.HCM',
+  });
+  assert.equal(parsePlaceAreaSummary({ id: '', name: 'Quận 1', city: 'TP.HCM' }), null);
+
+  const withPriceAndArea = {
+    ...valid,
+    priceLevel: 'MODERATE',
+    area: { id: 'hcm-quan-1', name: 'Quận 1', city: 'TP.HCM' },
+  };
+  assert.deepEqual(parsePlaceDetail(withPriceAndArea), withPriceAndArea);
+  assert.deepEqual(parsePlaceDetail({ ...valid, priceLevel: null, area: null }), { ...valid, priceLevel: null, area: null });
+  assert.equal(parsePlaceDetail({ ...valid, priceLevel: 'CHEAP' }), null);
+  assert.equal(parsePlaceDetail({ ...valid, area: { id: '' } }), null);
 });
 
 test('parsePlaceRating enforces PB-02 rating/nReview invariant', () => {
