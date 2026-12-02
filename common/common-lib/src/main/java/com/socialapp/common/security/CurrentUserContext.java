@@ -37,6 +37,23 @@ public final class CurrentUserContext {
         return USER_ID.get() != null;
     }
 
+    public static boolean hasAdminRole() {
+        List<String> roles = ROLES.get();
+        if (roles == null) {
+            return false;
+        }
+        for (String role : roles) {
+            if (role == null) {
+                continue;
+            }
+            String trimmed = role.trim();
+            if ("ADMIN".equals(trimmed) || "ROLE_ADMIN".equals(trimmed)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /**
      * Test-support seam: service-layer unit tests across every module need a way
      * to simulate "the caller is user X" without going through a real HTTP
