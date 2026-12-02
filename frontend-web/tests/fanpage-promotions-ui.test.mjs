@@ -302,3 +302,110 @@ test('Non-manager sees no composer/lifecycle controls, sees followers-only badge
   assert.equal(reports.length, 1);
   assert.equal(reports[0].id, 'pr-fol');
 });
+
+test('Editing a DRAFT OFFER with endAt null succeeds via Save changes without false publishNow error', async () => {
+  const updateCalls = [];
+  const draftOffer = sampleItem({
+    id: 'pr-draft-offer',
+    type: 'OFFER',
+    status: 'DRAFT',
+    title: 'Draft Offer',
+    summary: 'Save without endAt',
+    discountLabel: '10% OFF',
+    endAt: null,
+    publishedAt: null,
+  });
+  let serverItems = [draftOffer];
+
+  const panel = mountPromotionsPanel({
+    page: verifiedPage,
+    isOwner: true,
+    isManager: true,
+    selfId: 'u-owner',
+    apiImpl: {
+      listFanpagePromotions: async () => ({
+        content: serverItems,
+        page: 0,
+        size: 20,
+        totalElements: serverItems.length,
+        totalPages: 1,
+        last: true,
+      }),
+      updateFanpagePromotion: async (fpId, id, body) => {
+        updateCalls.push({ fpId, id, body });
+        const updated = { ...draftOffer, ...body, title: body.title ?? draftOffer.title };
+        serverItems = [updated];
+        return updated;
+      },
+    },
+  });
+
+  let view = await panel.render();
+  const editBtn = view.nodes.find(n => n.props?.['data-testid'] === 'promo-edit-pr-draft-offer');
+  assert.ok(editBtn);
+  editBtn.props.onClick();
+  view = await panel.render();
+
+  const titleInput = view.nodes.find(n => n.props?.['data-testid'] === 'fanpage-promo-title-input');
+  assert.ok(titleInput);
+  titleInput.props.onChange({ target: { value: 'Draft Offer Updated' } });
+  view = await panel.render();
+
+  const form = view.nodes.find(n => n.type === 'form');
+  assert.ok(form);
+  await form.props.onSubmit({ preventDefault() {} });
+  await tick();
+  view = await panel.render();
+
+  assert.equal(view.nodes.some(n => n.props?.role === 'alert'), false, 'should not raise publishNow validation error for DRAFT OFFER');
+  assert.equal(updateCalls.length, 1);
+  assert.equal(updateCalls[0].fpId, 'fp-1');
+  assert.equal(updateCalls[0].id, 'pr-draft-offer');
+  assert.equal(updateCalls[0].body.title, 'Draft Offer Updated');
+  assert.equal(updateCalls[0].body.endAt, null);
+  assert.equal('publishNow' in updateCalls[0].body, false);
+
+  // Editing an ACTIVE OFFER with cleared endAt still enforces required endAt
+  const activeOffer = sampleItem({
+    id: 'pr-active-offer',
+    type: 'OFFER',
+    status: 'ACTIVE',
+    title: 'Active Offer',
+    summary: 'Published offer',
+    discountLabel: '20% OFF',
+    endAt: null,
+  });
+  const activePanel = mountPromotionsPanel({
+    page: verifiedPage,
+    isOwner: true,
+    isManager: true,
+    selfId: 'u-owner',
+    apiImpl: {
+      listFanpagePromotions: async () => ({
+        content: [activeOffer],
+        page: 0,
+        size: 20,
+        totalElements: 1,
+        totalPages: 1,
+        last: true,
+      }),
+      updateFanpagePromotion: async (fpId, id, body) => {
+        updateCalls.push({ fpId, id, body });
+        return activeOffer;
+      },
+    },
+  });
+  view = await activePanel.render();
+  const editActiveBtn = view.nodes.find(n => n.props?.['data-testid'] === 'promo-edit-pr-active-offer');
+  assert.ok(editActiveBtn);
+  editActiveBtn.props.onClick();
+  view = await activePanel.render();
+  const activeForm = view.nodes.find(n => n.type === 'form');
+  await activeForm.props.onSubmit({ preventDefault() {} });
+  await tick();
+  view = await activePanel.render();
+  const alertNode = view.nodes.find(n => n.props?.role === 'alert');
+  assert.ok(alertNode, 'editing ACTIVE OFFER without endAt still raises validation error');
+  assert.match(textOf(alertNode), /End time is required/);
+  assert.equal(updateCalls.length, 1);
+});
