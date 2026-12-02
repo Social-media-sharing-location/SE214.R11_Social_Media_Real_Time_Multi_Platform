@@ -409,3 +409,102 @@ test('Editing a DRAFT OFFER with endAt null succeeds via Save changes without fa
   assert.match(textOf(alertNode), /End time is required/);
   assert.equal(updateCalls.length, 1);
 });
+
+test('Active type and status filters stay consistent after create, update, and status transition', async () => {
+  let store = [
+    sampleItem({ id: 'pr-draft', type: 'PROMOTION', status: 'DRAFT', title: 'Draft Notice', publishedAt: null }),
+    sampleItem({ id: 'pr-offer', type: 'OFFER', status: 'ACTIVE', title: 'Active Offer', discountLabel: '10% OFF' }),
+  ];
+  const listQueries = [];
+
+  const panel = mountPromotionsPanel({
+    page: verifiedPage,
+    isOwner: true,
+    isManager: true,
+    selfId: 'u-owner',
+    apiImpl: {
+      listFanpagePromotions: async (_fpId, opts) => {
+        listQueries.push({ type: opts?.type, status: opts?.status });
+        const filtered = store.filter(it =>
+          (!opts?.type || it.type === opts.type) &&
+          (!opts?.status || it.status === opts.status));
+        return {
+          content: filtered,
+          page: 0,
+          size: 20,
+          totalElements: filtered.length,
+          totalPages: filtered.length ? 1 : 0,
+          last: true,
+        };
+      },
+      transitionFanpagePromotionStatus: async (_fpId, id, action) => {
+        const nextStatus = action === 'PUBLISH' ? 'ACTIVE' : action === 'PAUSE' ? 'PAUSED' : 'ENDED';
+        store = store.map(it => (it.id === id ? { ...it, status: nextStatus } : it));
+        return store.find(it => it.id === id);
+      },
+      createFanpagePromotion: async (_fpId, input) => {
+        const created = sampleItem({
+          id: 'pr-new-promo',
+          type: input.type,
+          status: input.publishNow ? 'ACTIVE' : 'DRAFT',
+          title: input.title,
+          summary: input.summary,
+        });
+        store = [created, ...store];
+        return created;
+      },
+      updateFanpagePromotion: async (_fpId, id, patch) => {
+        store = store.map(it => (it.id === id ? { ...it, title: patch.title ?? it.title } : it));
+        return store.find(it => it.id === id);
+      },
+    },
+  });
+
+  // 1. Filter by DRAFT -> publish pr-draft -> it should disappear from DRAFT list
+  let view = await panel.render();
+  view.nodes.find(n => n.props?.['data-testid'] === 'promo-status-filter-DRAFT').props.onClick();
+  view = await panel.render();
+  assert.ok(view.nodes.some(n => n.props?.['data-testid'] === 'promo-card-pr-draft'));
+
+  await view.nodes.find(n => n.props?.['data-testid'] === 'promo-publish-pr-draft').props.onClick();
+  await tick();
+  view = await panel.render();
+  assert.equal(
+    view.nodes.some(n => n.props?.['data-testid'] === 'promo-card-pr-draft'),
+    false,
+    'transitioned ACTIVE item must not stay visible under DRAFT filter',
+  );
+
+  // 2. Filter by OFFER + ALL status -> create PROMOTION -> must not stay visible under OFFER filter
+  view.nodes.find(n => n.props?.['data-testid'] === 'promo-status-filter-ALL').props.onClick();
+  view.nodes.find(n => n.props?.['data-testid'] === 'promo-type-filter-OFFER').props.onClick();
+  view = await panel.render();
+  assert.ok(view.nodes.some(n => n.props?.['data-testid'] === 'promo-card-pr-offer'));
+
+  // Edit existing pr-offer triggers reload too
+  const queriesBeforeUpdate = listQueries.length;
+  view.nodes.find(n => n.props?.['data-testid'] === 'promo-edit-pr-offer').props.onClick();
+  view = await panel.render();
+  view.nodes.find(n => n.props?.['data-testid'] === 'fanpage-promo-title-input').props.onChange({ target: { value: 'Offer Reloaded' } });
+  view = await panel.render();
+  await view.nodes.find(n => n.type === 'form').props.onSubmit({ preventDefault() {} });
+  await tick();
+  view = await panel.render();
+  assert.ok(listQueries.length > queriesBeforeUpdate, 'update triggers list reload');
+  assert.match(textOf(view.tree), /Offer Reloaded/);
+
+  // Create PROMOTION while OFFER filter is active -> must not appear in OFFER list
+  view.nodes.find(n => n.props?.['data-testid'] === 'fanpage-promo-toggle-composer').props.onClick();
+  view = await panel.render();
+  view.nodes.find(n => n.props?.['data-testid'] === 'fanpage-promo-title-input').props.onChange({ target: { value: 'New Promo Hidden' } });
+  view.nodes.find(n => n.props?.['data-testid'] === 'fanpage-promo-summary-input').props.onChange({ target: { value: 'Summary' } });
+  view = await panel.render();
+  await view.nodes.find(n => n.type === 'form').props.onSubmit({ preventDefault() {} });
+  await tick();
+  view = await panel.render();
+  assert.equal(
+    view.nodes.some(n => n.props?.['data-testid'] === 'promo-card-pr-new-promo'),
+    false,
+    'newly created PROMOTION must not appear under active OFFER filter',
+  );
+});
