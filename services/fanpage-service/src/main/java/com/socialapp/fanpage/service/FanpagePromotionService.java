@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.socialapp.common.dto.ApiResponse;
+import com.socialapp.common.dto.PageResponse;
 import com.socialapp.common.event.KafkaTopics;
 import com.socialapp.common.event.PageEvent;
 import com.socialapp.common.moderation.ProfanityFilter;
@@ -31,6 +32,9 @@ import feign.FeignException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
 import org.springframework.http.HttpStatus;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -49,6 +53,7 @@ import java.time.OffsetDateTime;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -469,6 +474,171 @@ public class FanpagePromotionService {
         return updated;
     }
 
+    @Transactional(readOnly = true)
+    public PageResponse<FanpagePromotionResponse> listByFanpage(
+            String fanpageId,
+            PromotionType type,
+            PromotionStatus status,
+            Pageable pageable) {
+        Fanpage fanpage = fanpageRepository.findById(fanpageId)
+                .orElseThrow(() -> new FanpageProfileException(
+                        HttpStatus.NOT_FOUND, "FANPAGE_NOT_FOUND", "Fanpage not found: " + fanpageId));
+
+        Pageable safePageable = normalizePageable(pageable);
+        String actor = trimOrNull(CurrentUserContext.getUserId());
+        boolean authenticated = actor != null;
+        boolean platformAdmin = isPlatformAdmin();
+        boolean manager = authenticated && isPageManager(fanpageId, actor);
+        boolean privileged = manager || platformAdmin;
+
+        if (!privileged && status != null && status != PromotionStatus.ACTIVE) {
+            throw new FanpageProfileException(
+                    HttpStatus.FORBIDDEN, "PERMISSION_DENIED",
+                    "Only Fanpage managers or Platform Admins may filter non-active promotion statuses");
+        }
+
+        if (!fanpage.isVerified() || blank(fanpage.getOfficialPlaceId())) {
+            if (manager) {
+                throw new FanpageProfileException(
+                        HttpStatus.FORBIDDEN, "FANPAGE_NOT_VERIFIED",
+                        "Only verified Official Fanpages may view or manage promotions");
+            }
+            return emptyPage(safePageable);
+        }
+
+        boolean follower = authenticated && pageFollowerRepository.existsByPageIdAndUserId(fanpageId, actor);
+        Instant now = clock.instant();
+
+        List<FanpagePromotionResponse> filtered = promotionRepository
+                .findByFanpageIdOrderByPublishedAtDescCreatedAtDesc(fanpageId)
+                .stream()
+                .filter(promo -> type == null || promo.getType() == type)
+                .sorted(promotionOrdering())
+                .map(promo -> Map.entry(promo, promo.effectiveStatus(now)))
+                .filter(entry -> {
+                    PromotionStatus eff = entry.getValue();
+                    FanpagePromotion promo = entry.getKey();
+                    if (privileged) {
+                        return status == null || eff == status;
+                    }
+                    if (eff != PromotionStatus.ACTIVE) {
+                        return false;
+                    }
+                    return promo.getAudience() == PromotionAudience.PUBLIC || follower;
+                })
+                .map(entry -> FanpagePromotionResponse.from(
+                        entry.getKey(),
+                        fanpage.getName(),
+                        entry.getValue(),
+                        decodeMedia(entry.getKey().getMediaItemsJson()),
+                        privileged,
+                        authenticated))
+                .toList();
+
+        return paginate(filtered, safePageable);
+    }
+
+    @Transactional(readOnly = true)
+    public PageResponse<FanpagePromotionResponse> listByPlace(
+            String placeId,
+            PromotionType type,
+            Pageable pageable) {
+        Pageable safePageable = normalizePageable(pageable);
+        if (blank(placeId)) {
+            throw new FanpageProfileException(
+                    HttpStatus.NOT_FOUND, "PLACE_NOT_FOUND", "Place not found");
+        }
+        String normalizedPlaceId = placeId.trim();
+        PlaceClient.PlaceDto place = fetchPlaceOrThrow(normalizedPlaceId);
+        if (isClosedOrRelocated(place)) {
+            return emptyPage(safePageable);
+        }
+
+        var officialOpt = fanpageRepository.findByOfficialPlaceIdAndVerifiedTrue(normalizedPlaceId);
+        if (officialOpt.isEmpty()) {
+            return emptyPage(safePageable);
+        }
+        Fanpage fanpage = officialOpt.get();
+
+        String actor = trimOrNull(CurrentUserContext.getUserId());
+        boolean authenticated = actor != null;
+        boolean platformAdmin = isPlatformAdmin();
+        boolean manager = authenticated && isPageManager(fanpage.getId(), actor);
+        boolean privileged = manager || platformAdmin;
+        boolean follower = authenticated && pageFollowerRepository.existsByPageIdAndUserId(fanpage.getId(), actor);
+        Instant now = clock.instant();
+
+        List<FanpagePromotionResponse> filtered = promotionRepository
+                .findByPlaceIdAndStatusInOrderByPublishedAtDescCreatedAtDesc(
+                        normalizedPlaceId, List.of(PromotionStatus.ACTIVE, PromotionStatus.SCHEDULED))
+                .stream()
+                .filter(promo -> fanpage.getId().equals(promo.getFanpageId()))
+                .filter(promo -> type == null || promo.getType() == type)
+                .sorted(promotionOrdering())
+                .map(promo -> Map.entry(promo, promo.effectiveStatus(now)))
+                .filter(entry -> entry.getValue() == PromotionStatus.ACTIVE)
+                .filter(entry -> privileged
+                        || entry.getKey().getAudience() == PromotionAudience.PUBLIC
+                        || follower)
+                .map(entry -> FanpagePromotionResponse.from(
+                        entry.getKey(),
+                        fanpage.getName(),
+                        entry.getValue(),
+                        decodeMedia(entry.getKey().getMediaItemsJson()),
+                        privileged,
+                        authenticated))
+                .toList();
+
+        return paginate(filtered, safePageable);
+    }
+
+    @Transactional(readOnly = true)
+    public FanpagePromotionResponse getPromotion(String promotionId) {
+        if (blank(promotionId)) {
+            throw new FanpageProfileException(
+                    HttpStatus.NOT_FOUND, "PROMOTION_NOT_FOUND", "Promotion not found");
+        }
+        FanpagePromotion promo = promotionRepository.findById(promotionId.trim())
+                .orElseThrow(() -> new FanpageProfileException(
+                        HttpStatus.NOT_FOUND, "PROMOTION_NOT_FOUND", "Promotion not found"));
+        Fanpage fanpage = fanpageRepository.findById(promo.getFanpageId())
+                .orElseThrow(() -> new FanpageProfileException(
+                        HttpStatus.NOT_FOUND, "PROMOTION_NOT_FOUND", "Promotion not found"));
+
+        String actor = trimOrNull(CurrentUserContext.getUserId());
+        boolean authenticated = actor != null;
+        boolean platformAdmin = isPlatformAdmin();
+        boolean manager = authenticated && isPageManager(fanpage.getId(), actor);
+        boolean privileged = manager || platformAdmin;
+        Instant now = clock.instant();
+        PromotionStatus effective = promo.effectiveStatus(now);
+
+        if (!privileged) {
+            if (!fanpage.isVerified()
+                    || blank(fanpage.getOfficialPlaceId())
+                    || !fanpage.getOfficialPlaceId().equals(promo.getPlaceId())
+                    || effective != PromotionStatus.ACTIVE) {
+                throw new FanpageProfileException(
+                        HttpStatus.NOT_FOUND, "PROMOTION_NOT_FOUND", "Promotion not found");
+            }
+            if (promo.getAudience() == PromotionAudience.FOLLOWERS_ONLY) {
+                boolean follower = authenticated && pageFollowerRepository.existsByPageIdAndUserId(fanpage.getId(), actor);
+                if (!follower) {
+                    throw new FanpageProfileException(
+                            HttpStatus.NOT_FOUND, "PROMOTION_NOT_FOUND", "Promotion not found");
+                }
+            }
+        }
+
+        return FanpagePromotionResponse.from(
+                promo,
+                fanpage.getName(),
+                effective,
+                decodeMedia(promo.getMediaItemsJson()),
+                privileged,
+                authenticated);
+    }
+
     private void applyTypeFieldsFromJson(FanpagePromotion promo, JsonNode body, boolean isCreate) {
         PromotionType type = promo.getType();
         if (type == PromotionType.PROMOTION) {
@@ -611,6 +781,17 @@ public class FanpagePromotionService {
     }
 
     private void requireOpenPlace(String placeId) {
+        PlaceClient.PlaceDto place = fetchPlaceOrThrow(placeId);
+        if (isClosedOrRelocated(place)) {
+            String status = place.businessStatus().trim().toUpperCase(Locale.ROOT);
+            throw new FanpageProfileException(
+                    HttpStatus.CONFLICT, "PLACE_CLOSED",
+                    "Cannot manage promotions for a closed or relocated Place",
+                    Map.of("businessStatus", status));
+        }
+    }
+
+    private PlaceClient.PlaceDto fetchPlaceOrThrow(String placeId) {
         PlaceClient.PlaceDto place;
         try {
             ApiResponse<PlaceClient.PlaceDto> response = placeClient.getPlace(placeId);
@@ -631,13 +812,12 @@ public class FanpagePromotionService {
             throw new FanpageProfileException(
                     HttpStatus.NOT_FOUND, "PLACE_NOT_FOUND", "Place not found: " + placeId);
         }
+        return place;
+    }
+
+    private static boolean isClosedOrRelocated(PlaceClient.PlaceDto place) {
         String status = place.businessStatus() == null ? "" : place.businessStatus().trim().toUpperCase(Locale.ROOT);
-        if ("PERMANENTLY_CLOSED".equals(status) || "RELOCATED".equals(status)) {
-            throw new FanpageProfileException(
-                    HttpStatus.CONFLICT, "PLACE_CLOSED",
-                    "Cannot manage promotions for a closed or relocated Place",
-                    Map.of("businessStatus", status));
-        }
+        return "PERMANENTLY_CLOSED".equals(status) || "RELOCATED".equals(status);
     }
 
     private JsonNode parseJsonObject(String rawBody) {
@@ -983,6 +1163,41 @@ public class FanpagePromotionService {
                 includeAdminMetadata,
                 authenticated
         );
+    }
+
+    private boolean isPlatformAdmin() {
+        List<String> roles = CurrentUserContext.getRoles();
+        if (roles == null || roles.isEmpty()) {
+            return false;
+        }
+        return roles.stream().anyMatch(role ->
+                "ADMIN".equalsIgnoreCase(role) || "ROLE_ADMIN".equalsIgnoreCase(role));
+    }
+
+    private static Pageable normalizePageable(Pageable pageable) {
+        if (pageable == null || pageable.isUnpaged()) {
+            return PageRequest.of(0, 20);
+        }
+        int page = Math.max(0, pageable.getPageNumber());
+        int size = Math.min(100, Math.max(1, pageable.getPageSize()));
+        return PageRequest.of(page, size);
+    }
+
+    private static PageResponse<FanpagePromotionResponse> emptyPage(Pageable pageable) {
+        return PageResponse.from(new PageImpl<>(List.of(), pageable, 0));
+    }
+
+    private static PageResponse<FanpagePromotionResponse> paginate(
+            List<FanpagePromotionResponse> items,
+            Pageable pageable) {
+        int start = Math.toIntExact(Math.min(pageable.getOffset(), items.size()));
+        int end = Math.min(start + pageable.getPageSize(), items.size());
+        return PageResponse.from(new PageImpl<>(items.subList(start, end), pageable, items.size()));
+    }
+
+    private static Comparator<FanpagePromotion> promotionOrdering() {
+        return Comparator.comparing(FanpagePromotion::getPublishedAt, Comparator.nullsLast(Comparator.reverseOrder()))
+                .thenComparing(FanpagePromotion::getCreatedAt, Comparator.nullsLast(Comparator.reverseOrder()));
     }
 
     private boolean isPageManager(String fanpageId, String userId) {
