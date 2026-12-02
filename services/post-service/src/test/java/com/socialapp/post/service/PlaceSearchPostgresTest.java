@@ -7,6 +7,7 @@ import com.socialapp.common.exception.GlobalExceptionHandler;
 import com.socialapp.common.exception.ServiceUnavailableException;
 import com.socialapp.common.security.CurrentUserContext;
 import com.socialapp.post.client.FanpageAmenitiesClient;
+import com.socialapp.post.controller.AreaController;
 import com.socialapp.post.controller.PlaceController;
 import com.socialapp.post.dto.PlaceResponse;
 import com.socialapp.post.repository.PlaceReadRepository;
@@ -70,8 +71,10 @@ class PlaceSearchPostgresTest {
         fanpageAmenities = mock(FanpageAmenitiesClient.class);
         when(fanpageAmenities.getPlacesByAmenities(anyList()))
                 .thenAnswer(inv -> new FanpageAmenitiesClient.PlacesByAmenitiesResponse(inv.getArgument(0), List.of()));
-        mvc = MockMvcBuilders.standaloneSetup(new PlaceController(
-                        new PlaceQueryService(new PlaceReadRepository(jdbc, schema), fanpageAmenities), mapper))
+        var placeQueryService = new PlaceQueryService(new PlaceReadRepository(jdbc, schema), fanpageAmenities);
+        mvc = MockMvcBuilders.standaloneSetup(
+                        new PlaceController(placeQueryService, mapper),
+                        new AreaController(placeQueryService))
                 .setControllerAdvice(new GlobalExceptionHandler()).build();
         seed();
     }
@@ -541,5 +544,110 @@ class PlaceSearchPostgresTest {
                 List.of("muoi", "closed", "merged"),
                 PageRequest.of(0, 10));
         assertThat(matched.getContent().stream().map(PlaceResponse::id)).containsExactly("muoi");
+    }
+
+    @Test
+    void listsCanonicalAreasAndFiltersByPriceLevelsAndAreaIds() throws Exception {
+        mvc.perform(get("/api/areas"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.data.length()").value(13))
+                .andExpect(jsonPath("$.data[0].id").value("hcm-quan-1"))
+                .andExpect(jsonPath("$.data[12].id").value("dn-hai-chau"));
+
+        jdbc.update("update places set price_level = 'MODERATE', area_id = 'hcm-quan-1' where id = 'hl-loi'");
+        jdbc.update("update places set price_level = 'UPSCALE', area_id = 'hcm-quan-1' where id = 'hl-hue'");
+        jdbc.update("update places set price_level = 'BUDGET', area_id = 'dl-da-lat' where id = 'muoi'");
+        jdbc.update("update places set price_level = 'BUDGET', area_id = 'dl-da-lat' where id = 'closed'");
+        jdbc.update("update places set price_level = 'BUDGET', area_id = 'hcm-quan-1' where id = 'merged'");
+        jdbc.update("update places set price_level = 'BUDGET', area_id = 'dl-da-lat' where id = 'archived'");
+
+        var byPriceIds = new ArrayList<String>();
+        search("priceLevels", "budget,MODERATE").get("content").forEach(n -> byPriceIds.add(n.get("id").asText()));
+        assertThat(byPriceIds).containsExactlyInAnyOrder("hl-loi", "muoi", "closed");
+
+        var byAreaIds = new ArrayList<String>();
+        JsonNode areaNode = mapper.readTree(mvc.perform(get("/api/places")
+                        .param("areaIds", "HCM-Quan-1", "dl-da-lat"))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsByteArray()).get("data");
+        areaNode.get("content").forEach(n -> byAreaIds.add(n.get("id").asText()));
+        assertThat(byAreaIds).containsExactlyInAnyOrder("hl-loi", "hl-hue", "muoi", "closed");
+
+        jdbc.update("""
+                insert into posts(id, author_id, content, privacy, post_type, place_id, publish_status, published_at, edit_count, version)
+                values ('comb-price-hue', 'u1', '500k Bình dân', 'PUBLIC', 'REVIEW', 'hl-hue', 'PUBLISHED', '2026-11-20T10:00:00Z', null, 1),
+                       ('comb-price-loi', 'u2', 'ok', 'PUBLIC', 'REVIEW', 'hl-loi', 'PUBLISHED', '2026-11-20T10:00:00Z', null, 1)
+                """);
+        jdbc.update("insert into review_data(post_id, author_score) values ('comb-price-hue', 5), ('comb-price-loi', 4)");
+        jdbc.update("""
+                insert into review_attribute_answers(review_post_id, attribute_id, score)
+                values ('comb-price-hue', 'drink-quality', 5), ('comb-price-loi', 'drink-quality', 5)
+                """);
+        when(fanpageAmenities.getPlacesByAmenities(List.of("wifi")))
+                .thenReturn(new FanpageAmenitiesClient.PlacesByAmenitiesResponse(
+                        List.of("wifi"), List.of("hl-loi", "hl-hue")));
+
+        var page0 = search(
+                "q", "highlands", "categoryId", "cafe", "minRating", "4",
+                "attributeIds", "drink-quality", "amenityIds", "wifi",
+                "priceLevels", "MODERATE,UPSCALE", "areaIds", "hcm-quan-1",
+                "page", "0", "size", "1");
+        assertThat(page0.get("totalElements").asLong()).isEqualTo(2);
+        assertThat(page0.get("totalPages").asInt()).isEqualTo(2);
+        assertThat(page0.get("last").asBoolean()).isFalse();
+        assertThat(page0.at("/content/0").has("authorId")).isFalse();
+        assertThat(page0.at("/content/0").has("content")).isFalse();
+
+        var page1 = search(
+                "q", "highlands", "categoryId", "cafe", "minRating", "4",
+                "attributeIds", "drink-quality", "amenityIds", "wifi",
+                "priceLevels", "MODERATE,UPSCALE", "areaIds", "hcm-quan-1",
+                "page", "1", "size", "1");
+        assertThat(page1.get("last").asBoolean()).isTrue();
+
+        assertThat(ids("500k")).isEmpty();
+        assertThat(ids("Bình dân")).isEmpty();
+
+        String twentyOnePrices = String.join(",", Collections.nCopies(21, "BUDGET"));
+        String twentyOneAreas = IntStream.rangeClosed(1, 21).mapToObj(i -> "area-" + i).collect(Collectors.joining(","));
+        for (String badPrice : new String[]{"", "BUDGET,", "CHEAP", twentyOnePrices}) {
+            mvc.perform(get("/api/places").param("priceLevels", badPrice))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.success").value(false));
+        }
+        for (String badArea : new String[]{"", "unknown-area", twentyOneAreas}) {
+            mvc.perform(get("/api/places").param("areaIds", badArea))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.success").value(false));
+        }
+        for (String outOfScope : new String[]{"minPrice", "maxPrice", "priceRange", "priceLevel", "area", "district", "radius"}) {
+            mvc.perform(get("/api/places").param(outOfScope, "1"))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.success").value(false));
+        }
+
+        try {
+            CurrentUserContext.setForTests("operator", List.of("ADMIN"));
+            mvc.perform(patch("/api/places/no-address")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"priceLevel\":\"LUXURY\",\"areaId\":\"hn-hai-ba-trung\"}"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.priceLevel").value("LUXURY"))
+                    .andExpect(jsonPath("$.data.area.id").value("hn-hai-ba-trung"));
+            for (String badPatch : new String[]{
+                    "{\"priceLevel\":\"FREE\"}",
+                    "{\"areaId\":\"unknown-area\"}",
+                    "{\"priceLevel\":null}",
+                    "{\"areaId\":null}"
+            }) {
+                mvc.perform(patch("/api/places/no-address")
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(badPatch))
+                        .andExpect(status().isBadRequest());
+            }
+        } finally {
+            CurrentUserContext.clearForTests();
+        }
     }
 }
