@@ -102,13 +102,14 @@ export function createProposalLocationPicker({
       onStatus({ phase: "ready", message: "Click the map or place a pin at center, then drag the pin to adjust the location." });
     } catch (error) {
       const authFailed = isGoogleMapsAuthFailed(host);
+      const missingKey = error instanceof Error && error.message === MAPS_MISSING_KEY_MESSAGE;
       fail(
         authFailed
           ? MAPS_AUTH_MESSAGE
-          : error instanceof Error && error.message === MAPS_MISSING_KEY_MESSAGE
+          : missingKey
             ? MAPS_MISSING_KEY_MESSAGE
             : MAPS_LOAD_MESSAGE,
-        !authFailed,
+        !authFailed && !missingKey,
       );
     }
   })();

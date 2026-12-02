@@ -48,7 +48,6 @@ jobs:
     env:
       # Local fixture only: this build is a test artifact, never a production release.
       GATEWAY_UPSTREAM: http://127.0.0.1:3399
-      NEXT_PUBLIC_PROPOSALS_FIXTURE_PREVIEW: '1'
     defaults:
       run:
         working-directory: frontend-web

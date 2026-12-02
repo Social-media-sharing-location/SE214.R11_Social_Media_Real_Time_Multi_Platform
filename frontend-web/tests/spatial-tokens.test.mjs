@@ -86,6 +86,8 @@ test('Spatial Bento cascade neutralizes legacy quick-nav, 200px thumbnail overri
 
   // Pill dock badge allows multi-digit unread counts & comment-side-sheet is not duplicated in tokens.css
   assert.match(globals, /\.pill-dock\s+\.nav-item\s+\.badge\s*\{[^}]*width:\s*auto\s*!important[^}]*min-width:\s*18px\s*!important/s);
+  // Desktop pill dock wraps #navMenu cleanly instead of clipping trailing/admin nav links
+  assert.match(globals, /@media\s*\(min-width:\s*1024px\)\s*\{[^}]*\.pill-dock\s+#navMenu\s*\{[^}]*flex-wrap:\s*wrap\s*!important[^}]*overflow-x:\s*visible/s);
   const tokensCss = read('../src/app/tokens.css');
   assert.doesNotMatch(tokensCss, /\.comment-side-sheet\[data-slot="dialog-content"\]/);
 });

@@ -110,9 +110,7 @@ const destinations: readonly (readonly [string, CopyKey, typeof Compass])[] = [
   ["messages", "nav.messages", Mail],
   ["friends", "nav.friends", Users],
   ["notifications", "nav.notifications", Bell],
-  ...(process.env.NEXT_PUBLIC_PROPOSALS_FIXTURE_PREVIEW === "1"
-    ? ([["proposals", "nav.proposals", MapPin]] as const)
-    : []),
+  ["proposals", "nav.proposals", MapPin],
   ["settings", "nav.settings", Settings],
 ];
 
@@ -261,6 +259,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const pathname = usePathname(),
     router = useRouter(),
     mainRef = useRef<HTMLElement>(null),
+    navRef = useRef<HTMLElement>(null),
     currentPath = useRef(pathname),
     returning = useRef(false),
     screenMotion = useAnimationControls();
@@ -351,6 +350,13 @@ export function AppShell({ children }: { children: ReactNode }) {
   useEffect(() => {
     mainRef.current?.focus({ preventScroll: true });
   }, [pathname]);
+
+  useEffect(() => {
+    navRef.current?.querySelector<HTMLElement>(".nav-item.active")?.scrollIntoView?.({
+      inline: "nearest",
+      block: "nearest",
+    });
+  }, [pathname, proposalAdmin.authorized]);
 
   useEffect(() => {
     if (currentPath.current !== pathname) {
@@ -599,6 +605,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 
             {/* Single Responsive Primary Navigation Pills (#navMenu) */}
             <nav
+              ref={navRef}
               id="navMenu"
               aria-label={t("nav.primaryLabel")}
               className="flex flex-nowrap lg:flex-wrap items-center gap-1 overflow-x-auto lg:overflow-visible no-scrollbar px-0.5 min-w-0 basis-full lg:basis-auto w-full lg:w-auto order-3 lg:order-2"
@@ -658,7 +665,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                 active={pathname === "/admin"}
                 label={t("nav.adminDashboard")}
               />
-              {process.env.NEXT_PUBLIC_PROPOSALS_FIXTURE_PREVIEW === "1" && proposalAdmin.authorized && (
+              {proposalAdmin.authorized && (
                 <Link
                   className={`nav-item inline-flex items-center gap-1.5 rounded-full px-2.5 sm:px-3 h-8 lg:h-9 text-xs lg:text-[12.5px] font-semibold shrink-0 no-underline ${pathname === "/proposals/admin" ? "active" : ""}`}
                   href="/proposals/admin"
