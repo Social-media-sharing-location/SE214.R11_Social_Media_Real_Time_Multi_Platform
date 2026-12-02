@@ -164,6 +164,29 @@ class ModerationServiceTest {
     }
 
     @Test
+    void getReport_nonAdmin_throwsForbidden() {
+        CurrentUserContext.setForTests("plain-user", List.of("USER"));
+
+        assertThatThrownBy(() -> moderationService.getReport("report-1"))
+                .isInstanceOf(ForbiddenException.class)
+                .extracting("code").isEqualTo("PERMISSION_DENIED");
+
+        verify(reportRepository, never()).findById(any());
+    }
+
+    @Test
+    void listReports_roleAdmin_succeeds() {
+        CurrentUserContext.setForTests("admin-role", List.of("USER", " ROLE_ADMIN "));
+        Pageable pageable = PageRequest.of(0, 20);
+        when(reportRepository.findAllByOrderByCreatedAtDesc(pageable)).thenReturn(Page.empty());
+
+        Page<Report> result = moderationService.listReports(null, null, pageable);
+
+        assertThat(result).isEmpty();
+        verify(reportRepository).findAllByOrderByCreatedAtDesc(pageable);
+    }
+
+    @Test
     void resolveReport_dismiss_setsStatusAndNeverPublishesEvent() {
         CurrentUserContext.setForTests("admin-1", List.of("USER", "ADMIN"));
         Report report = pendingReport("report-1", "post-1", ReportTargetType.POST);
