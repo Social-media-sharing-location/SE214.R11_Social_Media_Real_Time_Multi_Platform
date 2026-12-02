@@ -419,3 +419,126 @@ test('AdminDashboardContent clears draft resolutionNote when switching to a diff
     '',
   );
 });
+
+test('AdminDashboardContent renders chart partial-window truncation badge when totalElements exceeds loaded window', async () => {
+  const secondReport = { ...sampleReport, id: 'rep-2', targetId: 'post-2' };
+  const harness = makeHarness();
+  const { mod } = createAdminMocks(harness, {
+    apiOverrides: {
+      listModerationReports: async params => ({
+        content: [sampleReport, secondReport],
+        page: params?.page ?? 0,
+        size: params?.size ?? 30,
+        totalElements: 120,
+        totalPages: params?.size === 30 ? 4 : 2,
+        last: false,
+      }),
+    },
+  });
+
+  harness.reset();
+  mod.AdminDashboardContent({ version: 1 });
+  await harness.flushEffects();
+  harness.reset();
+  const nodes = flatten(mod.AdminDashboardContent({ version: 1 }));
+
+  const badge = nodes.find(n => n.props?.['data-testid'] === 'chart-reports-status-truncated');
+  assert.ok(badge, 'expected chart-reports-status-truncated badge when 2 loaded < 120 total');
+  assert.match(textOf(badge), /2\/120|2 of 120/);
+});
+
+test('AdminDashboardContent supports Reports and Audit Logs pagination and resets page on filter change', async () => {
+  const harness = makeHarness();
+  const { mod, apiCalls } = createAdminMocks(harness, {
+    apiOverrides: {
+      listModerationReports: async params => {
+        apiCalls.push({ fn: 'listModerationReports', params });
+        return {
+          content: [sampleReport],
+          page: params?.page ?? 0,
+          size: params?.size ?? 30,
+          totalElements: 35,
+          totalPages: 2,
+          last: (params?.page ?? 0) >= 1,
+        };
+      },
+      listAdminAuditLogs: async params => {
+        apiCalls.push({ fn: 'listAdminAuditLogs', params });
+        return {
+          content: [sampleAudit],
+          page: params?.page ?? 0,
+          size: params?.size ?? 50,
+          totalElements: 60,
+          totalPages: 2,
+          last: (params?.page ?? 0) >= 1,
+        };
+      },
+    },
+  });
+
+  harness.reset();
+  mod.AdminDashboardContent({ version: 1 });
+  await harness.flushEffects();
+
+  harness.reset();
+  let nodes = flatten(mod.AdminDashboardContent({ version: 1 }));
+  assert.ok(nodes.some(n => n.props?.['data-testid'] === 'reports-pagination'));
+  assert.equal(nodes.find(n => n.props?.['data-testid'] === 'reports-prev-btn')?.props?.disabled, true);
+  const reportsNext = nodes.find(n => n.props?.['data-testid'] === 'reports-next-btn');
+  assert.equal(reportsNext?.props?.disabled, false);
+
+  reportsNext.props.onClick();
+  harness.reset();
+  mod.AdminDashboardContent({ version: 1 });
+  await harness.flushEffects();
+  assert.ok(
+    apiCalls.some(c => c.fn === 'listModerationReports' && c.params?.size === 30 && c.params?.page === 1),
+    'clicking reports-next-btn must request page 1',
+  );
+
+  // Changing report status filter must reset page back to 0
+  harness.reset();
+  nodes = flatten(mod.AdminDashboardContent({ version: 1 }));
+  nodes.find(n => n.props?.['data-testid'] === 'reports-status-filter').props.onChange({ target: { value: 'PENDING' } });
+  harness.reset();
+  mod.AdminDashboardContent({ version: 1 });
+  await harness.flushEffects();
+  const lastStatusFilterCall = [...apiCalls]
+    .reverse()
+    .find(c => c.fn === 'listModerationReports' && c.params?.status === 'PENDING' && c.params?.size === 30);
+  assert.equal(lastStatusFilterCall?.params?.page, 0);
+
+  // Switch to Audit Logs tab and test pagination + filter submit reset
+  harness.reset();
+  nodes = flatten(mod.AdminDashboardContent({ version: 1 }));
+  nodes.find(n => n.props?.['data-admin-tab'] === 'audit').props.onClick();
+  harness.reset();
+  nodes = flatten(mod.AdminDashboardContent({ version: 1 }));
+  assert.ok(nodes.some(n => n.props?.['data-testid'] === 'audit-pagination'));
+  const auditNext = nodes.find(n => n.props?.['data-testid'] === 'audit-next-btn');
+  assert.equal(auditNext?.props?.disabled, false);
+  auditNext.props.onClick();
+
+  harness.reset();
+  mod.AdminDashboardContent({ version: 1 });
+  await harness.flushEffects();
+  assert.ok(
+    apiCalls.some(c => c.fn === 'listAdminAuditLogs' && c.params?.size === 50 && c.params?.page === 1),
+    'clicking audit-next-btn must request page 1',
+  );
+
+  // Submitting audit filter resets audit page back to 0
+  harness.reset();
+  nodes = flatten(mod.AdminDashboardContent({ version: 1 }));
+  nodes.find(n => n.props?.['data-testid'] === 'audit-filter-actor').props.onChange({ target: { value: 'admin-1' } });
+  harness.reset();
+  nodes = flatten(mod.AdminDashboardContent({ version: 1 }));
+  nodes.find(n => n.props?.['data-form'] === 'audit-filter').props.onSubmit({ preventDefault() {} });
+  harness.reset();
+  mod.AdminDashboardContent({ version: 1 });
+  await harness.flushEffects();
+  const lastAuditFilterCall = [...apiCalls]
+    .reverse()
+    .find(c => c.fn === 'listAdminAuditLogs' && c.params?.actorId === 'admin-1' && c.params?.size === 50);
+  assert.equal(lastAuditFilterCall?.params?.page, 0);
+});
