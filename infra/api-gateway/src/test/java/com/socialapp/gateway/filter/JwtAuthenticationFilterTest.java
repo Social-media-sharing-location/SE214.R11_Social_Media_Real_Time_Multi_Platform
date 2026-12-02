@@ -401,4 +401,41 @@ class JwtAuthenticationFilterTest {
                 .anyMatch(value -> value.equalsIgnoreCase("x-fanpage-id"));
         assertThat(getConvs.getResponse().getStatusCode()).isNotEqualTo(HttpStatus.FORBIDDEN);
     }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {
+            "/api/places/place-1/promotions",
+            "/api/pages/fp-1/promotions",
+            "/api/promotions/promo-1"
+    })
+    void promotionReadsSupportOptionalAuthAndStripForgedHeaders(String path) {
+        var guest = MockServerWebExchange.from(MockServerHttpRequest.get(path)
+                .header("X-User-Id", "forged")
+                .header("X-User-Roles", "ADMIN")
+                .build());
+        filter.filter(guest, chain).block();
+        var forwarded = org.mockito.ArgumentCaptor.forClass(ServerWebExchange.class);
+        verify(chain).filter(forwarded.capture());
+        assertThat(forwarded.getValue().getRequest().getHeaders()).doesNotContainKeys("X-User-Id", "X-User-Roles");
+
+        var invalid = MockServerWebExchange.from(MockServerHttpRequest.get(path)
+                .header("Authorization", "Bearer invalid-token")
+                .build());
+        filter.filter(invalid, chain).block();
+        assertThat(invalid.getResponse().getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+    }
+
+    @Test
+    void promotionMutationsRequireValidJwt() {
+        for (var ex : List.of(
+                MockServerWebExchange.from(MockServerHttpRequest.post("/api/pages/fp-1/promotions").header("X-User-Id", "forged").build()),
+                MockServerWebExchange.from(MockServerHttpRequest.patch("/api/pages/fp-1/promotions/p-1").header("X-User-Id", "forged").build()),
+                MockServerWebExchange.from(MockServerHttpRequest.post("/api/pages/fp-1/promotions/p-1/status").header("X-User-Id", "forged").build()),
+                MockServerWebExchange.from(MockServerHttpRequest.delete("/api/pages/fp-1/promotions/p-1").header("X-User-Id", "forged").build())
+        )) {
+            filter.filter(ex, chain).block();
+            assertThat(ex.getResponse().getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        }
+        verify(chain, never()).filter(any());
+    }
 }
