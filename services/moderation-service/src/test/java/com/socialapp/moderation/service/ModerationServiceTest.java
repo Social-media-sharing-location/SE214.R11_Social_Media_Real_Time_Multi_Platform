@@ -451,4 +451,33 @@ class ModerationServiceTest {
                 new ResolveReportRequest(ResolveReportRequest.ModerationAction.DISMISS, "feature removed"));
         assertThat(dismissed.getStatus()).isEqualTo(ReportStatus.DISMISSED);
     }
+
+    @Test
+    void createAndResolve_fanpagePromotionReport_publishesContentRemovedEvent() {
+        CurrentUserContext.setForTests("reporter-1", List.of("USER"));
+        when(reportRepository.save(any(Report.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        Report created = moderationService.createReport(new CreateReportRequest(
+                ReportTargetType.FANPAGE_PROMOTION, "promo-1", ReportReason.MISINFORMATION, "misleading claim"));
+        assertThat(created.getStatus()).isEqualTo(ReportStatus.PENDING);
+        assertThat(created.getTargetType()).isEqualTo(ReportTargetType.FANPAGE_PROMOTION);
+
+        CurrentUserContext.setForTests("admin-1", List.of("USER", "ADMIN"));
+        Report stored = pendingReport("report-promo-1", "promo-1", ReportTargetType.FANPAGE_PROMOTION);
+        when(reportRepository.findById("report-promo-1")).thenReturn(Optional.of(stored));
+        when(reportRepository.resolveIfPending(eq("report-promo-1"), eq(ReportStatus.ACTION_TAKEN), any(), any(), any()))
+                .thenReturn(1);
+        CompletableFuture<SendResult<String, Object>> okFuture = CompletableFuture.completedFuture(mock(SendResult.class));
+        when(kafkaTemplate.send(eq(KafkaTopics.CONTENT_REMOVED), eq("promo-1"), any(ContentRemovedEvent.class)))
+                .thenReturn(okFuture);
+
+        Report resolved = moderationService.resolveReport("report-promo-1",
+                new ResolveReportRequest(ResolveReportRequest.ModerationAction.REMOVE_CONTENT, "false promo"));
+
+        assertThat(resolved.getStatus()).isEqualTo(ReportStatus.ACTION_TAKEN);
+        ArgumentCaptor<ContentRemovedEvent> captor = ArgumentCaptor.forClass(ContentRemovedEvent.class);
+        verify(kafkaTemplate).send(eq(KafkaTopics.CONTENT_REMOVED), eq("promo-1"), captor.capture());
+        assertThat(captor.getValue().targetType()).isEqualTo("FANPAGE_PROMOTION");
+        assertThat(captor.getValue().targetId()).isEqualTo("promo-1");
+    }
 }
