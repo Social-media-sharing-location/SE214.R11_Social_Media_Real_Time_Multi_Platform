@@ -349,6 +349,34 @@ export function summarizeAuditLogs(logs: readonly AdminAuditLogDto[]): AuditSumm
   };
 }
 
+export type AdminChartWindowInfo = {
+  loaded: number;
+  total: number;
+  truncated: boolean;
+};
+
+export function buildChartWindowInfo(
+  loaded: number,
+  total: number | null,
+): AdminChartWindowInfo | undefined {
+  if (total === null || total < 0 || loaded < 0) {
+    return undefined;
+  }
+  return {
+    loaded,
+    total,
+    truncated: total > loaded,
+  };
+}
+
+export function canGoToPreviousPage(page: number): boolean {
+  return page > 0;
+}
+
+export function canGoToNextPage(page: number, totalPages: number, last: boolean): boolean {
+  return !last && page + 1 < totalPages;
+}
+
 type ErrorLike = {
   status?: number;
   code?: string;
