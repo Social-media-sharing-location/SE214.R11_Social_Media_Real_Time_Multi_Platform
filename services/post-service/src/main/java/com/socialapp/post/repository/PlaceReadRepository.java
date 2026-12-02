@@ -1,5 +1,6 @@
 package com.socialapp.post.repository;
 
+import com.socialapp.post.dto.AreaResponse;
 import com.socialapp.post.dto.PlaceAttributesResponse;
 import com.socialapp.post.dto.PlaceResponse;
 import org.springframework.beans.factory.annotation.Value;
@@ -38,6 +39,7 @@ public class PlaceReadRepository {
     private final String visiblePlaces;
     private final String secondaryCategories;
     private final String categoriesTable;
+    private final String areasTable;
     private final String placesTable;
     private final String postsTable;
     private final String attributeDefinitionsTable;
@@ -63,6 +65,7 @@ public class PlaceReadRepository {
         this.namedJdbc = new NamedParameterJdbcTemplate(jdbc);
         String quotedSchema = "\"" + schema.replace("\"", "\"\"") + "\"";
         categoriesTable = quotedSchema + ".categories";
+        areasTable = quotedSchema + ".areas";
         placesTable = quotedSchema + ".places";
         secondaryCategories = quotedSchema + ".place_secondary_categories";
         postsTable = quotedSchema + ".posts";
@@ -128,10 +131,13 @@ public class PlaceReadRepository {
                              where sc.place_id = p.id order by sc.category_id) as secondary_ids,
                        array(select c.name from %2$s sc join %1$s c on c.id = sc.category_id
                              where sc.place_id = p.id order by sc.category_id) as secondary_names,
-                       rs.effective_rating, rs.effective_review_count
+                       rs.effective_rating, rs.effective_review_count,
+                       p.price_level, p.area_id, a.name as area_name, a.city as area_city
                 """.formatted(categoriesTable, secondaryCategories);
         visiblePlaces = " from " + placesTable + " p where p.record_status = 'ACTIVE'";
-        byId = projection + " from " + placesTable + " p" + ratingLateral + " where p.record_status = 'ACTIVE' and p.id = ?";
+        byId = projection + " from " + placesTable + " p" + ratingLateral
+                + " left join " + areasTable + " a on a.id = p.area_id"
+                + " where p.record_status = 'ACTIVE' and p.id = ?";
         liveAttributeQuery = """
                 with effective as (
                     select distinct on (p.author_id collate "C", a.attribute_id collate "C")
@@ -265,32 +271,41 @@ public class PlaceReadRepository {
             rs.getInt("negative_count")
     );
 
+    public List<AreaResponse> findAllAreas() {
+        return jdbc.query(
+                "select id, name, city from " + areasTable + " order by display_order, id",
+                (rs, row) -> new AreaResponse(rs.getString("id"), rs.getString("name"), rs.getString("city")));
+    }
+
     public Set<String> findExistingAttributeIds(Collection<String> attributeIds) {
-        if (attributeIds == null || attributeIds.isEmpty()) {
+        return findExistingIds(attributeDefinitionsTable, attributeIds);
+    }
+
+    public Set<String> findExistingAreaIds(Collection<String> areaIds) {
+        return findExistingIds(areasTable, areaIds);
+    }
+
+    private Set<String> findExistingIds(String table, Collection<String> ids) {
+        if (ids == null || ids.isEmpty()) {
             return Set.of();
         }
         var found = namedJdbc.queryForList(
-                "select id from " + attributeDefinitionsTable + " where id in (:ids)",
-                new MapSqlParameterSource("ids", new LinkedHashSet<>(attributeIds)),
+                "select id from " + table + " where id in (:ids)",
+                new MapSqlParameterSource("ids", new LinkedHashSet<>(ids)),
                 String.class);
         return Set.copyOf(new LinkedHashSet<>(found));
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Page<PlaceResponse> searchVisible(List<String> keywords, String categoryId, PageRequest page) {
-        return searchVisible(keywords, categoryId, null, List.of(), null, page);
+        return searchVisible(keywords, categoryId, null, List.of(), null, List.of(), List.of(), page);
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Page<PlaceResponse> searchVisible(List<String> keywords, String categoryId, Double minRating, PageRequest page) {
-        return searchVisible(keywords, categoryId, minRating, List.of(), null, page);
+        return searchVisible(keywords, categoryId, minRating, List.of(), null, List.of(), List.of(), page);
     }
 
-    /**
-     * Tìm Place đang hiển thị theo TÊN, ĐỊA CHỈ, danh mục, điểm tối thiểu, thuộc tính ưu điểm (&gt;50% tích cực)
-     * hoặc danh sách Place khớp tiện ích. Mỗi từ khóa phải xuất hiện trong tên hoặc địa chỉ, không phân biệt
-     * hoa/thường và dấu tiếng Việt. Không đọc nội dung SHARE/REVIEW.
-     */
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Page<PlaceResponse> searchVisible(
             List<String> keywords,
@@ -299,12 +314,31 @@ public class PlaceReadRepository {
             List<String> attributeIds,
             List<String> allowedPlaceIds,
             PageRequest page) {
+        return searchVisible(keywords, categoryId, minRating, attributeIds, allowedPlaceIds, List.of(), List.of(), page);
+    }
+
+    /**
+     * Tìm Place đang hiển thị theo TÊN, ĐỊA CHỈ, danh mục, điểm tối thiểu, thuộc tính ưu điểm (&gt;50% tích cực),
+     * danh sách Place khớp tiện ích, mức giá hoặc khu vực. Mỗi từ khóa phải xuất hiện trong tên hoặc địa chỉ,
+     * không phân biệt hoa/thường và dấu tiếng Việt. Không đọc nội dung SHARE/REVIEW.
+     */
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public Page<PlaceResponse> searchVisible(
+            List<String> keywords,
+            String categoryId,
+            Double minRating,
+            List<String> attributeIds,
+            List<String> allowedPlaceIds,
+            List<String> priceLevels,
+            List<String> areaIds,
+            PageRequest page) {
         if (allowedPlaceIds != null && allowedPlaceIds.isEmpty()) {
             return new PageImpl<>(List.of(), page, 0);
         }
         var parameters = new MapSqlParameterSource().addValue("limit", page.getPageSize())
                 .addValue("offset", page.getOffset());
-        var from = new StringBuilder(" from ").append(placesTable).append(" p").append(ratingLateral);
+        var from = new StringBuilder(" from ").append(placesTable).append(" p").append(ratingLateral)
+                .append(" left join ").append(areasTable).append(" a on a.id = p.area_id");
         var where = new StringBuilder(" where p.record_status = 'ACTIVE'");
         String order = minRating != null
                 ? " order by rs.effective_rating desc, lower(p.name), p.id"
@@ -383,6 +417,14 @@ public class PlaceReadRepository {
             where.append(" and p.id in (:allowedPlaceIds)");
             parameters.addValue("allowedPlaceIds", List.copyOf(new LinkedHashSet<>(allowedPlaceIds)));
         }
+        if (priceLevels != null && !priceLevels.isEmpty()) {
+            where.append(" and p.price_level in (:priceLevels)");
+            parameters.addValue("priceLevels", List.copyOf(new LinkedHashSet<>(priceLevels)));
+        }
+        if (areaIds != null && !areaIds.isEmpty()) {
+            where.append(" and p.area_id in (:areaIds)");
+            parameters.addValue("areaIds", List.copyOf(new LinkedHashSet<>(areaIds)));
+        }
         long total = namedJdbc.queryForObject("select count(*)" + from + where, parameters, Long.class);
         var content = namedJdbc.query(projection + from + where + order + " limit :limit offset :offset",
                 parameters, PLACE_MAPPER);
@@ -437,6 +479,9 @@ public class PlaceReadRepository {
                     new MapSqlParameterSource("ids", categoryIds), Integer.class);
             if (found == null || found != categoryIds.size()) throw new BadRequestException("Unknown category ID");
         }
+        if (patch.areaId() != null && findExistingAreaIds(List.of(patch.areaId())).isEmpty()) {
+            throw new BadRequestException("Unknown area ID");
+        }
         var changes = new java.util.ArrayList<String>();
         var values = new java.util.ArrayList<Object>();
         if (patch.name() != null) { changes.add("name = ?"); values.add(patch.name().strip()); }
@@ -447,6 +492,8 @@ public class PlaceReadRepository {
             changes.add("latitude = ?"); values.add(patch.location().latitude());
             changes.add("longitude = ?"); values.add(patch.location().longitude());
         }
+        if (patch.priceLevel() != null) { changes.add("price_level = ?"); values.add(patch.priceLevel()); }
+        if (patch.areaId() != null) { changes.add("area_id = ?"); values.add(patch.areaId()); }
         changes.add("updated_at = current_timestamp");
         values.add(id);
         jdbc.update("update " + placesTable + " set " + String.join(", ", changes) + " where id = ?", values.toArray());
@@ -471,11 +518,16 @@ public class PlaceReadRepository {
                     secondary.add(new PlaceResponse.Category(secondaryIds.get(i), secondaryNames[i]));
                 }
                 String primaryId = rs.getString("primary_category_id");
+                String areaId = rs.getString("area_id");
+                PlaceResponse.Area area = areaId == null
+                        ? null
+                        : new PlaceResponse.Area(areaId, rs.getString("area_name"), rs.getString("area_city"));
                 return new PlaceResponse(rs.getString("id"), rs.getString("name"), primaryId, secondaryIds,
                         rs.getString("business_status"), rs.getString("record_status"),
                         new PlaceResponse.Location(rs.getString("address"), hasPin ? latitude : null, hasPin ? longitude : null),
                         new PlaceResponse.Category(primaryId, rs.getString("primary_category_name")), List.copyOf(secondary),
-                        rs.getObject("effective_rating", Double.class), rs.getInt("effective_review_count"));
+                        rs.getObject("effective_rating", Double.class), rs.getInt("effective_review_count"),
+                        rs.getString("price_level"), area);
             } finally {
                 categories.free();
                 categoryNames.free();
