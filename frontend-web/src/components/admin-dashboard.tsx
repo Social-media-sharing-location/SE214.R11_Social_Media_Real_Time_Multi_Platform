@@ -609,7 +609,7 @@ export function AdminDashboardContent({ version }: { version: number }) {
     (type) => !isRetiredReportTargetType(type) || reportSummary.byTargetType[type] > 0,
   ).map((type) => ({
     key: type,
-    label: type,
+    label: type === "FANPAGE_PROMOTION" ? t("admin.targetFanpagePromotion") : type,
     count: reportSummary.byTargetType[type],
     tone: isRetiredReportTargetType(type) ? "amber" : "accent",
   }));
@@ -937,7 +937,7 @@ export function AdminDashboardContent({ version }: { version: number }) {
                   <option value="ALL">{t("admin.filterAll")}</option>
                   {REPORT_TARGET_TYPES.map((targetType) => (
                     <option key={targetType} value={targetType}>
-                      {targetType}
+                      {targetType === "FANPAGE_PROMOTION" ? t("admin.targetFanpagePromotion") : targetType}
                     </option>
                   ))}
                 </select>
