@@ -181,3 +181,65 @@ test('PlaceOfficialPromotionsSection displays disclaimer badge, uses Tailwind-on
   await tick();
   assert.deepEqual(reported, [{ id: 'pr-offer-1', reason: 'MISINFORMATION' }]);
 });
+
+test('PlaceOfficialPromotionsSection surfaces localized error when report submission fails', async () => {
+  const activeOffer = {
+    id: 'pr-offer-err',
+    fanpageId: 'fp-1',
+    fanpageName: 'Roastery Official',
+    placeId: 'pl-1',
+    type: 'OFFER',
+    title: 'Weekend Deal',
+    summary: '20% off espresso',
+    audience: 'PUBLIC',
+    status: 'ACTIVE',
+    media: [],
+    startAt: '2026-12-01T00:00:00Z',
+    endAt: '2026-12-10T00:00:00Z',
+    ctaLabel: null,
+    ctaUrl: null,
+    discountLabel: '20%',
+    voucherCode: null,
+    offerTerms: null,
+    maxRedemptions: null,
+    eventStartAt: null,
+    eventEndAt: null,
+    eventLocationNote: null,
+    eventCapacity: null,
+    createdBy: null,
+    updatedBy: null,
+    moderationReason: null,
+    moderatedAt: null,
+    publishedAt: '2026-12-01T00:00:00Z',
+    createdAt: '2026-12-01T00:00:00Z',
+    updatedAt: '2026-12-01T00:00:00Z',
+    version: null,
+  };
+
+  for (const [locale, expected] of [
+    ['vi', /Không thể gửi báo cáo/],
+    ['en', /Could not submit.*report/i],
+  ]) {
+    const mounted = mountPlacePromotions({
+      items: [activeOffer],
+      authenticated: true,
+      locale,
+      reportHandler: async () => {
+        throw new Error('Request failed');
+      },
+    });
+    let view = await mounted.render();
+    view.nodes.find(n => n.props?.['data-testid'] === 'place-promo-report-pr-offer-err').props.onClick();
+    view = await mounted.render();
+    view.nodes.find(n => n.props?.['data-testid'] === 'place-promo-report-submit-pr-offer-err').props.onClick();
+    await tick();
+    view = await mounted.render();
+
+    const errorNode = view.nodes.find(
+      n => n.props?.['data-testid'] === 'place-promo-report-error-pr-offer-err' && n.props?.role === 'alert',
+    );
+    assert.ok(errorNode, `${locale} report error alert should render`);
+    assert.match(textOf(errorNode), expected);
+    assert.doesNotMatch(textOf(view.tree), /Đã gửi báo cáo|Violation report submitted/);
+  }
+});
