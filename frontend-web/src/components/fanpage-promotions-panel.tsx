@@ -281,6 +281,13 @@ export function FanpagePromotionsPanel({
     }
   }
 
+  function matchesActiveFilters(item: FanpagePromotionDto): boolean {
+    return (
+      (typeFilter === "ALL" || item.type === typeFilter) &&
+      (!isManager || statusFilter === "ALL" || item.status === statusFilter)
+    );
+  }
+
   async function submitForm(publishNow: boolean, event?: FormEvent) {
     event?.preventDefault();
     setActionError(null);
@@ -332,11 +339,12 @@ export function FanpagePromotionsPanel({
         void _ignored;
         void _immutableType;
         const updated = await updateFanpagePromotion(page.id, editingId, patchBody as UpdateFanpagePromotionInput);
-        setItems((prev) => prev.map((it) => (it.id === updated.id ? updated : it)));
+        setItems((prev) => prev.map((it) => (it.id === updated.id ? updated : it)).filter(matchesActiveFilters));
       } else {
         const created = await createFanpagePromotion(page.id, basePayload, makeIdempotencyKey());
-        setItems((prev) => [created, ...prev]);
+        setItems((prev) => (matchesActiveFilters(created) ? [created, ...prev] : prev));
       }
+      setReloadNonce((n) => n + 1);
       resetForm();
       setComposerOpen(false);
     } catch (cause) {
@@ -350,7 +358,8 @@ export function FanpagePromotionsPanel({
     setActionError(null);
     try {
       const updated = await transitionFanpagePromotionStatus(page.id, id, action);
-      setItems((prev) => prev.map((it) => (it.id === updated.id ? updated : it)));
+      setItems((prev) => prev.map((it) => (it.id === updated.id ? updated : it)).filter(matchesActiveFilters));
+      setReloadNonce((n) => n + 1);
     } catch (cause) {
       setActionError(mapFanpageError(cause, "manage_promotions", locale));
     }
