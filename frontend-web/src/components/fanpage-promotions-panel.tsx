@@ -152,6 +152,7 @@ export function FanpagePromotionsPanel({
   // Composer / Editor state
   const [composerOpen, setComposerOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingStatus, setEditingStatus] = useState<PromotionStatus | null>(null);
   const [promoType, setPromoType] = useState<PromotionType>("PROMOTION");
   const [audience, setAudience] = useState<PromotionAudience>("PUBLIC");
   const [title, setTitle] = useState("");
@@ -210,6 +211,7 @@ export function FanpagePromotionsPanel({
 
   function resetForm() {
     setEditingId(null);
+    setEditingStatus(null);
     setPromoType("PROMOTION");
     setAudience("PUBLIC");
     setTitle("");
@@ -232,6 +234,7 @@ export function FanpagePromotionsPanel({
 
   function startEdit(item: FanpagePromotionDto) {
     setEditingId(item.id);
+    setEditingStatus(item.status);
     setPromoType(item.type);
     setAudience(item.audience);
     setTitle(item.title);
@@ -281,6 +284,9 @@ export function FanpagePromotionsPanel({
   async function submitForm(publishNow: boolean, event?: FormEvent) {
     event?.preventDefault();
     setActionError(null);
+    const effectivePublishNow = editingId
+      ? editingStatus === "ACTIVE" || editingStatus === "SCHEDULED"
+      : publishNow;
     const basePayload: CreateFanpagePromotionInput = {
       type: promoType,
       title: title.trim(),
@@ -307,7 +313,7 @@ export function FanpagePromotionsPanel({
             eventCapacity: eventCapacity.trim() ? Number(eventCapacity.trim()) : null,
           }
         : {}),
-      publishNow,
+      publishNow: effectivePublishNow,
     };
 
     const validationError = validatePromotionInput(
