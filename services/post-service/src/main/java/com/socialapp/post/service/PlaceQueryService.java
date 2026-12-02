@@ -7,7 +7,9 @@ import com.socialapp.common.exception.ServiceUnavailableException;
 import com.socialapp.common.dto.PageResponse;
 import com.socialapp.common.security.CurrentUserContext;
 import com.socialapp.post.client.FanpageAmenitiesClient;
+import com.socialapp.post.dto.AreaResponse;
 import com.socialapp.post.dto.PlaceAttributesResponse;
+import com.socialapp.post.dto.PlacePriceLevel;
 import com.socialapp.post.dto.PlaceResponse;
 import com.socialapp.post.dto.PlacePatchRequest;
 import com.socialapp.post.repository.PlaceReadRepository;
@@ -22,6 +24,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 
 @Service
@@ -41,6 +44,10 @@ public class PlaceQueryService {
         this(places, null);
     }
 
+    public List<AreaResponse> listAreas() {
+        return places.findAllAreas();
+    }
+
     public PlaceResponse getPlace(String id) {
         return places.findVisibleById(id).orElseThrow(() -> new ResourceNotFoundException("Place not found"));
     }
@@ -52,11 +59,11 @@ public class PlaceQueryService {
     }
 
     public PageResponse<PlaceResponse> search(String query, String categoryId, int page, int size) {
-        return search(query, categoryId, null, List.of(), List.of(), page, size);
+        return search(query, categoryId, null, List.of(), List.of(), List.of(), List.of(), page, size);
     }
 
     public PageResponse<PlaceResponse> search(String query, String categoryId, Double minRating, int page, int size) {
-        return search(query, categoryId, minRating, List.of(), List.of(), page, size);
+        return search(query, categoryId, minRating, List.of(), List.of(), List.of(), List.of(), page, size);
     }
 
     public PageResponse<PlaceResponse> search(
@@ -65,6 +72,19 @@ public class PlaceQueryService {
             Double minRating,
             List<String> attributeIds,
             List<String> amenityIds,
+            int page,
+            int size) {
+        return search(query, categoryId, minRating, attributeIds, amenityIds, List.of(), List.of(), page, size);
+    }
+
+    public PageResponse<PlaceResponse> search(
+            String query,
+            String categoryId,
+            Double minRating,
+            List<String> attributeIds,
+            List<String> amenityIds,
+            List<String> priceLevels,
+            List<String> areaIds,
             int page,
             int size) {
         if (page < 0 || size < 1 || size > 100 || (query != null && query.codePointCount(0, query.length()) > 200)) {
@@ -77,14 +97,29 @@ public class PlaceQueryService {
             throw new BadRequestException("Invalid minRating");
         }
         List<String> normalizedKeywords = keywords(query);
-        List<String> normalizedAttributes = normalizeFilterIds(attributeIds, "attributeIds", false);
-        List<String> normalizedAmenities = normalizeFilterIds(amenityIds, "amenityIds", true);
+        List<String> normalizedAttributes = normalizeFilterIds(
+                attributeIds, "attributeIds", UnaryOperator.identity(), false);
+        List<String> normalizedAmenities = normalizeFilterIds(
+                amenityIds, "amenityIds", token -> token.toLowerCase(Locale.ROOT), false);
+        List<String> normalizedPriceLevels = normalizeFilterIds(
+                priceLevels, "priceLevels", token -> PlacePriceLevel.parse(token).name(), true);
+        List<String> normalizedAreaIds = normalizeFilterIds(
+                areaIds, "areaIds", token -> token.toLowerCase(Locale.ROOT), true);
 
         if (!normalizedAttributes.isEmpty()) {
             Set<String> existing = places.findExistingAttributeIds(normalizedAttributes);
             for (String attrId : normalizedAttributes) {
                 if (!existing.contains(attrId)) {
                     throw new BadRequestException("Unknown attribute ID: " + attrId);
+                }
+            }
+        }
+
+        if (!normalizedAreaIds.isEmpty()) {
+            Set<String> existingAreas = places.findExistingAreaIds(normalizedAreaIds);
+            for (String areaId : normalizedAreaIds) {
+                if (!existingAreas.contains(areaId)) {
+                    throw new BadRequestException("Unknown area ID: " + areaId);
                 }
             }
         }
@@ -98,21 +133,40 @@ public class PlaceQueryService {
         }
 
         var pageRequest = PageRequest.of(page, size);
-        if (normalizedAttributes.isEmpty() && allowedPlaceIds == null) {
+        if (normalizedAttributes.isEmpty()
+                && allowedPlaceIds == null
+                && normalizedPriceLevels.isEmpty()
+                && normalizedAreaIds.isEmpty()) {
             var result = minRating == null
                     ? places.searchVisible(normalizedKeywords, categoryId, pageRequest)
                     : places.searchVisible(normalizedKeywords, categoryId, minRating, pageRequest);
             return PageResponse.from(result);
         }
+        if (normalizedPriceLevels.isEmpty() && normalizedAreaIds.isEmpty()) {
+            return PageResponse.from(places.searchVisible(
+                    normalizedKeywords, categoryId, minRating, normalizedAttributes, allowedPlaceIds, pageRequest));
+        }
         return PageResponse.from(places.searchVisible(
-                normalizedKeywords, categoryId, minRating, normalizedAttributes, allowedPlaceIds, pageRequest));
+                normalizedKeywords,
+                categoryId,
+                minRating,
+                normalizedAttributes,
+                allowedPlaceIds,
+                normalizedPriceLevels,
+                normalizedAreaIds,
+                pageRequest));
     }
 
-    private static List<String> normalizeFilterIds(List<String> rawValues, String name, boolean lowercase) {
+    private static List<String> normalizeFilterIds(
+            List<String> rawValues,
+            String name,
+            UnaryOperator<String> normalizer,
+            boolean enforceRawTokenLimit) {
         if (rawValues == null || rawValues.isEmpty()) {
             return List.of();
         }
         LinkedHashSet<String> ids = new LinkedHashSet<>();
+        int rawTokenCount = 0;
         for (String raw : rawValues) {
             if (raw == null || raw.isBlank()) {
                 throw new BadRequestException("Invalid " + name);
@@ -122,7 +176,11 @@ public class PlaceQueryService {
                 if (token.isEmpty() || token.length() > 255) {
                     throw new BadRequestException("Invalid " + name);
                 }
-                ids.add(lowercase ? token.toLowerCase(Locale.ROOT) : token);
+                rawTokenCount++;
+                if (enforceRawTokenLimit && rawTokenCount > MAX_FILTER_IDS) {
+                    throw new BadRequestException("Too many " + name);
+                }
+                ids.add(normalizer.apply(token));
             }
         }
         if (ids.size() > MAX_FILTER_IDS) {
@@ -172,7 +230,8 @@ public class PlaceQueryService {
         List<String> roles = CurrentUserContext.getRoles();
         if (roles == null || !roles.contains("ADMIN")) throw new ForbiddenException("Admin role required");
         if (patch == null || (patch.name() == null && patch.primaryCategoryId() == null
-                && patch.secondaryCategoryIds() == null && patch.businessStatus() == null && patch.location() == null)) {
+                && patch.secondaryCategoryIds() == null && patch.businessStatus() == null
+                && patch.location() == null && patch.priceLevel() == null && patch.areaId() == null)) {
             throw new BadRequestException("At least one Place field is required");
         }
         if (patch.name() != null && (patch.name().isBlank() || patch.name().strip().length() > 255)) {
@@ -199,6 +258,26 @@ public class PlaceQueryService {
                     && location.longitude() >= -180 && location.longitude() <= 180;
             if (!validCoordinates) throw new BadRequestException("Invalid coordinates");
         }
-        return places.update(id, patch);
+        String normalizedPriceLevel = patch.priceLevel() == null
+                ? null
+                : PlacePriceLevel.parse(patch.priceLevel()).name();
+        String normalizedAreaId = null;
+        if (patch.areaId() != null) {
+            normalizedAreaId = patch.areaId().trim().toLowerCase(Locale.ROOT);
+            if (normalizedAreaId.isEmpty() || normalizedAreaId.length() > 255) {
+                throw new BadRequestException("Invalid areaId");
+            }
+        }
+        PlacePatchRequest normalizedPatch = (patch.priceLevel() == null && patch.areaId() == null)
+                ? patch
+                : new PlacePatchRequest(
+                        patch.name(),
+                        patch.primaryCategoryId(),
+                        patch.secondaryCategoryIds(),
+                        patch.businessStatus(),
+                        patch.location(),
+                        normalizedPriceLevel,
+                        normalizedAreaId);
+        return places.update(id, normalizedPatch);
     }
 }
