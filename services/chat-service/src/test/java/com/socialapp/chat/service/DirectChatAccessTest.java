@@ -125,13 +125,45 @@ class DirectChatAccessTest {
     }
 
     @Test
-    void groupMessagesOnlyNeedMembership() {
-        Conversation group = Conversation.builder()
+    void groupMessagesNeedMembershipAndNoBlockWithAnyOtherMember() {
+        Conversation group = group();
+        when(relationships.get("s", "a")).thenReturn(new Relationship(false, true));
+        when(relationships.get("s", "c")).thenReturn(new Relationship(false, true));
+        assertThat(access.requireCanSend(group, "s")).isEqualTo("s");
+        assertThatThrownBy(() -> access.requireCanSend(group, "outsider")).isInstanceOf(ForbiddenException.class);
+    }
+
+    @Test
+    void groupSendIsRefusedWhenAnyMemberPairIsBlockedInEitherDirection() {
+        Conversation group = group();
+        // relationships.get(x, y) reports a Block in either direction (user-service), so (s, a) covers both.
+        when(relationships.get("s", "a")).thenReturn(new Relationship(true, false));
+        when(relationships.get("s", "c")).thenReturn(new Relationship(false, true));
+        assertCode(() -> access.requireCanSend(group, "s"), DirectChatAccess.BLOCKED);
+
+        // The blocked user (a) sending is refused the same way: the lookup is for the pair (a, s).
+        when(relationships.get("a", "s")).thenReturn(new Relationship(true, false));
+        when(relationships.get("a", "c")).thenReturn(new Relationship(false, true));
+        assertCode(() -> access.requireCanSend(group, "a"), DirectChatAccess.BLOCKED);
+    }
+
+    @Test
+    void groupSendFailsClosedWhenTheRelationshipCannotBeChecked() {
+        Conversation group = group();
+        when(relationships.get("s", "a")).thenThrow(new RuntimeException("user-service down"));
+        when(relationships.get("s", "c")).thenReturn(new Relationship(false, true));
+        assertThatThrownBy(() -> access.requireCanSend(group, "s")).isInstanceOf(ServiceUnavailableException.class);
+
+        org.mockito.Mockito.doReturn(null).when(relationships).get("s", "a");
+        assertThatThrownBy(() -> access.requireCanSend(group, "s")).isInstanceOf(ServiceUnavailableException.class);
+    }
+
+    private static Conversation group() {
+        return Conversation.builder()
                 .id("g")
                 .type(ConversationType.GROUP)
-                .participantIds(new ArrayList<>(List.of("a", "b", "c")))
+                .participantIds(new ArrayList<>(List.of("s", "a", "c")))
                 .build();
-        assertThatCode(() -> access.requireCanSend(group, "a")).doesNotThrowAnyException();
     }
 
     private static Conversation conversation(String id, String fanpageId, String requestId, String a, String b) {

@@ -1,4 +1,5 @@
 import type { ThreadLockReason } from "./chat-request-contract.ts";
+import type { FanpageReviewReply } from "./place-contract.ts";
 import type { DeepReviewDraftRow, PlaceTarget } from "./place-post-contract.ts";
 import type { ProfileGender } from "./profile-contract.ts";
 export type { Locale } from "./i18n.ts";
@@ -62,6 +63,7 @@ export type PostPermissions = {
   canReact: boolean;
   canComment: boolean;
   canRate: boolean;
+  canFanpageReply?: boolean;
 };
 export type Post = {
   permissions?: PostPermissions;
@@ -74,6 +76,7 @@ export type Post = {
   editCount?: number;
   authorScore?: number;
   reviewAttributes?: { attributeId: string; score: number }[];
+  fanpageReplies?: FanpageReviewReply[];
   accessMode?: string;
   sharedPostId?: string;
   commentCount?: number;

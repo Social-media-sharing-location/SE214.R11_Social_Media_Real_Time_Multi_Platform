@@ -354,6 +354,21 @@ export function FanpageDetail({ id }: { id: string }) {
             </div>
 
             <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {page.verified && page.officialPlaceId && canPost && (
+                <Link
+                  href={`/places/${encodeURIComponent(page.officialPlaceId)}?actingFanpageId=${encodeURIComponent(page.id)}`}
+                  data-testid="fanpage-goto-branch-reviews"
+                  className="inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-semibold border transition-colors"
+                  style={{
+                    borderColor: "var(--border-accent)",
+                    backgroundColor: "var(--accent-soft)",
+                    color: "var(--accent-ink)",
+                  }}
+                >
+                  {t("fanpage.gotoBranchReviews")}
+                </Link>
+              )}
+
               {canPost && isOfficial && (
                 <Link
                   href={`/messages?fanpage=${encodeURIComponent(page.id)}`}
@@ -632,6 +647,7 @@ export function FanpageDetail({ id }: { id: string }) {
           page={page}
           officialPlace={officialPlace}
           isOwner={isOwner}
+          isManager={isManager}
         />
       )}
 
@@ -640,7 +656,13 @@ export function FanpageDetail({ id }: { id: string }) {
       )}
 
       {activeTab === "admins" && (
-        <FanpageAdminsPanel page={page} isOwner={isOwner} />
+        <FanpageAdminsPanel
+          page={page}
+          isOwner={isOwner}
+          isManager={isManager}
+          onPageUpdated={setPage}
+          onSelfLeft={() => setIsManager(false)}
+        />
       )}
 
       {activeTab === "followers" && (

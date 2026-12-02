@@ -83,6 +83,7 @@ function mergeHydratedPost(existing: Post | undefined, incoming: Post): Post {
           ...(typeof existing.editCount === "number" ? { editCount: existing.editCount } : {}),
           ...(typeof existing.authorScore === "number" ? { authorScore: existing.authorScore } : {}),
           ...(existing.reviewAttributes ? { reviewAttributes: existing.reviewAttributes } : {}),
+          ...(existing.fanpageReplies ? { fanpageReplies: existing.fanpageReplies } : {}),
           ...(existing.accessMode ? { accessMode: existing.accessMode } : {}),
           ...(existing.permissions ? { permissions: existing.permissions } : {}),
         }

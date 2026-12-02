@@ -15,6 +15,8 @@ export type ReviewCommunityRatingProps = {
   authenticated: boolean;
   canRate: boolean;
   placeClosed?: boolean;
+  actingFanpageId?: string | null;
+  fanpageModeHint?: string;
   locale?: Locale;
   refreshRevision?: number;
   onSummaryChange?: (summary: ReviewRatingSummary) => void;
@@ -39,6 +41,8 @@ export function ReviewCommunityRating({
   authenticated,
   canRate,
   placeClosed = false,
+  actingFanpageId,
+  fanpageModeHint,
   locale: localeProp,
   refreshRevision = 0,
   onSummaryChange,
@@ -49,22 +53,25 @@ export function ReviewCommunityRating({
   const t = (key: Parameters<typeof translate>[1], params?: Record<string, string | number>) =>
     translate(locale, key, params);
 
-  const [summaryState, setSummaryState] = useState<{ reviewId: string; summary: ReviewRatingSummary } | null>(null);
+  const normalizedFanpageId = actingFanpageId?.trim() || null;
+  const summaryKey = `${reviewId}:${normalizedFanpageId ?? ""}`;
+
+  const [summaryState, setSummaryState] = useState<{ key: string; summary: ReviewRatingSummary } | null>(null);
   const [uiState, setUiState] = useState<{
-    reviewId: string;
+    key: string;
     submitting: boolean;
     error: string;
     savedNotice: string;
-  }>({ reviewId, submitting: false, error: "", savedNotice: "" });
+  }>({ key: summaryKey, submitting: false, error: "", savedNotice: "" });
 
-  const summary = summaryState?.reviewId === reviewId ? summaryState.summary : null;
-  const submitting = uiState.reviewId === reviewId ? uiState.submitting : false;
-  const error = uiState.reviewId === reviewId ? uiState.error : "";
-  const savedNotice = uiState.reviewId === reviewId ? uiState.savedNotice : "";
+  const summary = summaryState?.key === summaryKey ? summaryState.summary : null;
+  const submitting = uiState.key === summaryKey ? uiState.submitting : false;
+  const error = uiState.key === summaryKey ? uiState.error : "";
+  const savedNotice = uiState.key === summaryKey ? uiState.savedNotice : "";
 
   const onSummaryChangeRef = useRef(onSummaryChange);
   const onRatedRef = useRef(onRated);
-  const latestReviewIdRef = useRef(reviewId);
+  const latestKeyRef = useRef(summaryKey);
   const pendingKeyRef = useRef<{ reviewId: string; score: number; key: string } | null>(null);
   const fetchSeqRef = useRef(0);
 
@@ -74,19 +81,23 @@ export function ReviewCommunityRating({
   }, [onSummaryChange, onRated]);
 
   useEffect(() => {
-    latestReviewIdRef.current = reviewId;
+    latestKeyRef.current = summaryKey;
     if (!reviewId || typeof api?.request !== "function") return;
     let active = true;
     const seq = ++fetchSeqRef.current;
+    const targetKey = summaryKey;
+    const query = normalizedFanpageId
+      ? `?actingFanpageId=${encodeURIComponent(normalizedFanpageId)}`
+      : "";
     void api
-      .request<unknown>(`/api/reviews/${encodeURIComponent(reviewId)}/rating-summary`, {
-        anonymous: !authenticated,
+      .request<unknown>(`/api/reviews/${encodeURIComponent(reviewId)}/rating-summary${query}`, {
+        anonymous: !authenticated && !normalizedFanpageId,
       })
       .then(raw => {
         if (!active || seq !== fetchSeqRef.current) return;
         const parsed = parseReviewRatingSummary(raw);
         if (parsed) {
-          setSummaryState({ reviewId, summary: parsed });
+          setSummaryState({ key: targetKey, summary: parsed });
           onSummaryChangeRef.current?.(parsed);
         }
       })
@@ -100,7 +111,7 @@ export function ReviewCommunityRating({
     return () => {
       active = false;
     };
-  }, [reviewId, authenticated, refreshRevision]);
+  }, [reviewId, authenticated, normalizedFanpageId, summaryKey, refreshRevision]);
 
   const effectiveAuthorScore = summary?.authorScore ?? (typeof authorScore === "number" ? authorScore : null);
   const effectiveReviewScore = summary?.reviewScore ?? effectiveAuthorScore;
@@ -108,14 +119,15 @@ export function ReviewCommunityRating({
   const communityAverage = summary?.communityAverage ?? null;
   const weight = summary?.weight ?? 1;
   const myScore = summary?.myScore ?? null;
-  const interactive = authenticated && !own && canRate && !placeClosed;
+  const interactive = authenticated && !own && canRate && !placeClosed && !normalizedFanpageId;
 
   if (effectiveReviewScore === null && !summary) return null;
 
   async function handleRate(score: number) {
     if (!interactive || submitting) return;
     const targetReviewId = reviewId;
-    setUiState({ reviewId: targetReviewId, submitting: true, error: "", savedNotice: "" });
+    const targetKey = summaryKey;
+    setUiState({ key: targetKey, submitting: true, error: "", savedNotice: "" });
     const key =
       pendingKeyRef.current?.reviewId === targetReviewId && pendingKeyRef.current.score === score
         ? pendingKeyRef.current.key
@@ -135,9 +147,9 @@ export function ReviewCommunityRating({
       if (pendingKeyRef.current?.reviewId === targetReviewId && pendingKeyRef.current.key === key) {
         pendingKeyRef.current = null;
       }
-      if (latestReviewIdRef.current !== targetReviewId) return;
-      setSummaryState({ reviewId: targetReviewId, summary: next });
-      setUiState({ reviewId: targetReviewId, submitting: false, error: "", savedNotice: t("rating.savedToast") });
+      if (latestKeyRef.current !== targetKey) return;
+      setSummaryState({ key: targetKey, summary: next });
+      setUiState({ key: targetKey, submitting: false, error: "", savedNotice: t("rating.savedToast") });
       onSummaryChangeRef.current?.(next);
       onRatedRef.current?.(next);
     } catch (cause) {
@@ -149,21 +161,22 @@ export function ReviewCommunityRating({
       ) {
         pendingKeyRef.current = null;
       }
-      if (latestReviewIdRef.current !== targetReviewId) return;
+      if (latestKeyRef.current !== targetKey) return;
       setUiState(prev =>
-        prev.reviewId === targetReviewId
+        prev.key === targetKey
           ? { ...prev, submitting: false, error: mapTypedPostError(cause, "rating", locale), savedNotice: "" }
           : prev,
       );
     } finally {
-      if (latestReviewIdRef.current === targetReviewId) {
-        setUiState(prev => (prev.reviewId === targetReviewId && prev.submitting ? { ...prev, submitting: false } : prev));
+      if (latestKeyRef.current === targetKey) {
+        setUiState(prev => (prev.key === targetKey && prev.submitting ? { ...prev, submitting: false } : prev));
       }
     }
   }
 
   let statusHint = "";
   if (placeClosed) statusHint = t("rating.closedDisabled");
+  else if (normalizedFanpageId && fanpageModeHint) statusHint = fanpageModeHint;
   else if (own) statusHint = t("rating.ownDisabled");
   else if (!authenticated) statusHint = t("rating.guestPrompt");
   else if (!canRate) statusHint = t("rating.anonymousDisabled");

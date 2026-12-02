@@ -1,0 +1,421 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
+import { test } from 'node:test';
+import ts from 'typescript';
+import * as i18n from '../src/lib/i18n.ts';
+import * as contract from '../src/lib/admin-dashboard-contract.ts';
+
+const jsx = (type, props, key) => ({ type, props, key });
+const flatten = tree => {
+  if (Array.isArray(tree)) return tree.flatMap(flatten);
+  if (!tree || typeof tree !== 'object') return [];
+  if (typeof tree.type === 'function') return flatten(tree.type(tree.props ?? {}));
+  return [tree, ...flatten(tree.props?.children)];
+};
+
+const textOf = node =>
+  flatten(node)
+    .flatMap(n => {
+      const c = n.props?.children;
+      if (typeof c === 'string' || typeof c === 'number') return [String(c)];
+      if (Array.isArray(c)) return c.filter(x => typeof x === 'string' || typeof x === 'number').map(String);
+      return [];
+    })
+    .join(' ');
+
+function loadTsx(relativePath, mocks = {}) {
+  const exports = {};
+  runInNewContext(
+    ts.transpileModule(readFileSync(new URL(relativePath, import.meta.url), 'utf8'), {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true },
+    }).outputText,
+    {
+      exports,
+      process: { env: {} },
+      require: name => {
+        if (name === 'react/jsx-runtime') return { jsx, jsxs: jsx, Fragment: 'fragment' };
+        if (name.endsWith('.css')) return {};
+        if (name in mocks) return mocks[name];
+        return new Proxy({}, { get: (_, key) => key });
+      },
+    },
+  );
+  return exports;
+}
+
+function makeHarness(initialStates = []) {
+  let stateIdx = 0;
+  let effectIdx = 0;
+  let refIdx = 0;
+  const states = [...initialStates];
+  const refs = [];
+  const prevDeps = [];
+  const cleanups = [];
+  const pendingEffects = [];
+
+  const useState = init => {
+    const i = stateIdx++;
+    if (!(i in states)) states[i] = typeof init === 'function' ? init() : init;
+    const setter = next => {
+      states[i] = typeof next === 'function' ? next(states[i]) : next;
+    };
+    return [states[i], setter];
+  };
+  const useRef = init => {
+    const i = refIdx++;
+    if (!(i in refs)) refs[i] = { current: init };
+    return refs[i];
+  };
+  const useEffect = (cb, deps) => {
+    const i = effectIdx++;
+    const prev = prevDeps[i];
+    const changed = !prev || !deps || prev.length !== deps.length || deps.some((d, j) => !Object.is(d, prev[j]));
+    if (changed) {
+      prevDeps[i] = deps ? [...deps] : undefined;
+      pendingEffects.push({ i, cb });
+    }
+  };
+
+  return {
+    reset() {
+      stateIdx = 0;
+      effectIdx = 0;
+      refIdx = 0;
+    },
+    states,
+    async flushEffects() {
+      while (pendingEffects.length > 0) {
+        const { i, cb } = pendingEffects.shift();
+        if (typeof cleanups[i] === 'function') cleanups[i]();
+        cleanups[i] = cb();
+      }
+      await new Promise(resolve => setTimeout(resolve, 15));
+    },
+    react: {
+      useState,
+      useEffect,
+      useRef,
+      useCallback: fn => fn,
+      useMemo: fn => fn(),
+    },
+  };
+}
+
+const sampleReport = {
+  id: 'rep-1',
+  reporterId: 'user-2',
+  targetType: 'POST',
+  targetId: 'post-1',
+  reason: 'SPAM',
+  description: 'Spam link',
+  status: 'PENDING',
+  reviewedBy: null,
+  reviewedAt: null,
+  resolutionNote: null,
+  createdAt: '2026-11-28T08:00:00Z',
+};
+
+const sampleAudit = {
+  id: 'aud-1',
+  actorId: 'admin-1',
+  action: 'ACCOUNT_BAN',
+  targetType: 'ACCOUNT',
+  targetId: 'user-4',
+  outcome: 'SUCCESS',
+  reason: 'Spamming',
+  detail: 'REFRESH_TOKENS_REVOKED:1',
+  sourceService: 'auth-service',
+  occurredAt: '2026-11-28T08:10:00Z',
+};
+
+function createAdminMocks(harness, { authorized = true, loading = false, error = '', locale = 'vi', apiOverrides = {} } = {}) {
+  const apiCalls = [];
+  const adminApi = {
+    listModerationReports: async params => {
+      apiCalls.push({ fn: 'listModerationReports', params });
+      return { content: [sampleReport], page: 0, size: params?.size ?? 20, totalElements: 1, totalPages: 1, last: true };
+    },
+    getModerationReport: async id => {
+      apiCalls.push({ fn: 'getModerationReport', id });
+      return sampleReport;
+    },
+    resolveModerationReport: async (id, input) => {
+      apiCalls.push({ fn: 'resolveModerationReport', id, input });
+      return { ...sampleReport, status: input.action === 'REMOVE_CONTENT' ? 'ACTION_TAKEN' : 'DISMISSED', reviewedBy: 'admin-1', resolutionNote: input.note ?? null };
+    },
+    listAdminAuditLogs: async params => {
+      apiCalls.push({ fn: 'listAdminAuditLogs', params });
+      return { content: [sampleAudit], page: 0, size: params?.size ?? 20, totalElements: 1, totalPages: 1, last: true };
+    },
+    banAccount: async (accountId, reason) => {
+      apiCalls.push({ fn: 'banAccount', accountId, reason });
+      return { accountId, status: 'BANNED' };
+    },
+    unbanAccount: async (accountId, reason) => {
+      apiCalls.push({ fn: 'unbanAccount', accountId, reason });
+      return { accountId, status: 'ACTIVE' };
+    },
+    fetchAdminQueueOverview: async () => {
+      apiCalls.push({ fn: 'fetchAdminQueueOverview' });
+      return {
+        pendingProposals: { ok: true, count: 2 },
+        pendingVerifications: { ok: true, count: 3 },
+      };
+    },
+    ...apiOverrides,
+  };
+
+  const mod = loadTsx('../src/components/admin-dashboard.tsx', {
+    react: harness.react,
+    'next/link': { __esModule: true, default: 'a' },
+    'lucide-react': new Proxy({}, { get: (_, k) => String(k) }),
+    './social-provider': { useSocial: () => ({ locale, setLocale() {} }) },
+    './system-admin-access': {
+      useSystemAdminAccess: () => ({ version: 1, authorized, loading, error, retry() {} }),
+    },
+    '@/lib/api-client': { api: { getVersion: () => 1 } },
+    '@/lib/i18n': i18n,
+    '@/lib/admin-dashboard-contract': contract,
+    '@/lib/admin-dashboard-api': adminApi,
+    '@/components/ui/button': { Button: 'button' },
+    '@/components/ui/input': { Input: 'input' },
+    '@/components/ui/textarea': { Textarea: 'textarea' },
+  });
+  return { mod, apiCalls };
+}
+
+test('AdminDashboard denies non-admin/guest with role="alert" and triggers zero admin API requests', () => {
+  const harness = makeHarness();
+  const { mod, apiCalls } = createAdminMocks(harness, { authorized: false });
+  const tree = mod.AdminDashboard();
+  const nodes = flatten(tree);
+  assert.ok(nodes.some(n => n.props?.['data-testid'] === 'admin-access-denied' && n.props?.role === 'alert'));
+  assert.equal(apiCalls.length, 0);
+});
+
+test('AdminDashboard renders loading and retryable role error states before mounting content', () => {
+  const loadingHarness = makeHarness();
+  const loadingRes = createAdminMocks(loadingHarness, { authorized: false, loading: true });
+  assert.ok(flatten(loadingRes.mod.AdminDashboard()).some(n => n.props?.['data-testid'] === 'admin-loading-access'));
+  assert.equal(loadingRes.apiCalls.length, 0);
+
+  const errHarness = makeHarness();
+  const errRes = createAdminMocks(errHarness, { authorized: false, error: 'Auth service unreachable' });
+  const errNodes = flatten(errRes.mod.AdminDashboard());
+  assert.ok(errNodes.some(n => n.props?.role === 'alert' && textOf(n).includes('Auth service unreachable')));
+  assert.equal(errRes.apiCalls.length, 0);
+});
+
+test('AdminDashboardContent renders 4 KPI cards with source/formula badges, quick links, and 3 tabs without refetching on locale toggle', async () => {
+  let locale = 'vi';
+  const harness = makeHarness();
+  const apiCalls = [];
+  const mod = loadTsx('../src/components/admin-dashboard.tsx', {
+    react: harness.react,
+    'next/link': { __esModule: true, default: 'a' },
+    'lucide-react': new Proxy({}, { get: (_, k) => String(k) }),
+    './social-provider': { useSocial: () => ({ locale, setLocale() {} }) },
+    './system-admin-access': {
+      useSystemAdminAccess: () => ({ version: 5, authorized: true, loading: false, error: '', retry() {} }),
+    },
+    '@/lib/api-client': { api: { getVersion: () => 5 } },
+    '@/lib/i18n': i18n,
+    '@/lib/admin-dashboard-contract': contract,
+    '@/lib/admin-dashboard-api': {
+      listModerationReports: async params => {
+        apiCalls.push(['reports', params]);
+        return { content: [sampleReport], page: 0, size: params?.size ?? 20, totalElements: 1, totalPages: 1, last: true };
+      },
+      getModerationReport: async () => sampleReport,
+      resolveModerationReport: async () => sampleReport,
+      listAdminAuditLogs: async params => {
+        apiCalls.push(['audit', params]);
+        return { content: [sampleAudit], page: 0, size: params?.size ?? 20, totalElements: 1, totalPages: 1, last: true };
+      },
+      banAccount: async () => ({ accountId: 'user-2', status: 'BANNED' }),
+      unbanAccount: async () => ({ accountId: 'user-2', status: 'ACTIVE' }),
+      fetchAdminQueueOverview: async () => {
+        apiCalls.push(['queues']);
+        return { pendingProposals: { ok: true, count: 2 }, pendingVerifications: { ok: true, count: 3 } };
+      },
+    },
+    '@/components/ui/button': { Button: 'button' },
+    '@/components/ui/input': { Input: 'input' },
+    '@/components/ui/textarea': { Textarea: 'textarea' },
+  });
+
+  const wrapper = mod.AdminDashboard();
+  assert.equal(wrapper.key, 5);
+  assert.equal(wrapper.props.version, 5);
+
+  harness.reset();
+  mod.AdminDashboardContent({ version: 5 });
+  await harness.flushEffects();
+  harness.reset();
+  const viTree = mod.AdminDashboardContent({ version: 5 });
+  const viNodes = flatten(viTree);
+  const viText = textOf(viNodes);
+
+  assert.ok(viNodes.some(n => n.props?.['data-testid'] === 'kpi-pending-reports'));
+  assert.ok(viNodes.some(n => n.props?.['data-testid'] === 'kpi-total-reports'));
+  assert.ok(viNodes.some(n => n.props?.['data-testid'] === 'kpi-audit-logs'));
+  assert.ok(viNodes.some(n => n.props?.['data-testid'] === 'kpi-pending-queues'));
+  assert.ok(viNodes.some(n => n.props?.['data-testid'] === 'admin-quicklink-proposals' && n.props?.href === '/proposals/admin'));
+  assert.ok(viNodes.some(n => n.props?.['data-testid'] === 'admin-quicklink-verifications' && n.props?.href === '/pages/verifications/admin'));
+  assert.match(viText, /\/api\/moderation\/reports/);
+  assert.match(viText, /\/api\/moderation\/audit-logs/);
+  assert.equal(viNodes.filter(n => n.props?.['data-admin-tab']).length, 3);
+
+  const callsBeforeLocale = apiCalls.length;
+  locale = 'en';
+  harness.reset();
+  const enTree = mod.AdminDashboardContent({ version: 5 });
+  await harness.flushEffects();
+  assert.equal(apiCalls.length, callsBeforeLocale, 'locale toggle must not trigger extra API fetches');
+  assert.match(textOf(enTree), /Pending reports/);
+});
+
+test('AdminDashboardContent validates account ban reason client-side and handles CANNOT_BAN_SELF / 409 errors', async () => {
+  const harness = makeHarness();
+  const { mod, apiCalls } = createAdminMocks(harness, {
+    apiOverrides: {
+      banAccount: async () => {
+        throw { status: 400, code: 'CANNOT_BAN_SELF', message: 'Admins cannot ban their own account' };
+      },
+    },
+  });
+
+  harness.reset();
+  mod.AdminDashboardContent({ version: 1 });
+  await harness.flushEffects();
+
+  // Switch to accounts tab
+  harness.reset();
+  let nodes = flatten(mod.AdminDashboardContent({ version: 1 }));
+  const accountsTab = nodes.find(n => n.props?.['data-admin-tab'] === 'accounts');
+  assert.ok(accountsTab);
+  accountsTab.props.onClick();
+
+  // Submit blank account reason -> blocked client-side, zero banAccount call
+  harness.reset();
+  nodes = flatten(mod.AdminDashboardContent({ version: 1 }));
+  const idInput = nodes.find(n => n.props?.['data-testid'] === 'account-id-input');
+  assert.ok(idInput);
+  idInput.props.onChange({ target: { value: 'admin-1' } });
+  harness.reset();
+  nodes = flatten(mod.AdminDashboardContent({ version: 1 }));
+  await nodes.find(n => n.props?.['data-testid'] === 'account-ban-btn').props.onClick();
+  await new Promise(resolve => setTimeout(resolve, 15));
+  assert.equal(apiCalls.some(c => c.fn === 'banAccount'), false);
+
+  // Fill reason and trigger CANNOT_BAN_SELF -> surfaces alert
+  harness.reset();
+  nodes = flatten(mod.AdminDashboardContent({ version: 1 }));
+  nodes.find(n => n.props?.['data-testid'] === 'account-reason-input').props.onChange({ target: { value: 'Self test' } });
+  harness.reset();
+  nodes = flatten(mod.AdminDashboardContent({ version: 1 }));
+  await nodes.find(n => n.props?.['data-testid'] === 'account-ban-btn').props.onClick();
+  await new Promise(resolve => setTimeout(resolve, 15));
+  harness.reset();
+  const errNodes = flatten(mod.AdminDashboardContent({ version: 1 }));
+  const alertNode = errNodes.find(n => n.props?.role === 'alert');
+  assert.ok(alertNode && /tự khóa|own account/i.test(textOf(alertNode)));
+});
+
+test('AdminDashboardContent disables REMOVE_CONTENT for retired targetTypes and syncs 409 REPORT_ALREADY_RESOLVED', async () => {
+  const retiredReport = { ...sampleReport, id: 'rep-retired', targetType: 'REEL', targetId: 'reel-1' };
+  const harness = makeHarness();
+  let getCalls = 0;
+  const { mod } = createAdminMocks(harness, {
+    apiOverrides: {
+      listModerationReports: async params => ({
+        content: [sampleReport, retiredReport],
+        page: 0,
+        size: params?.size ?? 20,
+        totalElements: 2,
+        totalPages: 1,
+        last: true,
+      }),
+      getModerationReport: async id => {
+        getCalls++;
+        if (id === 'rep-1') {
+          return { ...sampleReport, status: 'DISMISSED', reviewedBy: 'admin-1', resolutionNote: 'Already handled' };
+        }
+        return retiredReport;
+      },
+      resolveModerationReport: async () => {
+        throw { status: 409, code: 'REPORT_ALREADY_RESOLVED', message: 'Report has already been resolved' };
+      },
+    },
+  });
+
+  harness.reset();
+  mod.AdminDashboardContent({ version: 1 });
+  await harness.flushEffects();
+
+  // Trigger 409 REPORT_ALREADY_RESOLVED on rep-1 -> reloads detail via getModerationReport and updates status
+  harness.reset();
+  let nodes = flatten(mod.AdminDashboardContent({ version: 1 }));
+  await nodes.find(n => n.props?.['data-testid'] === 'report-dismiss-btn').props.onClick();
+  await new Promise(resolve => setTimeout(resolve, 15));
+  assert.ok(getCalls >= 1);
+
+  harness.reset();
+  nodes = flatten(mod.AdminDashboardContent({ version: 1 }));
+  assert.equal(nodes.find(n => n.props?.['data-testid'] === 'selected-report-status')?.props?.['data-status'], 'DISMISSED');
+  assert.ok(nodes.some(n => n.props?.role === 'alert' && /đã được xử lý|resolved/i.test(textOf(n))));
+
+  // Select retired REEL report -> REMOVE_CONTENT button is disabled
+  await nodes.find(n => n.props?.['data-testid'] === 'report-row-rep-retired').props.onClick();
+  await new Promise(resolve => setTimeout(resolve, 15));
+  harness.reset();
+  nodes = flatten(mod.AdminDashboardContent({ version: 1 }));
+  assert.equal(nodes.find(n => n.props?.['data-testid'] === 'report-remove-btn')?.props?.disabled, true);
+});
+
+test('AdminDashboardContent clears draft resolutionNote when switching to a different report', async () => {
+  const secondReport = { ...sampleReport, id: 'rep-2', targetId: 'post-2' };
+  const harness = makeHarness();
+  const { mod } = createAdminMocks(harness, {
+    apiOverrides: {
+      listModerationReports: async params => ({
+        content: [sampleReport, secondReport],
+        page: 0,
+        size: params?.size ?? 20,
+        totalElements: 2,
+        totalPages: 1,
+        last: true,
+      }),
+      getModerationReport: async id => (id === 'rep-2' ? secondReport : sampleReport),
+    },
+  });
+
+  harness.reset();
+  mod.AdminDashboardContent({ version: 1 });
+  await harness.flushEffects();
+
+  // Type a draft resolutionNote on rep-1
+  harness.reset();
+  let nodes = flatten(mod.AdminDashboardContent({ version: 1 }));
+  const noteField = nodes.find(n => n.props?.['data-testid'] === 'report-resolution-note');
+  assert.ok(noteField);
+  noteField.props.onChange({ target: { value: 'Draft note for rep-1' } });
+
+  harness.reset();
+  nodes = flatten(mod.AdminDashboardContent({ version: 1 }));
+  assert.equal(
+    nodes.find(n => n.props?.['data-testid'] === 'report-resolution-note')?.props?.value,
+    'Draft note for rep-1',
+  );
+
+  // Switch to rep-2 -> draft resolutionNote must clear
+  await nodes.find(n => n.props?.['data-testid'] === 'report-row-rep-2').props.onClick();
+  await new Promise(resolve => setTimeout(resolve, 15));
+  harness.reset();
+  nodes = flatten(mod.AdminDashboardContent({ version: 1 }));
+  assert.equal(
+    nodes.find(n => n.props?.['data-testid'] === 'report-resolution-note')?.props?.value,
+    '',
+  );
+});

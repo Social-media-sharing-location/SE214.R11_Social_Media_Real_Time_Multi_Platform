@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { AlertTriangle, Bookmark, ExternalLink, Lock, MapPin, Star } from "lucide-react";
+import { AlertTriangle, BadgeCheck, Bookmark, Building2, ExternalLink, Lock, MapPin, Star } from "lucide-react";
 import { api, ApiError, SessionChangedError } from "@/lib/api-client";
 import { useSocial } from "@/components/social-provider";
 import { PlaceMap } from "@/components/place-map";
@@ -10,8 +10,16 @@ import type { MapStatus } from "@/lib/place-map";
 import { SecureImage } from "@/components/secure-media";
 import { PlaceAttributesSummary } from "@/components/place-attributes-summary";
 import { ReviewCommunityRating } from "@/components/review-community-rating";
+import {
+  FanpageRepliesList,
+  FanpageReplyComposer,
+  mergeFanpageReply,
+} from "@/components/fanpage-review-replies";
+import { PlaceOfficialFanpageSection } from "@/components/place-official-fanpage";
 import { Button } from "@/components/ui/button";
 import { DEFAULT_LOCALE, resolveLocaleTools, translate, type CopyKey, type Locale } from "@/lib/i18n";
+import { getPlaceFanpageProfile, isManagedFanpage } from "@/lib/fanpage-api";
+import type { FanpagePlaceProfileDto } from "@/lib/fanpage-contract";
 import {
   buildGoogleMapsDirectionsUrl,
   businessStatusLabel,
@@ -21,6 +29,7 @@ import {
   parsePlaceDetail,
   parsePlacePostPage,
   parsePlaceRating,
+  type FanpageReviewReply,
   type PlaceDetail as PlaceDetailData,
   type PlacePostPage,
   type PlacePostRead,
@@ -41,6 +50,10 @@ type SubSectionState<T> =
   | { key: string; status: "unavailable" }
   | { key: string; status: "error"; message: string }
   | { key: string; status: "ready"; data: T };
+
+type OfficialFanpageLoadState =
+  | { key: string; status: "loading" }
+  | { key: string; status: "ready"; profile: FanpagePlaceProfileDto | null; isManager: boolean };
 
 function formatPublishedAt(value?: string, locale: Locale = "vi"): string | null {
   if (!value) return null;
@@ -96,6 +109,7 @@ function renderPlacePostCard(
   post: PlacePostRead,
   options: {
     authenticated: boolean;
+    activeFanpageId?: string | null;
     currentAccountId?: string;
     placeClosed: boolean;
     locale: Locale;
@@ -110,10 +124,13 @@ function renderPlacePostCard(
       placeId?: string,
     ) => Promise<ReviewRatingSummary>;
     onRated: () => void;
+    onReplyCreated?: (reviewId: string, reply: FanpageReviewReply) => void;
+    onPlaceClosed?: () => void;
   },
 ) {
   const {
     authenticated,
+    activeFanpageId,
     currentAccountId,
     placeClosed,
     locale,
@@ -123,8 +140,11 @@ function renderPlacePostCard(
     onToggleSave,
     submitRating,
     onRated,
+    onReplyCreated,
+    onPlaceClosed,
   } = options;
   const isEn = locale === "en";
+  const isFanpageMode = Boolean(activeFanpageId);
   if (post.accessMode === "ANONYMOUS_READ_ONLY") {
     const anonLabel = isEn ? "Anonymous user" : post.authorDisplay;
     return (
@@ -140,6 +160,9 @@ function renderPlacePostCard(
             </span>
           </div>
           {post.content && <p className="whitespace-pre-wrap text-sm text-foreground break-words">{post.content}</p>}
+          {post.postType === "REVIEW" && post.fanpageReplies && post.fanpageReplies.length > 0 && (
+            <FanpageRepliesList replies={post.fanpageReplies} locale={locale} />
+          )}
         </div>
       </article>
     );
@@ -224,63 +247,96 @@ function renderPlacePostCard(
             placeId={post.placeId}
             own={Boolean(currentAccountId && post.author.id === currentAccountId)}
             authenticated={authenticated}
-            canRate={post.permissions.canRate}
+            canRate={isFanpageMode ? false : post.permissions.canRate}
             placeClosed={placeClosed}
+            actingFanpageId={activeFanpageId}
+            fanpageModeHint={isFanpageMode ? t("rating.fanpageModeDisabled") : undefined}
             locale={locale}
             submitRating={submitRating}
             onRated={onRated}
           />
         )}
 
-        {authenticated && (
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-            <Link
-              href={`/post/${encodeURIComponent(post.postId)}`}
-              className="text-xs font-semibold hover:underline"
-              style={{ color: "var(--accent-ink)" }}
-            >
-              {isEn ? "View details" : "Xem chi tiết"}
-            </Link>
-            {onToggleSave && (() => {
-              const isSaved = savedIds.includes(post.postId);
-              const saveEligibility = canSavePost({
-                authenticated,
-                isSaved,
-                placeClosed,
-              });
-              return (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  data-testid="place-post-save-btn"
-                  data-post-id={post.postId}
-                  data-saved={isSaved ? "true" : "false"}
-                  aria-pressed={isSaved}
-                  aria-label={isSaved ? t("post.unsave") : t("post.save")}
-                  title={
-                    saveEligibility.reasonCode === "PLACE_CLOSED"
-                      ? t("saved.closedPlaceDisabled")
-                      : isSaved
-                        ? t("post.unsave")
-                        : t("post.save")
-                  }
-                  disabled={savingPostId === post.postId || !saveEligibility.allowed}
-                  onClick={() => onToggleSave(post.postId)}
-                  className="h-7 rounded-full px-2.5 gap-1.5 text-xs font-semibold"
-                  style={isSaved ? { backgroundColor: "var(--accent-soft)", color: "var(--accent-ink)" } : undefined}
-                >
-                  <Bookmark
-                    size={14}
-                    fill={isSaved ? "currentColor" : "none"}
-                    aria-hidden="true"
-                  />
-                  <span>{isSaved ? t("saved.buttonSaved") : t("saved.buttonSave")}</span>
-                </Button>
-              );
-            })()}
-          </div>
+        {post.postType === "REVIEW" && post.fanpageReplies && post.fanpageReplies.length > 0 && (
+          <FanpageRepliesList replies={post.fanpageReplies} locale={locale} />
         )}
+
+        {isFanpageMode &&
+          activeFanpageId &&
+          post.postType === "REVIEW" &&
+          post.permissions.canFanpageReply === true && (
+            <FanpageReplyComposer
+              reviewId={post.postId}
+              fanpageId={activeFanpageId}
+              locale={locale}
+              placeClosed={placeClosed}
+              onReplyCreated={reply => onReplyCreated?.(post.postId, reply)}
+              onPlaceClosed={onPlaceClosed}
+            />
+          )}
+
+        {authenticated && (() => {
+          const showPostLink = !(
+            isFanpageMode &&
+            post.visibility === "FRIENDS" &&
+            post.author.id !== currentAccountId
+          );
+          const showSaveButton = !isFanpageMode && Boolean(onToggleSave);
+          if (!showPostLink && !showSaveButton) return null;
+          return (
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              {showPostLink ? (
+                <Link
+                  href={`/post/${encodeURIComponent(post.postId)}`}
+                  className="text-xs font-semibold hover:underline"
+                  style={{ color: "var(--accent-ink)" }}
+                >
+                  {isEn ? "View details" : "Xem chi tiết"}
+                </Link>
+              ) : (
+                <span />
+              )}
+              {showSaveButton && onToggleSave && (() => {
+                const isSaved = savedIds.includes(post.postId);
+                const saveEligibility = canSavePost({
+                  authenticated,
+                  isSaved,
+                  placeClosed,
+                });
+                return (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    data-testid="place-post-save-btn"
+                    data-post-id={post.postId}
+                    data-saved={isSaved ? "true" : "false"}
+                    aria-pressed={isSaved}
+                    aria-label={isSaved ? t("post.unsave") : t("post.save")}
+                    title={
+                      saveEligibility.reasonCode === "PLACE_CLOSED"
+                        ? t("saved.closedPlaceDisabled")
+                        : isSaved
+                          ? t("post.unsave")
+                          : t("post.save")
+                    }
+                    disabled={savingPostId === post.postId || !saveEligibility.allowed}
+                    onClick={() => onToggleSave(post.postId)}
+                    className="h-7 rounded-full px-2.5 gap-1.5 text-xs font-semibold"
+                    style={isSaved ? { backgroundColor: "var(--accent-soft)", color: "var(--accent-ink)" } : undefined}
+                  >
+                    <Bookmark
+                      size={14}
+                      fill={isSaved ? "currentColor" : "none"}
+                      aria-hidden="true"
+                    />
+                    <span>{isSaved ? t("saved.buttonSaved") : t("saved.buttonSave")}</span>
+                  </Button>
+                );
+              })()}
+            </div>
+          );
+        })()}
       </div>
     </article>
   );
@@ -290,7 +346,13 @@ const subscribeVersion = (listener: () => void) => api.subscribe(listener);
 const getVersionSnapshot = () => api.getVersion();
 const getServerVersionSnapshot = () => -1;
 
-export function PlaceDetail({ id }: { id: string }) {
+export function PlaceDetail({
+  id,
+  initialActingFanpageId,
+}: {
+  id: string;
+  initialActingFanpageId?: string;
+}) {
   const social = useSocial();
   const { locale, t } = safeLocale(social);
   const isEn = locale === "en";
@@ -302,14 +364,32 @@ export function PlaceDetail({ id }: { id: string }) {
     getServerVersionSnapshot,
   );
   const sessionKey = `${session?.accountId ?? "guest"}:${version}`;
+  const scopeKey = `${id}:${sessionKey}`;
+  const normalizedInitialFanpageId = initialActingFanpageId?.trim() || null;
+  const initialScopedKey = normalizedInitialFanpageId
+    ? `${scopeKey}:${normalizedInitialFanpageId}`
+    : null;
   const requestSeq = useRef(0);
   const ratingSeq = useRef(0);
   const postsSeq = useRef(0);
+  const fanpageSeq = useRef(0);
+  const autoEnteredKeyRef = useRef<string | null>(null);
+  const dismissedInitialKeyRef = useRef<string | null>(null);
+  const unauthProbeRef = useRef<string | null>(null);
 
   const [primaryReload, setPrimaryReload] = useState(0);
   const [ratingReload, setRatingReload] = useState(0);
   const [postsReload, setPostsReload] = useState(0);
   const [savingPostId, setSavingPostId] = useState<string | null>(null);
+  const [rawFanpageState, setFanpageState] = useState<OfficialFanpageLoadState | null>(null);
+  const [rawFanpageMode, setFanpageMode] = useState<{
+    scopeKey: string;
+    activeFanpageId: string | null;
+  } | null>(null);
+  const [rawFanpageModeError, setFanpageModeError] = useState<{
+    scopeKey: string;
+    kind: "unauthorized";
+  } | null>(null);
   const savedIds = Array.isArray(social.saved) ? social.saved : [];
   const canToggleSave = typeof social.toggleSave === "function";
   const placeRevision = social.placeRevisions?.[id] ?? 0;
@@ -319,9 +399,31 @@ export function PlaceDetail({ id }: { id: string }) {
   });
   const mapPhase = rawMapPhase.id === id ? rawMapPhase.phase : "loading";
 
+  const fanpageState: OfficialFanpageLoadState =
+    rawFanpageState && rawFanpageState.key === scopeKey
+      ? rawFanpageState
+      : { key: scopeKey, status: "loading" };
+  const waitForInitialFanpage = Boolean(
+    authenticated && normalizedInitialFanpageId && fanpageState.status === "loading",
+  );
+  const fanpageProfile = fanpageState.status === "ready" ? fanpageState.profile : null;
+  const isOfficialManager = fanpageState.status === "ready" && fanpageState.isManager;
+  const activeFanpageId =
+    authenticated && rawFanpageMode && rawFanpageMode.scopeKey === scopeKey
+      ? rawFanpageMode.activeFanpageId
+      : null;
+  const isFanpageMode = Boolean(activeFanpageId);
+  const fanpageModeGuestHint = !authenticated && normalizedInitialFanpageId
+    ? t("place.fanpageModeGuestHint")
+    : "";
+  const fanpageModeUnauthorizedError =
+    rawFanpageModeError && rawFanpageModeError.scopeKey === scopeKey
+      ? t("place.fanpageModeUnauthorized")
+      : "";
+
   const primaryKey = `${id}:${sessionKey}:${primaryReload}`;
   const ratingKey = `${id}:${sessionKey}:${ratingReload}:${placeRevision}`;
-  const postsKey = `${id}:${sessionKey}:${postsReload}:${placeRevision}`;
+  const postsKey = `${id}:${sessionKey}:${activeFanpageId ?? "personal"}:${postsReload}:${placeRevision}`;
 
   const [rawPlaceState, setPlaceState] = useState<PrimaryState | null>(null);
   const [rawRatingState, setRatingState] = useState<SubSectionState<PlaceRating> | null>(null);
@@ -430,18 +532,25 @@ export function PlaceDetail({ id }: { id: string }) {
   }, [id, ratingKey, authenticated]);
 
   useEffect(() => {
+    if (waitForInitialFanpage) {
+      return;
+    }
     let active = true;
     const seq = ++postsSeq.current;
     const epoch = api.getVersion();
     const controller = typeof AbortController === "function" ? new AbortController() : null;
     const encodedId = encodeURIComponent(id);
+    const targetFanpageId = activeFanpageId;
+    const fanpageQuery = targetFanpageId
+      ? `&actingFanpageId=${encodeURIComponent(targetFanpageId)}`
+      : "";
 
     void api
       .request<unknown>(
-        `/api/places/${encodedId}/posts?page=0&size=20`,
+        `/api/places/${encodedId}/posts?page=0&size=20${fanpageQuery}`,
         controller
-          ? { signal: controller.signal, anonymous: !authenticated }
-          : { anonymous: !authenticated },
+          ? { signal: controller.signal, anonymous: !authenticated && !targetFanpageId }
+          : { anonymous: !authenticated && !targetFanpageId },
       )
       .then(raw => {
         if (!active || seq !== postsSeq.current || epoch !== api.getVersion()) return;
@@ -455,6 +564,14 @@ export function PlaceDetail({ id }: { id: string }) {
       .catch(error => {
         if (!active || seq !== postsSeq.current || epoch !== api.getVersion()) return;
         if (error instanceof SessionChangedError || isAbortError(error)) return;
+        if (error instanceof ApiError && error.status === 403 && targetFanpageId) {
+          if (initialScopedKey && targetFanpageId === normalizedInitialFanpageId) {
+            dismissedInitialKeyRef.current = initialScopedKey;
+          }
+          setFanpageMode({ scopeKey, activeFanpageId: null });
+          setFanpageModeError({ scopeKey, kind: "unauthorized" });
+          return;
+        }
         if (
           error instanceof ApiError &&
           (error.status === 404 || error.status === 501 || (!authenticated && error.status === 401))
@@ -473,7 +590,114 @@ export function PlaceDetail({ id }: { id: string }) {
       active = false;
       controller?.abort();
     };
-  }, [id, postsKey, authenticated]);
+  }, [
+    id,
+    postsKey,
+    authenticated,
+    activeFanpageId,
+    scopeKey,
+    normalizedInitialFanpageId,
+    initialScopedKey,
+    waitForInitialFanpage,
+  ]);
+
+  useEffect(() => {
+    let active = true;
+    const seq = ++fanpageSeq.current;
+    const epoch = api.getVersion();
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+
+    const loadOfficial = async () => {
+      let profile: FanpagePlaceProfileDto | null = null;
+      let isManager = false;
+      try {
+        if (typeof getPlaceFanpageProfile === "function") {
+          profile = await getPlaceFanpageProfile(
+            id,
+            controller
+              ? { anonymous: !authenticated, signal: controller.signal }
+              : { anonymous: !authenticated },
+          );
+        }
+      } catch (cause) {
+        if (!active || seq !== fanpageSeq.current || epoch !== api.getVersion()) return;
+        if (cause instanceof SessionChangedError || isAbortError(cause)) return;
+        profile = null;
+      }
+
+      if (!active || seq !== fanpageSeq.current || epoch !== api.getVersion()) return;
+
+      if (authenticated && profile?.officialVerified && profile.fanpageId) {
+        try {
+          if (typeof isManagedFanpage === "function") {
+            isManager = await isManagedFanpage(profile.fanpageId);
+          }
+        } catch (cause) {
+          if (!active || seq !== fanpageSeq.current || epoch !== api.getVersion()) return;
+          if (cause instanceof SessionChangedError || isAbortError(cause)) return;
+          isManager = false;
+        }
+      }
+
+      if (!active || seq !== fanpageSeq.current || epoch !== api.getVersion()) return;
+
+      setFanpageState({ key: scopeKey, status: "ready", profile, isManager });
+
+      if (authenticated && initialScopedKey && normalizedInitialFanpageId) {
+        const isAuthorizedInitial =
+          Boolean(profile?.officialVerified) &&
+          profile?.fanpageId === normalizedInitialFanpageId &&
+          isManager;
+
+        if (isAuthorizedInitial) {
+          if (
+            autoEnteredKeyRef.current !== initialScopedKey &&
+            dismissedInitialKeyRef.current !== initialScopedKey
+          ) {
+            autoEnteredKeyRef.current = initialScopedKey;
+            setFanpageMode({ scopeKey, activeFanpageId: normalizedInitialFanpageId });
+            setFanpageModeError(null);
+          }
+        } else if (unauthProbeRef.current !== initialScopedKey) {
+          try {
+            await api.request<unknown>(
+              `/api/places/${encodeURIComponent(id)}/posts?page=0&size=1&actingFanpageId=${encodeURIComponent(normalizedInitialFanpageId)}`,
+              controller
+                ? { signal: controller.signal, anonymous: false }
+                : { anonymous: false },
+            );
+            if (!active || seq !== fanpageSeq.current || epoch !== api.getVersion()) return;
+            unauthProbeRef.current = initialScopedKey;
+            if (profile?.officialVerified && profile.fanpageId === normalizedInitialFanpageId) {
+              setFanpageState({ key: scopeKey, status: "ready", profile, isManager: true });
+            }
+            if (dismissedInitialKeyRef.current !== initialScopedKey) {
+              autoEnteredKeyRef.current = initialScopedKey;
+              setFanpageMode({ scopeKey, activeFanpageId: normalizedInitialFanpageId });
+              setFanpageModeError(null);
+            }
+          } catch (probeError) {
+            if (!active || seq !== fanpageSeq.current || epoch !== api.getVersion()) return;
+            if (probeError instanceof SessionChangedError || isAbortError(probeError)) return;
+            unauthProbeRef.current = initialScopedKey;
+            if (
+              probeError instanceof ApiError &&
+              (probeError.status === 403 || probeError.status === 400)
+            ) {
+              setFanpageModeError({ scopeKey, kind: "unauthorized" });
+            }
+          }
+        }
+      }
+    };
+
+    void loadOfficial();
+
+    return () => {
+      active = false;
+      controller?.abort();
+    };
+  }, [id, scopeKey, authenticated, initialScopedKey, normalizedInitialFanpageId, primaryReload]);
 
   const mapPlace = placeState.status === "ready" ? placeState.data : null;
   const hasCoords = Boolean(
@@ -567,6 +791,21 @@ export function PlaceDetail({ id }: { id: string }) {
                 <span className="rounded-full border border-border px-3 py-0.5 text-xs font-semibold text-foreground">
                   {businessStatusLabel(place.businessStatus, locale)}
                 </span>
+                {fanpageProfile?.officialVerified && (
+                  <Link
+                    href={`/pages/${encodeURIComponent(fanpageProfile.fanpageId)}`}
+                    data-testid="place-official-fanpage-pill"
+                    className="inline-flex items-center gap-1 rounded-full border px-3 py-0.5 text-xs font-semibold no-underline hover:underline"
+                    style={{
+                      borderColor: "var(--border-accent)",
+                      backgroundColor: "var(--accent-soft)",
+                      color: "var(--accent-ink)",
+                    }}
+                  >
+                    <BadgeCheck size={12} aria-hidden="true" />
+                    <span>{fanpageProfile.fanpageName ?? t("fanpage.officialFallbackName")}</span>
+                  </Link>
+                )}
               </div>
             </div>
 
@@ -643,6 +882,114 @@ export function PlaceDetail({ id }: { id: string }) {
         </div>
       </section>
 
+      {fanpageModeGuestHint && !fanpageModeUnauthorizedError && (
+        <p
+          role="status"
+          className="rounded-2xl border px-3.5 py-2.5 text-xs font-medium m-0"
+          style={{
+            backgroundColor: "var(--surface-subtle)",
+            borderColor: "var(--border-subtle)",
+            color: "var(--text-sub)",
+          }}
+        >
+          {fanpageModeGuestHint}
+        </p>
+      )}
+
+      {fanpageModeUnauthorizedError && (
+        <div
+          role="alert"
+          data-testid="place-fanpage-mode-error"
+          className="rounded-2xl border px-3.5 py-2.5 text-xs font-medium"
+          style={{
+            backgroundColor: "color-mix(in srgb, var(--danger) 10%, var(--surface-subtle))",
+            borderColor: "color-mix(in srgb, var(--danger) 35%, var(--border-subtle))",
+            color: "var(--text-main)",
+          }}
+        >
+          {fanpageModeUnauthorizedError}
+        </div>
+      )}
+
+      {authenticated && isFanpageMode && (
+        <div data-testid="place-fanpage-mode-banner" className="bento-shell">
+          <div
+            className="bento-core p-3.5 flex flex-wrap items-center justify-between gap-3"
+            style={{
+              backgroundColor: "var(--accent-soft)",
+              borderColor: "var(--border-accent)",
+            }}
+          >
+            <div className="flex flex-col gap-0.5 min-w-0">
+              <span
+                className="inline-flex items-center gap-1.5 text-xs font-bold"
+                style={{ color: "var(--accent-ink)" }}
+              >
+                <Building2 size={14} aria-hidden="true" />
+                {t("place.fanpageModeBannerTitle", {
+                  name: fanpageProfile?.fanpageName ?? t("fanpage.officialFallbackName"),
+                })}
+              </span>
+              <span className="text-xs" style={{ color: "var(--text-main)" }}>
+                {t("place.fanpageModeBannerScope")}
+              </span>
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              data-testid="place-identity-switch-to-personal"
+              className="rounded-full text-xs shrink-0"
+              onClick={() => {
+                if (initialScopedKey) {
+                  dismissedInitialKeyRef.current = initialScopedKey;
+                }
+                setFanpageMode({ scopeKey, activeFanpageId: null });
+                setFanpageModeError(null);
+              }}
+            >
+              {t("place.identitySwitchToPersonal")}
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {authenticated && !isFanpageMode && fanpageProfile?.officialVerified && isOfficialManager && (
+        <div data-testid="place-identity-switcher" className="flex justify-end">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            data-testid="place-identity-switch-to-fanpage"
+            className="rounded-full text-xs gap-1.5"
+            style={{
+              borderColor: "var(--border-accent)",
+              backgroundColor: "var(--accent-soft)",
+              color: "var(--accent-ink)",
+            }}
+            onClick={() => {
+              setFanpageMode({ scopeKey, activeFanpageId: fanpageProfile.fanpageId });
+              setFanpageModeError(null);
+            }}
+          >
+            <Building2 size={13} aria-hidden="true" />
+            <span>
+              {t("place.identitySwitchToFanpage", {
+                name: fanpageProfile.fanpageName ?? t("fanpage.officialFallbackName"),
+              })}
+            </span>
+          </Button>
+        </div>
+      )}
+
+      {fanpageProfile && (
+        <PlaceOfficialFanpageSection
+          profile={fanpageProfile}
+          authenticated={authenticated}
+          locale={locale}
+        />
+      )}
+
       <PlaceAttributesSummary
         placeId={place.id}
         authenticated={authenticated}
@@ -668,7 +1015,7 @@ export function PlaceDetail({ id }: { id: string }) {
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              {authenticated && canWriteHere && (
+              {authenticated && !isFanpageMode && canWriteHere && (
                 <Button
                   type="button"
                   id="placeWritePostBtn"
@@ -820,6 +1167,7 @@ export function PlaceDetail({ id }: { id: string }) {
             {postsState.data.content.map(post =>
               renderPlacePostCard(post, {
                 authenticated,
+                activeFanpageId,
                 currentAccountId: session?.accountId,
                 placeClosed,
                 locale,
@@ -827,7 +1175,7 @@ export function PlaceDetail({ id }: { id: string }) {
                 savedIds,
                 savingPostId,
                 onToggleSave:
-                  authenticated && canToggleSave
+                  authenticated && !isFanpageMode && canToggleSave
                     ? (postId: string) => {
                         if (savingPostId === postId) return;
                         const wasSaved = savedIds.includes(postId);
@@ -866,6 +1214,23 @@ export function PlaceDetail({ id }: { id: string }) {
                     : undefined,
                 submitRating: social.submitCommunityRating,
                 onRated: () => setRatingReload(c => c + 1),
+                onReplyCreated: (reviewId: string, reply: FanpageReviewReply) => {
+                  setPostsState(prev => {
+                    if (!prev || prev.key !== postsKey || prev.status !== "ready") return prev;
+                    return {
+                      ...prev,
+                      data: {
+                        ...prev.data,
+                        content: prev.data.content.map(item =>
+                          item.postId === reviewId
+                            ? { ...item, fanpageReplies: mergeFanpageReply(item.fanpageReplies ?? [], reply) }
+                            : item,
+                        ),
+                      },
+                    };
+                  });
+                },
+                onPlaceClosed: () => setPrimaryReload(c => c + 1),
               }),
             )}
           </div>

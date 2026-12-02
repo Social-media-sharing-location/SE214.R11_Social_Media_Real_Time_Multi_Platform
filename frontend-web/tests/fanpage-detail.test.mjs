@@ -96,12 +96,24 @@ test('AT-31 & F03: FanpageAdminsPanel displays immutable OWNER, restricts role d
       '@/lib/i18n': i18n,
       '@/lib/fanpage-contract': contract,
       '@/lib/fanpage-api': {
+        listFanpageAdmins: async () => [],
         addOrUpdateFanpageAdmin: async () => ({ id: 'a1', pageId: 'pg-1', userId: 'u2', role: 'ADMIN', addedAt: null }),
         removeFanpageAdmin: async () => {},
+        transferFanpageOwner: async () => ({
+          pageId: 'pg-1',
+          previousOwnerId: 'u-owner',
+          newOwnerId: 'u2',
+          previousOwnerNewRole: 'ADMIN',
+          transferredBy: 'admin-1',
+          reason: null,
+          transferredAt: '2026-11-26T00:00:00Z',
+        }),
         searchUsers: async () => ({ content: [] }),
       },
+      './system-admin-access': { useSystemAdminAccess: () => ({ authorized: false, loading: false, error: '', retry() {} }) },
       '@/components/ui/button': { Button: 'button' },
       '@/components/ui/input': { Input: 'input' },
+      '@/components/ui/textarea': { Textarea: 'textarea' },
     });
     harness.reset();
     const tree = mod.FanpageAdminsPanel({ page: samplePage, isOwner });
@@ -485,4 +497,265 @@ test('PR109-1 & PR109-3: FanpageDetail formats post/follower ISO timestamps via 
   const followerTime = followersView.nodes.find(n => n.type === 'time' && n.props?.dateTime === '2026-11-25T15:45:00.000Z');
   assert.ok(followerTime, 'follower timestamp rendered in <time dateTime=...>');
   assert.notEqual(textOf(followerTime).trim(), '2026-11-25T15:45:00.000Z');
+});
+
+test('SE214-43 Task 7: FanpageAdminsPanel loads live roster, gates owner-transfer on System Admin, and supports ADMIN/EDITOR self-leave without post-leave 403 refetch', async () => {
+  const createHarness = ({
+    selfId = 'u-viewer',
+    sysAuth = false,
+    roster = [
+      { id: 'a0', pageId: 'pg-1', userId: 'u-owner', role: 'OWNER', addedAt: '2026-11-25T00:00:00Z' },
+      { id: 'a1', pageId: 'pg-1', userId: 'u-admin', role: 'ADMIN', addedAt: '2026-11-25T01:00:00Z' },
+      { id: 'a2', pageId: 'pg-1', userId: 'u-editor', role: 'EDITOR', addedAt: '2026-11-25T02:00:00Z' },
+    ],
+    locale = 'en',
+  } = {}) => {
+    const h = makeEffectHarness();
+    let listCalls = 0;
+    const removedCalls = [];
+    const transferCalls = [];
+    const updatedPages = [];
+    let selfLeftCount = 0;
+    let currentSysAuth = sysAuth;
+    let currentLocale = locale;
+    const mod = loadTsx('../src/components/fanpage-admins-panel.tsx', {
+      react: h.react,
+      'lucide-react': new Proxy({}, { get: (_, k) => String(k) }),
+      './social-provider': { useSocial: () => ({ self: { id: selfId }, locale: currentLocale, setLocale() {} }) },
+      './system-admin-access': { useSystemAdminAccess: () => ({ authorized: currentSysAuth, loading: false, error: '', retry() {} }) },
+      '@/lib/i18n': i18n,
+      '@/lib/fanpage-contract': contract,
+      '@/lib/fanpage-api': {
+        listFanpageAdmins: async () => {
+          listCalls++;
+          return roster;
+        },
+        addOrUpdateFanpageAdmin: async (_id, input) => ({
+          id: 'a-new',
+          pageId: 'pg-1',
+          userId: input.userId,
+          role: input.role,
+          addedAt: '2026-11-26T00:00:00Z',
+        }),
+        removeFanpageAdmin: async (pageId, targetUserId) => {
+          removedCalls.push({ pageId, targetUserId });
+        },
+        transferFanpageOwner: async (pageId, input) => {
+          transferCalls.push({ pageId, input });
+          return {
+            pageId,
+            previousOwnerId: 'u-owner',
+            newOwnerId: input.newOwnerUserId,
+            previousOwnerNewRole: input.demotePreviousOwnerTo ?? 'ADMIN',
+            transferredBy: selfId,
+            reason: input.reason ?? null,
+            transferredAt: '2026-11-26T05:00:00Z',
+          };
+        },
+        searchUsers: async () => ({
+          content: [
+            { id: 'u-owner', fullName: 'Current Owner' },
+            { id: 'u-admin', fullName: 'Admin Two' },
+          ],
+        }),
+      },
+      '@/components/ui/button': { Button: 'button' },
+      '@/components/ui/input': { Input: 'input' },
+      '@/components/ui/textarea': { Textarea: 'textarea' },
+    });
+    const render = async props => {
+      h.reset();
+      const tree = mod.FanpageAdminsPanel({
+        onPageUpdated: next => updatedPages.push(next),
+        onSelfLeft: () => { selfLeftCount++; },
+        ...props,
+      });
+      await h.flushEffects();
+      h.reset();
+      const settledTree = mod.FanpageAdminsPanel({
+        onPageUpdated: next => updatedPages.push(next),
+        onSelfLeft: () => { selfLeftCount++; },
+        ...props,
+      });
+      return { tree: settledTree, nodes: flatten(settledTree) };
+    };
+    return {
+      h,
+      render,
+      setSysAuth: v => { currentSysAuth = v; },
+      setLocale: v => { currentLocale = v; },
+      get listCalls() { return listCalls; },
+      removedCalls,
+      transferCalls,
+      updatedPages,
+      get selfLeftCount() { return selfLeftCount; },
+    };
+  };
+
+  // 1. Ordinary viewer makes zero listFanpageAdmins calls and sees no owner-transfer or self-leave
+  const viewer = createHarness({ selfId: 'u-viewer', sysAuth: false });
+  const viewerView = await viewer.render({ page: samplePage, isOwner: false, isManager: false });
+  assert.equal(viewer.listCalls, 0);
+  assert.equal(viewerView.nodes.some(n => n.props?.['data-testid'] === 'fanpage-owner-transfer-card'), false);
+  assert.equal(viewerView.nodes.some(n => n.props?.['data-testid'] === 'fanpage-admin-self-leave'), false);
+
+  // 2. OWNER never sees owner-transfer card or self-leave, and fetch deps never include locale
+  const owner = createHarness({ selfId: 'u-owner', sysAuth: false });
+  const ownerView = await owner.render({ page: samplePage, isOwner: true, isManager: true });
+  assert.equal(owner.listCalls, 1);
+  assert.equal(ownerView.nodes.some(n => n.props?.['data-testid'] === 'fanpage-owner-transfer-card'), false);
+  assert.equal(ownerView.nodes.some(n => n.props?.['data-testid'] === 'fanpage-admin-self-leave'), false);
+  assert.ok(ownerView.nodes.some(n => n.props?.['data-testid'] === 'fanpage-admins-roster'));
+  owner.setLocale('vi');
+  await owner.render({ page: samplePage, isOwner: true, isManager: true });
+  assert.equal(owner.listCalls, 1, 'locale switch must not refetch admins');
+
+  // 3. ADMIN self-leave renders outside isOwner, confirms, calls onSelfLeft, and skips refetch after isManager=false
+  const manager = createHarness({ selfId: 'u-admin', sysAuth: false });
+  let mgrView = await manager.render({ page: samplePage, isOwner: false, isManager: true });
+  assert.equal(manager.listCalls, 1);
+  const leaveBtn = mgrView.nodes.find(n => n.props?.['data-testid'] === 'fanpage-admin-self-leave');
+  assert.ok(leaveBtn, 'ADMIN sees self-leave outside isOwner branch');
+  leaveBtn.props.onClick();
+  mgrView = await manager.render({ page: samplePage, isOwner: false, isManager: true });
+  const confirmLeaveBtn = mgrView.nodes.find(n => n.props?.['data-testid'] === 'fanpage-admin-self-leave-confirm');
+  assert.ok(confirmLeaveBtn, 'self-leave requires confirmation');
+  confirmLeaveBtn.props.onClick();
+  await new Promise(resolve => setTimeout(resolve, 15));
+  assert.deepEqual(manager.removedCalls, [{ pageId: 'pg-1', targetUserId: 'u-admin' }]);
+  assert.equal(manager.selfLeftCount, 1);
+
+  const postLeaveView = await manager.render({ page: samplePage, isOwner: false, isManager: false });
+  assert.equal(manager.listCalls, 1, 'must NOT refetch GET /admins after self-leave sets isManager=false');
+  assert.ok(
+    postLeaveView.nodes.some(n => n.props?.role === 'status' && /left this Fanpage/i.test(textOf(n))),
+    'post-leave status notice must remain visible after isManager transitions to false',
+  );
+
+  // 4. System Admin transitions false -> true after mount, searches user, transfers ownership
+  const sysAdmin = createHarness({ selfId: 'admin-1', sysAuth: false });
+  let sysView = await sysAdmin.render({ page: samplePage, isOwner: false, isManager: false });
+  assert.equal(sysAdmin.listCalls, 0);
+  sysAdmin.setSysAuth(true);
+  sysView = await sysAdmin.render({ page: samplePage, isOwner: false, isManager: false });
+  assert.equal(sysAdmin.listCalls, 1, 'systemAdmin.authorized transition loads live roster');
+  const transferCard = sysView.nodes.find(n => n.props?.['data-testid'] === 'fanpage-owner-transfer-card');
+  assert.ok(transferCard, 'System Admin sees owner-transfer card outside isOwner branch');
+
+  const demoteSelect = sysView.nodes.find(n => n.props?.['data-testid'] === 'fanpage-owner-transfer-demote');
+  assert.deepEqual(
+    flatten(demoteSelect).filter(n => n.type === 'option').map(n => n.props?.value),
+    ['ADMIN', 'EDITOR'],
+  );
+  const reasonTextarea = sysView.nodes.find(n => n.props?.['data-testid'] === 'fanpage-owner-transfer-reason');
+  assert.equal(reasonTextarea?.props?.maxLength, 500);
+
+  // Search suggestion excludes current page.ownerId
+  const searchInput = flatten(transferCard).find(n => n.props?.['data-testid'] === 'fanpage-owner-transfer-search-input');
+  searchInput.props.onChange({ target: { value: 'Admin' } });
+  sysView = await sysAdmin.render({ page: samplePage, isOwner: false, isManager: false });
+  flatten(sysView.tree).find(n => n.props?.['data-testid'] === 'fanpage-owner-transfer-search-btn').props.onClick();
+  await new Promise(resolve => setTimeout(resolve, 15));
+  sysView = await sysAdmin.render({ page: samplePage, isOwner: false, isManager: false });
+  const suggestionBtns = sysView.nodes.filter(n => String(n.props?.['data-testid'] || '').startsWith('fanpage-owner-transfer-suggestion-'));
+  assert.equal(suggestionBtns.some(b => b.props['data-testid'].endsWith('u-owner')), false, 'must exclude current ownerId');
+  const pickAdmin = suggestionBtns.find(b => b.props['data-testid'].endsWith('u-admin'));
+  assert.ok(pickAdmin);
+  pickAdmin.props.onClick();
+  sysView = await sysAdmin.render({ page: samplePage, isOwner: false, isManager: false });
+
+  sysView.nodes.find(n => n.props?.['data-testid'] === 'fanpage-owner-transfer-submit').props.onClick();
+  sysView = await sysAdmin.render({ page: samplePage, isOwner: false, isManager: false });
+  const confirmTransferBtn = sysView.nodes.find(n => n.props?.['data-testid'] === 'fanpage-owner-transfer-confirm');
+  assert.ok(confirmTransferBtn);
+  confirmTransferBtn.props.onClick();
+  await new Promise(resolve => setTimeout(resolve, 15));
+  sysView = await sysAdmin.render({ page: samplePage, isOwner: false, isManager: false });
+  assert.equal(sysAdmin.transferCalls.length, 1);
+  assert.equal(sysAdmin.transferCalls[0].input.newOwnerUserId, 'u-admin');
+  assert.equal(sysAdmin.updatedPages[0]?.ownerId, 'u-admin');
+  assert.equal(sysAdmin.listCalls, 2, 'refetches live roster after owner transfer');
+});
+
+test('SE214-43 Task 9: FanpageDetail wires branch review reply link and child tab callbacks while keeping useState slots intact', () => {
+  const mount = ({ selfId = 'u-owner', isManager = false, activeTab = 'posts', page = samplePage } = {}) => {
+    const harness = makeStateHarness([
+      page, // 0: page
+      null, // 1: officialPlace
+      false, // 2: following
+      isManager, // 3: isManager
+      [], // 4: posts
+      [], // 5: followers
+      activeTab, // 6: activeTab
+      false, // 7: loading
+      '', // 8: errorCause
+      false, // 9: followPending
+      '', // 10: postContent
+      'PUBLIC', // 11: postPrivacy
+      [], // 12: postMediaUrls
+      false, // 13: postPending
+      '', // 14: postError
+    ]);
+    const mod = loadTsx('../src/components/fanpage-detail.tsx', {
+      react: harness.react,
+      'next/link': { __esModule: true, default: 'a' },
+      'lucide-react': new Proxy({}, { get: (_, k) => String(k) }),
+      './social-provider': { useSocial: () => ({ self: { id: selfId }, locale: 'en', setLocale() {} }) },
+      '@/lib/i18n': i18n,
+      '@/lib/fanpage-contract': contract,
+      '@/lib/place-contract': placeContract,
+      '@/lib/fanpage-api': {},
+      './fanpage-info-panel': { FanpageInfoPanel: 'fanpage-info-panel' },
+      './fanpage-verification-panel': { FanpageVerificationPanel: 'fanpage-verification-panel' },
+      './fanpage-admins-panel': { FanpageAdminsPanel: 'fanpage-admins-panel' },
+      './secure-media': { SecureImage: 'img' },
+      '@/components/ui/button': { Button: 'button' },
+      '@/components/ui/textarea': { Textarea: 'textarea' },
+    });
+    const render = () => {
+      harness.reset();
+      const tree = mod.FanpageDetail({ id: 'pg-1' });
+      return { tree, nodes: flatten(tree), harness };
+    };
+    return { render, harness };
+  };
+
+  // 1. Verified Fanpage + OWNER or isManager renders branch review reply shortcut
+  const ownerView = mount({ selfId: 'u-owner', isManager: false }).render();
+  const ownerShortcut = ownerView.nodes.find(n => n.props?.['data-testid'] === 'fanpage-goto-branch-reviews');
+  assert.ok(ownerShortcut, 'OWNER sees branch review reply shortcut');
+  assert.equal(ownerShortcut.props.href, '/places/place-cafe-1?actingFanpageId=pg-1');
+
+  const managerView = mount({ selfId: 'u-admin', isManager: true }).render();
+  const managerShortcut = managerView.nodes.find(n => n.props?.['data-testid'] === 'fanpage-goto-branch-reviews');
+  assert.ok(managerShortcut, 'Manager sees branch review reply shortcut');
+  assert.equal(managerShortcut.props.href, '/places/place-cafe-1?actingFanpageId=pg-1');
+
+  // 2. Plain viewer or unverified fanpage does NOT render shortcut
+  const viewerView = mount({ selfId: 'u-viewer', isManager: false }).render();
+  assert.equal(viewerView.nodes.some(n => n.props?.['data-testid'] === 'fanpage-goto-branch-reviews'), false);
+  const unverifiedView = mount({
+    selfId: 'u-owner',
+    isManager: true,
+    page: { ...samplePage, verified: false, officialPlaceId: null },
+  }).render();
+  assert.equal(unverifiedView.nodes.some(n => n.props?.['data-testid'] === 'fanpage-goto-branch-reviews'), false);
+
+  // 3. info tab passes isManager; admins tab passes isManager/onPageUpdated/onSelfLeft and onSelfLeft clears isManager slot
+  const infoView = mount({ selfId: 'u-admin', isManager: true, activeTab: 'info' }).render();
+  const infoPanel = infoView.nodes.find(n => n.type === 'fanpage-info-panel');
+  assert.equal(infoPanel?.props?.isManager, true);
+
+  const adminsMount = mount({ selfId: 'u-admin', isManager: true, activeTab: 'admins' });
+  let adminsView = adminsMount.render();
+  const adminsPanel = adminsView.nodes.find(n => n.type === 'fanpage-admins-panel');
+  assert.equal(adminsPanel?.props?.isManager, true);
+  assert.equal(typeof adminsPanel?.props?.onPageUpdated, 'function');
+  assert.equal(typeof adminsPanel?.props?.onSelfLeft, 'function');
+
+  adminsPanel.props.onSelfLeft();
+  assert.equal(adminsMount.harness.states[3], false, 'onSelfLeft updates isManager state slot to false');
+  adminsMount.harness.states[6] = 'posts';
+  const afterLeavePosts = adminsMount.render();
+  assert.equal(afterLeavePosts.nodes.some(n => n.props?.['data-form'] === 'fanpage-post'), false, 'post composer hidden after self-leave');
 });

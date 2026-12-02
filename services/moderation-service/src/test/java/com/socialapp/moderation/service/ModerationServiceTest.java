@@ -7,6 +7,7 @@ import com.socialapp.common.exception.BadRequestException;
 import com.socialapp.common.exception.ConflictException;
 import com.socialapp.common.exception.ForbiddenException;
 import com.socialapp.common.exception.ResourceNotFoundException;
+import com.socialapp.common.exception.ServiceUnavailableException;
 import com.socialapp.common.exception.UnauthorizedException;
 import com.socialapp.common.security.CurrentUserContext;
 import com.socialapp.moderation.dto.CreateReportRequest;
@@ -31,10 +32,14 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.support.SendResult;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -44,6 +49,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -183,6 +189,7 @@ class ModerationServiceTest {
         when(reportRepository.findById("report-1")).thenReturn(Optional.of(report));
         when(reportRepository.resolveIfPending(eq("report-1"), eq(ReportStatus.ACTION_TAKEN), eq("admin-1"), any(), any()))
                 .thenReturn(1);
+        when(kafkaTemplate.send(anyString(), anyString(), any())).thenReturn(acknowledged());
 
         Report resolved = moderationService.resolveReport("report-1",
                 new ResolveReportRequest(ResolveReportRequest.ModerationAction.REMOVE_CONTENT, "confirmed harassment"));
@@ -207,6 +214,7 @@ class ModerationServiceTest {
                 .thenReturn(1);
         doThrow(new IllegalStateException("audit db pool exhausted"))
                 .when(auditService).recordLocal(any(), any(), any(), any(), eq(AdminAuditEvent.OUTCOME_SUCCESS), any(), any());
+        when(kafkaTemplate.send(anyString(), anyString(), any())).thenReturn(acknowledged());
 
         Report resolved = moderationService.resolveReport("report-1",
                 new ResolveReportRequest(ResolveReportRequest.ModerationAction.REMOVE_CONTENT, "violation"));
@@ -216,20 +224,112 @@ class ModerationServiceTest {
     }
 
     @Test
-    void resolveReport_whenKafkaFutureFailsAsynchronously_completesCleanly() {
+    void resolveReport_whenKafkaFutureFailsAsynchronously_throwsServiceUnavailable() {
+        stubPendingRemoval();
+        when(kafkaTemplate.send(anyString(), anyString(), any()))
+                .thenReturn(CompletableFuture.failedFuture(new IllegalStateException("broker unreachable")));
+
+        assertPublishFailureIsRejected();
+    }
+
+    @Test
+    void resolveReport_whenKafkaSendThrows_throwsServiceUnavailable() {
+        stubPendingRemoval();
+        when(kafkaTemplate.send(anyString(), anyString(), any())).thenThrow(new RuntimeException("kafka down"));
+
+        assertPublishFailureIsRejected();
+    }
+
+    @Test
+    void resolveReport_whenBrokerDoesNotAcknowledgeInTime_throwsServiceUnavailable() throws Exception {
+        stubPendingRemoval();
+        CompletableFuture<SendResult<String, Object>> slowFuture = mock(CompletableFuture.class);
+        when(slowFuture.get(10_000L, TimeUnit.MILLISECONDS)).thenThrow(new TimeoutException());
+        when(kafkaTemplate.send(anyString(), anyString(), any())).thenReturn(slowFuture);
+
+        assertPublishFailureIsRejected();
+    }
+
+    @Test
+    void resolveReport_whenInterruptedWhileWaitingForBroker_throwsAndRestoresInterruptFlag() {
+        stubPendingRemoval();
+        when(kafkaTemplate.send(anyString(), anyString(), any())).thenReturn(new CompletableFuture<>());
+
+        Thread.currentThread().interrupt();
+        try {
+            assertPublishFailureIsRejected();
+            assertThat(Thread.currentThread().isInterrupted()).isTrue();
+        } finally {
+            Thread.interrupted();
+        }
+    }
+
+    @Test
+    void resolveReport_whenPublishAndFailureAuditBothFail_stillThrowsServiceUnavailable() {
+        stubPendingRemoval();
+        when(kafkaTemplate.send(anyString(), anyString(), any())).thenThrow(new RuntimeException("kafka down"));
+        doThrow(new IllegalStateException("audit db pool exhausted"))
+                .when(auditService).recordLocal(any(), any(), any(), any(), eq(AdminAuditEvent.OUTCOME_FAILED), any(), any());
+
+        assertThatThrownBy(() -> moderationService.resolveReport("report-1",
+                new ResolveReportRequest(ResolveReportRequest.ModerationAction.REMOVE_CONTENT, "violation")))
+                .isInstanceOf(ServiceUnavailableException.class);
+    }
+
+    @Test
+    void resolveReport_removeContent_publishesBeforeCommitAndAuditsSuccessAfterCommit() {
+        stubPendingRemoval();
+        when(kafkaTemplate.send(anyString(), anyString(), any())).thenReturn(acknowledged());
+
+        TransactionSynchronizationManager.initSynchronization();
+        try {
+            Report resolved = moderationService.resolveReport("report-1",
+                    new ResolveReportRequest(ResolveReportRequest.ModerationAction.REMOVE_CONTENT, "violation"));
+
+            assertThat(resolved.getStatus()).isEqualTo(ReportStatus.ACTION_TAKEN);
+            verify(kafkaTemplate, times(1))
+                    .send(eq(KafkaTopics.CONTENT_REMOVED), eq("review-1"), any(ContentRemovedEvent.class));
+            verify(auditService, never()).recordLocal(any(), any(), any(), any(), any(), any(), any());
+
+            TransactionSynchronizationManager.getSynchronizations()
+                    .forEach(TransactionSynchronization::afterCommit);
+
+            verify(kafkaTemplate, times(1)).send(anyString(), anyString(), any());
+            verify(auditService).recordLocal("admin-1", "REPORT_REMOVE_CONTENT", "REPORT", "report-1",
+                    AdminAuditEvent.OUTCOME_SUCCESS, "violation", "POST:review-1");
+        } finally {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
+    }
+
+    private static CompletableFuture<SendResult<String, Object>> acknowledged() {
+        return CompletableFuture.completedFuture(mock(SendResult.class));
+    }
+
+    private void stubPendingRemoval() {
         CurrentUserContext.setForTests("admin-1", List.of("USER", "ADMIN"));
         Report report = pendingReport("report-1", "review-1", ReportTargetType.POST);
         when(reportRepository.findById("report-1")).thenReturn(Optional.of(report));
         when(reportRepository.resolveIfPending(eq("report-1"), eq(ReportStatus.ACTION_TAKEN), eq("admin-1"), any(), any()))
                 .thenReturn(1);
-        CompletableFuture<SendResult<String, Object>> failedFuture = new CompletableFuture<>();
-        failedFuture.completeExceptionally(new IllegalStateException("broker unreachable"));
-        when(kafkaTemplate.send(anyString(), anyString(), any())).thenReturn(failedFuture);
+    }
 
-        Report resolved = moderationService.resolveReport("report-1",
-                new ResolveReportRequest(ResolveReportRequest.ModerationAction.REMOVE_CONTENT, "violation"));
+    /** The thrown exception is what makes @Transactional roll the report back to PENDING at runtime. */
+    private void assertPublishFailureIsRejected() {
+        TransactionSynchronizationManager.initSynchronization();
+        try {
+            assertThatThrownBy(() -> moderationService.resolveReport("report-1",
+                    new ResolveReportRequest(ResolveReportRequest.ModerationAction.REMOVE_CONTENT, "violation")))
+                    .isInstanceOf(ServiceUnavailableException.class);
 
-        assertThat(resolved.getStatus()).isEqualTo(ReportStatus.ACTION_TAKEN);
+            assertThat(TransactionSynchronizationManager.getSynchronizations()).isEmpty();
+            verify(auditService, never()).recordLocal(any(), any(), any(), any(),
+                    eq(AdminAuditEvent.OUTCOME_SUCCESS), any(), any());
+            verify(auditService).recordLocal("admin-1", "REPORT_REMOVE_CONTENT", "REPORT", "report-1",
+                    AdminAuditEvent.OUTCOME_FAILED, "violation", "EVENT_PUBLISH_FAILED");
+        } finally {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
     }
 
     @Test

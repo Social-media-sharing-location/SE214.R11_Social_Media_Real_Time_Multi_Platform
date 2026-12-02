@@ -1,16 +1,28 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  CANONICAL_AMENITIES_FALLBACK,
   FANPAGE_EVIDENCE_MAX_FILES,
   FANPAGE_IMAGE_MAX_BYTES,
+  FANPAGE_PROFILE_MAX_AMENITIES,
+  FANPAGE_PROFILE_MAX_IMAGES_PER_SECTION,
+  FANPAGE_PROFILE_MAX_ITEMS_PER_SECTION,
+  FANPAGE_REPLY_MAX_CHARS,
+  FANPAGE_TRANSFER_REASON_MAX_CHARS,
+  FORBIDDEN_CANONICAL_PLACE_FIELDS,
+  OPENING_HOURS_KEYS,
   isFanpagePlaceConflictError,
   isSafeMediaUrl,
   isVerifiablePlaceStatus,
   mapFanpageError,
+  parseAmenityList,
   parseFanpage,
   parseFanpageMediaMetadata,
+  parseFanpageOwnerTransferResponse,
   parseFanpagePage,
+  parseFanpagePlaceProfile,
   parsePageAdmin,
+  parsePageAdminList,
   parseVerification,
   parseVerificationPage,
   requiredEvidenceTypesForCategory,
@@ -18,6 +30,9 @@ import {
   validateCreateFanpageInput,
   validateDecisionInput,
   validateFanpageImageFile,
+  validateFanpageReplyInput,
+  validateOwnerTransferInput,
+  validatePlaceProfileInput,
   validateVerificationDraft,
 } from '../src/lib/fanpage-contract.ts';
 
@@ -115,4 +130,208 @@ test('parseFanpageMediaMetadata accepts ownerId: null for MediaFileResponse.with
   });
   assert.equal(parseFanpageMediaMetadata({ id: 'm3', ownerId: 'u1', url: 'https://cdn.example.test/b.png' })?.ownerId, 'u1');
   assert.equal(parseFanpageMediaMetadata({ id: 'm4', ownerId: 123, url: 'https://cdn.example.test/c.png' }), null);
+});
+
+test('SE214-43 Task 4: CANONICAL_AMENITIES_FALLBACK, amenity parser, admin list, and owner-transfer DTOs', () => {
+  assert.deepEqual(
+    CANONICAL_AMENITIES_FALLBACK.map(a => a.id),
+    [
+      'wifi',
+      'parking',
+      'air-conditioning',
+      'power-outlets',
+      'outdoor-seating',
+      'card-payment',
+      'delivery',
+      'takeaway',
+      'fitting-room',
+      'pet-friendly',
+    ],
+  );
+  assert.equal(FORBIDDEN_CANONICAL_PLACE_FIELDS.length, 22);
+  assert.deepEqual(OPENING_HOURS_KEYS, ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun', 'note']);
+
+  assert.equal(parseAmenityList(CANONICAL_AMENITIES_FALLBACK)?.length, 10);
+  assert.equal(parseAmenityList([{ id: '', name: 'Wi-Fi' }]), null);
+  assert.equal(parseAmenityList('bad'), null);
+
+  const admins = parsePageAdminList([
+    { id: 'a1', pageId: 'pg-1', userId: 'u1', role: 'OWNER', addedAt: '2026-11-26T00:00:00Z' },
+    { id: 'a2', pageId: 'pg-1', userId: 'u2', role: 'EDITOR', addedAt: null },
+  ]);
+  assert.equal(admins?.length, 2);
+  assert.equal(parsePageAdminList([{ id: 'a1', pageId: 'pg-1', userId: 'u1', role: 'SUPER', addedAt: null }]), null);
+
+  const transfer = parseFanpageOwnerTransferResponse({
+    pageId: 'pg-1',
+    previousOwnerId: 'u1',
+    newOwnerId: 'u2',
+    previousOwnerNewRole: 'ADMIN',
+    transferredBy: 'admin-1',
+    reason: null,
+    transferredAt: '2026-11-26T10:00:00Z',
+  });
+  assert.equal(transfer?.newOwnerId, 'u2');
+  assert.equal(
+    parseFanpageOwnerTransferResponse({
+      pageId: 'pg-1',
+      previousOwnerId: 'u1',
+      newOwnerId: 'u2',
+      previousOwnerNewRole: 'OWNER',
+      transferredBy: 'admin-1',
+      reason: null,
+      transferredAt: '2026-11-26T10:00:00Z',
+    }),
+    null,
+  );
+});
+
+test('SE214-43 Task 4: parseFanpagePlaceProfile validates full and empty verified profiles and rejects unsafe URLs', () => {
+  const emptyVerified = parseFanpagePlaceProfile({
+    fanpageId: 'pg-1',
+    fanpageName: null,
+    placeId: 'pl-1',
+    officialVerified: true,
+    dataSource: 'FANPAGE_SELF_DECLARED',
+    openingHours: {},
+    galleryImages: [],
+    menuImages: [],
+    catalogImages: [],
+    menuItems: [],
+    catalogItems: [],
+    amenities: [],
+    amenityIds: [],
+    updatedAt: null,
+  });
+  assert.ok(emptyVerified);
+  assert.equal(emptyVerified.fanpageName, null);
+  assert.equal(emptyVerified.updatedAt, null);
+
+  const full = parseFanpagePlaceProfile({
+    fanpageId: 'pg-1',
+    fanpageName: 'Sài Gòn Roastery',
+    placeId: 'pl-1',
+    officialVerified: true,
+    dataSource: 'FANPAGE_SELF_DECLARED',
+    openingHours: { mon: '07:00 - 22:00', note: 'Nghỉ lễ' },
+    galleryImages: [{ mediaId: 'm-1', url: '/api/media/m-1/content/space.png' }],
+    menuImages: [{ mediaId: 'm-2', url: 'https://cdn.example.test/menu.png' }],
+    catalogImages: [],
+    menuItems: [{ name: 'Cà phê sữa đá', price: 45000, currency: 'VND', description: null, mediaId: null, imageUrl: null }],
+    catalogItems: [],
+    amenities: [{ id: 'wifi', name: 'Wi-Fi' }],
+    amenityIds: ['wifi'],
+    updatedAt: '2026-11-26T11:00:00Z',
+  });
+  assert.equal(full?.menuItems[0]?.name, 'Cà phê sữa đá');
+
+  assert.equal(
+    parseFanpagePlaceProfile({
+      ...emptyVerified,
+      dataSource: 'COMMUNITY',
+    }),
+    null,
+  );
+  assert.equal(
+    parseFanpagePlaceProfile({
+      ...emptyVerified,
+      galleryImages: [{ mediaId: 'm-bad', url: 'javascript:alert(1)' }],
+    }),
+    null,
+  );
+  assert.equal(
+    parseFanpagePlaceProfile({
+      ...emptyVerified,
+      menuItems: [{ name: 'Drink', price: 10000, currency: 'VND', description: null, mediaId: 'm-bad', imageUrl: 'data:text/html,<svg/>' }],
+    }),
+    null,
+  );
+});
+
+test('SE214-43 Task 4: validateOwnerTransferInput, validatePlaceProfileInput, and validateFanpageReplyInput enforce bounds', () => {
+  assert.ok(validateOwnerTransferInput({ newOwnerUserId: '  ', demotePreviousOwnerTo: 'ADMIN' }, 'u1', 'en'));
+  assert.ok(validateOwnerTransferInput({ newOwnerUserId: 'u1', demotePreviousOwnerTo: 'ADMIN' }, 'u1', 'en'));
+  assert.ok(validateOwnerTransferInput({ newOwnerUserId: 'u2', demotePreviousOwnerTo: 'OWNER' }, 'u1', 'en'));
+  assert.ok(
+    validateOwnerTransferInput(
+      { newOwnerUserId: 'u2', demotePreviousOwnerTo: 'ADMIN', reason: 'x'.repeat(FANPAGE_TRANSFER_REASON_MAX_CHARS + 1) },
+      'u1',
+      'en',
+    ),
+  );
+  assert.equal(
+    validateOwnerTransferInput(
+      { newOwnerUserId: 'u2', demotePreviousOwnerTo: 'EDITOR', reason: 'x'.repeat(FANPAGE_TRANSFER_REASON_MAX_CHARS) },
+      'u1',
+      'vi',
+    ),
+    null,
+  );
+  assert.equal(validateOwnerTransferInput({ newOwnerUserId: 'u2' }, 'u1', 'vi'), null);
+
+  const validProfile = {
+    openingHours: { mon: '07:00 - 22:00' },
+    galleryImageIds: ['m1'],
+    menuImageIds: [],
+    catalogImageIds: [],
+    menuItems: [{ name: 'Espresso', price: 40000, currency: 'VND', description: 'Rich' }],
+    catalogItems: [],
+    amenityIds: ['wifi'],
+  };
+  assert.equal(validatePlaceProfileInput(validProfile, 'vi'), null);
+  assert.ok(validatePlaceProfileInput({ ...validProfile, openingHours: { holiday: 'Closed' } }, 'en'));
+  assert.ok(validatePlaceProfileInput({ ...validProfile, openingHours: { mon: 'x'.repeat(121) } }, 'en'));
+  assert.ok(
+    validatePlaceProfileInput(
+      { ...validProfile, galleryImageIds: Array.from({ length: FANPAGE_PROFILE_MAX_IMAGES_PER_SECTION + 1 }, (_, i) => `m${i}`) },
+      'en',
+    ),
+  );
+  assert.ok(validatePlaceProfileInput({ ...validProfile, galleryImageIds: ['m1', 'm1'] }, 'en'));
+  assert.ok(
+    validatePlaceProfileInput(
+      { ...validProfile, menuItems: Array.from({ length: FANPAGE_PROFILE_MAX_ITEMS_PER_SECTION + 1 }, (_, i) => ({ name: `Item ${i}` })) },
+      'en',
+    ),
+  );
+  assert.ok(validatePlaceProfileInput({ ...validProfile, menuItems: [{ name: '   ' }] }, 'en'));
+  assert.ok(validatePlaceProfileInput({ ...validProfile, menuItems: [{ name: 'n'.repeat(121) }] }, 'en'));
+  assert.ok(validatePlaceProfileInput({ ...validProfile, menuItems: [{ name: 'Item', price: -1 }] }, 'en'));
+  assert.ok(validatePlaceProfileInput({ ...validProfile, menuItems: [{ name: 'Item', currency: 'CURRENCYTOOLONG' }] }, 'en'));
+  assert.ok(validatePlaceProfileInput({ ...validProfile, menuItems: [{ name: 'Item', description: 'd'.repeat(501) }] }, 'en'));
+  assert.ok(
+    validatePlaceProfileInput(
+      { ...validProfile, amenityIds: Array.from({ length: FANPAGE_PROFILE_MAX_AMENITIES + 1 }, (_, i) => `a${i}`) },
+      'en',
+    ),
+  );
+
+  assert.ok(validateFanpageReplyInput('   ', 'en'));
+  assert.ok(validateFanpageReplyInput('a'.repeat(FANPAGE_REPLY_MAX_CHARS + 1), 'en'));
+  assert.equal(validateFanpageReplyInput('a'.repeat(FANPAGE_REPLY_MAX_CHARS), 'vi'), null);
+});
+
+test('SE214-43 Task 4: mapFanpageError handles SE214-42 codes and branches 409 PLACE_CLOSED by context', () => {
+  const replyClosedEn = mapFanpageError({ status: 409, code: 'PLACE_CLOSED', message: 'closed' }, 'reply_review', 'en');
+  const replyClosedVi = mapFanpageError({ status: 409, code: 'PLACE_CLOSED', message: 'closed' }, 'reply_review', 'vi');
+  const verifyClosedEn = mapFanpageError({ status: 409, code: 'PLACE_CLOSED', message: 'closed' }, 'submit_verification', 'en');
+  assert.match(replyClosedEn, /repl/i);
+  assert.doesNotMatch(replyClosedEn, /verified/i);
+  assert.match(replyClosedVi, /phản hồi/i);
+  assert.match(verifyClosedEn, /verified/i);
+
+  assert.match(mapFanpageError({ status: 403, code: 'OWNER_ESCALATION_FORBIDDEN' }, 'manage_admins', 'en'), /OWNER/);
+  assert.match(mapFanpageError({ status: 403, code: 'OWNER_MODIFICATION_FORBIDDEN' }, 'manage_admins', 'en'), /OWNER/);
+  assert.match(
+    mapFanpageError({ status: 403, code: 'CANONICAL_PLACE_FIELD_FORBIDDEN', details: { forbiddenFields: ['name', 'rating'] } }, 'update_place_profile', 'en'),
+    /name, rating/,
+  );
+  assert.match(mapFanpageError({ status: 403, code: 'FANPAGE_NOT_VERIFIED' }, 'update_place_profile', 'en'), /verified/i);
+  assert.match(mapFanpageError({ status: 409, code: 'IDEMPOTENCY_KEY_REUSED' }, 'reply_review', 'vi'), /Idempotency/i);
+  assert.match(mapFanpageError({ status: 422, code: 'INVALID_AMENITY', details: { invalidAmenityIds: ['bad-am'] } }, 'update_place_profile', 'en'), /bad-am/);
+  assert.match(mapFanpageError({ status: 422, code: 'INVALID_MEDIA' }, 'update_place_profile', 'vi'), /ảnh/i);
+  assert.match(mapFanpageError({ status: 503, code: 'MEDIA_UNAVAILABLE' }, 'update_place_profile', 'en'), /media/i);
+  assert.match(mapFanpageError({ status: 403 }, 'owner_transfer', 'en'), /Platform Admin|System ADMIN/i);
+  assert.match(mapFanpageError({ status: 403 }, 'update_place_profile', 'vi'), /quản trị viên|verified/i);
+  assert.match(mapFanpageError({ status: 403 }, 'reply_review', 'en'), /Official Fanpage|blocked|permission/i);
 });
