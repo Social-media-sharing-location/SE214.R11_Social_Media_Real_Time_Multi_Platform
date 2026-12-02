@@ -40,7 +40,6 @@ import java.util.concurrent.TimeoutException;
 @RequiredArgsConstructor
 public class ModerationService {
 
-    private static final String ADMIN_ROLE = "ADMIN";
     /** Features removed from SE214 P0; existing reports stay readable/resolvable. */
     private static final Set<ReportTargetType> RETIRED_TARGETS =
             EnumSet.of(ReportTargetType.REEL, ReportTargetType.STORY, ReportTargetType.GROUP);
@@ -238,8 +237,7 @@ public class ModerationService {
     }
 
     private static boolean isAdmin() {
-        var roles = CurrentUserContext.getRoles();
-        return roles != null && roles.contains(ADMIN_ROLE);
+        return CurrentUserContext.hasAdminRole();
     }
 
     private Report getReportOrThrow(String id) {
@@ -258,8 +256,7 @@ public class ModerationService {
     /** Returns the caller's id once confirmed to hold ADMIN — convenient for stamping reviewedBy. */
     private String requireAdmin() {
         String userId = requireUserId();
-        var roles = CurrentUserContext.getRoles();
-        if (roles == null || !roles.contains(ADMIN_ROLE)) {
+        if (!isAdmin()) {
             throw new ForbiddenException("PERMISSION_DENIED", "Admin access required");
         }
         return userId;
