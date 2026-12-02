@@ -21,6 +21,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.springframework.aop.framework.ProxyFactory;
 import org.springframework.data.jpa.repository.support.JpaRepositoryFactory;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -32,6 +33,9 @@ import org.springframework.orm.jpa.SharedEntityManagerCreator;
 import org.springframework.orm.jpa.vendor.HibernateJpaVendorAdapter;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
+import org.springframework.transaction.interceptor.TransactionInterceptor;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -99,6 +103,7 @@ class FanpagePromotionPostgresTest {
 
         txManager = new JpaTransactionManager(emf);
         var sharedEm = SharedEntityManagerCreator.createSharedEntityManager(emf);
+        var txAdvice = new TransactionInterceptor(txManager, new AnnotationTransactionAttributeSource());
         var repoFactory = new JpaRepositoryFactory(sharedEm);
         fanpageRepo = repoFactory.getRepository(FanpageRepository.class);
         adminRepo = repoFactory.getRepository(PageAdminRepository.class);
@@ -109,20 +114,22 @@ class FanpagePromotionPostgresTest {
         mediaClient = mock(FanpageMediaClient.class);
         KafkaTemplate<String, Object> kafkaTemplate = mock(KafkaTemplate.class);
 
-        promotionService = new FanpagePromotionService(
+        promotionService = proxy(new FanpagePromotionService(
                 fanpageRepo, adminRepo, followerRepo, promotionRepo,
                 placeClient, mediaClient, kafkaTemplate, txManager,
-                mapper, Clock.fixed(NOW, ZoneOffset.UTC));
+                mapper, Clock.fixed(NOW, ZoneOffset.UTC)), txAdvice);
 
         mvc = MockMvcBuilders.standaloneSetup(new FanpagePromotionController(promotionService))
                 .setControllerAdvice(new FanpageProfileExceptionHandler(), new GlobalExceptionHandler())
                 .build();
 
-        fanpageRepo.save(Fanpage.builder()
-                .id("fp-pg-1").name("Postgres Cafe").ownerId("mgr-1")
-                .verified(true).officialPlaceId("place-pg-1").build());
-        adminRepo.save(PageAdmin.builder().pageId("fp-pg-1").userId("mgr-1").role(AdminRole.OWNER).build());
-        followerRepo.save(PageFollower.builder().pageId("fp-pg-1").userId("follower-1").createdAt(NOW).build());
+        new TransactionTemplate(txManager).executeWithoutResult(status -> {
+            fanpageRepo.save(Fanpage.builder()
+                    .id("fp-pg-1").name("Postgres Cafe").ownerId("mgr-1")
+                    .verified(true).officialPlaceId("place-pg-1").build());
+            adminRepo.save(PageAdmin.builder().pageId("fp-pg-1").userId("mgr-1").role(AdminRole.OWNER).build());
+            followerRepo.save(PageFollower.builder().pageId("fp-pg-1").userId("follower-1").createdAt(NOW).build());
+        });
 
         when(placeClient.getPlace("place-pg-1")).thenReturn(
                 ApiResponse.success(new PlaceClient.PlaceDto("place-pg-1", "Postgres Cafe", "cat-cafe", "ACTIVE")));
@@ -137,6 +144,13 @@ class FanpagePromotionPostgresTest {
         if (adminJdbc != null && schema != null) {
             adminJdbc.execute("drop schema " + schema + " cascade");
         }
+    }
+
+    @SuppressWarnings("unchecked")
+    private <T> T proxy(T target, TransactionInterceptor advice) {
+        ProxyFactory pf = new ProxyFactory(target);
+        pf.addAdvice(advice);
+        return (T) pf.getProxy();
     }
 
     @Test
