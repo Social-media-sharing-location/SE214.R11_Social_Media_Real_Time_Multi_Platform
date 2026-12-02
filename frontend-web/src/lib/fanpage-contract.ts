@@ -151,6 +151,7 @@ export type FanpageErrorContext =
   | "reply_review"
   | "create_post"
   | "upload_media"
+  | "manage_promotions"
   | "general";
 
 export const OPENING_HOURS_KEYS = [
@@ -1091,7 +1092,12 @@ export function mapFanpageError(
       : "Xung đột (FANPAGE_PLACE_CONFLICT): Địa điểm này đã có Official Fanpage đang hoạt động. Trạng thái hồ sơ đã chuyển sang CONFLICT.";
   }
 
-  if (status === 409 && (code === "PLACE_CLOSED" || /PLACE_CLOSED/i.test(rawMessage))) {
+    if (status === 409 && (code === "PLACE_CLOSED" || /PLACE_CLOSED/i.test(rawMessage))) {
+    if (context === "manage_promotions") {
+      return locale === "en"
+        ? "This Place is permanently closed or relocated and cannot manage promotions."
+        : "Địa điểm này đã đóng cửa vĩnh viễn hoặc đã chuyển địa điểm nên không thể quản lý ưu đãi/sự kiện.";
+    }
     if (context === "reply_review") {
       return locale === "en"
         ? "This Place is permanently closed or relocated and cannot receive new official replies."
@@ -1100,6 +1106,24 @@ export function mapFanpageError(
     return locale === "en"
       ? "This Place is permanently closed or relocated and cannot be verified."
       : "Địa điểm này đã đóng cửa vĩnh viễn hoặc đã chuyển địa điểm nên không thể xác minh.";
+  }
+
+  if (status === 409 && (code === "PROMOTION_MODERATION_REMOVED" || /PROMOTION_MODERATION_REMOVED/i.test(rawMessage))) {
+    return locale === "en"
+      ? "This promotion was removed by moderation and cannot be modified or resumed."
+      : "Quảng bá/ưu đãi này đã bị kiểm duyệt gỡ bỏ và không thể chỉnh sửa hoặc khôi phục.";
+  }
+
+  if (status === 409 && (code === "PROMOTION_EXPIRED" || /PROMOTION_EXPIRED/i.test(rawMessage))) {
+    return locale === "en"
+      ? "This promotion has already expired. Update endAt into the future before resuming."
+      : "Ưu đãi/sự kiện này đã hết hạn. Vui lòng gia hạn thời gian kết thúc trước khi tiếp tục.";
+  }
+
+  if (status === 409 && (code === "INVALID_PROMOTION_STATE" || /INVALID_PROMOTION_STATE/i.test(rawMessage))) {
+    return rawMessage || (locale === "en"
+      ? "This promotion action is not valid for its current status."
+      : "Thao tác không hợp lệ với trạng thái hiện tại của ưu đãi/sự kiện.");
   }
 
   if (status === 409 && (code === "IDEMPOTENCY_KEY_REUSED" || /IDEMPOTENCY_KEY_REUSED/i.test(rawMessage))) {
@@ -1142,8 +1166,18 @@ export function mapFanpageError(
     }
     if (code === "FANPAGE_NOT_VERIFIED" || /FANPAGE_NOT_VERIFIED/i.test(rawMessage)) {
       return locale === "en"
-        ? "Only a verified Official Fanpage can manage a self-declared branch profile."
-        : "Chỉ Official Fanpage đã được duyệt xác minh chi nhánh mới có thể cập nhật thông tin tự khai.";
+        ? "Only a verified Official Fanpage can manage a self-declared branch profile or promotions."
+        : "Chỉ Official Fanpage đã được duyệt xác minh chi nhánh mới có thể quản lý thông tin tự khai hoặc ưu đãi/sự kiện.";
+    }
+    if (code === "PLACE_SCOPE_MISMATCH" || /PLACE_SCOPE_MISMATCH/i.test(rawMessage)) {
+      return locale === "en"
+        ? "Promotions must target the Fanpage's verified official Place branch."
+        : "Bài quảng bá/ưu đãi chỉ được phép gắn với chi nhánh Địa điểm chính thức đã xác minh của Fanpage.";
+    }
+    if (context === "manage_promotions") {
+      return locale === "en"
+        ? "Only managers (OWNER, ADMIN, EDITOR) of a verified Official Fanpage can manage promotions."
+        : "Chỉ quản trị viên (OWNER, ADMIN, EDITOR) của Official Fanpage đã xác minh mới được quản lý quảng bá, ưu đãi và sự kiện.";
     }
     if (context === "manage_admins") {
       return locale === "en"
@@ -1227,4 +1261,436 @@ export function mapFanpageError(
   return locale === "en"
     ? "Action failed. Please check your input and try again."
     : "Thao tác thất bại. Vui lòng kiểm tra lại thông tin và thử lại.";
+}
+
+export const PROMOTION_TYPES = ["PROMOTION", "OFFER", "EVENT"] as const;
+export type PromotionType = (typeof PROMOTION_TYPES)[number];
+
+export const PROMOTION_AUDIENCES = ["PUBLIC", "FOLLOWERS_ONLY"] as const;
+export type PromotionAudience = (typeof PROMOTION_AUDIENCES)[number];
+
+export const PROMOTION_STATUSES = [
+  "DRAFT",
+  "SCHEDULED",
+  "ACTIVE",
+  "PAUSED",
+  "ENDED",
+  "EXPIRED",
+  "REMOVED",
+] as const;
+export type PromotionStatus = (typeof PROMOTION_STATUSES)[number];
+
+export const PROMOTION_STATUS_ACTIONS = [
+  "PUBLISH",
+  "PAUSE",
+  "RESUME",
+  "END",
+] as const;
+export type PromotionStatusAction = (typeof PROMOTION_STATUS_ACTIONS)[number];
+
+export const PROMOTION_MAX_MEDIA = 5;
+
+export const FORBIDDEN_PROMOTION_FIELDS: readonly string[] = [
+  "postType",
+  ...FORBIDDEN_CANONICAL_PLACE_FIELDS.filter((field) => field !== "placeId"),
+];
+
+export type FanpagePromotionDto = {
+  id: string;
+  fanpageId: string;
+  fanpageName: string;
+  placeId: string;
+  type: PromotionType;
+  title: string;
+  summary: string;
+  audience: PromotionAudience;
+  status: PromotionStatus;
+  media: FanpagePlaceProfileImageDto[];
+  startAt: string | null;
+  endAt: string | null;
+  ctaLabel: string | null;
+  ctaUrl: string | null;
+  discountLabel: string | null;
+  voucherCode: string | null;
+  offerTerms: string | null;
+  maxRedemptions: number | null;
+  eventStartAt: string | null;
+  eventEndAt: string | null;
+  eventLocationNote: string | null;
+  eventCapacity: number | null;
+  createdBy: string | null;
+  updatedBy: string | null;
+  moderationReason: string | null;
+  moderatedAt: string | null;
+  publishedAt: string | null;
+  createdAt: string | null;
+  updatedAt: string | null;
+  version: number | null;
+};
+
+export type FanpagePromotionPage = {
+  content: FanpagePromotionDto[];
+  page: number;
+  size: number;
+  totalElements: number;
+  totalPages: number;
+  last: boolean;
+};
+
+export type CreateFanpagePromotionInput = {
+  placeId?: string;
+  type: PromotionType;
+  title: string;
+  summary: string;
+  audience?: PromotionAudience;
+  mediaIds?: string[];
+  startAt?: string | null;
+  endAt?: string | null;
+  ctaLabel?: string | null;
+  ctaUrl?: string | null;
+  discountLabel?: string | null;
+  voucherCode?: string | null;
+  offerTerms?: string | null;
+  maxRedemptions?: number | null;
+  eventStartAt?: string | null;
+  eventEndAt?: string | null;
+  eventLocationNote?: string | null;
+  eventCapacity?: number | null;
+  publishNow?: boolean;
+};
+
+export type UpdateFanpagePromotionInput = Partial<Omit<CreateFanpagePromotionInput, "type" | "publishNow">> & {
+  type?: PromotionType;
+};
+
+const PROMOTION_TYPE_SET = new Set<string>(PROMOTION_TYPES);
+const PROMOTION_AUDIENCE_SET = new Set<string>(PROMOTION_AUDIENCES);
+const PROMOTION_STATUS_SET = new Set<string>(PROMOTION_STATUSES);
+const FORBIDDEN_PROMOTION_FIELD_SET = new Set<string>(FORBIDDEN_PROMOTION_FIELDS);
+const VOUCHER_CODE_PATTERN = /^[A-Za-z0-9_-]{1,40}$/;
+
+function isSafeHttpUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return (parsed.protocol === "http:" || parsed.protocol === "https:") && parsed.hostname.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+function optionalNullableInt(value: unknown): number | null | undefined {
+  if (value === undefined || value === null) return null;
+  return typeof value === "number" && Number.isSafeInteger(value) ? value : undefined;
+}
+
+export function parseFanpagePromotion(value: unknown): FanpagePromotionDto | null {
+  if (!isPlainObject(value)) return null;
+  if (
+    !isNonBlankString(value.id) ||
+    !isNonBlankString(value.fanpageId) ||
+    !isNonBlankString(value.placeId) ||
+    !isNonBlankString(value.title) ||
+    !isNonBlankString(value.summary)
+  ) {
+    return null;
+  }
+  if (
+    typeof value.type !== "string" ||
+    !PROMOTION_TYPE_SET.has(value.type) ||
+    typeof value.audience !== "string" ||
+    !PROMOTION_AUDIENCE_SET.has(value.audience) ||
+    typeof value.status !== "string" ||
+    !PROMOTION_STATUS_SET.has(value.status)
+  ) {
+    return null;
+  }
+
+  const fanpageName =
+    typeof value.fanpageName === "string" && value.fanpageName.trim()
+      ? value.fanpageName.trim()
+      : value.fanpageId.trim();
+
+  const mediaRaw = Array.isArray(value.media) ? value.media : [];
+  const media: FanpagePlaceProfileImageDto[] = [];
+  for (const item of mediaRaw) {
+    if (!isPlainObject(item) || !isNonBlankString(item.mediaId) || !isSafeMediaUrl(item.url)) {
+      return null;
+    }
+    media.push({ mediaId: item.mediaId.trim(), url: item.url.trim() });
+  }
+
+  const ctaUrl = optionalNullableString(value.ctaUrl);
+  if (ctaUrl === undefined) return null;
+  if (ctaUrl !== null && ctaUrl.trim() !== "" && !isSafeHttpUrl(ctaUrl.trim())) {
+    return null;
+  }
+
+  const startAt = optionalNullableString(value.startAt);
+  const endAt = optionalNullableString(value.endAt);
+  const ctaLabel = optionalNullableString(value.ctaLabel);
+  const discountLabel = optionalNullableString(value.discountLabel);
+  const voucherCode = optionalNullableString(value.voucherCode);
+  const offerTerms = optionalNullableString(value.offerTerms);
+  const eventStartAt = optionalNullableString(value.eventStartAt);
+  const eventEndAt = optionalNullableString(value.eventEndAt);
+  const eventLocationNote = optionalNullableString(value.eventLocationNote);
+  const createdBy = optionalNullableString(value.createdBy);
+  const updatedBy = optionalNullableString(value.updatedBy);
+  const moderationReason = optionalNullableString(value.moderationReason);
+  const moderatedAt = optionalNullableString(value.moderatedAt);
+  const publishedAt = optionalNullableString(value.publishedAt);
+  const createdAt = optionalNullableString(value.createdAt);
+  const updatedAt = optionalNullableString(value.updatedAt);
+  const maxRedemptions = optionalNullableInt(value.maxRedemptions);
+  const eventCapacity = optionalNullableInt(value.eventCapacity);
+  const version = optionalNullableInt(value.version);
+
+  if (
+    startAt === undefined ||
+    endAt === undefined ||
+    ctaLabel === undefined ||
+    discountLabel === undefined ||
+    voucherCode === undefined ||
+    offerTerms === undefined ||
+    eventStartAt === undefined ||
+    eventEndAt === undefined ||
+    eventLocationNote === undefined ||
+    createdBy === undefined ||
+    updatedBy === undefined ||
+    moderationReason === undefined ||
+    moderatedAt === undefined ||
+    publishedAt === undefined ||
+    createdAt === undefined ||
+    updatedAt === undefined ||
+    maxRedemptions === undefined ||
+    eventCapacity === undefined ||
+    version === undefined
+  ) {
+    return null;
+  }
+
+  return {
+    id: value.id.trim(),
+    fanpageId: value.fanpageId.trim(),
+    fanpageName,
+    placeId: value.placeId.trim(),
+    type: value.type as PromotionType,
+    title: value.title.trim(),
+    summary: value.summary.trim(),
+    audience: value.audience as PromotionAudience,
+    status: value.status as PromotionStatus,
+    media,
+    startAt,
+    endAt,
+    ctaLabel,
+    ctaUrl: ctaUrl?.trim() ? ctaUrl.trim() : null,
+    discountLabel,
+    voucherCode,
+    offerTerms,
+    maxRedemptions,
+    eventStartAt,
+    eventEndAt,
+    eventLocationNote,
+    eventCapacity,
+    createdBy,
+    updatedBy,
+    moderationReason,
+    moderatedAt,
+    publishedAt,
+    createdAt,
+    updatedAt,
+    version,
+  };
+}
+
+export function parseFanpagePromotionPage(value: unknown): FanpagePromotionPage | null {
+  if (!isPlainObject(value) || !Array.isArray(value.content)) return null;
+  if (
+    !isNonNegativeInt(value.page) ||
+    !isNonNegativeInt(value.size) ||
+    !isNonNegativeInt(value.totalElements) ||
+    !isNonNegativeInt(value.totalPages) ||
+    typeof value.last !== "boolean"
+  ) {
+    return null;
+  }
+  const content: FanpagePromotionDto[] = [];
+  for (const item of value.content) {
+    const parsed = parseFanpagePromotion(item);
+    if (!parsed) return null;
+    content.push(parsed);
+  }
+  return {
+    content,
+    page: value.page,
+    size: value.size,
+    totalElements: value.totalElements,
+    totalPages: value.totalPages,
+    last: value.last,
+  };
+}
+
+export function validatePromotionInput(
+  input: (CreateFanpagePromotionInput | UpdateFanpagePromotionInput) & Record<string, unknown>,
+  locale: Locale = "vi",
+): string | null {
+  if (!isPlainObject(input)) {
+    return locale === "en" ? "Promotion payload is required." : "Dữ liệu quảng bá không hợp lệ.";
+  }
+
+  const forbidden = Object.keys(input).filter(
+    (key) => FORBIDDEN_PROMOTION_FIELD_SET.has(key) && input[key] !== undefined,
+  );
+  if (forbidden.length > 0) {
+    const list = forbidden.sort().join(", ");
+    return locale === "en"
+      ? `Canonical Place or review/rating fields are forbidden (${list}).`
+      : `Không được gửi trường dữ liệu chuẩn của Địa điểm hoặc đánh giá cộng đồng (${list}).`;
+  }
+
+  const type = input.type;
+  if (!type || !PROMOTION_TYPE_SET.has(type)) {
+    return locale === "en" ? "Select a valid promotion type." : "Vui lòng chọn loại nội dung hợp lệ.";
+  }
+
+  const title = typeof input.title === "string" ? input.title.trim() : "";
+  if (!title || title.length > 160) {
+    return locale === "en"
+      ? "Title must be between 1 and 160 characters."
+      : "Tiêu đề phải từ 1 đến 160 ký tự.";
+  }
+
+  const summary = typeof input.summary === "string" ? input.summary.trim() : "";
+  if (!summary || summary.length > 2000) {
+    return locale === "en"
+      ? "Summary must be between 1 and 2000 characters."
+      : "Mô tả phải từ 1 đến 2000 ký tự.";
+  }
+
+  if (typeof input.ctaLabel === "string" && input.ctaLabel.trim().length > 60) {
+    return locale === "en"
+      ? "CTA label must not exceed 60 characters."
+      : "Nhãn nút CTA không được vượt quá 60 ký tự.";
+  }
+
+  const ctaUrl = typeof input.ctaUrl === "string" ? input.ctaUrl.trim() : "";
+  if (ctaUrl) {
+    if (ctaUrl.length > 500 || !isSafeHttpUrl(ctaUrl)) {
+      return locale === "en"
+        ? "CTA URL must be a valid http:// or https:// link."
+        : "Liên kết CTA phải là URL http:// hoặc https:// hợp lệ.";
+    }
+  }
+
+  if (Array.isArray(input.mediaIds) && input.mediaIds.length > PROMOTION_MAX_MEDIA) {
+    return locale === "en"
+      ? `At most ${PROMOTION_MAX_MEDIA} images can be attached.`
+      : `Chỉ được đính kèm tối đa ${PROMOTION_MAX_MEDIA} ảnh.`;
+  }
+
+  const startMs = input.startAt ? Date.parse(input.startAt) : NaN;
+  const endMs = input.endAt ? Date.parse(input.endAt) : NaN;
+  if (input.startAt && Number.isNaN(startMs)) {
+    return locale === "en" ? "Start time is invalid." : "Thời gian bắt đầu không hợp lệ.";
+  }
+  if (input.endAt && Number.isNaN(endMs)) {
+    return locale === "en" ? "End time is invalid." : "Thời gian kết thúc không hợp lệ.";
+  }
+  if (input.startAt && input.endAt && endMs <= startMs) {
+    return locale === "en"
+      ? "End time must be after start time."
+      : "Thời gian kết thúc phải sau thời gian bắt đầu.";
+  }
+
+  const hasOfferFields = Boolean(
+    (typeof input.discountLabel === "string" && input.discountLabel.trim()) ||
+      (typeof input.voucherCode === "string" && input.voucherCode.trim()) ||
+      (typeof input.offerTerms === "string" && input.offerTerms.trim()) ||
+      input.maxRedemptions != null,
+  );
+  const hasEventFields = Boolean(
+    input.eventStartAt ||
+      input.eventEndAt ||
+      (typeof input.eventLocationNote === "string" && input.eventLocationNote.trim()) ||
+      input.eventCapacity != null,
+  );
+
+  if (type === "PROMOTION" && (hasOfferFields || hasEventFields)) {
+    return locale === "en"
+      ? "PROMOTION cannot include Offer or Event specific fields."
+      : "Bài quảng bá (PROMOTION) không được chứa trường riêng của Ưu đãi hoặc Sự kiện.";
+  }
+
+  if (type === "OFFER") {
+    if (hasEventFields) {
+      return locale === "en"
+        ? "OFFER cannot include Event specific fields."
+        : "Ưu đãi (OFFER) không được chứa trường riêng của Sự kiện.";
+    }
+    const discount = typeof input.discountLabel === "string" ? input.discountLabel.trim() : "";
+    if (!discount || discount.length > 80) {
+      return locale === "en"
+        ? "Discount label is required for offers (1–80 chars)."
+        : "Nhãn ưu đãi là bắt buộc (1–80 ký tự).";
+    }
+    if ((input as CreateFanpagePromotionInput).publishNow && !input.endAt) {
+      return locale === "en"
+        ? "End time is required when publishing an offer."
+        : "Thời gian kết thúc là bắt buộc khi xuất bản ưu đãi.";
+    }
+    const voucher = typeof input.voucherCode === "string" ? input.voucherCode.trim() : "";
+    if (voucher && !VOUCHER_CODE_PATTERN.test(voucher)) {
+      return locale === "en"
+        ? "Voucher code may only contain letters, digits, '-' or '_' (max 40 chars)."
+        : "Mã voucher chỉ gồm chữ, số, '-' hoặc '_' (tối đa 40 ký tự).";
+    }
+    if (typeof input.offerTerms === "string" && input.offerTerms.trim().length > 1000) {
+      return locale === "en"
+        ? "Offer terms must not exceed 1000 characters."
+        : "Điều kiện áp dụng không được vượt quá 1000 ký tự.";
+    }
+    if (
+      input.maxRedemptions != null &&
+      (!Number.isSafeInteger(input.maxRedemptions) || input.maxRedemptions < 1 || input.maxRedemptions > 1_000_000)
+    ) {
+      return locale === "en"
+        ? "Max redemptions must be between 1 and 1,000,000."
+        : "Số lượt tối đa phải từ 1 đến 1.000.000.";
+    }
+  }
+
+  if (type === "EVENT") {
+    if (hasOfferFields) {
+      return locale === "en"
+        ? "EVENT cannot include Offer specific fields."
+        : "Sự kiện (EVENT) không được chứa trường riêng của Ưu đãi.";
+    }
+    if (!input.eventStartAt || !input.eventEndAt) {
+      return locale === "en"
+        ? "Event start and end times are required."
+        : "Thời gian bắt đầu và kết thúc sự kiện là bắt buộc.";
+    }
+    const evStart = Date.parse(input.eventStartAt);
+    const evEnd = Date.parse(input.eventEndAt);
+    if (Number.isNaN(evStart) || Number.isNaN(evEnd) || evEnd <= evStart) {
+      return locale === "en"
+        ? "Event end time must be strictly after event start time."
+        : "Thời gian kết thúc sự kiện phải sau thời gian bắt đầu sự kiện.";
+    }
+    if (typeof input.eventLocationNote === "string" && input.eventLocationNote.trim().length > 255) {
+      return locale === "en"
+        ? "Event location note must not exceed 255 characters."
+        : "Ghi chú vị trí sự kiện không được vượt quá 255 ký tự.";
+    }
+    if (
+      input.eventCapacity != null &&
+      (!Number.isSafeInteger(input.eventCapacity) || input.eventCapacity < 1 || input.eventCapacity > 100_000)
+    ) {
+      return locale === "en"
+        ? "Event capacity must be between 1 and 100,000."
+        : "Sức chứa sự kiện phải từ 1 đến 100.000.";
+    }
+  }
+
+  return null;
 }
