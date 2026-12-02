@@ -273,6 +273,7 @@ class JwtAuthenticationFilterTest {
 
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(strings = {
+            "/api/areas",
             "/api/amenities",
             "/api/places/place-x/fanpage-profile",
             "/api/pages/fp-1/place-profile",
@@ -290,6 +291,15 @@ class JwtAuthenticationFilterTest {
                 .header("Authorization", "Bearer invalid-token").build());
         filter.filter(invalidToken, chain).block();
         assertThat(invalidToken.getResponse().getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+    }
+
+    @Test
+    void nonGetRequestsToAreasStrictlyRequireJwt() {
+        var postAreas = MockServerWebExchange.from(MockServerHttpRequest.post("/api/areas")
+                .header("X-User-Id", "admin").header("X-User-Roles", "ADMIN").build());
+        filter.filter(postAreas, chain).block();
+        assertThat(postAreas.getResponse().getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        verify(chain, never()).filter(any());
     }
 
     @Test
