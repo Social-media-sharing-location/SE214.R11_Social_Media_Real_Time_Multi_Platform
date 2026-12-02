@@ -68,6 +68,7 @@ export function PlaceOfficialPromotionsSection({
   const [reportReason, setReportReason] = useState<ReportReason>("MISINFORMATION");
   const [reportNote, setReportNote] = useState("");
   const [reportSentId, setReportSentId] = useState<string | null>(null);
+  const [reportError, setReportError] = useState<{ id: string; message: string } | null>(null);
 
   const permanentlyClosed =
     placeBusinessStatus === "PERMANENTLY_CLOSED" || placeBusinessStatus === "RELOCATED";
@@ -111,13 +112,14 @@ export function PlaceOfficialPromotionsSection({
   }
 
   async function handleSubmitReport(id: string) {
+    setReportError(null);
     try {
       await reportFanpagePromotion(id, reportReason, reportNote);
       setReportingId(null);
       setReportNote("");
       setReportSentId(id);
     } catch {
-      // Keep UI quiet on duplicate/transient errors
+      setReportError({ id, message: t("fanpage.promoReportError") });
     }
   }
 
@@ -286,7 +288,10 @@ export function PlaceOfficialPromotionsSection({
                         size="sm"
                         variant="outline"
                         data-testid={`place-promo-report-${item.id}`}
-                        onClick={() => setReportingId((prev) => (prev === item.id ? null : item.id))}
+                        onClick={() => {
+                          setReportError(null);
+                          setReportingId((prev) => (prev === item.id ? null : item.id));
+                        }}
                       >
                         <Flag size={12} />
                         <span>{t("fanpage.promoReportCta")}</span>
@@ -323,6 +328,16 @@ export function PlaceOfficialPromotionsSection({
                         {t("fanpage.promoReportSubmit")}
                       </Button>
                     </div>
+                    {reportError?.id === item.id && (
+                      <p
+                        role="alert"
+                        data-testid={`place-promo-report-error-${item.id}`}
+                        className="m-0 text-xs font-medium"
+                        style={{ color: "var(--danger, #dc2626)" }}
+                      >
+                        {reportError.message}
+                      </p>
+                    )}
                   </div>
                 )}
               </article>
