@@ -109,6 +109,8 @@ class FanpagePromotionServiceTest {
 
         when(adminRepo.findByPageIdAndUserId("fp-1", "owner-1"))
                 .thenReturn(Optional.of(PageAdmin.builder().pageId("fp-1").userId("owner-1").role(AdminRole.OWNER).build()));
+        when(adminRepo.findByPageIdAndUserId("fp-1", "admin-1"))
+                .thenReturn(Optional.of(PageAdmin.builder().pageId("fp-1").userId("admin-1").role(AdminRole.ADMIN).build()));
         when(adminRepo.findByPageIdAndUserId("fp-1", "editor-1"))
                 .thenReturn(Optional.of(PageAdmin.builder().pageId("fp-1").userId("editor-1").role(AdminRole.EDITOR).build()));
         when(adminRepo.findByPageIdAndUserId("fp-unverified", "owner-u"))
@@ -471,5 +473,96 @@ class FanpagePromotionServiceTest {
                     assertThat(((FanpageProfileException) ex).getStatus()).isEqualTo(HttpStatus.CONFLICT);
                     assertThat(((FanpageProfileException) ex).getCode()).isEqualTo("PROMOTION_MODERATION_REMOVED");
                 });
+    }
+
+    @Test
+    void createPromotion_rejectsMediaWithBlankOrForeignOwnerId() {
+        CurrentUserContext.setForTests("owner-1", List.of("USER"));
+
+        when(mediaClient.get("img-null-owner")).thenReturn(
+                ApiResponse.success(new FanpageMediaClient.Media("img-null-owner", null, "/api/media/img-null-owner/content/a.jpg", "image/jpeg")));
+        when(mediaClient.get("img-blank-owner")).thenReturn(
+                ApiResponse.success(new FanpageMediaClient.Media("img-blank-owner", "   ", "/api/media/img-blank-owner/content/b.jpg", "image/jpeg")));
+        when(mediaClient.get("img-foreign-owner")).thenReturn(
+                ApiResponse.success(new FanpageMediaClient.Media("img-foreign-owner", "stranger-1", "/api/media/img-foreign-owner/content/c.jpg", "image/jpeg")));
+
+        for (String badMediaId : List.of("img-null-owner", "img-blank-owner", "img-foreign-owner")) {
+            assertThatThrownBy(() -> service.createPromotion("fp-1", """
+                    {"type":"PROMOTION","title":"Banner","summary":"Desc","mediaIds":["%s"]}
+                    """.formatted(badMediaId), null))
+                    .isInstanceOf(FanpageProfileException.class)
+                    .satisfies(ex -> {
+                        FanpageProfileException fex = (FanpageProfileException) ex;
+                        assertThat(fex.getStatus()).isEqualTo(HttpStatus.FORBIDDEN);
+                        assertThat(fex.getCode()).isEqualTo("PERMISSION_DENIED");
+                    });
+        }
+    }
+
+    @Test
+    void managePromotion_allowsFanpageAdminRoleWhileBlockingNonMember() {
+        CurrentUserContext.setForTests("admin-1", List.of("USER"));
+
+        FanpagePromotionResponse created = service.createPromotion("fp-1", """
+                {
+                  "type": "OFFER",
+                  "title": "Admin Deal",
+                  "summary": "Created by fanpage admin",
+                  "discountLabel": "15% OFF",
+                  "mediaIds": ["img-1"],
+                  "publishNow": false
+                }
+                """, null);
+        assertThat(created.status()).isEqualTo(PromotionStatus.DRAFT);
+        assertThat(created.createdBy()).isEqualTo("admin-1");
+        assertThat(created.media()).hasSize(1);
+
+        FanpagePromotionResponse updated = service.updatePromotion("fp-1", created.id(), """
+                {
+                  "title": "Admin Deal Updated",
+                  "endAt": "2026-12-12T10:00:00Z"
+                }
+                """);
+        assertThat(updated.title()).isEqualTo("Admin Deal Updated");
+        assertThat(updated.updatedBy()).isEqualTo("admin-1");
+
+        FanpagePromotionResponse published = service.transitionStatus("fp-1", created.id(),
+                new PromotionStatusActionRequest(PromotionStatusAction.PUBLISH));
+        assertThat(published.status()).isEqualTo(PromotionStatus.ACTIVE);
+
+        FanpagePromotionResponse adminDraft = service.createPromotion("fp-1", """
+                {"type":"PROMOTION","title":"Admin Draft","summary":"Temp"}
+                """, null);
+
+        // Non-member cannot update, transition, or delete promotions
+        CurrentUserContext.setForTests("stranger-1", List.of("USER"));
+        assertThatThrownBy(() -> service.updatePromotion("fp-1", created.id(), """
+                {"title":"Hijacked"}
+                """))
+                .isInstanceOf(FanpageProfileException.class)
+                .satisfies(ex -> {
+                    assertThat(((FanpageProfileException) ex).getStatus()).isEqualTo(HttpStatus.FORBIDDEN);
+                    assertThat(((FanpageProfileException) ex).getCode()).isEqualTo("PERMISSION_DENIED");
+                });
+        assertThatThrownBy(() -> service.transitionStatus("fp-1", created.id(),
+                new PromotionStatusActionRequest(PromotionStatusAction.PAUSE)))
+                .isInstanceOf(FanpageProfileException.class)
+                .satisfies(ex -> {
+                    assertThat(((FanpageProfileException) ex).getStatus()).isEqualTo(HttpStatus.FORBIDDEN);
+                    assertThat(((FanpageProfileException) ex).getCode()).isEqualTo("PERMISSION_DENIED");
+                });
+        assertThatThrownBy(() -> service.deleteDraft("fp-1", adminDraft.id()))
+                .isInstanceOf(FanpageProfileException.class)
+                .satisfies(ex -> {
+                    assertThat(((FanpageProfileException) ex).getStatus()).isEqualTo(HttpStatus.FORBIDDEN);
+                    assertThat(((FanpageProfileException) ex).getCode()).isEqualTo("PERMISSION_DENIED");
+                });
+
+        // ADMIN can delete DRAFT
+        CurrentUserContext.setForTests("admin-1", List.of("USER"));
+        service.deleteDraft("fp-1", adminDraft.id());
+        verify(promoRepo).delete(adminDraft.id() != null
+                ? argThat(p -> adminDraft.id().equals(p.getId()))
+                : any(FanpagePromotion.class));
     }
 }
