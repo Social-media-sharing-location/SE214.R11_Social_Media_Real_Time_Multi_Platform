@@ -160,6 +160,12 @@ public class DirectChatAccess {
     public String requireCanSend(Conversation conversation, String userId) {
         String identity = requireMember(conversation, userId);
         if (conversation.getType() != ConversationType.PRIVATE) {
+            // A Block made after the group was created stops new messages in both directions (AT-37, SE214-64).
+            for (String participantId : conversation.getParticipantIds()) {
+                if (!participantId.equals(identity)) {
+                    requireNotBlocked(identity, participantId);
+                }
+            }
             return identity;
         }
         String otherId = conversation.getParticipantIds().stream()
