@@ -35,6 +35,7 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -76,6 +77,7 @@ class SavedItemPrivacyAcceptancePostgresTest {
     private static final String STRANGER = "saved-stranger";
     private static final String BLOCKED = "saved-blocked";
     private static final String FRIENDS_REVIEW = "se214-76-friends-review";
+    private static final Instant BASE_CREATED_AT = Instant.parse("2026-12-01T10:00:00Z");
 
     private final ObjectMapper mapper = new ObjectMapper()
             .findAndRegisterModules()
@@ -153,10 +155,11 @@ class SavedItemPrivacyAcceptancePostgresTest {
                 .andExpect(jsonPath("$.data.id").value(firstSavedId));
         assertThat(savedItemRepository.count()).isEqualTo(1);
 
-        // Save second item later and verify newest-saved-first order.
-        Thread.sleep(20);
+        // Save second item and assign explicit timestamps to verify newest-saved-first order deterministically.
         performSave(VIEWER, "post-2")
                 .andExpect(status().isOk());
+        setSavedCreatedAt(VIEWER, TargetType.POST, "post-1", BASE_CREATED_AT);
+        setSavedCreatedAt(VIEWER, TargetType.POST, "post-2", BASE_CREATED_AT.plusSeconds(10));
 
         mvc.perform(get("/api/saved/mine")
                         .header("X-User-Id", VIEWER).header("X-User-Roles", "USER")
@@ -201,12 +204,13 @@ class SavedItemPrivacyAcceptancePostgresTest {
         }
 
         performSave(VIEWER, "public-post").andExpect(status().isOk());
-        Thread.sleep(20);
         performSave(VIEWER, "friends-post").andExpect(status().isOk());
-        Thread.sleep(20);
         performSave(VIEWER, "legacy-blocked").andExpect(status().isOk());
-        Thread.sleep(20);
         performSave(VIEWER, "closed-saved").andExpect(status().isOk());
+        setSavedCreatedAt(VIEWER, TargetType.POST, "public-post", BASE_CREATED_AT);
+        setSavedCreatedAt(VIEWER, TargetType.POST, "friends-post", BASE_CREATED_AT.plusSeconds(10));
+        setSavedCreatedAt(VIEWER, TargetType.POST, "legacy-blocked", BASE_CREATED_AT.plusSeconds(20));
+        setSavedCreatedAt(VIEWER, TargetType.POST, "closed-saved", BASE_CREATED_AT.plusSeconds(30));
 
         // Seed retired REEL and STORY rows directly in PostgreSQL.
         savedItemRepository.save(SavedItem.builder()
@@ -359,6 +363,14 @@ class SavedItemPrivacyAcceptancePostgresTest {
                 .header("X-User-Roles", "USER")
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("{\"targetType\":\"POST\",\"targetId\":\"" + targetId + "\"}"));
+    }
+
+    private void setSavedCreatedAt(String userId, TargetType targetType, String targetId, Instant createdAt) {
+        SavedItem item = savedItemRepository
+                .findByTargetTypeAndTargetIdAndUserId(targetType, targetId, userId)
+                .orElseThrow();
+        item.setCreatedAt(createdAt);
+        savedItemRepository.saveAndFlush(item);
     }
 
     private String extractSavedId(MvcResult result) throws Exception {
