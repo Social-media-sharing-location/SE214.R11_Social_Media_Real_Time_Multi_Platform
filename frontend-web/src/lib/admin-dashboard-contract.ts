@@ -377,6 +377,17 @@ export function canGoToNextPage(page: number, totalPages: number, last: boolean)
   return !last && page + 1 < totalPages;
 }
 
+export function resolveClampedPage(
+  currentPage: number,
+  contentLength: number,
+  totalPages: number,
+): number {
+  if (contentLength === 0 && currentPage > 0) {
+    return totalPages > 0 ? Math.min(currentPage - 1, totalPages - 1) : 0;
+  }
+  return currentPage;
+}
+
 type ErrorLike = {
   status?: number;
   code?: string;

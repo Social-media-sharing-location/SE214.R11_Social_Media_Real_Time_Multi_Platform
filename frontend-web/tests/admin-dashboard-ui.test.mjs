@@ -542,3 +542,68 @@ test('AdminDashboardContent supports Reports and Audit Logs pagination and reset
     .find(c => c.fn === 'listAdminAuditLogs' && c.params?.actorId === 'admin-1' && c.params?.size === 50);
   assert.equal(lastAuditFilterCall?.params?.page, 0);
 });
+
+test('AdminDashboardContent clamps back to previous non-empty page when current trailing page becomes empty', async () => {
+  const reportPagesRequested = [];
+  const auditPagesRequested = [];
+  const harness = makeHarness();
+  const { mod } = createAdminMocks(harness, {
+    apiOverrides: {
+      listModerationReports: async params => {
+        if ((params?.size ?? 30) === 30) {
+          reportPagesRequested.push(params?.page ?? 0);
+          if ((params?.page ?? 0) === 1 && reportPagesRequested.filter(p => p === 1).length >= 2) {
+            return { content: [], page: 1, size: 30, totalElements: 30, totalPages: 1, last: true };
+          }
+          if ((params?.page ?? 0) === 1) {
+            return { content: [sampleReport], page: 1, size: 30, totalElements: 31, totalPages: 2, last: true };
+          }
+        }
+        return { content: [sampleReport], page: params?.page ?? 0, size: params?.size ?? 30, totalElements: 31, totalPages: 2, last: false };
+      },
+      listAdminAuditLogs: async params => {
+        if ((params?.size ?? 50) === 50) {
+          auditPagesRequested.push(params?.page ?? 0);
+          if ((params?.page ?? 0) === 1 && auditPagesRequested.filter(p => p === 1).length >= 2) {
+            return { content: [], page: 1, size: 50, totalElements: 50, totalPages: 1, last: true };
+          }
+          if ((params?.page ?? 0) === 1) {
+            return { content: [sampleAudit], page: 1, size: 50, totalElements: 51, totalPages: 2, last: true };
+          }
+        }
+        return { content: [sampleAudit], page: params?.page ?? 0, size: params?.size ?? 50, totalElements: 51, totalPages: 2, last: false };
+      },
+    },
+  });
+
+  harness.reset();
+  mod.AdminDashboardContent({ version: 1 });
+  await harness.flushEffects();
+
+  // Navigate to page 1 on Reports and page 1 on Audit Logs
+  harness.reset();
+  let nodes = flatten(mod.AdminDashboardContent({ version: 1 }));
+  nodes.find(n => n.props?.['data-testid'] === 'reports-next-btn').props.onClick();
+  nodes.find(n => n.props?.['data-admin-tab'] === 'audit').props.onClick();
+  harness.reset();
+  nodes = flatten(mod.AdminDashboardContent({ version: 1 }));
+  nodes.find(n => n.props?.['data-testid'] === 'audit-next-btn').props.onClick();
+  harness.reset();
+  mod.AdminDashboardContent({ version: 1 });
+  await harness.flushEffects();
+  assert.equal(reportPagesRequested.at(-1), 1);
+  assert.equal(auditPagesRequested.at(-1), 1);
+
+  // Trigger refresh when both trailing pages became empty -> both clamp back to page 0
+  harness.reset();
+  nodes = flatten(mod.AdminDashboardContent({ version: 1 }));
+  nodes.find(n => n.props?.['data-testid'] === 'admin-refresh-btn').props.onClick();
+  harness.reset();
+  mod.AdminDashboardContent({ version: 1 });
+  await harness.flushEffects();
+  harness.reset();
+  mod.AdminDashboardContent({ version: 1 });
+  await harness.flushEffects();
+  assert.equal(reportPagesRequested.at(-1), 0);
+  assert.equal(auditPagesRequested.at(-1), 0);
+});

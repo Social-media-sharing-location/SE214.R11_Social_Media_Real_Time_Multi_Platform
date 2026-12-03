@@ -39,6 +39,7 @@ import {
   canGoToPreviousPage,
   isRetiredReportTargetType,
   mapAdminError,
+  resolveClampedPage,
   summarizeAuditLogs,
   summarizeReports,
   validateAccountReason,
@@ -504,6 +505,11 @@ export function AdminDashboardContent({ version }: { version: number }) {
           size: 30,
         });
         if (!active || !aliveRef.current || api.getVersion() !== version) return;
+        const clampedPage = resolveClampedPage(reportsPage, res.content.length, res.totalPages);
+        if (clampedPage !== reportsPage) {
+          setReportsPage(clampedPage);
+          return;
+        }
         setReports(res.content);
         setReportsTotalPages(res.totalPages);
         setReportsTotalElements(res.totalElements);
@@ -546,6 +552,11 @@ export function AdminDashboardContent({ version }: { version: number }) {
           size: 50,
         });
         if (!active || !aliveRef.current || api.getVersion() !== version) return;
+        const clampedPage = resolveClampedPage(auditPage, res.content.length, res.totalPages);
+        if (clampedPage !== auditPage) {
+          setAuditPage(clampedPage);
+          return;
+        }
         setAuditLogs(res.content);
         setAuditTotalPages(res.totalPages);
         setAuditTotalElements(res.totalElements);
