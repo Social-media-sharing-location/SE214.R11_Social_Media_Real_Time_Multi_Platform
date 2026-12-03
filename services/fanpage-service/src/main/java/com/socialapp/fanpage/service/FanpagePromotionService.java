@@ -313,6 +313,7 @@ public class FanpagePromotionService {
         if (body.has("ctaUrl")) {
             existing.setCtaUrl(parseCtaUrl(body.get("ctaUrl")));
         }
+        Instant previousEventEndAt = existing.getEventEndAt();
         if (body.has("startAt")) {
             existing.setStartAt(parseOptionalInstant(body.get("startAt"), "startAt"));
         }
@@ -328,6 +329,12 @@ public class FanpagePromotionService {
         }
 
         applyTypeFieldsFromJson(existing, body, false);
+        if (existing.getType() == PromotionType.EVENT
+                && body.has("eventEndAt")
+                && !body.has("endAt")
+                && (existing.getEndAt() == null || existing.getEndAt().equals(previousEventEndAt))) {
+            existing.setEndAt(existing.getEventEndAt());
+        }
 
         boolean activeOrScheduled = effective == PromotionStatus.ACTIVE || effective == PromotionStatus.SCHEDULED;
         validateWindowAndTypeConsistency(existing, activeOrScheduled, now);

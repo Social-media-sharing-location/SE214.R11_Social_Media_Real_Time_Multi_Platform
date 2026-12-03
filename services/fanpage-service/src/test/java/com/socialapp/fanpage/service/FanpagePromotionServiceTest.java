@@ -565,4 +565,44 @@ class FanpagePromotionServiceTest {
                 ? argThat(p -> adminDraft.id().equals(p.getId()))
                 : any(FanpagePromotion.class));
     }
+
+    @Test
+    void updatePromotion_eventEndAtPatch_syncsDefaultEndAtWhilePreservingCustomEndAt() {
+        CurrentUserContext.setForTests("owner-1", List.of("USER"));
+
+        FanpagePromotionResponse syncedEvent = service.createPromotion("fp-1", """
+                {
+                  "type": "EVENT",
+                  "title": "Coffee Cupping",
+                  "summary": "Auto-synced expiry window",
+                  "eventStartAt": "2026-12-05T18:00:00Z",
+                  "eventEndAt": "2026-12-05T20:00:00Z",
+                  "publishNow": true
+                }
+                """, null);
+        assertThat(syncedEvent.endAt()).isEqualTo(Instant.parse("2026-12-05T20:00:00Z"));
+
+        FanpagePromotionResponse updatedSynced = service.updatePromotion("fp-1", syncedEvent.id(), """
+                {"eventEndAt": "2026-12-06T21:00:00Z"}
+                """);
+        assertThat(updatedSynced.eventEndAt()).isEqualTo(Instant.parse("2026-12-06T21:00:00Z"));
+        assertThat(updatedSynced.endAt()).isEqualTo(Instant.parse("2026-12-06T21:00:00Z"));
+
+        FanpagePromotionResponse customEvent = service.createPromotion("fp-1", """
+                {
+                  "type": "EVENT",
+                  "title": "Extended Showcase",
+                  "summary": "Custom promo window",
+                  "endAt": "2026-12-10T12:00:00Z",
+                  "eventStartAt": "2026-12-05T18:00:00Z",
+                  "eventEndAt": "2026-12-05T20:00:00Z",
+                  "publishNow": true
+                }
+                """, null);
+        FanpagePromotionResponse updatedCustom = service.updatePromotion("fp-1", customEvent.id(), """
+                {"eventEndAt": "2026-12-05T22:00:00Z"}
+                """);
+        assertThat(updatedCustom.eventEndAt()).isEqualTo(Instant.parse("2026-12-05T22:00:00Z"));
+        assertThat(updatedCustom.endAt()).isEqualTo(Instant.parse("2026-12-10T12:00:00Z"));
+    }
 }
