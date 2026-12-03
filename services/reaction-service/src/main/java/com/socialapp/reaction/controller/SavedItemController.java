@@ -56,7 +56,8 @@ public class SavedItemController {
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size) {
         if (page < 0 || size < 1 || size > 100) {
-            throw new BadRequestException("Invalid page parameters");
+            throw new BadRequestException(
+                    "Invalid page parameters: page must be >= 0 and size must be between 1 and 100");
         }
         Pageable pageable = PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, "createdAt"));
         return ResponseEntity.ok(ApiResponse.success(PageResponse.from(savedItemService.listMine(pageable))));

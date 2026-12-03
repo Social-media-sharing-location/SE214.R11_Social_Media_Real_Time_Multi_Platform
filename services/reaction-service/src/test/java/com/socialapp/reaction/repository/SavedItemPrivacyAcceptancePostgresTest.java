@@ -133,7 +133,8 @@ class SavedItemPrivacyAcceptancePostgresTest {
                         .header("X-User-Id", VIEWER).header("X-User-Roles", "USER")
                         .param("page", "-1").param("size", "20"))
                 .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.message").value("Invalid page parameters"));
+                .andExpect(jsonPath("$.message").value(
+                        "Invalid page parameters: page must be >= 0 and size must be between 1 and 100"));
 
         when(postAccessClient.check("post-1", VIEWER))
                 .thenReturn(new ContentAccessResponse(true, true, AUTHOR));

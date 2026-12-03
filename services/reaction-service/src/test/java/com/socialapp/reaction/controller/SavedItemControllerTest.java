@@ -10,6 +10,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
@@ -55,10 +56,25 @@ class SavedItemControllerTest {
                             .param("size", String.valueOf(pair[1])))
                     .andExpect(status().isBadRequest())
                     .andExpect(jsonPath("$.success").value(false))
-                    .andExpect(jsonPath("$.message").value("Invalid page parameters"));
+                    .andExpect(jsonPath("$.message").value(
+                            "Invalid page parameters: page must be >= 0 and size must be between 1 and 100"));
         }
 
         verifyNoInteractions(service);
+    }
+
+    @Test
+    void listMine_validBoundarySizes1And100_return200AndForwardPageable() throws Exception {
+        when(service.listMine(any())).thenReturn(new PageImpl<>(List.of(), PageRequest.of(0, 1), 0));
+
+        for (int size : new int[]{1, 100}) {
+            mvc.perform(get("/api/saved/mine")
+                            .param("page", "0")
+                            .param("size", String.valueOf(size)))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.success").value(true));
+            verify(service).listMine(PageRequest.of(0, size, Sort.by(Sort.Direction.DESC, "createdAt")));
+        }
     }
 
     @Test
