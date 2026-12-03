@@ -722,6 +722,13 @@ const VI_DICTIONARY = {
   "fanpage.replySubmittedOk": "Đã đăng phản hồi chính thức từ Fanpage.",
   "fanpage.replyClosedNotice": "Địa điểm đã đóng cửa — không thể gửi phản hồi mới.",
   "rating.fanpageModeDisabled": "Chế độ Official Fanpage không thể chấm điểm cộng đồng.",
+  "report.reasonSpam": "Spam",
+  "report.reasonHarassment": "Quấy rối",
+  "report.reasonHateSpeech": "Ngôn từ thù ghét",
+  "report.reasonNudity": "Nội dung nhạy cảm",
+  "report.reasonViolence": "Bạo lực",
+  "report.reasonMisinformation": "Thông tin sai lệch",
+  "report.reasonOther": "Khác",
 } as const;
 
 export type CopyKey = keyof typeof VI_DICTIONARY;
@@ -1445,6 +1452,13 @@ const EN_DICTIONARY: Record<CopyKey, string> = {
   "fanpage.replySubmittedOk": "Official Fanpage reply posted.",
   "fanpage.replyClosedNotice": "This place is closed — new official replies are locked.",
   "rating.fanpageModeDisabled": "Community rating is disabled in Official Fanpage mode.",
+  "report.reasonSpam": "Spam",
+  "report.reasonHarassment": "Harassment",
+  "report.reasonHateSpeech": "Hate speech",
+  "report.reasonNudity": "Nudity / sensitive content",
+  "report.reasonViolence": "Violence",
+  "report.reasonMisinformation": "Misinformation",
+  "report.reasonOther": "Other",
 };
 
 export const DICTIONARY: Record<Locale, Record<CopyKey, string>> = {

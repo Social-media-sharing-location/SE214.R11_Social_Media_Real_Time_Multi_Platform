@@ -446,6 +446,13 @@ test('SE214-58 fanpage promotions and admin target keys exist in both vi and en 
     'place.officialPromotionsHeading',
     'place.officialPromotionsDisclaimer',
     'admin.targetFanpagePromotion',
+    'report.reasonSpam',
+    'report.reasonHarassment',
+    'report.reasonHateSpeech',
+    'report.reasonNudity',
+    'report.reasonViolence',
+    'report.reasonMisinformation',
+    'report.reasonOther',
   ];
   for (const key of required) {
     assert.ok(DICTIONARY.vi[key]?.trim(), `vi missing ${key}`);

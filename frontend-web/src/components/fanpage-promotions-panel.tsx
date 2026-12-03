@@ -23,7 +23,11 @@ import "@/app/pages/fanpage.css";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import { REPORT_REASONS, type ReportReason } from "@/lib/admin-dashboard-contract";
+import {
+  REPORT_REASON_COPY_KEYS,
+  REPORT_REASONS,
+  type ReportReason,
+} from "@/lib/admin-dashboard-contract";
 import {
   createFanpagePromotion,
   deleteFanpagePromotion,
@@ -976,7 +980,7 @@ export function FanpagePromotionsPanel({
                             className="h-8 rounded-lg border px-2 text-xs"
                           >
                             {REPORT_REASONS.map((r) => (
-                              <option key={r} value={r}>{r}</option>
+                              <option key={r} value={r}>{t(REPORT_REASON_COPY_KEYS[r])}</option>
                             ))}
                           </select>
                         </label>

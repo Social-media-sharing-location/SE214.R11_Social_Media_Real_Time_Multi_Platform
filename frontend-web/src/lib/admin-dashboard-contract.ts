@@ -1,4 +1,4 @@
-import type { Locale } from "./i18n.ts";
+import type { CopyKey, Locale } from "./i18n.ts";
 
 export const REPORT_STATUSES = ["PENDING", "DISMISSED", "ACTION_TAKEN"] as const;
 export type ReportStatus = (typeof REPORT_STATUSES)[number];
@@ -25,6 +25,16 @@ export const REPORT_REASONS = [
   "OTHER",
 ] as const;
 export type ReportReason = (typeof REPORT_REASONS)[number];
+
+export const REPORT_REASON_COPY_KEYS: Record<ReportReason, CopyKey> = {
+  SPAM: "report.reasonSpam",
+  HARASSMENT: "report.reasonHarassment",
+  HATE_SPEECH: "report.reasonHateSpeech",
+  NUDITY: "report.reasonNudity",
+  VIOLENCE: "report.reasonViolence",
+  MISINFORMATION: "report.reasonMisinformation",
+  OTHER: "report.reasonOther",
+};
 
 export const MODERATION_ACTIONS = ["DISMISS", "REMOVE_CONTENT"] as const;
 export type ModerationAction = (typeof MODERATION_ACTIONS)[number];

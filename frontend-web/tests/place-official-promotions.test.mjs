@@ -176,6 +176,10 @@ test('PlaceOfficialPromotionsSection displays disclaimer badge, uses Tailwind-on
   assert.ok(reportTrigger);
   reportTrigger.props.onClick();
   authView = await authMounted.render();
+  const reasonOptions = authView.nodes.filter(n => n.type === 'option');
+  assert.equal(reasonOptions.length, adminContract.REPORT_REASONS.length);
+  const misinfoOpt = reasonOptions.find(n => n.props?.value === 'MISINFORMATION');
+  assert.equal(textOf(misinfoOpt), 'Misinformation');
   const confirmReport = authView.nodes.find(n => n.props?.['data-testid'] === 'place-promo-report-submit-pr-offer-1');
   confirmReport.props.onClick();
   await tick();

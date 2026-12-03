@@ -14,7 +14,11 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { SecureImage } from "@/components/secure-media";
-import { REPORT_REASONS, type ReportReason } from "@/lib/admin-dashboard-contract";
+import {
+  REPORT_REASON_COPY_KEYS,
+  REPORT_REASONS,
+  type ReportReason,
+} from "@/lib/admin-dashboard-contract";
 import { listPlacePromotions, reportFanpagePromotion } from "@/lib/fanpage-api";
 import {
   isSafeMediaUrl,
@@ -308,7 +312,7 @@ export function PlaceOfficialPromotionsSection({
                       className="h-8 rounded-lg border px-2 text-xs"
                     >
                       {REPORT_REASONS.map((r) => (
-                        <option key={r} value={r}>{r}</option>
+                        <option key={r} value={r}>{t(REPORT_REASON_COPY_KEYS[r])}</option>
                       ))}
                     </select>
                     <input
