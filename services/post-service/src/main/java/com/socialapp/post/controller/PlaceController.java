@@ -20,10 +20,10 @@ import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.function.UnaryOperator;
 
 @RestController
 @RequestMapping("/api/places")
@@ -63,20 +63,10 @@ public class PlaceController {
         if (!params.containsKey(name)) return List.of();
         List<String> rawValues = params.get(name);
         if (rawValues == null || rawValues.isEmpty()) throw new BadRequestException("Invalid " + name);
-        LinkedHashSet<String> ids = new LinkedHashSet<>();
-        int rawTokenCount = 0;
-        for (String raw : rawValues) {
-            if (raw == null || raw.isBlank()) throw new BadRequestException("Invalid " + name);
-            for (String segment : raw.split(",", -1)) {
-                String token = segment.trim();
-                if (token.isEmpty() || token.length() > 255) throw new BadRequestException("Invalid " + name);
-                rawTokenCount++;
-                if (enforceRawTokenLimit && rawTokenCount > 20) throw new BadRequestException("Too many " + name);
-                ids.add(lowercase ? token.toLowerCase(Locale.ROOT) : token);
-            }
-        }
-        if (ids.size() > 20) throw new BadRequestException("Too many " + name);
-        return List.copyOf(ids);
+        UnaryOperator<String> normalizer = lowercase
+                ? token -> token.toLowerCase(Locale.ROOT)
+                : UnaryOperator.identity();
+        return PlaceQueryService.normalizeFilterIds(rawValues, name, normalizer, enforceRawTokenLimit);
     }
 
     private static Double doubleParam(MultiValueMap<String, String> params, String name) {

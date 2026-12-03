@@ -157,7 +157,7 @@ public class PlaceQueryService {
                 pageRequest));
     }
 
-    private static List<String> normalizeFilterIds(
+    public static List<String> normalizeFilterIds(
             List<String> rawValues,
             String name,
             UnaryOperator<String> normalizer,
