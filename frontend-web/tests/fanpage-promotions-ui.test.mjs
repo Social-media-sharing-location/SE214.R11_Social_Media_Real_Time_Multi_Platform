@@ -508,3 +508,63 @@ test('Active type and status filters stay consistent after create, update, and s
     'newly created PROMOTION must not appear under active OFFER filter',
   );
 });
+
+test('Create form reuses Idempotency-Key on retry and regenerates key when payload changes', async () => {
+  const keys = [];
+  let failOnce = true;
+  const panel = mountPromotionsPanel({
+    page: verifiedPage,
+    isOwner: true,
+    isManager: true,
+    selfId: 'u-owner',
+    apiImpl: {
+      listFanpagePromotions: async () => ({
+        content: [],
+        page: 0,
+        size: 20,
+        totalElements: 0,
+        totalPages: 0,
+        last: true,
+      }),
+      createFanpagePromotion: async (_fpId, input, idempotencyKey) => {
+        keys.push(idempotencyKey);
+        if (failOnce) {
+          failOnce = false;
+          throw new Error('Temporary failure');
+        }
+        return sampleItem({ id: `pr-${keys.length}`, title: input.title, summary: input.summary });
+      },
+    },
+  });
+
+  let view = await panel.render();
+  view.nodes.find(n => n.props?.['data-testid'] === 'fanpage-promo-toggle-composer').props.onClick();
+  view = await panel.render();
+  view.nodes.find(n => n.props?.['data-testid'] === 'fanpage-promo-title-input').props.onChange({ target: { value: 'Retry Promo' } });
+  view.nodes.find(n => n.props?.['data-testid'] === 'fanpage-promo-summary-input').props.onChange({ target: { value: 'Retry Summary' } });
+  view = await panel.render();
+
+  // First attempt fails -> retry with identical payload reuses same key
+  await view.nodes.find(n => n.type === 'form').props.onSubmit({ preventDefault() {} });
+  await tick();
+  view = await panel.render();
+  await view.nodes.find(n => n.type === 'form').props.onSubmit({ preventDefault() {} });
+  await tick();
+  view = await panel.render();
+
+  assert.equal(keys.length, 2);
+  assert.ok(keys[0]);
+  assert.equal(keys[1], keys[0]);
+
+  // Opening a fresh create form with edited payload generates a new key
+  view.nodes.find(n => n.props?.['data-testid'] === 'fanpage-promo-toggle-composer').props.onClick();
+  view = await panel.render();
+  view.nodes.find(n => n.props?.['data-testid'] === 'fanpage-promo-title-input').props.onChange({ target: { value: 'Different Promo' } });
+  view.nodes.find(n => n.props?.['data-testid'] === 'fanpage-promo-summary-input').props.onChange({ target: { value: 'Different Summary' } });
+  view = await panel.render();
+  await view.nodes.find(n => n.type === 'form').props.onSubmit({ preventDefault() {} });
+  await tick();
+
+  assert.equal(keys.length, 3);
+  assert.notEqual(keys[2], keys[0]);
+});

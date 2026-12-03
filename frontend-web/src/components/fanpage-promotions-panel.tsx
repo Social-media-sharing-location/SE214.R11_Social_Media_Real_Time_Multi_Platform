@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type ChangeEvent, type FormEvent } from "react";
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import {
   AlertTriangle,
   Calendar,
@@ -180,6 +180,7 @@ export function FanpagePromotionsPanel({
   const [reportReason, setReportReason] = useState<ReportReason>("MISINFORMATION");
   const [reportNote, setReportNote] = useState("");
   const [reportSentId, setReportSentId] = useState<string | null>(null);
+  const createIdempotencyRef = useRef<{ fingerprint: string; key: string } | null>(null);
 
   useEffect(() => {
     if (!isOfficialVerified) return;
@@ -230,6 +231,7 @@ export function FanpagePromotionsPanel({
     setEventCapacity("");
     setMedia([]);
     setActionError(null);
+    createIdempotencyRef.current = null;
   }
 
   function startEdit(item: FanpagePromotionDto) {
@@ -341,7 +343,13 @@ export function FanpagePromotionsPanel({
         const updated = await updateFanpagePromotion(page.id, editingId, patchBody as UpdateFanpagePromotionInput);
         setItems((prev) => prev.map((it) => (it.id === updated.id ? updated : it)).filter(matchesActiveFilters));
       } else {
-        const created = await createFanpagePromotion(page.id, basePayload, makeIdempotencyKey());
+        const fingerprint = JSON.stringify(basePayload);
+        const idempotencyKey =
+          createIdempotencyRef.current?.fingerprint === fingerprint
+            ? createIdempotencyRef.current.key
+            : makeIdempotencyKey();
+        createIdempotencyRef.current = { fingerprint, key: idempotencyKey };
+        const created = await createFanpagePromotion(page.id, basePayload, idempotencyKey);
         setItems((prev) => (matchesActiveFilters(created) ? [created, ...prev] : prev));
       }
       setReloadNonce((n) => n + 1);
