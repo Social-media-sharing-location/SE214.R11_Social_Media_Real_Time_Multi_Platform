@@ -1,5 +1,6 @@
 package com.socialapp.common.security;
 
+import java.util.Collection;
 import java.util.List;
 
 /**
@@ -38,7 +39,10 @@ public final class CurrentUserContext {
     }
 
     public static boolean hasAdminRole() {
-        List<String> roles = ROLES.get();
+        return hasAdminRole(ROLES.get());
+    }
+
+    public static boolean hasAdminRole(Collection<String> roles) {
         if (roles == null) {
             return false;
         }

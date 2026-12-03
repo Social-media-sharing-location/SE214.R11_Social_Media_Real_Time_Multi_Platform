@@ -30,5 +30,11 @@ class CurrentUserContextTest {
 
         CurrentUserContext.setForTests("a2", List.of("USER", " ROLE_ADMIN "));
         assertThat(CurrentUserContext.hasAdminRole()).isTrue();
+
+        assertThat(CurrentUserContext.hasAdminRole(null)).isFalse();
+        assertThat(CurrentUserContext.hasAdminRole(List.of("USER"))).isFalse();
+        assertThat(CurrentUserContext.hasAdminRole(List.of("ADMIN"))).isTrue();
+        assertThat(CurrentUserContext.hasAdminRole(List.of("ROLE_ADMIN"))).isTrue();
+        assertThat(CurrentUserContext.hasAdminRole(List.of(" ROLE_ADMIN "))).isTrue();
     }
 }
