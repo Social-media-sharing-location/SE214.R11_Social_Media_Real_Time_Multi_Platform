@@ -479,7 +479,7 @@ public class PlaceReadRepository {
                     new MapSqlParameterSource("ids", categoryIds), Integer.class);
             if (found == null || found != categoryIds.size()) throw new BadRequestException("Unknown category ID");
         }
-        if (patch.areaId() != null && findExistingAreaIds(List.of(patch.areaId())).isEmpty()) {
+        if (!patch.clearAreaId() && patch.areaId() != null && findExistingAreaIds(List.of(patch.areaId())).isEmpty()) {
             throw new BadRequestException("Unknown area ID");
         }
         var changes = new java.util.ArrayList<String>();
@@ -492,8 +492,18 @@ public class PlaceReadRepository {
             changes.add("latitude = ?"); values.add(patch.location().latitude());
             changes.add("longitude = ?"); values.add(patch.location().longitude());
         }
-        if (patch.priceLevel() != null) { changes.add("price_level = ?"); values.add(patch.priceLevel()); }
-        if (patch.areaId() != null) { changes.add("area_id = ?"); values.add(patch.areaId()); }
+        if (patch.clearPriceLevel()) {
+            changes.add("price_level = null");
+        } else if (patch.priceLevel() != null) {
+            changes.add("price_level = ?");
+            values.add(patch.priceLevel());
+        }
+        if (patch.clearAreaId()) {
+            changes.add("area_id = null");
+        } else if (patch.areaId() != null) {
+            changes.add("area_id = ?");
+            values.add(patch.areaId());
+        }
         changes.add("updated_at = current_timestamp");
         values.add(id);
         jdbc.update("update " + placesTable + " set " + String.join(", ", changes) + " where id = ?", values.toArray());

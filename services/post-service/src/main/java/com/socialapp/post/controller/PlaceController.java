@@ -133,12 +133,15 @@ public class PlaceController {
         if (body == null || !body.isObject() || body.isEmpty()) throw new BadRequestException("Invalid Place patch");
         Set<String> allowed = Set.of(
                 "name", "primaryCategoryId", "secondaryCategoryIds", "businessStatus", "location", "priceLevel", "areaId");
+        Set<String> nullableFields = Set.of("priceLevel", "areaId");
         body.fieldNames().forEachRemaining(key -> {
             if (!allowed.contains(key)) throw new BadRequestException("Unsupported Place field: " + key);
-            if (body.get(key).isNull()) throw new BadRequestException("Place fields cannot be null");
+            if (body.get(key).isNull() && !nullableFields.contains(key)) {
+                throw new BadRequestException("Place fields cannot be null");
+            }
         });
         for (String field : Set.of("name", "primaryCategoryId", "businessStatus", "priceLevel", "areaId")) {
-            if (body.has(field) && !body.get(field).isTextual()) {
+            if (body.has(field) && !body.get(field).isNull() && !body.get(field).isTextual()) {
                 throw new BadRequestException("Invalid Place field: " + field);
             }
         }
@@ -158,12 +161,26 @@ public class PlaceController {
                 throw new BadRequestException("Location requires address, latitude and longitude");
             }
         }
-        final PlacePatchRequest patch;
+        final PlacePatchRequest parsed;
         try {
-            patch = objectMapper.treeToValue(body, PlacePatchRequest.class);
+            parsed = objectMapper.treeToValue(body, PlacePatchRequest.class);
         } catch (JsonProcessingException ex) {
             throw new BadRequestException("Invalid Place patch");
         }
+        boolean clearPriceLevel = body.has("priceLevel") && body.get("priceLevel").isNull();
+        boolean clearAreaId = body.has("areaId") && body.get("areaId").isNull();
+        PlacePatchRequest patch = (clearPriceLevel || clearAreaId)
+                ? new PlacePatchRequest(
+                        parsed.name(),
+                        parsed.primaryCategoryId(),
+                        parsed.secondaryCategoryIds(),
+                        parsed.businessStatus(),
+                        parsed.location(),
+                        clearPriceLevel ? null : parsed.priceLevel(),
+                        clearAreaId ? null : parsed.areaId(),
+                        clearPriceLevel,
+                        clearAreaId)
+                : parsed;
         return ApiResponse.success(places.updatePlace(id, patch));
     }
 }

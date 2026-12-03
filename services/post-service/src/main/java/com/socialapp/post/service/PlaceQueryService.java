@@ -231,7 +231,8 @@ public class PlaceQueryService {
         if (roles == null || !roles.contains("ADMIN")) throw new ForbiddenException("Admin role required");
         if (patch == null || (patch.name() == null && patch.primaryCategoryId() == null
                 && patch.secondaryCategoryIds() == null && patch.businessStatus() == null
-                && patch.location() == null && patch.priceLevel() == null && patch.areaId() == null)) {
+                && patch.location() == null && patch.priceLevel() == null && patch.areaId() == null
+                && !patch.clearPriceLevel() && !patch.clearAreaId())) {
             throw new BadRequestException("At least one Place field is required");
         }
         if (patch.name() != null && (patch.name().isBlank() || patch.name().strip().length() > 255)) {
@@ -258,11 +259,11 @@ public class PlaceQueryService {
                     && location.longitude() >= -180 && location.longitude() <= 180;
             if (!validCoordinates) throw new BadRequestException("Invalid coordinates");
         }
-        String normalizedPriceLevel = patch.priceLevel() == null
+        String normalizedPriceLevel = (patch.clearPriceLevel() || patch.priceLevel() == null)
                 ? null
                 : PlacePriceLevel.parse(patch.priceLevel()).name();
         String normalizedAreaId = null;
-        if (patch.areaId() != null) {
+        if (!patch.clearAreaId() && patch.areaId() != null) {
             normalizedAreaId = patch.areaId().trim().toLowerCase(Locale.ROOT);
             if (normalizedAreaId.isEmpty() || normalizedAreaId.length() > 255) {
                 throw new BadRequestException("Invalid areaId");
@@ -277,7 +278,9 @@ public class PlaceQueryService {
                         patch.businessStatus(),
                         patch.location(),
                         normalizedPriceLevel,
-                        normalizedAreaId);
+                        normalizedAreaId,
+                        patch.clearPriceLevel(),
+                        patch.clearAreaId());
         return places.update(id, normalizedPatch);
     }
 }

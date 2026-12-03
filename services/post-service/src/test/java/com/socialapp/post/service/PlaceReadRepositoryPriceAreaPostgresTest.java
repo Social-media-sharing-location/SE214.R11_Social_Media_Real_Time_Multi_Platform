@@ -111,6 +111,12 @@ class PlaceReadRepositoryPriceAreaPostgresTest {
         assertThat(updated.priceLevel()).isEqualTo("UPSCALE");
         assertThat(updated.area()).isEqualTo(new PlaceResponse.Area("hn-hoan-kiem", "Hoàn Kiếm", "Hà Nội"));
 
+        PlaceResponse cleared = repository.update(
+                "p-priced",
+                new PlacePatchRequest(null, null, null, null, null, null, null, true, true));
+        assertThat(cleared.priceLevel()).isNull();
+        assertThat(cleared.area()).isNull();
+
         assertThatThrownBy(() -> repository.update(
                 "p-legacy",
                 new PlacePatchRequest(null, null, null, null, null, null, "unknown-area")))

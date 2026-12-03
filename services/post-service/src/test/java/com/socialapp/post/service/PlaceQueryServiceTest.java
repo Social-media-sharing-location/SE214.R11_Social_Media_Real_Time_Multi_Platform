@@ -308,6 +308,16 @@ class PlaceQueryServiceTest {
                     "p1", new PlacePatchRequest(null, null, null, null, null, " budget ", " HCM-Quan-1 "));
             assertThat(actual).isEqualTo(expected);
             verify(repository).update("p1", normalized);
+
+            PlacePatchRequest clearPatch = new PlacePatchRequest(null, null, null, null, null, null, null, true, true);
+            PlaceResponse cleared = new PlaceResponse(
+                    "p1", "Place", "cafe", List.of(), "ACTIVE", "ACTIVE",
+                    new PlaceResponse.Location("1 Lê Lợi", null, null),
+                    new PlaceResponse.Category("cafe", "Café"), List.of(), null, 0,
+                    null, null);
+            when(repository.update("p1", clearPatch)).thenReturn(cleared);
+            assertThat(service.updatePlace("p1", clearPatch)).isEqualTo(cleared);
+            verify(repository).update("p1", clearPatch);
         } finally {
             CurrentUserContext.clearForTests();
         }

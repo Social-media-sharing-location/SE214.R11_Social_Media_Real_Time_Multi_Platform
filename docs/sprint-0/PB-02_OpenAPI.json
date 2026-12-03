@@ -3511,10 +3511,24 @@
             "additionalProperties": false
           },
           "priceLevel": {
-            "$ref": "#/components/schemas/PriceLevel"
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PriceLevel"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "areaId": {
-            "$ref": "#/components/schemas/Id"
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Id"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "minProperties": 1,

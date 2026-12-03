@@ -108,8 +108,24 @@ class PlaceControllerPriceAreaTest {
                 .andExpect(status().isBadRequest());
         mvc.perform(patch("/api/places/p1")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"areaId\":null}"))
+                        .content("{\"name\":null}"))
                 .andExpect(status().isBadRequest());
         verify(placeQueryService, never()).updatePlace(eq("p1"), eq(new PlacePatchRequest(null, null, null, null, null, "123", null)));
+
+        PlacePatchRequest clearPatch = new PlacePatchRequest(null, null, null, null, null, null, null, true, true);
+        PlaceResponse cleared = new PlaceResponse(
+                "p1", "Cafe", "cafe", List.of(), "ACTIVE", "ACTIVE",
+                new PlaceResponse.Location("1 Lê Lợi", null, null),
+                new PlaceResponse.Category("cafe", "Café"), List.of(), null, 0,
+                null, null);
+        when(placeQueryService.updatePlace("p1", clearPatch)).thenReturn(cleared);
+
+        mvc.perform(patch("/api/places/p1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"priceLevel\":null,\"areaId\":null}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.priceLevel").doesNotExist())
+                .andExpect(jsonPath("$.data.area").doesNotExist());
+        verify(placeQueryService).updatePlace("p1", clearPatch);
     }
 }
