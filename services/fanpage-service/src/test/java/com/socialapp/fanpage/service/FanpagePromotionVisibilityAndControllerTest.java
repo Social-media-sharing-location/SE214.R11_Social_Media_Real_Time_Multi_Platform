@@ -26,6 +26,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.MediaType;
 import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
@@ -66,6 +67,7 @@ class FanpagePromotionVisibilityAndControllerTest {
     private FanpagePromotionRepository promoRepo;
     private PlaceClient placeClient;
     private FanpageMediaClient mediaClient;
+    private FanpagePromotionService promotionService;
     private MockMvc mvc;
 
     @SuppressWarnings("unchecked")
@@ -140,7 +142,7 @@ class FanpagePromotionVisibilityAndControllerTest {
         when(mediaClient.get("img-1")).thenReturn(
                 ApiResponse.success(new FanpageMediaClient.Media("img-1", "mgr-1", "/api/media/img-1/content/img.png", "image/png")));
 
-        FanpagePromotionService promotionService = new FanpagePromotionService(
+        promotionService = new FanpagePromotionService(
                 fanpageRepo, adminRepo, followerRepo, promoRepo,
                 placeClient, mediaClient, kafkaTemplate, null,
                 mapper, Clock.fixed(NOW, ZoneOffset.UTC));
@@ -436,5 +438,32 @@ class FanpagePromotionVisibilityAndControllerTest {
         mvc.perform(delete("/api/pages/fp-1/promotions/draft-1"))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("INVALID_PROMOTION_STATE"));
+    }
+
+    @Test
+    void optimisticLockFailure_mapsTo409AndSweepContinuesOnConcurrentUpdate() throws Exception {
+        CurrentUserContext.setForTests("mgr-1", List.of("USER"));
+        when(promoRepo.save(any(FanpagePromotion.class)))
+                .thenThrow(new ObjectOptimisticLockingFailureException(FanpagePromotion.class, "draft-1"));
+
+        mvc.perform(patch("/api/pages/fp-1/promotions/draft-1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"title\":\"Concurrent Edit\"}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.success").value(false))
+                .andExpect(jsonPath("$.code").value("PROMOTION_CONCURRENT_MODIFICATION"));
+
+        // Sweep isolates optimistic lock failures per promotion and finishes remaining items
+        when(promoRepo.findByStatusIn(anyCollection())).thenReturn(List.of(
+                promotions.get("sched-started"),
+                promotions.get("active-expired")));
+        when(promoRepo.save(any(FanpagePromotion.class)))
+                .thenThrow(new ObjectOptimisticLockingFailureException(FanpagePromotion.class, "sched-started"))
+                .thenAnswer(inv -> inv.getArgument(0));
+
+        int updated = promotionService.sweepClockTransitions();
+        org.assertj.core.api.Assertions.assertThat(updated).isEqualTo(1);
+        org.assertj.core.api.Assertions.assertThat(promotions.get("active-expired").getStatus())
+                .isEqualTo(PromotionStatus.EXPIRED);
     }
 }

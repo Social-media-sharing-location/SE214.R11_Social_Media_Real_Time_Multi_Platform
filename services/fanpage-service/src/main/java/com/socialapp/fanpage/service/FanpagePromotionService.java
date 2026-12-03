@@ -29,9 +29,11 @@ import com.socialapp.fanpage.repository.FanpageRepository;
 import com.socialapp.fanpage.repository.PageAdminRepository;
 import com.socialapp.fanpage.repository.PageFollowerRepository;
 import feign.FeignException;
+import jakarta.persistence.OptimisticLockException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -456,7 +458,6 @@ public class FanpagePromotionService {
     }
 
     @Scheduled(fixedDelayString = "${fanpage.promotions.sweep-interval-ms:60000}")
-    @Transactional
     public int sweepClockTransitions() {
         Instant now = clock.instant();
         List<FanpagePromotion> candidates = promotionRepository.findByStatusIn(
@@ -467,8 +468,12 @@ public class FanpagePromotionService {
             if (effective != promo.getStatus()) {
                 promo.setStatus(effective);
                 promo.setUpdatedAt(now);
-                promotionRepository.save(promo);
-                updated++;
+                try {
+                    executeInTransaction(() -> promotionRepository.save(promo));
+                    updated++;
+                } catch (OptimisticLockingFailureException | OptimisticLockException ex) {
+                    log.debug("Skipped concurrent promotion sweep transition for {}: {}", promo.getId(), ex.getMessage());
+                }
             }
         }
         return updated;
