@@ -100,6 +100,25 @@ class ModerationControllerTest {
     }
 
     @Test
+    void listReports_clampsOversizedPageSizeAndDropsSort() throws Exception {
+        ArgumentCaptor<Pageable> captor = ArgumentCaptor.forClass(Pageable.class);
+        when(moderationService.listReports(eq(null), eq(null), captor.capture()))
+                .thenReturn(Page.empty());
+
+        mvc.perform(get("/api/moderation/reports")
+                        .param("page", "2")
+                        .param("size", "999")
+                        .param("sort", "createdAt,asc"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true));
+
+        Pageable passed = captor.getValue();
+        assertThat(passed.getPageNumber()).isEqualTo(2);
+        assertThat(passed.getPageSize()).isEqualTo(ModerationController.MAX_AUDIT_PAGE_SIZE);
+        assertThat(passed.getSort().isUnsorted()).isTrue();
+    }
+
+    @Test
     void getReport_andResolveReport_returnSuccessPayload() throws Exception {
         Report pending = Report.builder()
                 .id("rep-1")
