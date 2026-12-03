@@ -180,5 +180,11 @@ Môi trường: code nhánh này sau khi gộp `main` @ `c0219f0` (đã có #142
 
 Kết luận: 38/38 ca khớp yêu cầu. Gateway chặn token thiếu, token sửa chữ ký, `alg=none`, refresh token dùng làm access token, và ghi đè `X-User-Id` do client gửi. `/internal/**` không có route ra ngoài (404). AT-30, 31, 35, 36, 37 đúng ở tầng API thật. R2 được xác nhận: sau logout, access token cũ vẫn gọi được `/api/users/me` (200) cho đến khi hết hạn, còn refresh token bị từ chối (401).
 
-AT-09, AT-33 và AT-34 cần dữ liệu địa điểm và review đã duyệt nên chưa dựng qua API ở lượt này. Hai ca này có bằng chứng ở các test PostgreSQL thật đã chạy xanh (mục 7).
+AT-09, AT-33 và AT-34 không nằm trong lượt gọi live Gateway ở trên, nhưng đã có bằng chứng API/controller trong CI của đúng head PR (`97a4fd7`, run [`46821412642`](https://github.com/Social-media-sharing-location/SE214.R11_Social_Media_Real_Time_Multi_Platform/actions/runs/46821412642)). `G4FanpageAcceptancePostgresTest` gọi các route post-service qua MockMvc với PostgreSQL thật và nhiều actor; các client downstream được mock:
+
+- **AT-09 và AT-34:** `ac1_onlyOfficialFanpageOfPlaceASeesFriendsReviewFullAndCanReplyWhileOutsidersStayAnonymous` kiểm tra `GET /api/places/{id}/posts`, `POST /api/reviews/{id}/fanpage-reply` và `GET /api/reviews/{id}/fanpage-replies`; gồm Official Fanpage đúng/sai Place, khách/người lạ và không lộ author/media.
+- **AT-33:** `ac1_at33_ownerManagerAndRegularUserCannotModifyCustomerReviewOrCanonicalPlace` kiểm tra các API sửa REVIEW, đổi visibility, xóa Post và sửa Place với OWNER/ADMIN/EDITOR/người dùng thường.
+- **Biên Gateway:** JWT và việc ghi đè header danh tính được kiểm tra riêng trong `G4GatewayWebSocketSecurityTest` và `JwtAuthenticationFilterTest`.
+
+Như vậy AC2 có test API đa actor ở controller/DB level. Báo cáo không khẳng định đã chạy full-stack qua Gateway cho ba ca này; issue #88 không yêu cầu riêng bước E2E đó.
 
