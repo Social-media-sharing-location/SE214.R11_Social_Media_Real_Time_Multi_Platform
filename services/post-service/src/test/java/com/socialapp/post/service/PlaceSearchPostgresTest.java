@@ -638,14 +638,25 @@ class PlaceSearchPostgresTest {
             for (String badPatch : new String[]{
                     "{\"priceLevel\":\"FREE\"}",
                     "{\"areaId\":\"unknown-area\"}",
-                    "{\"priceLevel\":null}",
-                    "{\"areaId\":null}"
+                    "{\"name\":null}"
             }) {
                 mvc.perform(patch("/api/places/no-address")
                                 .contentType(MediaType.APPLICATION_JSON)
                                 .content(badPatch))
                         .andExpect(status().isBadRequest());
             }
+            mvc.perform(patch("/api/places/no-address")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"priceLevel\":null}"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.priceLevel").doesNotExist())
+                    .andExpect(jsonPath("$.data.area.id").value("hn-hai-ba-trung"));
+            mvc.perform(patch("/api/places/no-address")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"areaId\":null}"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.priceLevel").doesNotExist())
+                    .andExpect(jsonPath("$.data.area").doesNotExist());
         } finally {
             CurrentUserContext.clearForTests();
         }
