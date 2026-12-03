@@ -3409,7 +3409,8 @@
           "MODERATE",
           "UPSCALE",
           "LUXURY"
-        ]
+        ],
+        "description": "Mức giá chuẩn hóa theo chi tiêu trung bình/người: BUDGET (< 50.000 VND, $ · Bình dân), MODERATE (50.000–150.000 VND, $$ · Trung bình), UPSCALE (150.000–500.000 VND, $$$ · Khá cao), LUXURY (> 500.000 VND, $$$$ · Cao cấp)."
       },
       "AreaSummary": {
         "type": "object",
