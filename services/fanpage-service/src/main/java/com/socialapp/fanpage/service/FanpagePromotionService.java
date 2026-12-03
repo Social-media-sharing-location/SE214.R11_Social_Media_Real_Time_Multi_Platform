@@ -506,6 +506,10 @@ public class FanpagePromotionService {
             return emptyPage(safePageable);
         }
 
+        if (!privileged && isOfficialPlaceHiddenForPublic(fanpage.getOfficialPlaceId())) {
+            return emptyPage(safePageable);
+        }
+
         boolean follower = authenticated && pageFollowerRepository.existsByPageIdAndUserId(fanpageId, actor);
         Instant now = clock.instant();
 
@@ -627,6 +631,10 @@ public class FanpagePromotionService {
                     throw new FanpageProfileException(
                             HttpStatus.NOT_FOUND, "PROMOTION_NOT_FOUND", "Promotion not found");
                 }
+            }
+            if (isOfficialPlaceHiddenForPublic(promo.getPlaceId())) {
+                throw new FanpageProfileException(
+                        HttpStatus.NOT_FOUND, "PROMOTION_NOT_FOUND", "Promotion not found");
             }
         }
 
@@ -813,6 +821,20 @@ public class FanpagePromotionService {
                     HttpStatus.NOT_FOUND, "PLACE_NOT_FOUND", "Place not found: " + placeId);
         }
         return place;
+    }
+
+    private boolean isOfficialPlaceHiddenForPublic(String placeId) {
+        if (blank(placeId)) {
+            return true;
+        }
+        try {
+            return isClosedOrRelocated(fetchPlaceOrThrow(placeId.trim()));
+        } catch (FanpageProfileException ex) {
+            if (ex.getStatus() == HttpStatus.NOT_FOUND) {
+                return true;
+            }
+            throw ex;
+        }
     }
 
     private static boolean isClosedOrRelocated(PlaceClient.PlaceDto place) {

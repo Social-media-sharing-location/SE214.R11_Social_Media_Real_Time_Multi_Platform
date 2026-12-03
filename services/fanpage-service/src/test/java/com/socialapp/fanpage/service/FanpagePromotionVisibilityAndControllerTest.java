@@ -353,6 +353,48 @@ class FanpagePromotionVisibilityAndControllerTest {
     }
 
     @Test
+    void closedOrRelocatedPlace_hidesPromotionsFromPublicOnFanpageAndDetailWhileManagersKeepAccess() throws Exception {
+        for (String closedStatus : List.of("PERMANENTLY_CLOSED", "RELOCATED")) {
+            when(placeClient.getPlace("place-1")).thenReturn(
+                    ApiResponse.success(new PlaceClient.PlaceDto("place-1", "Cafe Official", "cat-cafe", closedStatus)));
+
+            // Guest & follower see empty page on listByFanpage and 404 on getPromotion
+            CurrentUserContext.clearForTests();
+            mvc.perform(get("/api/pages/fp-1/promotions"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.totalElements").value(0));
+            mvc.perform(get("/api/promotions/pub-active"))
+                    .andExpect(status().isNotFound())
+                    .andExpect(jsonPath("$.code").value("PROMOTION_NOT_FOUND"));
+
+            CurrentUserContext.setForTests("follower-1", List.of("USER"));
+            mvc.perform(get("/api/pages/fp-1/promotions"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.totalElements").value(0));
+            mvc.perform(get("/api/promotions/fol-active"))
+                    .andExpect(status().isNotFound())
+                    .andExpect(jsonPath("$.code").value("PROMOTION_NOT_FOUND"));
+
+            // Fanpage manager & Platform Admin retain read access to historical promotions
+            CurrentUserContext.setForTests("mgr-1", List.of("USER"));
+            mvc.perform(get("/api/pages/fp-1/promotions"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.totalElements").value(7));
+            mvc.perform(get("/api/promotions/pub-active"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.id").value("pub-active"));
+
+            CurrentUserContext.setForTests("admin-1", List.of("ADMIN"));
+            mvc.perform(get("/api/pages/fp-1/promotions"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.totalElements").value(7));
+            mvc.perform(get("/api/promotions/pub-active"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.id").value("pub-active"));
+        }
+    }
+
+    @Test
     void controllerCreateReplayPatchStatusAndDeleteLifecycle() throws Exception {
         CurrentUserContext.setForTests("mgr-1", List.of("USER"));
 
