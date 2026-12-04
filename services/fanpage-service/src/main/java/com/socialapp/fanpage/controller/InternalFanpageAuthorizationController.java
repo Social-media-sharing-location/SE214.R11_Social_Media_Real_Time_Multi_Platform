@@ -1,12 +1,14 @@
 package com.socialapp.fanpage.controller;
 
 import com.socialapp.fanpage.dto.FanpagePlaceAccessResponse;
+import com.socialapp.fanpage.dto.FanpagePlaceMergeResult;
 import com.socialapp.fanpage.service.FanpageService;
 import com.socialapp.fanpage.service.FanpageVerificationService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -45,5 +47,11 @@ public class InternalFanpageAuthorizationController {
         return verificationService.getOfficialFanpageForPlace(placeId)
                 .map(com.socialapp.fanpage.entity.Fanpage::getId)
                 .orElse(null);
+    }
+
+    @PutMapping("/places/{sourcePlaceId}/merge-into/{targetPlaceId}")
+    public FanpagePlaceMergeResult mergeOfficialFanpage(
+            @PathVariable String sourcePlaceId, @PathVariable String targetPlaceId) {
+        return verificationService.mergeOfficialFanpage(sourcePlaceId, targetPlaceId);
     }
 }
