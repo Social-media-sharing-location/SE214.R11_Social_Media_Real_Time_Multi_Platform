@@ -42,7 +42,6 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -323,17 +322,29 @@ class AuthServiceTest {
     }
 
     @Test
-    void logout_validToken_marksItRevoked() {
-        RefreshToken tokenRow = RefreshToken.builder()
-                .id("rt-1").accountId("acc-1").token("refresh-token")
+    void logout_revokesRefreshForThatSessionAndLeavesOtherAccountActive() {
+        RefreshToken firstSession = RefreshToken.builder()
+                .id("rt-1").accountId("acc-1").token("first-refresh")
                 .expiresAt(Instant.now().plusSeconds(3600)).revoked(false).build();
-        when(refreshTokenRepository.findByToken("refresh-token")).thenReturn(Optional.of(tokenRow));
+        RefreshToken secondSession = RefreshToken.builder()
+                .id("rt-2").accountId("acc-2").token("second-refresh")
+                .expiresAt(Instant.now().plusSeconds(3600)).revoked(false).build();
+        when(refreshTokenRepository.findByToken("first-refresh")).thenReturn(Optional.of(firstSession));
+        when(refreshTokenRepository.findByToken("second-refresh")).thenReturn(Optional.of(secondSession));
+        when(accountRepository.findById("acc-2"))
+                .thenReturn(Optional.of(activeAccount("acc-2", "bob@social.app", "hashed")));
+        when(jwtTokenProvider.generateAccessToken(eq("acc-2"), anyList())).thenReturn("second-access");
+        RefreshRequest firstRequest = new RefreshRequest("first-refresh");
 
-        authService.logout(new RefreshRequest("refresh-token"));
+        authService.logout(firstRequest);
 
-        ArgumentCaptor<RefreshToken> captor = ArgumentCaptor.forClass(RefreshToken.class);
-        verify(refreshTokenRepository, times(1)).save(captor.capture());
-        assertThat(captor.getValue().isRevoked()).isTrue();
+        verify(refreshTokenRepository).save(firstSession);
+        assertThat(firstSession.isRevoked()).isTrue();
+        assertThatThrownBy(() -> authService.refresh(firstRequest)).isInstanceOf(UnauthorizedException.class);
+        verify(jwtTokenProvider, never()).generateAccessToken(eq("acc-1"), anyList());
+
+        assertThat(authService.refresh(new RefreshRequest("second-refresh")).accessToken()).isEqualTo("second-access");
+        assertThat(secondSession.isRevoked()).isFalse();
     }
 
     @Test

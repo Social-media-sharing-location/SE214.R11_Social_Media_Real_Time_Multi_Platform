@@ -122,6 +122,7 @@ public class PlaceReadRepository {
                 ) rs\s""".formatted(postsTable, reviewDataTable, communityRatingsTable, ratingSummaryTable);
         projection = """
                 select p.id, p.name, p.primary_category_id, p.business_status, p.record_status,
+                       p.merged_into_place_id, p.relocated_to_place_id,
                        p.address, p.latitude, p.longitude,
                        (select c.name from %1$s c where c.id = p.primary_category_id) as primary_category_name,
                        array(select sc.category_id from %2$s sc
@@ -131,7 +132,9 @@ public class PlaceReadRepository {
                        rs.effective_rating, rs.effective_review_count
                 """.formatted(categoriesTable, secondaryCategories);
         visiblePlaces = " from " + placesTable + " p where p.record_status = 'ACTIVE'";
-        byId = projection + " from " + placesTable + " p" + ratingLateral + " where p.record_status = 'ACTIVE' and p.id = ?";
+        byId = projection + " from " + placesTable + " p" + ratingLateral
+                + " where p.id = ? and (p.record_status = 'ACTIVE' or p.merged_into_place_id is not null"
+                + " or p.relocated_to_place_id is not null)";
         liveAttributeQuery = """
                 with effective as (
                     select distinct on (p.author_id collate "C", a.attribute_id collate "C")
@@ -475,7 +478,8 @@ public class PlaceReadRepository {
                         rs.getString("business_status"), rs.getString("record_status"),
                         new PlaceResponse.Location(rs.getString("address"), hasPin ? latitude : null, hasPin ? longitude : null),
                         new PlaceResponse.Category(primaryId, rs.getString("primary_category_name")), List.copyOf(secondary),
-                        rs.getObject("effective_rating", Double.class), rs.getInt("effective_review_count"));
+                        rs.getObject("effective_rating", Double.class), rs.getInt("effective_review_count"),
+                        rs.getString("merged_into_place_id"), rs.getString("relocated_to_place_id"));
             } finally {
                 categories.free();
                 categoryNames.free();

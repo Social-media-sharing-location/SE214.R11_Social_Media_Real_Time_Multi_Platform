@@ -8,7 +8,14 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import org.springframework.boot.context.properties.bind.Bindable;
+import org.springframework.boot.context.properties.bind.Binder;
+import org.springframework.boot.context.properties.source.ConfigurationPropertySources;
+import org.springframework.boot.env.YamlPropertySourceLoader;
+import org.springframework.cloud.gateway.config.GatewayProperties;
 import org.springframework.cloud.gateway.filter.GatewayFilterChain;
+import org.springframework.cloud.gateway.handler.predicate.PathRoutePredicateFactory;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
@@ -50,7 +57,7 @@ class G4GatewayWebSocketSecurityTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"/ws/websocket", "/ws/info"})
+    @ValueSource(strings = {"/ws/websocket", "/ws/info", "/ws-notifications/websocket", "/ws-notifications/info"})
     void websocketUpgradeRequiresValidAccessJwtAndRejectsForgedHeadersOrRefreshToken(String wsPath) {
         var unauth = MockServerWebExchange.from(MockServerHttpRequest.get(wsPath).build());
         var forged = MockServerWebExchange.from(MockServerHttpRequest.get(wsPath)
@@ -218,5 +225,32 @@ class G4GatewayWebSocketSecurityTest {
         assertThat(preflight.getResponse().getHeaders().getAccessControlAllowHeaders())
                 .anyMatch(h -> h.equalsIgnoreCase("x-fanpage-id"))
                 .anyMatch(h -> h.equalsIgnoreCase("idempotency-key"));
+    }
+
+    @Test
+    void configuredPathPredicatesDoNotMatchInternalRequests() throws Exception {
+        var config = new YamlPropertySourceLoader().load("gateway", new ClassPathResource("application.yml"));
+        var binder = new Binder(ConfigurationPropertySources.from(config));
+        var routes = binder.bind("spring.cloud.gateway", Bindable.of(GatewayProperties.class)).get().getRoutes();
+        assertThat(binder.bind("spring.cloud.gateway.discovery.locator.enabled", Boolean.class).get()).isFalse();
+        assertThat(routes).isNotEmpty().allSatisfy(route -> assertThat(route.getPredicates())
+                .as("route %s has an explicit Path predicate", route.getId())
+                .anyMatch(predicate -> predicate.getName().equals("Path")));
+
+        var factory = new PathRoutePredicateFactory();
+        var predicates = routes.stream()
+                .flatMap(route -> route.getPredicates().stream())
+                .filter(predicate -> predicate.getName().equals("Path"))
+                .map(predicate -> factory.apply(new PathRoutePredicateFactory.Config()
+                        .setPatterns(List.copyOf(predicate.getArgs().values()))))
+                .toList();
+
+        var publicRequest = MockServerWebExchange.from(MockServerHttpRequest.get("/api/chat/requests").build());
+        assertThat(predicates).anyMatch(predicate -> predicate.test(publicRequest));
+        for (String path : List.of("/internal", "/internal/accounts", "/internal/media/asset-1")) {
+            var internalRequest = MockServerWebExchange.from(MockServerHttpRequest.get(path).build());
+            assertThat(predicates).as("no configured route matches %s", path)
+                    .noneMatch(predicate -> predicate.test(internalRequest));
+        }
     }
 }

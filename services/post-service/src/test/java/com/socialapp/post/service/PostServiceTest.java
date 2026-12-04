@@ -512,6 +512,46 @@ class PostServiceTest {
     }
 
     @Test
+    void updatePost_publicToFriendsDowngrade_revokesBatchAndSavedAccessForNonFriends() {
+        CurrentUserContext.setForTests("author-1", List.of("USER"));
+        Post post = existingPost("post-1", "author-1");
+        var relationships = mock(com.socialapp.post.client.PostRelationshipClient.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(postService, "typedRelationships", relationships);
+        when(postRepository.findById("post-1")).thenReturn(Optional.of(post));
+        when(postRepository.save(any(Post.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(postRepository.findByIdIn(List.of("post-1"))).thenReturn(List.of(post));
+        when(userServiceClient.getFriendIds("author-1")).thenReturn(List.of("friend-1"));
+        when(relationships.get("author-1", "friend-1"))
+                .thenReturn(new com.socialapp.post.client.PostRelationshipClient.Relationship(false, true));
+
+        Post updated = postService.updatePost("post-1", new UpdatePostRequest(null, null, Privacy.FRIENDS, null, null));
+
+        assertThat(updated.getPrivacy()).isEqualTo(Privacy.FRIENDS);
+        assertThat(postService.getVisiblePostsByIds(List.of("post-1"), null)).isEmpty();
+        assertThat(postService.getVisiblePostsByIds(List.of("post-1"), "stranger")).isEmpty();
+        assertThat(postService.getVisiblePostsByIds(List.of("post-1"), "friend-1")).containsExactly(post);
+        assertThat(postService.getVisiblePostsByIds(List.of("post-1"), "author-1")).containsExactly(post);
+
+        var guestAccess = postService.commentAccess("post-1", null);
+        assertThat(guestAccess.exists()).isFalse();
+        assertThat(guestAccess.accessible()).isFalse();
+
+        var strangerAccess = postService.commentAccess("post-1", "stranger");
+        assertThat(strangerAccess.exists()).isFalse();
+        assertThat(strangerAccess.accessible()).isFalse();
+        assertThat(strangerAccess.ownerId()).isNull();
+
+        var friendAccess = postService.commentAccess("post-1", "friend-1");
+        assertThat(friendAccess.exists()).isTrue();
+        assertThat(friendAccess.accessible()).isTrue();
+        assertThat(friendAccess.ownerId()).isEqualTo("author-1");
+
+        var authorAccess = postService.commentAccess("post-1", "author-1");
+        assertThat(authorAccess.exists()).isTrue();
+        assertThat(authorAccess.accessible()).isTrue();
+    }
+
+    @Test
     void updatePost_byNonAuthor_throwsForbidden() {
         CurrentUserContext.setForTests("someone-else", List.of("USER"));
         when(postRepository.findById("post-1")).thenReturn(Optional.of(existingPost("post-1", "author-1")));

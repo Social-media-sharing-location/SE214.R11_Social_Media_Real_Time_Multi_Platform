@@ -3,6 +3,7 @@ package com.socialapp.fanpage.repository;
 import com.socialapp.fanpage.entity.FanpageDeclaredAmenity;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.repository.query.Param;
 
 import java.util.Collection;
@@ -13,6 +14,13 @@ public interface FanpageDeclaredAmenityRepository extends JpaRepository<FanpageD
     List<FanpageDeclaredAmenity> findByFanpageId(String fanpageId);
 
     void deleteByFanpageId(String fanpageId);
+
+    @Modifying
+    @Query("update FanpageDeclaredAmenity da set da.placeId = :targetPlaceId "
+            + "where da.fanpageId = :fanpageId and da.placeId = :sourcePlaceId")
+    int movePlaceForFanpage(@Param("fanpageId") String fanpageId,
+                            @Param("sourcePlaceId") String sourcePlaceId,
+                            @Param("targetPlaceId") String targetPlaceId);
 
     @Query("""
             select da.placeId

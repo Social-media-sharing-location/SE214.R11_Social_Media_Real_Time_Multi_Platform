@@ -160,7 +160,7 @@ public class ProposalService {
         if (blank(id)) throw failure(HttpStatus.UNAUTHORIZED, "UNAUTHENTICATED", "Yêu cầu đăng nhập");
         return id;
     }
-    private boolean admin() { return CurrentUserContext.getRoles() != null && CurrentUserContext.getRoles().contains("ADMIN"); }
+    private boolean admin() { return CurrentUserContext.hasAdminRole(); }
     private ProposalFailure missing() { return failure(HttpStatus.NOT_FOUND, "PROPOSAL_NOT_FOUND", "Không tìm thấy đề xuất"); }
     private ProposalFailure failure(HttpStatus status, String code, String message) { return new ProposalFailure(status, code, message); }
     private String fingerprint(ProposalRequest request) {

@@ -98,7 +98,7 @@
 | `SE214-56` (`#99`) | `BR-36`, `BR-39` · `FR-21` | Gộp Place trùng và chuyển địa chỉ (`RELOCATED`) nâng cao | **OPEN (P1)** — Không nằm trong điều kiện nghiệm thu MVP P0 |
 | `SE214-57` (`#100`) | `BR-38` · `FR-17` | Tranh chấp Fanpage và chuyển quyền chủ sở hữu nâng cao | **OPEN (P1)** — Không nằm trong điều kiện nghiệm thu MVP P0 |
 | `SE214-58` (`#101`) | `BR-13` | Bài quảng bá, ưu đãi, sự kiện riêng của Fanpage | **OPEN (P1)** — Không tham gia điểm REVIEW; ngoài MVP P0 |
-| `SE214-59` (`#102`) | SRS §2.2 | Dashboard quản trị nâng cao | **OPEN (P1)** — Ngoài MVP P0 |
+| `SE214-59` (`#102`) | SRS §2.2 | Dashboard quản trị nâng cao | **P1 — Ngoài MVP P0 · PENDING PO APPROVAL** — PR `#141` đã merge (`8b0ee98`); hoàn thiện thống nhất `ROLE_ADMIN`, phân trang & nhãn cửa sổ biểu đồ, kiểm thử đối soát dữ liệu gốc tại [`SE214-59-nghiem-thu.md`](SE214-59-nghiem-thu.md) |
 | `SE214-66` (`#103`) | `BR-19` *(BR giữ trong SRS; triển khai P1)* | Thông báo cho tác giả REVIEW khi Fanpage xác minh tiếp quản Place | **OPEN (P1 — PR `#116` đang `Draft`)** — Giữ tách biệt khỏi cổng P0 |
 | `SE214-76` (`#104`) | `FR-03` (`UC-SOC-08`) | Lưu bài viết (xác minh API Saved và bổ sung giao diện) | **OPEN trên GitHub (P1)** — PR `#122` đã merge tại `526a196` (ghi nhận `TD-REACTION-01`), nhưng vẫn **không là điều kiện nghiệm thu MVP P0** theo chốt `SE214-68` |
 | `SE214-77` (`#105`) | `FR-07` | Bộ lọc giá và khu vực cho Place | **OPEN (P1)** — Không có trong MVP P0 |

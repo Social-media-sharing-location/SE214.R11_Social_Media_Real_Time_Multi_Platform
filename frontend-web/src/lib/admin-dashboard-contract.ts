@@ -361,6 +361,45 @@ export function summarizeAuditLogs(logs: readonly AdminAuditLogDto[]): AuditSumm
   };
 }
 
+export type AdminChartWindowInfo = {
+  loaded: number;
+  total: number;
+  truncated: boolean;
+};
+
+export function buildChartWindowInfo(
+  loaded: number,
+  total: number | null,
+): AdminChartWindowInfo | undefined {
+  if (total === null || total < 0 || loaded < 0) {
+    return undefined;
+  }
+  return {
+    loaded,
+    total,
+    truncated: total > loaded,
+  };
+}
+
+export function canGoToPreviousPage(page: number): boolean {
+  return page > 0;
+}
+
+export function canGoToNextPage(page: number, totalPages: number, last: boolean): boolean {
+  return !last && page + 1 < totalPages;
+}
+
+export function resolveClampedPage(
+  currentPage: number,
+  contentLength: number,
+  totalPages: number,
+): number {
+  if (contentLength === 0 && currentPage > 0) {
+    return totalPages > 0 ? Math.min(currentPage - 1, totalPages - 1) : 0;
+  }
+  return currentPage;
+}
+
 type ErrorLike = {
   status?: number;
   code?: string;

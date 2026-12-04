@@ -202,4 +202,12 @@ class ProposalApiTest {
         assertThat(service.pending(10,3)).isEmpty();
     }
 
+    @Test void roleAdminCanReadAdminQueue() {
+        image("alice","image/jpeg");
+        var p=create(request("X",null,null,List.of("img")));
+        CurrentUserContext.setForTests("admin-role",List.of("USER"," ROLE_ADMIN "));
+        assertThat(service.pending(0,20)).containsExactly(p);
+        assertThat(service.get(p.id())).isEqualTo(p);
+    }
+
 }

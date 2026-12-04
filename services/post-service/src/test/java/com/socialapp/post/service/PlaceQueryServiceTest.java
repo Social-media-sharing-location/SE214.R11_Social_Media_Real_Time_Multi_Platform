@@ -1,8 +1,12 @@
 package com.socialapp.post.service;
 
 import com.socialapp.common.exception.BadRequestException;
+import com.socialapp.common.exception.ForbiddenException;
 import com.socialapp.common.exception.ServiceUnavailableException;
+import com.socialapp.common.security.CurrentUserContext;
 import com.socialapp.post.client.FanpageAmenitiesClient;
+import com.socialapp.post.dto.PlacePatchRequest;
+import com.socialapp.post.dto.PlaceResponse;
 import com.socialapp.post.repository.PlaceReadRepository;
 import feign.FeignException;
 import feign.Request;
@@ -193,5 +197,26 @@ class PlaceQueryServiceTest {
         serviceWithAmenities.search("cafe", "cafe", 4.0, List.of("drink-quality"), List.of("wifi"), 0, 10);
         verify(repository).searchVisible(
                 List.of("cafe"), "cafe", 4.0, List.of("drink-quality"), List.of("p1", "p2"), PageRequest.of(0, 10));
+    }
+
+    @Test
+    void updatePlace_acceptsAdminAndRoleAdminWhileRejectingNonAdmin() {
+        PlacePatchRequest patch = new PlacePatchRequest("Updated Name", null, null, null, null);
+        PlaceResponse expected = new PlaceResponse(
+                "p1", "Updated Name", "cafe", List.of(), "ACTIVE", "ACTIVE",
+                new PlaceResponse.Location("1 Le Loi", null, null),
+                new PlaceResponse.Category("cafe", "Cafe"), List.of());
+        when(repository.update("p1", patch)).thenReturn(expected);
+        try {
+            CurrentUserContext.setForTests("user-1", List.of("USER"));
+            assertThatThrownBy(() -> service.updatePlace("p1", patch))
+                    .isInstanceOf(ForbiddenException.class);
+
+            CurrentUserContext.setForTests("admin-1", List.of("ROLE_ADMIN"));
+            assertThat(service.updatePlace("p1", patch)).isEqualTo(expected);
+            verify(repository).update("p1", patch);
+        } finally {
+            CurrentUserContext.clearForTests();
+        }
     }
 }

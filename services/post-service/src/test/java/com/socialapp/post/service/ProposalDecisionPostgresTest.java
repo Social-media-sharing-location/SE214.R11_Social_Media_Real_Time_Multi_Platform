@@ -404,6 +404,11 @@ class ProposalDecisionPostgresTest {
         assertCode(() -> service.decide("proposal", request, "banned"), "PERMISSION_DENIED");
         assertThat(count("places")).isZero();
         assertThat(count("post_idempotency")).isZero();
+
+        CurrentUserContext.setForTests("role-admin", List.of("ROLE_ADMIN"));
+        when(accounts.get("role-admin")).thenReturn(ApiResponse.success(new PostAccountClient.Account("role-admin", "ACTIVE", List.of("ROLE_ADMIN"))));
+        var missingLocation = approve();
+        assertCode(() -> service.decide("missing-proposal", missingLocation, "role-admin-check"), "RESOURCE_NOT_FOUND");
     }
 
     @Test

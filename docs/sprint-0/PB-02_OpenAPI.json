@@ -231,7 +231,7 @@
         ],
         "operationId": "getPlace",
         "summary": "Xem chi tiết Place",
-        "description": "Trả location.address và cặp latitude/longitude đã xác minh. Với Place legacy thiếu ghim, latitude/longitude cùng null. Trạng thái đóng cửa giữ lịch sử đọc theo quyền.",
+        "description": "Trả location.address và cặp latitude/longitude đã xác minh. Với Place legacy thiếu ghim, latitude/longitude cùng null. Trạng thái đóng cửa giữ lịch sử đọc theo quyền. Bản MERGED/RELOCATED trả mergedIntoPlaceId hoặc relocatedToPlaceId để tra cứu liên kết mới.",
         "security": [
           {},
           {
@@ -3464,6 +3464,169 @@
           }
         }
       }
+    },
+    "/api/places/{id}/relocate": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/Id"
+        }
+      ],
+      "post": {
+        "tags": [
+          "Place"
+        ],
+        "operationId": "relocatePlace",
+        "summary": "Chuyển Place sang địa chỉ mới",
+        "description": "Chỉ System Admin có tài khoản ACTIVE. Tạo Place mới độc lập với rating và lịch sử riêng; không chuyển bài hoặc điểm review sang Place mới. Place nguồn giữ nguyên ID/lịch sử, đổi businessStatus=RELOCATED và trả relocatedToPlaceId để tra cứu. Official Fanpage vẫn gắn với Place cũ và phải xác minh lại cho Place mới.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlaceRelocationRequest"
+              },
+              "examples": {
+                "relocate": {
+                  "value": {
+                    "location": {
+                      "address": "9 Đường Mới, TP.HCM",
+                      "latitude": 10.75,
+                      "longitude": 106.7
+                    },
+                    "reason": "Cơ sở chuyển địa điểm"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "x-srs-references": [
+          "BR-39"
+        ],
+        "responses": {
+          "200": {
+            "description": "Tạo Place mới; điểm và bài lịch sử không được chuyển sang Place mới.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlaceRelocationResultEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        }
+      }
+    },
+    "/api/places/{id}/merge": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/Id"
+        }
+      ],
+      "post": {
+        "tags": [
+          "Place"
+        ],
+        "operationId": "mergePlaces",
+        "summary": "Gộp Place trùng do Admin chọn",
+        "description": "Chỉ System Admin có tài khoản ACTIVE. Admin chọn source trên path và target trong body; không tự động phát hiện/gộp Place. Chỉ gộp cùng địa chỉ sau chuẩn hóa; khác địa chỉ trả 409 để tránh gộp hai chi nhánh. Thao tác khóa hai Place theo thứ tự ID, di chuyển bài viết, Proposal, cooldown ledger và phản hồi Fanpage mà không đổi visibility, giữ ID nguồn với recordStatus=MERGED và mergedIntoPlaceId để tra cứu link cũ. Tác giả chỉ đóng góp REVIEW/câu trả lời mới nhất vào tổng hợp. Hai Official Fanpage xung đột trả 409; Fanpage duy nhất cùng hồ sơ chi nhánh tự khai được chuyển sang target.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlaceMergeRequest"
+              },
+              "examples": {
+                "mergeDuplicates": {
+                  "value": {
+                    "targetPlaceId": "place-26",
+                    "reason": "Cùng địa điểm, bản ghi trùng"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "x-srs-references": [
+          "BR-36",
+          "BR-39"
+        ],
+        "responses": {
+          "200": {
+            "description": "Gộp thành công; có thể truy vấn sourcePlaceId để nhận mergedIntoPlaceId.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlaceMergeResultEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -3760,6 +3923,12 @@
           },
           "location": {
             "$ref": "#/components/schemas/PlaceLocation"
+          },
+          "mergedIntoPlaceId": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "relocatedToPlaceId": {
+            "$ref": "#/components/schemas/Id"
           }
         }
       },
@@ -5478,7 +5647,13 @@
               "VISIBILITY_DOWNGRADE_NOT_ALLOWED",
               "IDEMPOTENCY_KEY_REUSED",
               "USE_TYPED_PATCH",
-              "RATE_LIMITED"
+              "RATE_LIMITED",
+              "PLACE_ADDRESSES_DIFFER",
+              "PLACE_STATE_CONFLICT",
+              "FANPAGE_PLACE_CONFLICT",
+              "INVALID_PLACE_MERGE",
+              "INVALID_PLACE_RELOCATION",
+              "SERVICE_UNAVAILABLE"
             ]
           },
           "traceId": {
@@ -6918,6 +7093,183 @@
           "data",
           "timestamp"
         ]
+      },
+      "PlaceMergeRequest": {
+        "type": "object",
+        "required": [
+          "targetPlaceId",
+          "reason"
+        ],
+        "properties": {
+          "targetPlaceId": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000,
+            "pattern": "\\S"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Admin phải chọn target trực tiếp. Không có tự động merge hoặc fuzzy-match trong operation này."
+      },
+      "PlaceRelocationRequest": {
+        "type": "object",
+        "required": [
+          "location",
+          "reason"
+        ],
+        "properties": {
+          "location": {
+            "type": "object",
+            "required": [
+              "address",
+              "latitude",
+              "longitude"
+            ],
+            "properties": {
+              "address": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2000,
+                "pattern": "\\S"
+              },
+              "latitude": {
+                "type": "number",
+                "minimum": -90,
+                "maximum": 90
+              },
+              "longitude": {
+                "type": "number",
+                "minimum": -180,
+                "maximum": 180
+              }
+            },
+            "additionalProperties": false
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000,
+            "pattern": "\\S"
+          }
+        },
+        "additionalProperties": false
+      },
+      "PlaceMergeResult": {
+        "type": "object",
+        "required": [
+          "sourcePlaceId",
+          "targetPlaceId",
+          "recordStatus",
+          "mergedIntoPlaceId",
+          "shares",
+          "reviews",
+          "placeProposals",
+          "reviewReplies"
+        ],
+        "properties": {
+          "sourcePlaceId": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "targetPlaceId": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "recordStatus": {
+            "const": "MERGED"
+          },
+          "mergedIntoPlaceId": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "shares": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "reviews": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "placeProposals": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "reviewReplies": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "PlaceRelocationResult": {
+        "type": "object",
+        "required": [
+          "sourcePlaceId",
+          "newPlaceId",
+          "sourceBusinessStatus",
+          "businessStatus"
+        ],
+        "properties": {
+          "sourcePlaceId": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "newPlaceId": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "sourceBusinessStatus": {
+            "const": "RELOCATED"
+          },
+          "businessStatus": {
+            "const": "ACTIVE"
+          }
+        }
+      },
+      "PlaceMergeResultEnvelope": {
+        "type": "object",
+        "required": [
+          "success",
+          "message",
+          "data",
+          "timestamp"
+        ],
+        "properties": {
+          "success": {
+            "const": true
+          },
+          "message": {
+            "type": "string"
+          },
+          "data": {
+            "$ref": "#/components/schemas/PlaceMergeResult"
+          },
+          "timestamp": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "PlaceRelocationResultEnvelope": {
+        "type": "object",
+        "required": [
+          "success",
+          "message",
+          "data",
+          "timestamp"
+        ],
+        "properties": {
+          "success": {
+            "const": true
+          },
+          "message": {
+            "type": "string"
+          },
+          "data": {
+            "$ref": "#/components/schemas/PlaceRelocationResult"
+          },
+          "timestamp": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
       },
       "PromotionType": {
         "type": "string",

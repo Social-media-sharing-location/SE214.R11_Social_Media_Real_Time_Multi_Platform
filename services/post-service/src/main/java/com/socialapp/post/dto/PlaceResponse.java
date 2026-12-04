@@ -14,13 +14,24 @@ public record PlaceResponse(String id, String name, String primaryCategoryId,
                             String recordStatus, Location location,
                             Category primaryCategory, List<Category> secondaryCategories,
                             @JsonInclude(JsonInclude.Include.ALWAYS) Double rating,
-                            int reviewCount) {
+                            int reviewCount,
+                            @JsonInclude(JsonInclude.Include.NON_NULL) String mergedIntoPlaceId,
+                            @JsonInclude(JsonInclude.Include.NON_NULL) String relocatedToPlaceId) {
     public PlaceResponse(String id, String name, String primaryCategoryId,
                          List<String> secondaryCategoryIds, String businessStatus,
                          String recordStatus, Location location,
                          Category primaryCategory, List<Category> secondaryCategories) {
         this(id, name, primaryCategoryId, secondaryCategoryIds, businessStatus, recordStatus,
-                location, primaryCategory, secondaryCategories, null, 0);
+                location, primaryCategory, secondaryCategories, null, 0, null, null);
+    }
+
+    public PlaceResponse(String id, String name, String primaryCategoryId,
+                         List<String> secondaryCategoryIds, String businessStatus,
+                         String recordStatus, Location location,
+                         Category primaryCategory, List<Category> secondaryCategories,
+                         Double rating, int reviewCount) {
+        this(id, name, primaryCategoryId, secondaryCategoryIds, businessStatus, recordStatus,
+                location, primaryCategory, secondaryCategories, rating, reviewCount, null, null);
     }
 
     @JsonInclude(JsonInclude.Include.ALWAYS)
