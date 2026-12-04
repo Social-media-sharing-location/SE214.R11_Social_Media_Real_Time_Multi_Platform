@@ -80,6 +80,15 @@ class FanpageVerificationServiceTest {
     private FanpagePlaceVerificationRepository verificationRepository;
 
     @Mock
+    private com.socialapp.fanpage.repository.FanpageSelfDeclaredProfileRepository profileRepository;
+
+    @Mock
+    private com.socialapp.fanpage.repository.FanpageDeclaredAmenityRepository declaredAmenityRepository;
+
+    @Mock
+    private com.socialapp.fanpage.repository.FanpagePromotionRepository promotionRepository;
+
+    @Mock
     private PlaceClient placeClient;
 
     @Mock
@@ -996,5 +1005,27 @@ class FanpageVerificationServiceTest {
         when(fanpageRepository.findById("page-1")).thenReturn(Optional.of(page));
 
         assertThat(verificationService.isOfficialFanpage("page-1", "place-1")).isFalse();
+    }
+
+    @Test
+    void mergeOfficialFanpage_movesPromotionsAndDeclaredAmenitiesToTargetPlace() {
+        Fanpage page = createPage("page-1", "owner-1");
+        page.setVerified(true);
+        page.setOfficialPlaceId("place-source");
+
+        when(fanpageRepository.findByOfficialPlaceIdAndVerifiedTrue("place-source")).thenReturn(Optional.of(page));
+        when(fanpageRepository.findByOfficialPlaceIdAndVerifiedTrue("place-target")).thenReturn(Optional.empty());
+        when(profileRepository.findById("page-1")).thenReturn(Optional.empty());
+        when(verificationRepository.findByFanpageIdAndPlaceIdAndStatus("page-1", "place-source", VerificationStatus.APPROVED))
+                .thenReturn(Optional.empty());
+
+        var result = verificationService.mergeOfficialFanpage("place-source", "place-target");
+
+        assertThat(result.officialFanpageId()).isEqualTo("page-1");
+        assertThat(result.transferred()).isTrue();
+        assertThat(page.getOfficialPlaceId()).isEqualTo("place-target");
+        verify(declaredAmenityRepository).movePlaceForFanpage("page-1", "place-source", "place-target");
+        verify(promotionRepository).movePlaceForFanpage("page-1", "place-source", "place-target");
+        verify(fanpageRepository).save(page);
     }
 }
