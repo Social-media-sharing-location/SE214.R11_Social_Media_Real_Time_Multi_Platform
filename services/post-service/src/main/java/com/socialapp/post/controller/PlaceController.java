@@ -6,17 +6,20 @@ import com.socialapp.common.exception.BadRequestException;
 import com.socialapp.post.dto.PlaceAttributesResponse;
 import com.socialapp.post.dto.PlaceResponse;
 import com.socialapp.post.dto.PlacePatchRequest;
+import com.socialapp.post.service.PlaceChangeService;
 import com.socialapp.post.service.PlaceQueryService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.core.JsonProcessingException;
-import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.util.MultiValueMap;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.PatchMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -27,10 +30,21 @@ import java.util.function.UnaryOperator;
 
 @RestController
 @RequestMapping("/api/places")
-@RequiredArgsConstructor
 public class PlaceController {
     private final PlaceQueryService places;
     private final ObjectMapper objectMapper;
+    private final PlaceChangeService changes;
+
+    @Autowired
+    public PlaceController(PlaceQueryService places, ObjectMapper objectMapper, PlaceChangeService changes) {
+        this.places = places;
+        this.objectMapper = objectMapper;
+        this.changes = changes;
+    }
+
+    public PlaceController(PlaceQueryService places, ObjectMapper objectMapper) {
+        this(places, objectMapper, null);
+    }
 
     @GetMapping
     public ApiResponse<PageResponse<PlaceResponse>> listPlaces(@RequestParam MultiValueMap<String, String> params) {
@@ -89,6 +103,18 @@ public class PlaceController {
         } catch (NumberFormatException ex) {
             throw new BadRequestException("Invalid " + name);
         }
+    }
+
+    @PostMapping("/{id}/merge")
+    public ApiResponse<JsonNode> mergePlace(@PathVariable String id, @RequestBody JsonNode body,
+                                            @RequestHeader(value = "Idempotency-Key", required = false) String key) {
+        return ApiResponse.success(changes.merge(id, body, key));
+    }
+
+    @PostMapping("/{id}/relocate")
+    public ApiResponse<JsonNode> relocatePlace(@PathVariable String id, @RequestBody JsonNode body,
+                                               @RequestHeader(value = "Idempotency-Key", required = false) String key) {
+        return ApiResponse.success(changes.relocate(id, body, key));
     }
 
     @GetMapping("/{id}")

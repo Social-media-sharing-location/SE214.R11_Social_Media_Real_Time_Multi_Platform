@@ -66,7 +66,7 @@ Cập nhật theo `origin/main` (`33a7e7f`, `28/11/2026`) và kết quả hiện
 
 ## Chức năng P1 chưa có trong v1.0
 
-Gộp địa điểm trùng (#99), tranh chấp và chuyển quyền Fanpage (#100), bài quảng bá/ưu đãi/sự kiện của Fanpage (#101), bộ lọc giá và khu vực (#105) chưa triển khai. Dashboard quản trị nâng cao (#102, PR #141) và thông báo cho tác giả REVIEW khi Fanpage tiếp quản Place (#103, PR #116 Draft) đang mở PR. Giao diện lưu bài viết (#104, `SE214-76`) đã merge vào `main` tại PR #122 (`526a196`, kèm ghi nhận nợ `TD-REACTION-01`), nhưng thuộc phạm vi mở rộng P1 và không nằm trong điều kiện nghiệm thu cốt lõi MVP P0.
+Gộp địa điểm trùng (#99), tranh chấp và chuyển quyền Fanpage (#100), bài quảng bá/ưu đãi/sự kiện của Fanpage (#101), bộ lọc giá và khu vực (#105) chưa triển khai. Thông báo cho tác giả REVIEW khi Fanpage tiếp quản Place (#103, PR #116 Draft) đang mở PR. Dashboard quản trị nâng cao (#102, `SE214-59`) đã merge PR #141 (`8b0ee98`) và hoàn thiện kiểm thử/hồ sơ nghiệm thu tại [`SE214-59-nghiem-thu.md`](SE214-59-nghiem-thu.md) (`P1 — Ngoài MVP P0 · PENDING PO APPROVAL`). Giao diện lưu bài viết (#104, `SE214-76`) đã merge vào `main` tại PR #122 (`526a196`, kèm ghi nhận nợ `TD-REACTION-01`), nhưng thuộc phạm vi mở rộng P1 và không nằm trong điều kiện nghiệm thu cốt lõi MVP P0.
 
 ## Lỗi đã biết
 

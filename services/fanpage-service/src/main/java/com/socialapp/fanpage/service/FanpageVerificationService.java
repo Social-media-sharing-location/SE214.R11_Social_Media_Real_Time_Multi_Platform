@@ -16,6 +16,7 @@ import com.socialapp.common.exception.UnauthorizedException;
 import com.socialapp.common.security.CurrentUserContext;
 import com.socialapp.fanpage.client.PlaceClient;
 import com.socialapp.fanpage.dto.EvidenceItem;
+import com.socialapp.fanpage.dto.FanpagePlaceMergeResult;
 import com.socialapp.fanpage.dto.EvidenceType;
 import com.socialapp.fanpage.dto.SubmitVerificationRequest;
 import com.socialapp.fanpage.dto.VerificationDecisionRequest;
@@ -26,6 +27,8 @@ import com.socialapp.fanpage.entity.FanpagePlaceVerification;
 import com.socialapp.fanpage.entity.PageAdmin;
 import com.socialapp.fanpage.entity.VerificationStatus;
 import com.socialapp.fanpage.repository.FanpagePlaceVerificationRepository;
+import com.socialapp.fanpage.repository.FanpageSelfDeclaredProfileRepository;
+import com.socialapp.fanpage.repository.FanpageDeclaredAmenityRepository;
 import com.socialapp.fanpage.repository.FanpageRepository;
 import com.socialapp.fanpage.repository.PageAdminRepository;
 import feign.FeignException;
@@ -51,6 +54,8 @@ public class FanpageVerificationService {
     private final FanpageRepository fanpageRepository;
     private final PageAdminRepository pageAdminRepository;
     private final FanpagePlaceVerificationRepository verificationRepository;
+    private final FanpageSelfDeclaredProfileRepository profileRepository;
+    private final FanpageDeclaredAmenityRepository declaredAmenityRepository;
     private final PlaceClient placeClient;
     private final JdbcTemplate jdbcTemplate;
     private final EntityManager entityManager;
@@ -261,6 +266,49 @@ public class FanpageVerificationService {
                 .orElse(false);
     }
 
+    /**
+     * Keeps the existing verified page available at the chosen merge target. The two advisory locks
+     * use the same namespace as verification approval so a concurrent approval cannot create two
+     * official pages during the transfer.
+     */
+    @Transactional
+    public FanpagePlaceMergeResult mergeOfficialFanpage(String sourcePlaceId, String targetPlaceId) {
+        if (sourcePlaceId == null || sourcePlaceId.isBlank() || targetPlaceId == null || targetPlaceId.isBlank()
+                || sourcePlaceId.equals(targetPlaceId)) {
+            throw new BadRequestException("Source and target Place must be different");
+        }
+        List.of(sourcePlaceId, targetPlaceId).stream().sorted().forEach(placeId ->
+                jdbcTemplate.query("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", rs -> {}, "fanpage-place:" + placeId));
+
+        Optional<Fanpage> source = fanpageRepository.findByOfficialPlaceIdAndVerifiedTrue(sourcePlaceId);
+        Optional<Fanpage> target = fanpageRepository.findByOfficialPlaceIdAndVerifiedTrue(targetPlaceId);
+        if (source.isPresent() && target.isPresent()) {
+            throw new ConflictException("FANPAGE_PLACE_CONFLICT: both Places have an Official Fanpage");
+        }
+        if (source.isEmpty()) {
+            return new FanpagePlaceMergeResult(target.map(Fanpage::getId).orElse(null), false);
+        }
+
+        Fanpage page = source.get();
+        profileRepository.deleteByPlaceIdAndFanpageIdNot(targetPlaceId, page.getId());
+        profileRepository.flush();
+        profileRepository.findById(page.getId()).ifPresent(profile -> {
+            if (sourcePlaceId.equals(profile.getPlaceId())) {
+                profile.setPlaceId(targetPlaceId);
+                profileRepository.save(profile);
+            }
+        });
+        declaredAmenityRepository.movePlaceForFanpage(page.getId(), sourcePlaceId, targetPlaceId);
+        verificationRepository.findByFanpageIdAndPlaceIdAndStatus(page.getId(), sourcePlaceId, VerificationStatus.APPROVED)
+                .ifPresent(verification -> {
+                    verification.setPlaceId(targetPlaceId);
+                    verificationRepository.save(verification);
+                });
+        page.setOfficialPlaceId(targetPlaceId);
+        fanpageRepository.save(page);
+        return new FanpagePlaceMergeResult(page.getId(), true);
+    }
+
     public com.socialapp.fanpage.dto.FanpagePlaceAccessResponse getPlaceAccess(
             String fanpageId, String placeId, String userId) {
         if (fanpageId == null || fanpageId.isBlank()) {
@@ -383,8 +431,7 @@ public class FanpageVerificationService {
 
     private String requireAdmin() {
         String userId = requireUserId();
-        List<String> roles = CurrentUserContext.getRoles();
-        if (roles == null || (!roles.contains("ADMIN") && !roles.contains("ROLE_ADMIN"))) {
+        if (!CurrentUserContext.hasAdminRole()) {
             throw new ForbiddenException("Admin access required");
         }
         return userId;

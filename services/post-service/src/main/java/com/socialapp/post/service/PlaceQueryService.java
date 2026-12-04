@@ -227,8 +227,7 @@ public class PlaceQueryService {
 
     @Transactional
     public PlaceResponse updatePlace(String id, PlacePatchRequest patch) {
-        List<String> roles = CurrentUserContext.getRoles();
-        if (roles == null || !roles.contains("ADMIN")) throw new ForbiddenException("Admin role required");
+        if (!CurrentUserContext.hasAdminRole()) throw new ForbiddenException("Admin role required");
         if (patch == null || (patch.name() == null && patch.primaryCategoryId() == null
                 && patch.secondaryCategoryIds() == null && patch.businessStatus() == null
                 && patch.location() == null && patch.priceLevel() == null && patch.areaId() == null

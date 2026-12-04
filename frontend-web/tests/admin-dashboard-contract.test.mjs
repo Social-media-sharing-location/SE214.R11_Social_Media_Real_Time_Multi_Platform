@@ -3,6 +3,9 @@ import { test } from 'node:test';
 import {
   ACCOUNT_REASON_MAX_LENGTH,
   ADMIN_METRIC_SOURCES,
+  buildChartWindowInfo,
+  canGoToNextPage,
+  canGoToPreviousPage,
   isRetiredReportTargetType,
   mapAdminError,
   parseAccountStatusResponse,
@@ -10,6 +13,7 @@ import {
   parseAdminAuditLogPage,
   parseModerationReport,
   parseModerationReportPage,
+  resolveClampedPage,
   summarizeAuditLogs,
   summarizeReports,
   validateAccountReason,
@@ -188,4 +192,22 @@ test('mapAdminError maps backend status codes and machine codes into clear VI/EN
   assert.match(mapAdminError({ status: 409, code: 'ACCOUNT_NOT_BANNED' }, 'vi'), /chưa bị khóa|not banned/i);
   assert.match(mapAdminError({ status: 409, code: 'PHONE_ALREADY_IN_USE' }, 'en'), /phone/i);
   assert.match(mapAdminError({ status: 404 }, 'en'), /not found/i);
+});
+
+test('buildChartWindowInfo and pagination guards compute partial-window flags and page bounds', () => {
+  assert.deepEqual(buildChartWindowInfo(100, 125), { loaded: 100, total: 125, truncated: true });
+  assert.deepEqual(buildChartWindowInfo(12, 12), { loaded: 12, total: 12, truncated: false });
+  assert.equal(buildChartWindowInfo(0, null), undefined);
+
+  assert.equal(canGoToPreviousPage(0), false);
+  assert.equal(canGoToPreviousPage(1), true);
+  assert.equal(canGoToNextPage(0, 2, false), true);
+  assert.equal(canGoToNextPage(1, 2, true), false);
+  assert.equal(canGoToNextPage(0, 0, true), false);
+
+  assert.equal(resolveClampedPage(2, 0, 2), 1);
+  assert.equal(resolveClampedPage(3, 0, 1), 0);
+  assert.equal(resolveClampedPage(1, 0, 0), 0);
+  assert.equal(resolveClampedPage(1, 5, 2), 1);
+  assert.equal(resolveClampedPage(0, 0, 0), 0);
 });

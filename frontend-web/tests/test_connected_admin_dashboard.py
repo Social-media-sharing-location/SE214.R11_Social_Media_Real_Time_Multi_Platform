@@ -9,6 +9,19 @@ from test_connected_screens import navigate
 from test_next import check, click, input_text, poll, select_option, submit
 
 
+async def authed_get(browser, path):
+    return await browser.evaluate(
+        '''(async () => {
+          const session = JSON.parse(sessionStorage.getItem('vibesocial.session.v1'));
+          const response = await fetch(%s, {
+            method: 'GET',
+            headers: { Authorization: 'Bearer ' + session.accessToken },
+          });
+          return { status: response.status, payload: await response.json() };
+        })()''' % json.dumps(path)
+    )
+
+
 async def authed_put(browser, path, body):
     return await browser.evaluate(
         '''(async () => {
@@ -50,13 +63,54 @@ async def run(browser):
         },
     })
 
-    # 1. Non-admin user creates public moderation reports and is strictly denied /admin access (AC1)
+    # 0. Fanpage OWNER/manager (non-admin USER role) cannot see or access /admin or admin APIs (AC1)
+    await login(browser, "son@example.test")
+    created_page = await authed_post(browser, "/api/pages", {
+        "name": "Cà phê Phố Cổ",
+        "description": "Official candidate",
+        "category": "cafe",
+    })
+    assert created_page["status"] == 201, created_page
+    await check(
+        browser,
+        '!document.querySelector(\'#navMenu a[data-tab="admin-dashboard"]\')',
+        "Fanpage owner without ADMIN role does not see Admin Dashboard nav pill",
+    )
+    assert (await authed_get(browser, "/api/moderation/reports"))["status"] == 403
+    assert (await authed_get(browser, "/api/moderation/audit-logs"))["status"] == 403
+    assert (await authed_put(browser, "/api/auth/admin/accounts/user-3/ban", {"reason": "Fanpage owner attempt"}))["status"] == 403
+
+    req_before_fanpage_visit = len(control("/__test/state")["requests"])
+    await navigate(browser, "/admin", '[data-testid="admin-access-denied"]')
+    await check(
+        browser,
+        'document.querySelector(\'[data-testid="admin-access-denied"]\')?.getAttribute("role") === "alert"',
+        "Fanpage owner sees strict role=alert denial on /admin",
+    )
+    fanpage_reqs = control("/__test/state")["requests"][req_before_fanpage_visit:]
+    assert not any(
+        (r["path"] == "/api/moderation/reports" and r["method"] == "GET")
+        or r["path"].startswith("/api/moderation/audit-logs")
+        or r["path"].startswith("/api/auth/admin/")
+        for r in fanpage_reqs
+    ), f"Unauthorized Fanpage owner /admin visit must not fetch admin APIs: {fanpage_reqs}"
+    await logout(browser)
+
+    # 1. Non-admin user creates public moderation reports + FRIENDS post and is strictly denied /admin access (AC1)
     await login(browser, "friend@example.test")
     await check(
         browser,
         '!document.querySelector(\'#navMenu a[data-tab="admin-dashboard"]\')',
         "non-admin does not see Admin Dashboard nav pill",
     )
+
+    friends_post = await authed_post(browser, "/api/posts", {
+        "content": "FRIENDS_SECRET_BODY_DO_NOT_LEAK",
+        "mediaUrls": ["/api/media/private-friends-pic.png"],
+        "privacy": "FRIENDS",
+    })
+    assert friends_post["status"] == 201, friends_post
+    friends_post_id = friends_post["payload"]["data"]["id"]
 
     rep_post = await authed_post(browser, "/api/moderation/reports", {
         "targetType": "POST",
@@ -105,6 +159,18 @@ async def run(browser):
         for r in new_reqs
     ), f"Unauthorized /admin visit must not fetch admin APIs: {new_reqs}"
 
+    # Reporter (user-3) reports user-2's FRIENDS post without exposing its secret body or media URL
+    await logout(browser)
+    await login(browser, "sender@example.test")
+    rep_friends = await authed_post(browser, "/api/moderation/reports", {
+        "targetType": "POST",
+        "targetId": friends_post_id,
+        "reason": "SPAM",
+        "description": "Reported suspicious post",
+    })
+    assert rep_friends["status"] == 201, rep_friends
+    friends_report_id = rep_friends["payload"]["data"]["id"]
+
     # 2. System Admin (admin@example.test): Overview KPIs (AC2), quick links (AC3), Reports, Accounts, Audit Logs
     await logout(browser)
     await login(browser, "admin@example.test")
@@ -122,13 +188,13 @@ async def run(browser):
     )
     await poll(
         browser,
-        'document.querySelector(\'[data-testid="kpi-pending-reports"] strong\')?.innerText.trim() === "3"',
-        "KPI pending reports reconciles with 3 seeded/created PENDING reports",
+        'document.querySelector(\'[data-testid="kpi-pending-reports"] strong\')?.innerText.trim() === "4"',
+        "KPI pending reports reconciles with 4 seeded/created PENDING reports",
     )
     await check(
         browser,
-        'document.querySelector(\'[data-testid="kpi-total-reports"] strong\')?.innerText.trim() === "3" && document.querySelector(\'[data-testid="kpi-pending-queues"] strong\')?.innerText.trim() === "1"',
-        "KPI total reports (3) and pending MVP queues (1) reconcile with backend data",
+        'document.querySelector(\'[data-testid="kpi-total-reports"] strong\')?.innerText.trim() === "4" && document.querySelector(\'[data-testid="kpi-pending-queues"] strong\')?.innerText.trim() === "1"',
+        "KPI total reports (4) and pending MVP queues (1) reconcile with backend data",
     )
     await check(
         browser,
@@ -199,13 +265,25 @@ async def run(browser):
         "POST report resolved via REMOVE_CONTENT and removed from PENDING filter",
     )
 
+    await click(browser, f'[data-testid="report-row-{friends_report_id}"]')
+    await poll(
+        browser,
+        f'document.querySelector(\'[data-testid="report-detail-panel"]\')?.innerText.includes({json.dumps(friends_post_id)})',
+        "selected FRIENDS-post report displays metadata only",
+    )
+    await check(
+        browser,
+        '!document.querySelector("#mainContent").innerText.includes("FRIENDS_SECRET_BODY_DO_NOT_LEAK") && !document.querySelector("#mainContent").innerText.includes("/api/media/") && !document.querySelector("#mainContent").innerText.includes("@example.test")',
+        "AC2 selecting FRIENDS-post report never leaks private post content, media URL, or PII",
+    )
+
     await click(browser, f'[data-testid="report-row-{comment_report_id}"]')
     await input_text(browser, '[data-testid="report-resolution-note"]', "Không đủ cơ sở vi phạm")
     await click(browser, '[data-testid="report-dismiss-btn"]')
     await poll(
         browser,
-        'document.querySelector(\'[data-testid="kpi-pending-reports"] strong\')?.innerText.trim() === "1"',
-        "KPI pending reports decrements to 1 after 2 resolutions",
+        'document.querySelector(\'[data-testid="kpi-pending-reports"] strong\')?.innerText.trim() === "2"',
+        "KPI pending reports decrements to 2 after 2 resolutions",
     )
 
     # Account Controls tab: blank reason guard, CANNOT_BAN_SELF, ban -> BANNED, 409 duplicate, unban -> ACTIVE
@@ -261,6 +339,39 @@ async def run(browser):
         browser,
         'document.querySelectorAll(\'[data-testid^="audit-row-"]\').length === 3',
         "filtered audit logs show DENIED, SUCCESS, and FAILED ACCOUNT_BAN rows for user-4",
+    )
+
+    # Multi-page Reports Pagination (AC2): seed 31 more reports (total = 35 > page size 30)
+    for idx in range(1, 32):
+        control("/__test/seed-report", {
+            "report": {
+                "id": f"report-page-{idx:02d}",
+                "reporterId": "user-3",
+                "targetType": "POST",
+                "targetId": f"post-page-{idx:02d}",
+                "reason": "SPAM",
+                "description": f"Paged report #{idx:02d}",
+                "status": "PENDING",
+                "createdAt": f"2026-11-29T00:{idx:02d}:00Z",
+            },
+        })
+    await navigate(browser, "/admin", '[data-testid="reports-pagination"]')
+    await poll(
+        browser,
+        'document.querySelectorAll(\'[data-testid^="report-row-"]\').length === 30 && document.querySelector(\'[data-testid="reports-prev-btn"]\')?.disabled === true && document.querySelector(\'[data-testid="reports-next-btn"]\')?.disabled === false',
+        "Reports page 1 shows 30 rows with Prev disabled and Next enabled",
+    )
+    await click(browser, '[data-testid="reports-next-btn"]')
+    await poll(
+        browser,
+        'document.querySelectorAll(\'[data-testid^="report-row-"]\').length === 5 && document.querySelector(\'[data-testid="reports-next-btn"]\')?.disabled === true && document.querySelector(\'[data-testid="reports-prev-btn"]\')?.disabled === false',
+        "Reports page 2 shows remaining 5 rows with Next disabled and Prev enabled",
+    )
+    await click(browser, '[data-testid="reports-prev-btn"]')
+    await poll(
+        browser,
+        'document.querySelectorAll(\'[data-testid^="report-row-"]\').length === 30',
+        "Reports Prev returns cleanly to page 1 with 30 rows",
     )
 
     # 3. Responsive (1440x900 & 375x812), Light/Dark & Bilingual (VI/EN) parity + zero interference with MVP admin pages

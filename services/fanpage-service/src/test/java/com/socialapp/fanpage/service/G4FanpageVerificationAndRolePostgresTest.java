@@ -76,6 +76,7 @@ class G4FanpageVerificationAndRolePostgresTest {
     private final ObjectMapper mapper = new ObjectMapper().findAndRegisterModules();
 
     private JdbcTemplate adminJdbc;
+    private JdbcTemplate jdbc;
     private String schema;
     private EntityManagerFactory emf;
     private FanpageRepository fanpageRepo;
@@ -126,12 +127,13 @@ class G4FanpageVerificationAndRolePostgresTest {
         placeClient = mock(PlaceClient.class);
         mediaClient = mock(FanpageMediaClient.class);
         KafkaTemplate<String, Object> kafkaTemplate = mock(KafkaTemplate.class);
-        JdbcTemplate jdbcTemplate = new JdbcTemplate(ds);
+        jdbc = new JdbcTemplate(ds);
+        JdbcTemplate jdbcTemplate = jdbc;
 
         FanpageService fanpageService = proxy(
                 new FanpageService(fanpageRepo, followerRepo, adminRepo, kafkaTemplate), txAdvice);
         FanpageVerificationService verificationService = proxy(
-                new FanpageVerificationService(fanpageRepo, adminRepo, verificationRepo, placeClient, jdbcTemplate, sharedEm, kafkaTemplate),
+                new FanpageVerificationService(fanpageRepo, adminRepo, verificationRepo, profileRepo, declaredAmenityRepo, placeClient, jdbcTemplate, sharedEm, kafkaTemplate),
                 txAdvice);
         FanpageChatAccessService chatAccessService = new FanpageChatAccessService(fanpageRepo, adminRepo, sharedEm);
         FanpagePlaceProfileService profileService = new FanpagePlaceProfileService(
@@ -457,6 +459,38 @@ class G4FanpageVerificationAndRolePostgresTest {
         mvc.perform(get("/api/pages/" + fp + "/place-profile"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.placeId").value("place-cafe-2"));
+    }
+
+    @Test
+    void placeMergeTransfersTheSingleOfficialFanpageAndRejectsDualOfficialConflict() throws Exception {
+        String officialId = createFanpage("owner-merge", "Merge Official", "Cafe");
+        jdbc.update("update fanpages set verified=true,official_place_id='source-place' where id=?", officialId);
+        String verificationId = "verification-merge";
+        jdbc.update("insert into fanpage_place_verifications(id,fanpage_id,place_id,applicant_id,status,created_at,updated_at) "
+                + "values (?,?,?,'owner-merge','APPROVED',current_timestamp,current_timestamp)",
+                verificationId, officialId, "source-place");
+        jdbc.update("insert into fanpage_self_declared_profiles(fanpage_id,place_id,opening_hours,gallery_images,menu_images,"
+                        + "catalog_images,menu_items,catalog_items,updated_by,created_at,updated_at) "
+                        + "values (?,'source-place','{}','[]','[]','[]','[]','[]','owner-merge',current_timestamp,current_timestamp)",
+                officialId);
+        jdbc.update("insert into fanpage_declared_amenities(fanpage_id,amenity_id,place_id) "
+                        + "values (?,'wifi','source-place')", officialId);
+
+        mvc.perform(put("/internal/pages/places/source-place/merge-into/target-place"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.officialFanpageId").value(officialId))
+                .andExpect(jsonPath("$.transferred").value(true));
+        assertThat(jdbc.queryForObject("select official_place_id from fanpages where id=?", String.class, officialId)).isEqualTo("target-place");
+        assertThat(jdbc.queryForObject("select place_id from fanpage_place_verifications where id=?", String.class, verificationId)).isEqualTo("target-place");
+        assertThat(jdbc.queryForObject("select place_id from fanpage_self_declared_profiles where fanpage_id=?", String.class, officialId)).isEqualTo("target-place");
+        assertThat(jdbc.queryForObject("select place_id from fanpage_declared_amenities where fanpage_id=? and amenity_id='wifi'", String.class, officialId)).isEqualTo("target-place");
+
+        String competingId = createFanpage("owner-competing", "Competing Official", "Cafe");
+        jdbc.update("update fanpages set verified=true,official_place_id='source-2' where id=?", competingId);
+        mvc.perform(put("/internal/pages/places/source-2/merge-into/target-place"))
+                .andExpect(status().isConflict());
+        assertThat(jdbc.queryForObject("select official_place_id from fanpages where id=?", String.class, competingId)).isEqualTo("source-2");
+        assertThat(jdbc.queryForObject("select official_place_id from fanpages where id=?", String.class, officialId)).isEqualTo("target-place");
     }
 
     private String createFanpage(String ownerId, String name, String category) throws Exception {
