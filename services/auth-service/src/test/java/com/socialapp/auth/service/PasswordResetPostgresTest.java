@@ -3,6 +3,8 @@ import com.socialapp.common.exception.ApiException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.boot.test.autoconfigure.jdbc.AutoConfigureTestDatabase;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.TestPropertySource;
 import java.util.concurrent.*;
 import static org.assertj.core.api.Assertions.*;
@@ -10,6 +12,12 @@ import static org.assertj.core.api.Assertions.*;
 @TestPropertySource(properties={"spring.datasource.url=${AUTH_TEST_POSTGRES_URL:jdbc:postgresql://127.0.0.1:5432/auth_bootstrap_test}"})
 @EnabledIfEnvironmentVariable(named="RUN_NATIVE_POSTGRES_TESTS",matches="true")
 class PasswordResetPostgresTest extends PasswordResetApiTest {
+    @DynamicPropertySource
+    static void postgresSchema(DynamicPropertyRegistry registry) {
+        registry.add("spring.jpa.hibernate.ddl-auto", () -> "validate");
+        registry.add("spring.flyway.enabled", () -> "true");
+    }
+
     @Test void simultaneousConfirmConsumesOtpOnlyOnce() throws Exception {
         reset.request("alice@example.test"); String otp=code();
         var start=new CountDownLatch(1); var pool=Executors.newFixedThreadPool(2);

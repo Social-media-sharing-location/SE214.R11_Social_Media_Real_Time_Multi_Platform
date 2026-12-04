@@ -1,5 +1,6 @@
 package com.socialapp.moderation.service;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.socialapp.common.event.AdminAuditEvent;
 import com.socialapp.common.event.KafkaTopics;
 import com.socialapp.common.exception.ConflictException;
@@ -189,6 +190,108 @@ class ModerationAuditPostgresTest {
         var logs = auditLogRepository.search(null, "REPORT", saved.getId(), null, PageRequest.of(0, 10)).getContent();
         assertThat(logs).extracting(AdminAuditLog::getOutcome)
                 .containsExactlyInAnyOrder(AdminAuditEvent.OUTCOME_SUCCESS, AdminAuditEvent.OUTCOME_FAILED);
+    }
+
+    @Test
+    void dashboardMetricsReconcileWithRawPostgresRowsAndContainNoPiiOrFriendsContent() throws Exception {
+        reportRepository.saveAndFlush(Report.builder()
+                .reporterId("reporter-1")
+                .targetType(ReportTargetType.POST)
+                .targetId("friends-post-secret-1")
+                .reason(ReportReason.SPAM)
+                .description("Reported spam link")
+                .status(ReportStatus.PENDING)
+                .build());
+        reportRepository.saveAndFlush(Report.builder()
+                .reporterId("reporter-2")
+                .targetType(ReportTargetType.COMMENT)
+                .targetId("comment-1")
+                .reason(ReportReason.HARASSMENT)
+                .status(ReportStatus.PENDING)
+                .build());
+        reportRepository.saveAndFlush(Report.builder()
+                .reporterId("reporter-3")
+                .targetType(ReportTargetType.REEL)
+                .targetId("reel-legacy-1")
+                .reason(ReportReason.OTHER)
+                .status(ReportStatus.PENDING)
+                .build());
+        reportRepository.saveAndFlush(Report.builder()
+                .reporterId("reporter-4")
+                .targetType(ReportTargetType.FANPAGE)
+                .targetId("page-1")
+                .reason(ReportReason.MISINFORMATION)
+                .status(ReportStatus.ACTION_TAKEN)
+                .reviewedBy("admin-1")
+                .reviewedAt(Instant.parse("2026-11-28T03:00:00Z"))
+                .build());
+        reportRepository.saveAndFlush(Report.builder()
+                .reporterId("reporter-5")
+                .targetType(ReportTargetType.USER)
+                .targetId("user-9")
+                .reason(ReportReason.OTHER)
+                .status(ReportStatus.DISMISSED)
+                .reviewedBy("admin-1")
+                .reviewedAt(Instant.parse("2026-11-28T04:00:00Z"))
+                .build());
+
+        auditService.store(new AdminAuditEvent("evt-dash-1", "admin-1", "REPORT_REMOVE_CONTENT", "REPORT", "rep-1",
+                AdminAuditEvent.OUTCOME_SUCCESS, "spam", "POST:post-1", "moderation-service",
+                Instant.parse("2026-11-28T05:00:00Z")));
+        auditService.store(new AdminAuditEvent("evt-dash-2", "admin-1", "REPORT_DISMISS", "REPORT", "rep-2",
+                AdminAuditEvent.OUTCOME_SUCCESS, "false positive", "USER:user-9", "moderation-service",
+                Instant.parse("2026-11-28T06:00:00Z")));
+        auditService.store(new AdminAuditEvent("evt-dash-3", "user-2", "ACCOUNT_BAN", "ACCOUNT", "user-4",
+                AdminAuditEvent.OUTCOME_DENIED, null, "PERMISSION_DENIED", "auth-service",
+                Instant.parse("2026-11-28T07:00:00Z")));
+        auditService.store(new AdminAuditEvent("evt-dash-4", "admin-1", "ACCOUNT_UNBAN", "ACCOUNT", "user-4",
+                AdminAuditEvent.OUTCOME_FAILED, "appeal", "ACCOUNT_NOT_BANNED", "auth-service",
+                Instant.parse("2026-11-28T08:00:00Z")));
+
+        CurrentUserContext.setForTests("admin-1", List.of("USER", "ROLE_ADMIN"));
+        try {
+            var pendingOnly = moderationService.listReports(ReportStatus.PENDING, null, PageRequest.of(0, 1));
+            var allReports = moderationService.listReports(null, null, PageRequest.of(0, 100));
+            var filteredPostPending = moderationService.listReports(
+                    ReportStatus.PENDING, ReportTargetType.POST, PageRequest.of(0, 30));
+            var allLogs = moderationService.listAuditLogs(null, null, null, null, PageRequest.of(0, 100));
+
+            Long rawPendingCount = jdbc.queryForObject(
+                    "select count(*) from " + SCHEMA + ".reports where status = 'PENDING'", Long.class);
+            Long rawAllReportsCount = jdbc.queryForObject(
+                    "select count(*) from " + SCHEMA + ".reports", Long.class);
+            Long rawAllLogsCount = jdbc.queryForObject(
+                    "select count(*) from " + SCHEMA + ".admin_audit_logs", Long.class);
+
+            assertThat(pendingOnly.getTotalElements()).isEqualTo(rawPendingCount).isEqualTo(3L);
+            assertThat(allReports.getTotalElements()).isEqualTo(rawAllReportsCount).isEqualTo(5L);
+            assertThat(filteredPostPending.getTotalElements()).isEqualTo(1L);
+            assertThat(allLogs.getTotalElements()).isEqualTo(rawAllLogsCount).isEqualTo(4L);
+
+            assertThat(allReports.getContent().stream().filter(r -> r.getStatus() == ReportStatus.PENDING).count()).isEqualTo(3L);
+            assertThat(allReports.getContent().stream().filter(r -> r.getStatus() == ReportStatus.ACTION_TAKEN).count()).isEqualTo(1L);
+            assertThat(allReports.getContent().stream().filter(r -> r.getStatus() == ReportStatus.DISMISSED).count()).isEqualTo(1L);
+            assertThat(allReports.getContent().stream().filter(r -> r.getTargetType() == ReportTargetType.POST).count()).isEqualTo(1L);
+            assertThat(allReports.getContent().stream().filter(r -> r.getTargetType() == ReportTargetType.COMMENT).count()).isEqualTo(1L);
+            assertThat(allReports.getContent().stream().filter(r -> r.getTargetType() == ReportTargetType.REEL).count()).isEqualTo(1L);
+            assertThat(allReports.getContent().stream().filter(r -> r.getTargetType() == ReportTargetType.FANPAGE).count()).isEqualTo(1L);
+            assertThat(allReports.getContent().stream().filter(r -> r.getTargetType() == ReportTargetType.USER).count()).isEqualTo(1L);
+            assertThat(allReports.getContent().stream().filter(r -> r.getReason() == ReportReason.SPAM).count()).isEqualTo(1L);
+            assertThat(allReports.getContent().stream().filter(r -> r.getReason() == ReportReason.HARASSMENT).count()).isEqualTo(1L);
+            assertThat(allReports.getContent().stream().filter(r -> r.getReason() == ReportReason.MISINFORMATION).count()).isEqualTo(1L);
+            assertThat(allReports.getContent().stream().filter(r -> r.getReason() == ReportReason.OTHER).count()).isEqualTo(2L);
+
+            assertThat(allLogs.getContent().stream().filter(l -> AdminAuditEvent.OUTCOME_SUCCESS.equals(l.getOutcome())).count()).isEqualTo(2L);
+            assertThat(allLogs.getContent().stream().filter(l -> AdminAuditEvent.OUTCOME_DENIED.equals(l.getOutcome())).count()).isEqualTo(1L);
+            assertThat(allLogs.getContent().stream().filter(l -> AdminAuditEvent.OUTCOME_FAILED.equals(l.getOutcome())).count()).isEqualTo(1L);
+
+            var mapper = new ObjectMapper().findAndRegisterModules();
+            String payloadJson = mapper.writeValueAsString(allReports.getContent())
+                    + mapper.writeValueAsString(allLogs.getContent());
+            assertThat(payloadJson).doesNotContain("email", "phone", "passwordHash", "friendsContent");
+        } finally {
+            CurrentUserContext.clearForTests();
+        }
     }
 
     private Void attemptResolve(String adminId, String reportId, CountDownLatch ready, CountDownLatch go,

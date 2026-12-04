@@ -51,7 +51,8 @@ public class ModerationController {
             @RequestParam(required = false) ReportStatus status,
             @RequestParam(required = false) ReportTargetType targetType,
             @PageableDefault(size = 20) Pageable pageable) {
-        return ResponseEntity.ok(ApiResponse.success(PageResponse.from(moderationService.listReports(status, targetType, pageable))));
+        return ResponseEntity.ok(ApiResponse.success(PageResponse.from(
+                moderationService.listReports(status, targetType, boundPageable(pageable)))));
     }
 
     /** Admin-only — see ModerationService.requireAdmin(). */
@@ -77,10 +78,13 @@ public class ModerationController {
             @RequestParam(required = false) String targetId,
             @RequestParam(required = false) String action,
             @PageableDefault(size = 20) Pageable pageable) {
-        Pageable bounded = PageRequest.of(
+        return ResponseEntity.ok(ApiResponse.success(PageResponse.from(
+                moderationService.listAuditLogs(actorId, targetType, targetId, action, boundPageable(pageable)))));
+    }
+
+    private static Pageable boundPageable(Pageable pageable) {
+        return PageRequest.of(
                 Math.max(0, pageable.getPageNumber()),
                 Math.max(1, Math.min(pageable.getPageSize(), MAX_AUDIT_PAGE_SIZE)));
-        return ResponseEntity.ok(ApiResponse.success(PageResponse.from(
-                moderationService.listAuditLogs(actorId, targetType, targetId, action, bounded))));
     }
 }

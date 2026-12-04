@@ -383,8 +383,7 @@ public class FanpageVerificationService {
 
     private String requireAdmin() {
         String userId = requireUserId();
-        List<String> roles = CurrentUserContext.getRoles();
-        if (roles == null || (!roles.contains("ADMIN") && !roles.contains("ROLE_ADMIN"))) {
+        if (!CurrentUserContext.hasAdminRole()) {
             throw new ForbiddenException("Admin access required");
         }
         return userId;

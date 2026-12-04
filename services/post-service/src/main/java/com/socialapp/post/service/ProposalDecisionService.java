@@ -50,7 +50,7 @@ public class ProposalDecisionService {
     public JsonNode decide(String id, JsonNode body, String key) {
         String actor = CurrentUserContext.getUserId();
         if (actor == null || actor.isBlank()) throw new PostPayloadFailure(401, "UNAUTHENTICATED", "Authentication required");
-        if (CurrentUserContext.getRoles() == null || !CurrentUserContext.getRoles().contains("ADMIN")) {
+        if (!CurrentUserContext.hasAdminRole()) {
             throw new PostPayloadFailure(403, "PERMISSION_DENIED", "Administrator role required");
         }
         ProposalDecisionPayload.validate(body);
@@ -58,8 +58,8 @@ public class ProposalDecisionService {
         // Remote checks happen before opening a transaction or acquiring DB locks.
         var account = accounts.get(actor);
         if (account == null || !account.success() || account.data() == null || !actor.equals(account.data().id())
-                || !"ACTIVE".equals(account.data().status()) || account.data().roles() == null
-                || !account.data().roles().contains("ADMIN")) throw new PostPayloadFailure(403, "PERMISSION_DENIED", "Active administrator account required");
+                || !"ACTIVE".equals(account.data().status())
+                || !CurrentUserContext.hasAdminRole(account.data().roles())) throw new PostPayloadFailure(403, "PERMISSION_DENIED", "Active administrator account required");
         String hash = hash(id, body);
         return transaction.execute(status -> {
             posts.lock("decide-proposal:" + actor + ":" + key);

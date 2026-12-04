@@ -247,4 +247,18 @@ class AccountAdminServiceTest {
         assertThat(service.ban("user-2", "spam").status()).isEqualTo(AccountStatus.BANNED);
         verify(revoked).markRevoked("user-2");
     }
+
+    @Test
+    void ban_byRoleAdminPrefix_succeeds() {
+        CurrentUserContext.setForTests("admin-role", List.of("USER", " ROLE_ADMIN "));
+        Account target = account("user-3", AccountStatus.ACTIVE);
+        when(accounts.findByIdForUpdate("user-3")).thenReturn(Optional.of(target));
+        when(refreshTokens.revokeAllForAccount("user-3")).thenReturn(0);
+
+        AccountStatusResponse response = service.ban("user-3", "policy violation");
+
+        assertThat(response.status()).isEqualTo(AccountStatus.BANNED);
+        verify(accounts).saveAndFlush(target);
+        verify(revoked).markRevoked("user-3");
+    }
 }

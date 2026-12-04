@@ -23,7 +23,6 @@ import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.time.Instant;
-import java.util.List;
 import java.util.UUID;
 
 /**
@@ -41,7 +40,6 @@ public class AccountAdminService {
     public static final String ACTION_UNBAN = "ACCOUNT_UNBAN";
     static final String TARGET_ACCOUNT = "ACCOUNT";
     static final String SOURCE = "auth-service";
-    private static final String ADMIN_ROLE = "ADMIN";
     private static final String ACTIVE_PHONE_UNIQUE_INDEX = "uk_accounts_active_phone";
 
     private final AccountRepository accounts;
@@ -115,8 +113,7 @@ public class AccountAdminService {
         if (actorId == null || actorId.isBlank()) {
             throw new UnauthorizedException("Authentication required");
         }
-        List<String> roles = CurrentUserContext.getRoles();
-        if (roles == null || !roles.contains(ADMIN_ROLE)) {
+        if (!CurrentUserContext.hasAdminRole()) {
             afterCompletion(() -> publish(actorId, action, accountId, AdminAuditEvent.OUTCOME_DENIED, null, "PERMISSION_DENIED"));
             throw new ForbiddenException("PERMISSION_DENIED", "Admin access required");
         }
