@@ -19,6 +19,7 @@ import com.socialapp.fanpage.entity.VerificationStatus;
 import com.socialapp.fanpage.repository.AmenityDefinitionRepository;
 import com.socialapp.fanpage.repository.FanpageDeclaredAmenityRepository;
 import com.socialapp.fanpage.repository.FanpagePlaceVerificationRepository;
+import com.socialapp.fanpage.repository.FanpagePromotionRepository;
 import com.socialapp.fanpage.repository.FanpageRepository;
 import com.socialapp.fanpage.repository.FanpageSelfDeclaredProfileRepository;
 import com.socialapp.fanpage.repository.PageAdminRepository;
@@ -123,6 +124,7 @@ class G4FanpageVerificationAndRolePostgresTest {
         AmenityDefinitionRepository amenityRepo = repoFactory.getRepository(AmenityDefinitionRepository.class);
         FanpageSelfDeclaredProfileRepository profileRepo = repoFactory.getRepository(FanpageSelfDeclaredProfileRepository.class);
         FanpageDeclaredAmenityRepository declaredAmenityRepo = repoFactory.getRepository(FanpageDeclaredAmenityRepository.class);
+        FanpagePromotionRepository promotionRepo = repoFactory.getRepository(FanpagePromotionRepository.class);
 
         placeClient = mock(PlaceClient.class);
         mediaClient = mock(FanpageMediaClient.class);
@@ -133,7 +135,7 @@ class G4FanpageVerificationAndRolePostgresTest {
         FanpageService fanpageService = proxy(
                 new FanpageService(fanpageRepo, followerRepo, adminRepo, kafkaTemplate), txAdvice);
         FanpageVerificationService verificationService = proxy(
-                new FanpageVerificationService(fanpageRepo, adminRepo, verificationRepo, profileRepo, declaredAmenityRepo, placeClient, jdbcTemplate, sharedEm, kafkaTemplate),
+                new FanpageVerificationService(fanpageRepo, adminRepo, verificationRepo, profileRepo, declaredAmenityRepo, promotionRepo, placeClient, jdbcTemplate, sharedEm, kafkaTemplate),
                 txAdvice);
         FanpageChatAccessService chatAccessService = new FanpageChatAccessService(fanpageRepo, adminRepo, sharedEm);
         FanpagePlaceProfileService profileService = new FanpagePlaceProfileService(
@@ -475,6 +477,10 @@ class G4FanpageVerificationAndRolePostgresTest {
                 officialId);
         jdbc.update("insert into fanpage_declared_amenities(fanpage_id,amenity_id,place_id) "
                         + "values (?,'wifi','source-place')", officialId);
+        jdbc.update("insert into fanpage_promotions(id,fanpage_id,place_id,type,title,summary,audience,status,"
+                        + "media_items,created_by,updated_by,created_at,updated_at,version) "
+                        + "values ('promo-merge',?,'source-place','PROMOTION','Merge Offer','Details','PUBLIC','ACTIVE',"
+                        + "'[]','owner-merge','owner-merge',current_timestamp,current_timestamp,0)", officialId);
 
         mvc.perform(put("/internal/pages/places/source-place/merge-into/target-place"))
                 .andExpect(status().isOk())
@@ -484,6 +490,7 @@ class G4FanpageVerificationAndRolePostgresTest {
         assertThat(jdbc.queryForObject("select place_id from fanpage_place_verifications where id=?", String.class, verificationId)).isEqualTo("target-place");
         assertThat(jdbc.queryForObject("select place_id from fanpage_self_declared_profiles where fanpage_id=?", String.class, officialId)).isEqualTo("target-place");
         assertThat(jdbc.queryForObject("select place_id from fanpage_declared_amenities where fanpage_id=? and amenity_id='wifi'", String.class, officialId)).isEqualTo("target-place");
+        assertThat(jdbc.queryForObject("select place_id from fanpage_promotions where id='promo-merge'", String.class)).isEqualTo("target-place");
 
         String competingId = createFanpage("owner-competing", "Competing Official", "Cafe");
         jdbc.update("update fanpages set verified=true,official_place_id='source-2' where id=?", competingId);
