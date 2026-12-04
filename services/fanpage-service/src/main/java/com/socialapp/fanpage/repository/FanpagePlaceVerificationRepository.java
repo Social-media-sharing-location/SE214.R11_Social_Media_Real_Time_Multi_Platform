@@ -25,6 +25,9 @@ public interface FanpagePlaceVerificationRepository extends JpaRepository<Fanpag
 
     boolean existsByFanpageIdAndPlaceIdAndStatus(String fanpageId, String placeId, VerificationStatus status);
 
+    Optional<FanpagePlaceVerification> findByFanpageIdAndPlaceIdAndStatus(
+            String fanpageId, String placeId, VerificationStatus status);
+
     Page<FanpagePlaceVerification> findByStatus(VerificationStatus status, Pageable pageable);
 
     Page<FanpagePlaceVerification> findByFanpageId(String fanpageId, Pageable pageable);
