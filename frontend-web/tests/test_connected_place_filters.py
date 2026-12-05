@@ -53,6 +53,8 @@ def seed_discovery_places():
                 "secondaryCategoryIds": ["bakery", "study"],
                 "businessStatus": "ACTIVE",
                 "recordStatus": "ACTIVE",
+                "priceLevel": "MODERATE",
+                "areaId": "hcm-quan-1",
                 "location": {
                     "address": "86 Lê Lợi, Quận 1, TP.HCM",
                     "latitude": 10.77,
@@ -79,6 +81,8 @@ def seed_discovery_places():
                 "secondaryCategoryIds": [],
                 "businessStatus": "ACTIVE",
                 "recordStatus": "ACTIVE",
+                "priceLevel": "UPSCALE",
+                "areaId": "hcm-quan-1",
                 "location": {
                     "address": "12 Nguyễn Huệ, Quận 1, TP.HCM",
                     "latitude": 10.774,
@@ -105,6 +109,8 @@ def seed_discovery_places():
                 "secondaryCategoryIds": [],
                 "businessStatus": "TEMPORARILY_CLOSED",
                 "recordStatus": "ACTIVE",
+                "priceLevel": "BUDGET",
+                "areaId": "dl-da-lat",
                 "location": {
                     "address": "25 Đường 3 Tháng 2, Đà Lạt",
                     "latitude": None,
@@ -132,6 +138,8 @@ def seed_discovery_places():
                 "secondaryCategoryIds": [],
                 "businessStatus": "ACTIVE",
                 "recordStatus": "ACTIVE",
+                "priceLevel": None,
+                "areaId": "hn-hai-ba-trung",
                 "location": {
                     "address": "13 Lò Đúc, Hai Bà Trưng, Hà Nội",
                     "latitude": None,
@@ -157,6 +165,8 @@ def seed_discovery_places():
                 "secondaryCategoryIds": [],
                 "businessStatus": "ACTIVE",
                 "recordStatus": "ARCHIVED",
+                "priceLevel": "BUDGET",
+                "areaId": "hcm-quan-1",
                 "location": {
                     "address": "Đà Lạt",
                     "latitude": None,
@@ -223,15 +233,19 @@ async def run(browser):
     await poll(
         browser,
         '''(() => {
-          const cards = [...document.querySelectorAll('[data-testid^="place-card-"]:not([data-testid^="place-card-view-"]):not([data-testid^="place-card-rating-"]):not([data-testid^="place-card-status-"]):not([data-testid^="place-card-directions-"])')];
+          const cards = [...document.querySelectorAll('[data-testid^="place-card-"]:not([data-testid^="place-card-view-"]):not([data-testid^="place-card-rating-"]):not([data-testid^="place-card-status-"]):not([data-testid^="place-card-directions-"]):not([data-testid^="place-card-price-"]):not([data-testid^="place-card-area-"])')];
           return cards.length === 4
             && document.querySelector('[data-testid="place-card-hl-loi"]') !== null
             && document.querySelector('[data-testid="place-card-hl-hue"]') !== null
             && document.querySelector('[data-testid="place-card-muoi"]') !== null
             && document.querySelector('[data-testid="place-card-pho"]') !== null
-            && document.querySelector('[data-testid="place-card-archived"]') === null;
+            && document.querySelector('[data-testid="place-card-archived"]') === null
+            && document.querySelector('[data-testid="place-card-price-hl-loi"]') !== null
+            && document.querySelector('[data-testid="place-card-area-hl-loi"]') !== null
+            && document.querySelector('[data-testid="place-card-price-pho"]') === null
+            && document.querySelector('[data-testid="place-card-area-pho"]') !== null;
         })()''',
-        "initial /places shows 4 ACTIVE places and excludes ARCHIVED",
+        "initial /places shows 4 ACTIVE places, excludes ARCHIVED, and renders non-null price/area badges",
     )
     await check(
         browser,
@@ -243,13 +257,15 @@ async def run(browser):
         '''(() => {
           const attrChip = document.querySelector('[data-testid="place-filter-attr-drink-quality"]');
           const amenityChip = document.querySelector('[data-testid="place-filter-amenity-wifi"]');
+          const priceChip = document.querySelector('[data-testid="place-filter-price-BUDGET"]');
+          const areaChip = document.querySelector('[data-testid="place-filter-area-hcm-quan-1"]');
           return document.querySelector('[data-testid="place-filter-upcoming-seams"]') === null
-            && Boolean(attrChip && !attrChip.disabled && amenityChip && !amenityChip.disabled)
+            && Boolean(attrChip && !attrChip.disabled && amenityChip && !amenityChip.disabled && priceChip && !priceChip.disabled && areaChip && !areaChip.disabled)
             && document.querySelectorAll('[data-testid^="place-filter-amenity-"]').length === 10
-            && document.querySelectorAll('[data-testid^="place-filter-price-"]').length === 0
-            && document.querySelectorAll('[data-testid^="place-filter-area-"]').length === 0;
+            && document.querySelectorAll('[data-testid^="place-filter-price-"]:not([data-testid="place-filter-price-group"])').length === 4
+            && document.querySelectorAll('[data-testid^="place-filter-area-"]:not([data-testid="place-filter-area-group"])').length === 13;
         })()''',
-        "interactive Phase-2 attribute/amenity chips rendered without out-of-scope price/area filters",
+        "interactive attribute, amenity, price, and area chips rendered",
     )
 
     # Attribute filter (`drink-quality`) -> 3 places (`hl-loi`, `hl-hue`, `muoi`), excludes `pho` & `archived`.
@@ -335,6 +351,58 @@ async def run(browser):
         "clear all restores all 4 ACTIVE places and removes active pills",
     )
 
+    # Price & Area filters (`priceLevels=BUDGET,MODERATE` -> `hl-loi`, `muoi`; `areaIds=hcm-quan-1` -> `hl-loi`; + 7-way combine + empty)
+    await click(browser, '[data-testid="place-filter-price-BUDGET"]')
+    await click(browser, '[data-testid="place-filter-price-MODERATE"]')
+    await poll(
+        browser,
+        '''document.querySelector('[data-testid="place-filter-remove-price-BUDGET"]') !== null
+           && document.querySelector('[data-testid="place-filter-remove-price-MODERATE"]') !== null
+           && document.querySelector('[data-testid="place-card-hl-loi"]') !== null
+           && document.querySelector('[data-testid="place-card-muoi"]') !== null
+           && document.querySelector('[data-testid="place-card-hl-hue"]') === null
+           && document.querySelector('[data-testid="place-card-pho"]') === null
+           && document.querySelector('[data-testid="place-card-archived"]') === null
+           && document.querySelector('[data-testid="place-discovery-summary"]')?.innerText.includes("2")''',
+        "priceLevels=BUDGET+MODERATE narrows list to hl-loi and muoi",
+    )
+    await click(browser, '[data-testid="place-filter-area-hcm-quan-1"]')
+    await poll(
+        browser,
+        '''document.querySelector('[data-testid="place-filter-remove-area-hcm-quan-1"]') !== null
+           && document.querySelector('[data-testid="place-card-hl-loi"]') !== null
+           && document.querySelector('[data-testid="place-card-muoi"]') === null
+           && document.querySelector('[data-testid="place-discovery-summary"]')?.innerText.includes("1")''',
+        "adding areaIds=hcm-quan-1 narrows list to hl-loi only",
+    )
+    await click(browser, '[data-testid="place-filter-price-UPSCALE"]')
+    await click(browser, '[data-testid="place-filter-category-cafe"]')
+    await click(browser, '[data-testid="place-filter-rating-4"]')
+    await click(browser, '[data-testid="place-filter-attr-drink-quality"]')
+    await click(browser, '[data-testid="place-filter-amenity-wifi"]')
+    await poll(
+        browser,
+        '''document.querySelector('[data-testid="place-card-hl-loi"]') !== null
+           && document.querySelector('[data-testid="place-card-hl-hue"]') !== null
+           && document.querySelector('[data-testid="place-discovery-summary"]')?.innerText.includes("2")''',
+        "7-way combined filters return hl-loi and hl-hue",
+    )
+    await click(browser, '[data-testid="place-filter-remove-price-BUDGET"]')
+    await click(browser, '[data-testid="place-filter-remove-area-hcm-quan-1"]')
+    await click(browser, '[data-testid="place-filter-area-hn-hai-ba-trung"]')
+    await poll(
+        browser,
+        'document.querySelector(\'[data-testid="place-discovery-empty"]\') !== null',
+        "mismatched areaIds yields empty state",
+    )
+    await click(browser, '[data-testid="place-filter-clear"]')
+    await poll(
+        browser,
+        '''document.querySelector('[data-testid="place-filter-active-pills"]') === null
+           && document.querySelector('[data-testid="place-discovery-summary"]')?.innerText.includes("4")''',
+        "clear after price/area flow restores 4 ACTIVE places",
+    )
+
     # Keyword query from post content ("yên tĩnh") must return empty state (zero post-content leakage)
     await input_text(browser, '[data-testid="place-filter-search"]', 'yên tĩnh')
     await submit(browser, '[data-testid="place-filter-form"]')
@@ -411,8 +479,11 @@ async def run(browser):
     await click(browser, '[data-testid="place-card-view-hl-loi"]')
     await poll(
         browser,
-        'location.pathname === "/places/hl-loi" && document.querySelector(\'[data-testid="detail-back-link"]\')?.getAttribute("href") === "/places"',
-        "card click opens /places/hl-loi with backHref=/places",
+        '''location.pathname === "/places/hl-loi"
+           && document.querySelector('[data-testid="detail-back-link"]')?.getAttribute("href") === "/places"
+           && document.querySelector('[data-testid="place-detail-price"]') !== null
+           && document.querySelector('[data-testid="place-detail-area"]') !== null''',
+        "card click opens /places/hl-loi with backHref=/places and price/area badges",
         timeout=15,
     )
     await click(browser, '[data-testid="detail-back-link"]')
@@ -428,15 +499,19 @@ async def run(browser):
     await check_viewport_theme_locale(browser, 375, 812, "light", "locale-vi")
     await check_viewport_theme_locale(browser, 320, 640, "dark", "locale-en")
 
-    # Verify live /api/amenities, multi-value attributeIds/amenityIds in queryAll, zero P1 params, and zero geolocation.
+    # Verify live /api/amenities, /api/areas, multi-value filters in queryAll, zero unsupported params, and zero geolocation.
     state = control("/__test/state")
     amenity_requests = [req for req in state["requests"] if req["method"] == "GET" and req["path"] == "/api/amenities"]
     assert any(req["status"] == 200 for req in amenity_requests), f"expected 200 GET /api/amenities: {amenity_requests}"
+    area_requests = [req for req in state["requests"] if req["method"] == "GET" and req["path"] == "/api/areas"]
+    assert any(req["status"] == 200 for req in area_requests), f"expected 200 GET /api/areas: {area_requests}"
     place_requests = [req for req in state["requests"] if req["method"] == "GET" and req["path"] == "/api/places"]
     assert place_requests, "expected recorded GET /api/places requests"
     assert any(len(req["queryAll"].get("attributeIds", [])) >= 2 for req in place_requests), f"expected multi attributeIds: {place_requests}"
     assert any(len(req["queryAll"].get("amenityIds", [])) >= 2 for req in place_requests), f"expected multi amenityIds: {place_requests}"
+    assert any(len(req["queryAll"].get("priceLevels", [])) >= 2 for req in place_requests), f"expected multi priceLevels: {place_requests}"
+    assert any(len(req["queryAll"].get("areaIds", [])) >= 1 for req in place_requests), f"expected areaIds: {place_requests}"
     forbidden_p1 = {"minPrice", "maxPrice", "priceRange", "priceLevel", "area", "district", "radius"}
-    assert all(forbidden_p1.isdisjoint(req["queryAll"].keys()) for req in place_requests), f"P1 params leaked: {place_requests}"
+    assert all(forbidden_p1.isdisjoint(req["queryAll"].keys()) for req in place_requests), f"unsupported params leaked: {place_requests}"
     assert any(req["query"].get("q") == "da lat" for req in place_requests), f"expected q=da lat request: {place_requests}"
     await check(browser, "window.__geoCalls === 0", "entire discovery journey made zero geolocation calls")

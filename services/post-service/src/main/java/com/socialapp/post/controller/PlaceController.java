@@ -23,10 +23,10 @@ import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.function.UnaryOperator;
 
 @RestController
 @RequestMapping("/api/places")
@@ -48,7 +48,9 @@ public class PlaceController {
 
     @GetMapping
     public ApiResponse<PageResponse<PlaceResponse>> listPlaces(@RequestParam MultiValueMap<String, String> params) {
-        Set<String> supported = Set.of("q", "categoryId", "page", "size", "minRating", "attributeIds", "amenityIds");
+        Set<String> supported = Set.of(
+                "q", "categoryId", "page", "size", "minRating",
+                "attributeIds", "amenityIds", "priceLevels", "areaIds");
         if (!supported.containsAll(params.keySet())) throw new BadRequestException("Unsupported Place filter");
         for (String single : new String[]{"q", "categoryId", "minRating", "page", "size"}) {
             if (params.getOrDefault(single, List.of()).size() > 1) {
@@ -59,27 +61,26 @@ public class PlaceController {
                 params.getFirst("q"),
                 params.getFirst("categoryId"),
                 doubleParam(params, "minRating"),
-                listParam(params, "attributeIds", false),
-                listParam(params, "amenityIds", true),
+                listParam(params, "attributeIds", false, false),
+                listParam(params, "amenityIds", true, false),
+                listParam(params, "priceLevels", false, true),
+                listParam(params, "areaIds", true, true),
                 integerParam(params, "page", 0),
                 integerParam(params, "size", 20)));
     }
 
-    private static List<String> listParam(MultiValueMap<String, String> params, String name, boolean lowercase) {
+    private static List<String> listParam(
+            MultiValueMap<String, String> params,
+            String name,
+            boolean lowercase,
+            boolean enforceRawTokenLimit) {
         if (!params.containsKey(name)) return List.of();
         List<String> rawValues = params.get(name);
         if (rawValues == null || rawValues.isEmpty()) throw new BadRequestException("Invalid " + name);
-        LinkedHashSet<String> ids = new LinkedHashSet<>();
-        for (String raw : rawValues) {
-            if (raw == null || raw.isBlank()) throw new BadRequestException("Invalid " + name);
-            for (String segment : raw.split(",", -1)) {
-                String token = segment.trim();
-                if (token.isEmpty() || token.length() > 255) throw new BadRequestException("Invalid " + name);
-                ids.add(lowercase ? token.toLowerCase(Locale.ROOT) : token);
-            }
-        }
-        if (ids.size() > 20) throw new BadRequestException("Too many " + name);
-        return List.copyOf(ids);
+        UnaryOperator<String> normalizer = lowercase
+                ? token -> token.toLowerCase(Locale.ROOT)
+                : UnaryOperator.identity();
+        return PlaceQueryService.normalizeFilterIds(rawValues, name, normalizer, enforceRawTokenLimit);
     }
 
     private static Double doubleParam(MultiValueMap<String, String> params, String name) {
@@ -146,13 +147,17 @@ public class PlaceController {
     @PatchMapping("/{id}")
     public ApiResponse<PlaceResponse> updatePlace(@PathVariable String id, @RequestBody JsonNode body) {
         if (body == null || !body.isObject() || body.isEmpty()) throw new BadRequestException("Invalid Place patch");
-        Set<String> allowed = Set.of("name", "primaryCategoryId", "secondaryCategoryIds", "businessStatus", "location");
+        Set<String> allowed = Set.of(
+                "name", "primaryCategoryId", "secondaryCategoryIds", "businessStatus", "location", "priceLevel", "areaId");
+        Set<String> nullableFields = Set.of("priceLevel", "areaId");
         body.fieldNames().forEachRemaining(key -> {
             if (!allowed.contains(key)) throw new BadRequestException("Unsupported Place field: " + key);
-            if (body.get(key).isNull()) throw new BadRequestException("Place fields cannot be null");
+            if (body.get(key).isNull() && !nullableFields.contains(key)) {
+                throw new BadRequestException("Place fields cannot be null");
+            }
         });
-        for (String field : Set.of("name", "primaryCategoryId", "businessStatus")) {
-            if (body.has(field) && !body.get(field).isTextual()) {
+        for (String field : Set.of("name", "primaryCategoryId", "businessStatus", "priceLevel", "areaId")) {
+            if (body.has(field) && !body.get(field).isNull() && !body.get(field).isTextual()) {
                 throw new BadRequestException("Invalid Place field: " + field);
             }
         }
@@ -172,12 +177,26 @@ public class PlaceController {
                 throw new BadRequestException("Location requires address, latitude and longitude");
             }
         }
-        final PlacePatchRequest patch;
+        final PlacePatchRequest parsed;
         try {
-            patch = objectMapper.treeToValue(body, PlacePatchRequest.class);
+            parsed = objectMapper.treeToValue(body, PlacePatchRequest.class);
         } catch (JsonProcessingException ex) {
             throw new BadRequestException("Invalid Place patch");
         }
+        boolean clearPriceLevel = body.has("priceLevel") && body.get("priceLevel").isNull();
+        boolean clearAreaId = body.has("areaId") && body.get("areaId").isNull();
+        PlacePatchRequest patch = (clearPriceLevel || clearAreaId)
+                ? new PlacePatchRequest(
+                        parsed.name(),
+                        parsed.primaryCategoryId(),
+                        parsed.secondaryCategoryIds(),
+                        parsed.businessStatus(),
+                        parsed.location(),
+                        clearPriceLevel ? null : parsed.priceLevel(),
+                        clearAreaId ? null : parsed.areaId(),
+                        clearPriceLevel,
+                        clearAreaId)
+                : parsed;
         return ApiResponse.success(places.updatePlace(id, patch));
     }
 }

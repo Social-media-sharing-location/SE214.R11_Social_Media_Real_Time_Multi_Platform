@@ -164,7 +164,8 @@ class G4GatewayWebSocketSecurityTest {
             "/api/pages/fp-1/promotions",
             "/api/promotions/promo-1",
             "/api/reviews/rev-1/fanpage-replies",
-            "/api/amenities"
+            "/api/amenities",
+            "/api/areas"
     })
     void optionalAuthPublicReadsStripForgedHeadersAndRejectInvalidBearerTokens(String path) {
         var guest = MockServerWebExchange.from(MockServerHttpRequest.get(path)
@@ -204,6 +205,7 @@ class G4GatewayWebSocketSecurityTest {
                 .contains("/api/pages/**")
                 .contains("/api/fanpage-verifications/**")
                 .contains("/api/amenities")
+                .contains("/api/areas")
                 .contains("/api/places/{id}/fanpage-profile")
                 .contains("/api/places/{id}/promotions")
                 .contains("/api/promotions/{id}")

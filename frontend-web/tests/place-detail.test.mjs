@@ -5,6 +5,7 @@ import { test as nodeTest } from 'node:test';
 import ts from 'typescript';
 import * as i18n from '../src/lib/i18n.ts';
 import * as placeContract from '../src/lib/place-contract.ts';
+import * as placeFilterContract from '../src/lib/place-filter-contract.ts';
 import * as placePostContract from '../src/lib/place-post-contract.ts';
 import * as savedContract from '../src/lib/saved-contract.ts';
 import * as fanpageContract from '../src/lib/fanpage-contract.ts';
@@ -103,6 +104,7 @@ function mountPlaceDetail({
         if (name === '@/lib/fanpage-contract') return fanpageContract;
         if (name === '@/components/ui/button' || name === './ui/button') return { Button: 'button' };
         if (name === '@/lib/place-contract') return placeContract;
+        if (name === '@/lib/place-filter-contract') return placeFilterContract;
         if (name === '@/lib/place-post-contract') return placePostContract;
         if (name === '@/lib/saved-contract' || name.includes('saved-contract')) return savedContract;
         return new Proxy({}, { get: (_, k) => k });
@@ -1083,4 +1085,49 @@ test('SE214-43 AC3: PlaceDetail forces canRate=false in Fanpage mode even when b
   assert.ok(promoIdx < attrIdx, 'PlaceOfficialPromotionsSection stays separate before PlaceAttributesSummary and ReviewCommunityRating');
   assert.equal(nodes[promoIdx].props.placeId, 'place-fp');
   assert.equal(nodes[promoIdx].props.authenticated, true);
+});
+
+test('SE214-77: PlaceDetail renders priceLevel and area badges when present and omits when null', async () => {
+  const m = mountPlaceDetail({
+    locale: 'en',
+    responder: async path => {
+      if (path === '/api/places/p-priced') {
+        return {
+          ...PLACE_A,
+          id: 'p-priced',
+          priceLevel: 'UPSCALE',
+          area: { id: 'hcm-quan-1', name: 'Quận 1', city: 'TP.HCM' },
+        };
+      }
+      if (path === '/api/places/p-null') {
+        return { ...PLACE_A, id: 'p-null', priceLevel: null, area: null };
+      }
+      if (path.endsWith('/rating')) return { placeId: 'p', rating: null, nReview: 0, summaryVersion: 1 };
+      if (path.includes('/posts')) return { content: [], page: 0, size: 20, totalElements: 0, totalPages: 0, last: true };
+      throw new m.ApiError('Not found', 404);
+    },
+  });
+
+  m.render('p-priced');
+  await tick();
+  const pricedNodes = m.render('p-priced');
+  const priceBadge = pricedNodes.find(n => n.props?.['data-testid'] === 'place-detail-price');
+  const areaBadge = pricedNodes.find(n => n.props?.['data-testid'] === 'place-detail-area');
+  assert.ok(priceBadge && areaBadge, 'renders place-detail-price and place-detail-area');
+  assert.ok(JSON.stringify(priceBadge).includes('Upscale'));
+  assert.ok(JSON.stringify(areaBadge).includes('District 1 · HCMC'));
+
+  const mNull = mountPlaceDetail({
+    responder: async path => {
+      if (path === '/api/places/p-null') return { ...PLACE_A, id: 'p-null', priceLevel: null, area: null };
+      if (path.endsWith('/rating')) return { placeId: 'p-null', rating: null, nReview: 0, summaryVersion: 1 };
+      if (path.includes('/posts')) return { content: [], page: 0, size: 20, totalElements: 0, totalPages: 0, last: true };
+      throw new mNull.ApiError('Not found', 404);
+    },
+  });
+  mNull.render('p-null');
+  await tick();
+  const nullNodes = mNull.render('p-null');
+  assert.equal(nullNodes.find(n => n.props?.['data-testid'] === 'place-detail-price'), undefined);
+  assert.equal(nullNodes.find(n => n.props?.['data-testid'] === 'place-detail-area'), undefined);
 });

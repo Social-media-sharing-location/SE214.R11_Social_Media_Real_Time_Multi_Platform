@@ -54,11 +54,20 @@ class PostMigrationPostgresTest {
             var seedJdbc = new JdbcTemplate(new DriverManagerDataSource(url, user, password));
             assertThat(seedJdbc.queryForList("select id from " + schema + ".categories order by id", String.class))
                     .containsExactly("cafe", "fashion-store", "restaurant-food");
+            assertThat(seedJdbc.queryForList("select id from " + schema + ".areas order by display_order, id", String.class))
+                    .containsExactly(
+                            "hcm-quan-1", "hcm-quan-3", "hcm-quan-5", "hcm-quan-10",
+                            "hcm-binh-thanh", "hcm-phu-nhuan", "hcm-thu-duc",
+                            "hn-hoan-kiem", "hn-hai-ba-trung", "hn-dong-da", "hn-cau-giay",
+                            "dl-da-lat", "dn-hai-chau");
             try (var factory = hibernate(schema, "validate"); var session = factory.openSession()) {
                 assertThat(session.createQuery("from Post", Post.class).list()).isEmpty();
             }
             execute(schema, "insert into categories(id, name) values ('food', 'Food')");
             execute(schema, "insert into places(id, name, primary_category_id) values ('branch-a', 'Branch A', 'food')");
+            execute(schema, "insert into places(id, name, primary_category_id, price_level, area_id) values ('branch-priced', 'Branch Priced', 'food', 'MODERATE', 'hcm-quan-1')");
+            assertRejected(schema, "23514", "insert into places(id,name,primary_category_id,price_level) values ('bad-price','Bad','food','FREE')");
+            assertRejected(schema, "23503", "insert into places(id,name,primary_category_id,area_id) values ('bad-area','Bad','food','unknown-area')");
             execute(schema, "insert into place_proposals(id, proposer_id, name, primary_category_id) values ('proposal-a', 'author', 'Branch B', 'food')");
             assertRejected(schema, "23514", "insert into posts(id,author_id,privacy,post_type,place_id,place_proposal_id,publish_status,version) values ('both','author','PUBLIC','REVIEW','branch-a','proposal-a','PENDING_PLACE',1)");
             assertRejected(schema, "23503", "insert into places(id,name,primary_category_id) values ('bad','Bad','missing')");
@@ -246,6 +255,14 @@ class PostMigrationPostgresTest {
                     .andExpect(jsonPath("$.data.content[0].id").value("a"));
             mvc.perform(get("/api/places").param("amenityIds", "unknown-amenity"))
                     .andExpect(status().isBadRequest()).andExpect(jsonPath("$.success").value(false));
+            mvc.perform(get("/api/places").param("priceLevels", "BUDGET"))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.data.totalElements").value(0));
+            mvc.perform(get("/api/places").param("priceLevels", "INVALID"))
+                    .andExpect(status().isBadRequest()).andExpect(jsonPath("$.success").value(false));
+            mvc.perform(get("/api/places").param("areaIds", "hcm-quan-1"))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.data.totalElements").value(0));
+            mvc.perform(get("/api/places").param("areaIds", "missing"))
+                    .andExpect(status().isBadRequest()).andExpect(jsonPath("$.success").value(false));
             mvc.perform(get("/api/places").param("branch", "district-1")).andExpect(status().isBadRequest());
             mvc.perform(get("/api/places").param("q", "Cafe").param("q", "Food"))
                     .andExpect(status().isBadRequest());
@@ -257,12 +274,15 @@ class PostMigrationPostgresTest {
                 mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch("/api/places/a")
                                 .contentType("application/json").content("""
                                         {"name":"Cafe Renamed","primaryCategoryId":"food","secondaryCategoryIds":[],
-                                         "businessStatus":"TEMPORARILY_CLOSED","location":{"address":"New Address","latitude":10.6,"longitude":106.6}}
+                                         "businessStatus":"TEMPORARILY_CLOSED","location":{"address":"New Address","latitude":10.6,"longitude":106.6},
+                                         "priceLevel":"MODERATE","areaId":"hcm-quan-1"}
                                         """))
                         .andExpect(status().isOk()).andExpect(jsonPath("$.data.name").value("Cafe Renamed"))
                         .andExpect(jsonPath("$.data.secondaryCategoryIds.length()").value(0))
                         .andExpect(jsonPath("$.data.businessStatus").value("TEMPORARILY_CLOSED"))
-                        .andExpect(jsonPath("$.data.location.latitude").value(10.6));
+                        .andExpect(jsonPath("$.data.location.latitude").value(10.6))
+                        .andExpect(jsonPath("$.data.priceLevel").value("MODERATE"))
+                        .andExpect(jsonPath("$.data.area.id").value("hcm-quan-1"));
             } finally {
                 CurrentUserContext.clearForTests();
             }
@@ -289,7 +309,9 @@ class PostMigrationPostgresTest {
                                 .contentType("application/json").content("{\"secondaryCategoryIds\":[\"food\"]}"))
                         .andExpect(status().isBadRequest());
                 mvc.perform(get("/api/places/a")).andExpect(status().isOk())
-                        .andExpect(jsonPath("$.data.name").value("Cafe Renamed"));
+                        .andExpect(jsonPath("$.data.name").value("Cafe Renamed"))
+                        .andExpect(jsonPath("$.data.priceLevel").value("MODERATE"))
+                        .andExpect(jsonPath("$.data.area.id").value("hcm-quan-1"));
             } finally {
                 CurrentUserContext.clearForTests();
             }

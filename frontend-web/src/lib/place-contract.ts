@@ -15,6 +15,15 @@ export type PlaceLocation = {
   longitude: number | null;
 };
 
+export const PLACE_PRICE_LEVELS = ["BUDGET", "MODERATE", "UPSCALE", "LUXURY"] as const;
+export type PlacePriceLevel = (typeof PLACE_PRICE_LEVELS)[number];
+
+export type PlaceAreaSummary = {
+  id: string;
+  name: string;
+  city: string;
+};
+
 export type PlaceCategorySummary = {
   id: string;
   name: string;
@@ -32,6 +41,8 @@ export type PlaceDetail = {
   secondaryCategories?: PlaceCategorySummary[];
   rating?: number | null;
   reviewCount?: number;
+  priceLevel?: PlacePriceLevel | null;
+  area?: PlaceAreaSummary | null;
 };
 
 export type PlaceRating = {
@@ -333,6 +344,37 @@ export function parseReviewRatingSummary(value: unknown): ReviewRatingSummary | 
   return parsed;
 }
 
+const PLACE_PRICE_LEVELS_SET = new Set<string>(PLACE_PRICE_LEVELS);
+
+const PRICE_LEVEL_SHORT: Record<PlacePriceLevel, string> = {
+  BUDGET: "$",
+  MODERATE: "$$",
+  UPSCALE: "$$$",
+  LUXURY: "$$$$",
+};
+
+const PRICE_LEVEL_LABELS: Record<PlacePriceLevel, { vi: string; en: string }> = {
+  BUDGET: { vi: "$ · Bình dân (< 50k)", en: "$ · Budget (< 50k)" },
+  MODERATE: { vi: "$$ · Trung bình (50k–150k)", en: "$$ · Moderate (50k–150k)" },
+  UPSCALE: { vi: "$$$ · Khá cao (150k–500k)", en: "$$$ · Upscale (150k–500k)" },
+  LUXURY: { vi: "$$$$ · Cao cấp (> 500k)", en: "$$$$ · Luxury (> 500k)" },
+};
+
+export function priceLevelShortLabel(level: PlacePriceLevel): string {
+  return PRICE_LEVEL_SHORT[level];
+}
+
+export function priceLevelLabel(level: PlacePriceLevel, locale: Locale = "vi"): string {
+  return locale === "en" ? PRICE_LEVEL_LABELS[level].en : PRICE_LEVEL_LABELS[level].vi;
+}
+
+export function parsePlaceAreaSummary(value: unknown): PlaceAreaSummary | null {
+  if (!isPlainObject(value) || !isNonBlankString(value.id) || !isNonBlankString(value.name) || !isNonBlankString(value.city)) {
+    return null;
+  }
+  return { id: value.id.trim(), name: value.name.trim(), city: value.city.trim() };
+}
+
 function parseCategorySummary(value: unknown): PlaceCategorySummary | null {
   if (!isPlainObject(value) || !isNonBlankString(value.id) || !isNonBlankString(value.name)) return null;
   return { id: value.id, name: value.name };
@@ -352,6 +394,8 @@ export function parsePlaceDetail(value: unknown): PlaceDetail | null {
     secondaryCategories,
     rating,
     reviewCount,
+    priceLevel,
+    area,
   } = value;
   if (!isNonBlankString(id) || !isNonBlankString(name) || !isNonBlankString(primaryCategoryId)) {
     return null;
@@ -427,6 +471,21 @@ export function parsePlaceDetail(value: unknown): PlaceDetail | null {
     if (reviewCount === 0 && rating !== undefined && rating !== null) return null;
     if (reviewCount > 0 && rating === null) return null;
     parsed.reviewCount = reviewCount;
+  }
+  if (priceLevel !== undefined) {
+    if (priceLevel !== null && (typeof priceLevel !== "string" || !PLACE_PRICE_LEVELS_SET.has(priceLevel))) {
+      return null;
+    }
+    parsed.priceLevel = priceLevel as PlacePriceLevel | null;
+  }
+  if (area !== undefined) {
+    if (area === null) {
+      parsed.area = null;
+    } else {
+      const parsedArea = parsePlaceAreaSummary(area);
+      if (!parsedArea) return null;
+      parsed.area = parsedArea;
+    }
   }
 
   return parsed;

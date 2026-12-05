@@ -44,6 +44,8 @@ async function seedPlaces() {
         secondaryCategoryIds: ['bakery', 'study'],
         businessStatus: 'ACTIVE',
         recordStatus: 'ACTIVE',
+        priceLevel: 'MODERATE',
+        areaId: 'hcm-quan-1',
         location: { address: '86 Lê Lợi, Quận 1, TP.HCM', latitude: 10.77, longitude: 106.7 },
       },
       attributes: {
@@ -66,6 +68,8 @@ async function seedPlaces() {
         secondaryCategoryIds: [],
         businessStatus: 'ACTIVE',
         recordStatus: 'ACTIVE',
+        priceLevel: 'UPSCALE',
+        areaId: 'hcm-quan-1',
         location: { address: '12 Nguyễn Huệ, Quận 1, TP.HCM', latitude: 10.774, longitude: 106.703 },
       },
       attributes: {
@@ -86,6 +90,8 @@ async function seedPlaces() {
         secondaryCategoryIds: [],
         businessStatus: 'TEMPORARILY_CLOSED',
         recordStatus: 'ACTIVE',
+        priceLevel: 'BUDGET',
+        areaId: 'dl-da-lat',
         location: { address: '25 Đường 3 Tháng 2, Đà Lạt', latitude: null, longitude: null },
       },
       rating: { placeId: 'muoi', rating: 4.6, nReview: 5, summaryVersion: 1 },
@@ -106,6 +112,8 @@ async function seedPlaces() {
         secondaryCategoryIds: [],
         businessStatus: 'PERMANENTLY_CLOSED',
         recordStatus: 'ACTIVE',
+        priceLevel: 'BUDGET',
+        areaId: 'dl-da-lat',
         location: { address: '1 Phan Đình Phùng, Đà Lạt', latitude: null, longitude: null },
       },
       rating: { placeId: 'closed', rating: 3.0, nReview: 1, summaryVersion: 1 },
@@ -119,6 +127,8 @@ async function seedPlaces() {
         secondaryCategoryIds: [],
         businessStatus: 'ACTIVE',
         recordStatus: 'MERGED',
+        priceLevel: 'BUDGET',
+        areaId: 'hcm-quan-1',
         location: { address: '86 Lê Lợi, Quận 1', latitude: null, longitude: null },
       },
       rating: { placeId: 'merged', rating: 5.0, nReview: 9, summaryVersion: 1 },
@@ -139,6 +149,8 @@ async function seedPlaces() {
         secondaryCategoryIds: [],
         businessStatus: 'ACTIVE',
         recordStatus: 'ARCHIVED',
+        priceLevel: 'BUDGET',
+        areaId: 'dl-da-lat',
         location: { address: 'Đà Lạt', latitude: null, longitude: null },
       },
       rating: { placeId: 'archived', rating: 5.0, nReview: 4, summaryVersion: 1 },
@@ -422,6 +434,8 @@ test('GET /api/places filters by attributeIds, amenityIds, and combined 5-way fi
         secondaryCategoryIds: ['bakery', 'study'],
         businessStatus: 'ACTIVE',
         recordStatus: 'ACTIVE',
+        priceLevel: 'MODERATE',
+        areaId: 'hcm-quan-1',
         location: { address: '86 Lê Lợi, Quận 1, TP.HCM', latitude: 10.77, longitude: 106.7 },
       },
     },
@@ -429,4 +443,103 @@ test('GET /api/places filters by attributeIds, amenityIds, and combined 5-way fi
   assert.equal(reseed.response.status, 200);
   const afterClear = await call('/api/places?amenityIds=wifi,parking');
   assert.deepEqual(afterClear.payload.data.content.map(p => p.id), ['muoi']);
+});
+
+test('SE214-77: GET /api/areas and GET /api/places priceLevels/areaIds filtering, 7-way query, and 400 guards', async () => {
+  const guestAreas = await call('/api/areas');
+  assert.equal(guestAreas.response.status, 200);
+  assert.equal(guestAreas.payload.success, true);
+  assert.equal(guestAreas.payload.data.length, 13);
+  assert.deepEqual(guestAreas.payload.data[0], { id: 'hcm-quan-1', name: 'Quận 1', city: 'TP.HCM' });
+  assert.deepEqual(guestAreas.payload.data[12], { id: 'dn-hai-chau', name: 'Hải Châu', city: 'Đà Nẵng' });
+
+  const badAuthAreas = await call('/api/areas', { token: 'bad-token' });
+  assert.equal(badAuthAreas.response.status, 401);
+  assert.equal(badAuthAreas.payload.code, 'UNAUTHENTICATED');
+
+  await seedPlaces();
+
+  const detail = await call('/api/places/hl-loi');
+  assert.equal(detail.response.status, 200);
+  assert.equal(detail.payload.data.priceLevel, 'MODERATE');
+  assert.deepEqual(detail.payload.data.area, { id: 'hcm-quan-1', name: 'Quận 1', city: 'TP.HCM' });
+
+  const unpricedDetail = await call('/api/places/percent-shop');
+  assert.equal(unpricedDetail.payload.data.priceLevel, null);
+  assert.equal(unpricedDetail.payload.data.area, null);
+
+  const byPrice = await call('/api/places?priceLevels=budget,MODERATE');
+  assert.equal(byPrice.response.status, 200);
+  assert.deepEqual(byPrice.payload.data.content.map(p => p.id), ['muoi', 'hl-loi', 'closed']);
+
+  const byArea = await call('/api/places?areaIds=HCM-Quan-1&areaIds=dl-da-lat');
+  assert.equal(byArea.response.status, 200);
+  assert.deepEqual(byArea.payload.data.content.map(p => p.id), ['muoi', 'hl-hue', 'hl-loi', 'closed']);
+
+  await call('/api/posts', {
+    method: 'POST',
+    token: 'access-user-1',
+    idempotencyKey: 'comb-7-loi',
+    body: {
+      postType: 'REVIEW',
+      visibility: 'PUBLIC',
+      placeId: 'hl-loi',
+      content: 'Tốt',
+      review: { authorScore: 4, attributes: [{ attributeId: 'drink-quality', score: 5 }] },
+    },
+  });
+  await call('/api/posts', {
+    method: 'POST',
+    token: 'access-user-1',
+    idempotencyKey: 'comb-7-hue',
+    body: {
+      postType: 'REVIEW',
+      visibility: 'PUBLIC',
+      placeId: 'hl-hue',
+      content: 'Tuyệt',
+      review: { authorScore: 5, attributes: [{ attributeId: 'drink-quality', score: 5 }] },
+    },
+  });
+
+  const sevenWayP0 = await call(
+    '/api/places?q=highlands&categoryId=cafe&minRating=4&attributeIds=drink-quality&amenityIds=wifi&priceLevels=MODERATE,UPSCALE&areaIds=hcm-quan-1&page=0&size=1',
+  );
+  assert.equal(sevenWayP0.response.status, 200);
+  assert.equal(sevenWayP0.payload.data.totalElements, 2);
+  assert.equal(sevenWayP0.payload.data.totalPages, 2);
+  assert.equal(sevenWayP0.payload.data.last, false);
+  assert.deepEqual(sevenWayP0.payload.data.content.map(p => p.id), ['hl-hue']);
+
+  const lastReq = fixture.state.requests.at(-1);
+  assert.deepEqual(lastReq.queryAll.priceLevels, ['MODERATE,UPSCALE']);
+  assert.deepEqual(lastReq.queryAll.areaIds, ['hcm-quan-1']);
+
+  const sevenWayP1 = await call(
+    '/api/places?q=highlands&categoryId=cafe&minRating=4&attributeIds=drink-quality&amenityIds=wifi&priceLevels=MODERATE,UPSCALE&areaIds=hcm-quan-1&page=1&size=1',
+  );
+  assert.equal(sevenWayP1.payload.data.last, true);
+  assert.deepEqual(sevenWayP1.payload.data.content.map(p => p.id), ['hl-loi']);
+
+  const twentyOnePrices = Array.from({ length: 21 }, () => 'BUDGET').join(',');
+  const twentyOneAreas = Array.from({ length: 21 }, (_, i) => `area-${i + 1}`).join(',');
+  for (const badPath of [
+    '/api/places?priceLevels=',
+    '/api/places?priceLevels=CHEAP',
+    '/api/places?priceLevels=BUDGET,',
+    `/api/places?priceLevels=${twentyOnePrices}`,
+    '/api/places?areaIds=',
+    '/api/places?areaIds=unknown-area',
+    `/api/places?areaIds=${twentyOneAreas}`,
+    '/api/places?minPrice=1000',
+    '/api/places?maxPrice=5000',
+    '/api/places?priceRange=BUDGET',
+    '/api/places?priceLevel=BUDGET',
+    '/api/places?area=q1',
+    '/api/places?district=q1',
+    '/api/places?radius=5',
+  ]) {
+    const res = await call(badPath);
+    assert.equal(res.response.status, 400, `expected 400 for ${badPath}`);
+    assert.equal(res.payload.success, false);
+  }
 });

@@ -1,4 +1,12 @@
 import type { Locale } from "./i18n.ts";
+import {
+  PLACE_PRICE_LEVELS,
+  parsePlaceAreaSummary,
+  priceLevelLabel,
+  priceLevelShortLabel,
+  type PlaceAreaSummary,
+  type PlacePriceLevel,
+} from "./place-contract.ts";
 import { CATEGORY_ATTRIBUTES } from "./place-post-contract.ts";
 import { PROPOSAL_CATEGORIES } from "./proposal-contract.ts";
 
@@ -11,6 +19,8 @@ export type PlaceFilterQuery = {
   minRating?: number | null;
   attributeIds?: readonly string[];
   amenityIds?: readonly string[];
+  priceLevels?: readonly string[];
+  areaIds?: readonly string[];
   page?: number;
   size?: number;
 };
@@ -18,6 +28,8 @@ export type PlaceFilterQuery = {
 export type PlaceFilterCapabilities = {
   attributesEnabled: boolean;
   amenitiesEnabled: boolean;
+  priceEnabled?: boolean;
+  areaEnabled?: boolean;
 };
 
 export type AmenityDefinition = {
@@ -28,7 +40,55 @@ export type AmenityDefinition = {
 export const DEFAULT_PLACE_FILTER_CAPABILITIES: PlaceFilterCapabilities = {
   attributesEnabled: true,
   amenitiesEnabled: true,
+  priceEnabled: true,
+  areaEnabled: true,
 };
+
+export const CANONICAL_PRICE_OPTIONS: readonly {
+  id: PlacePriceLevel;
+  shortLabel: string;
+  labelVi: string;
+  labelEn: string;
+}[] = PLACE_PRICE_LEVELS.map(id => ({
+  id,
+  shortLabel: priceLevelShortLabel(id),
+  labelVi: priceLevelLabel(id, "vi"),
+  labelEn: priceLevelLabel(id, "en"),
+}));
+
+export const CANONICAL_AREA_OPTIONS: readonly PlaceAreaSummary[] = [
+  { id: "hcm-quan-1", name: "Quận 1", city: "TP.HCM" },
+  { id: "hcm-quan-3", name: "Quận 3", city: "TP.HCM" },
+  { id: "hcm-quan-5", name: "Quận 5", city: "TP.HCM" },
+  { id: "hcm-quan-10", name: "Quận 10", city: "TP.HCM" },
+  { id: "hcm-binh-thanh", name: "Bình Thạnh", city: "TP.HCM" },
+  { id: "hcm-phu-nhuan", name: "Phú Nhuận", city: "TP.HCM" },
+  { id: "hcm-thu-duc", name: "TP. Thủ Đức", city: "TP.HCM" },
+  { id: "hn-hoan-kiem", name: "Hoàn Kiếm", city: "Hà Nội" },
+  { id: "hn-hai-ba-trung", name: "Hai Bà Trưng", city: "Hà Nội" },
+  { id: "hn-dong-da", name: "Đống Đa", city: "Hà Nội" },
+  { id: "hn-cau-giay", name: "Cầu Giấy", city: "Hà Nội" },
+  { id: "dl-da-lat", name: "TP. Đà Lạt", city: "Lâm Đồng" },
+  { id: "dn-hai-chau", name: "Hải Châu", city: "Đà Nẵng" },
+];
+
+export const AREA_LABELS_EN: Record<string, string> = {
+  "hcm-quan-1": "District 1 · HCMC",
+  "hcm-quan-3": "District 3 · HCMC",
+  "hcm-quan-5": "District 5 · HCMC",
+  "hcm-quan-10": "District 10 · HCMC",
+  "hcm-binh-thanh": "Binh Thanh · HCMC",
+  "hcm-phu-nhuan": "Phu Nhuan · HCMC",
+  "hcm-thu-duc": "Thu Duc City · HCMC",
+  "hn-hoan-kiem": "Hoan Kiem · Hanoi",
+  "hn-hai-ba-trung": "Hai Ba Trung · Hanoi",
+  "hn-dong-da": "Dong Da · Hanoi",
+  "hn-cau-giay": "Cau Giay · Hanoi",
+  "dl-da-lat": "Da Lat · Lam Dong",
+  "dn-hai-chau": "Hai Chau · Da Nang",
+};
+
+const VALID_PRICE_LEVEL_SET = new Set<string>(PLACE_PRICE_LEVELS);
 
 export const AMENITY_SEAM_OPTIONS: readonly { id: string; labelVi: string; labelEn: string }[] = [
   { id: "wifi", labelVi: "Wi-Fi miễn phí", labelEn: "Free Wi-Fi" },
@@ -112,6 +172,41 @@ export function amenityDisplayName(id: string, serverName: string | undefined, l
   return trimmedServer || AMENITY_LABELS_VI[normalizedId] || normalizedId;
 }
 
+export function parseAreaList(value: unknown): PlaceAreaSummary[] | null {
+  if (!Array.isArray(value) || value.length === 0) return null;
+  const seen = new Set<string>();
+  const result: PlaceAreaSummary[] = [];
+  for (const item of value) {
+    const parsed = parsePlaceAreaSummary(item);
+    if (!parsed) return null;
+    const id = parsed.id.toLowerCase();
+    if (seen.has(id)) continue;
+    seen.add(id);
+    result.push({ id, name: parsed.name, city: parsed.city });
+  }
+  return result.length > 0 ? result : null;
+}
+
+export function areaDisplayName(area: { id: string; name?: string; city?: string }, locale: Locale = "vi"): string {
+  const normalizedId = area.id.trim().toLowerCase();
+  if (locale === "en" && normalizedId in AREA_LABELS_EN) {
+    return AREA_LABELS_EN[normalizedId];
+  }
+  const canonical = CANONICAL_AREA_OPTIONS.find(option => option.id === normalizedId);
+  const name = area.name?.trim() || canonical?.name;
+  const city = area.city?.trim() || canonical?.city;
+  if (name && city) return `${name} · ${city}`;
+  return name || normalizedId;
+}
+
+export function priceLevelDisplayLabel(id: string, locale: Locale = "vi"): string {
+  const normalized = id.trim().toUpperCase();
+  if (VALID_PRICE_LEVEL_SET.has(normalized)) {
+    return priceLevelLabel(normalized as PlacePriceLevel, locale);
+  }
+  return id;
+}
+
 export function attributeSeamOptionsForCategory(
   categoryId: string | null | undefined,
   locale: Locale,
@@ -164,7 +259,7 @@ export function validatePlaceSearchQuery(q: string, locale: Locale = "vi"): stri
 }
 
 export function hasActivePlaceFilters(
-  filter: Pick<PlaceFilterQuery, "q" | "categoryId" | "minRating" | "attributeIds" | "amenityIds">,
+  filter: Pick<PlaceFilterQuery, "q" | "categoryId" | "minRating" | "attributeIds" | "amenityIds" | "priceLevels" | "areaIds">,
 ): boolean {
   if (typeof filter.q === "string" && filter.q.trim().length > 0) return true;
   if (typeof filter.categoryId === "string" && filter.categoryId.trim().length > 0 && filter.categoryId !== "all") {
@@ -173,6 +268,8 @@ export function hasActivePlaceFilters(
   if (filter.minRating !== undefined && filter.minRating !== null) return true;
   if (uniqueNonBlank(filter.attributeIds).length > 0) return true;
   if (uniqueNonBlank(filter.amenityIds, true).length > 0) return true;
+  if (uniqueNonBlank(filter.priceLevels).length > 0) return true;
+  if (uniqueNonBlank(filter.areaIds, true).length > 0) return true;
   return false;
 }
 
@@ -188,6 +285,32 @@ function uniqueNonBlank(values?: readonly string[], lowercase = false): string[]
     if (seen.has(normalized)) continue;
     seen.add(normalized);
     result.push(normalized);
+  }
+  return result;
+}
+
+function normalizeTokenListWithLimit(
+  values: readonly string[] | undefined,
+  name: string,
+  transform: (token: string) => string,
+): string[] {
+  if (!values?.length) return [];
+  const seen = new Set<string>();
+  const result: string[] = [];
+  let rawTokenCount = 0;
+  for (const item of values) {
+    if (typeof item !== "string") continue;
+    const trimmed = item.trim();
+    if (!trimmed) continue;
+    rawTokenCount += 1;
+    if (rawTokenCount > MAX_FILTER_IDS) {
+      throw new RangeError(`${name} must have at most ${MAX_FILTER_IDS} items`);
+    }
+    const normalized = transform(trimmed);
+    if (!seen.has(normalized)) {
+      seen.add(normalized);
+      result.push(normalized);
+    }
   }
   return result;
 }
@@ -238,6 +361,24 @@ export function buildPlaceSearchPath(
     }
     for (const id of amens) {
       pairs.push(`amenityIds=${encodeURIComponent(id)}`);
+    }
+  }
+  if (capabilities.priceEnabled ?? true) {
+    const prices = normalizeTokenListWithLimit(filter.priceLevels, "priceLevels", token => {
+      const upper = token.toUpperCase();
+      if (!VALID_PRICE_LEVEL_SET.has(upper)) {
+        throw new RangeError(`Unsupported priceLevel: ${token}`);
+      }
+      return upper;
+    });
+    for (const level of prices) {
+      pairs.push(`priceLevels=${encodeURIComponent(level)}`);
+    }
+  }
+  if (capabilities.areaEnabled ?? true) {
+    const areas = normalizeTokenListWithLimit(filter.areaIds, "areaIds", token => token.toLowerCase());
+    for (const id of areas) {
+      pairs.push(`areaIds=${encodeURIComponent(id)}`);
     }
   }
   pairs.push(`page=${page}`, `size=${size}`);

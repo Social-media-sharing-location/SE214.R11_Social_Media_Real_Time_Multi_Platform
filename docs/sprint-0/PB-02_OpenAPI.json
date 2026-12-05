@@ -96,7 +96,7 @@
         ],
         "operationId": "listPlaces",
         "summary": "Tìm và lọc Place",
-        "description": "Khách hoặc User. Chỉ tìm theo tên/địa chỉ, lọc category, tiện ích, Rating và thuộc tính. Không áp bộ lọc giá/khu vực trong P0.",
+        "description": "Khách hoặc User. Tìm theo tên/địa chỉ, lọc category, tiện ích, Rating, thuộc tính, mức giá (priceLevels) và khu vực (areaIds).",
         "security": [
           {},
           {
@@ -158,6 +158,30 @@
               "uniqueItems": true
             },
             "description": "Tiện ích lấy từ nguồn khai báo, tách nguồn khỏi Review Attribute."
+          },
+          {
+            "name": "priceLevels",
+            "in": "query",
+            "schema": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/PriceLevel"
+              },
+              "uniqueItems": true
+            },
+            "description": "Lọc theo một hoặc nhiều mức giá chuẩn hóa (OR trong nhóm)."
+          },
+          {
+            "name": "areaIds",
+            "in": "query",
+            "schema": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/Id"
+              },
+              "uniqueItems": true
+            },
+            "description": "Lọc theo một hoặc nhiều khu vực chuẩn hóa từ GET /api/areas (OR trong nhóm)."
           }
         ],
         "x-srs-references": [
@@ -2191,6 +2215,60 @@
         }
       }
     },
+    "/api/areas": {
+      "get": {
+        "tags": [
+          "Place"
+        ],
+        "operationId": "listAreas",
+        "summary": "Danh mục khu vực chuẩn hóa cho bộ lọc Place (SE214-77)",
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-srs-references": [
+          "FR-07",
+          "SE214-77"
+        ],
+        "x-implementation-status": "implemented",
+        "responses": {
+          "200": {
+            "description": "Danh mục khu vực chuẩn hóa.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AreaSummaryListEnvelope"
+                },
+                "examples": {
+                  "default": {
+                    "value": {
+                      "success": true,
+                      "message": "OK",
+                      "data": [
+                        {
+                          "id": "hcm-quan-1",
+                          "name": "Quận 1",
+                          "city": "TP.HCM"
+                        }
+                      ],
+                      "timestamp": "2026-12-02T00:00:00Z"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        }
+      }
+    },
     "/api/amenities": {
       "get": {
         "tags": [
@@ -3929,6 +4007,82 @@
           },
           "relocatedToPlaceId": {
             "$ref": "#/components/schemas/Id"
+          },
+          "priceLevel": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PriceLevel"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "area": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AreaSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "PriceLevel": {
+        "type": "string",
+        "enum": [
+          "BUDGET",
+          "MODERATE",
+          "UPSCALE",
+          "LUXURY"
+        ],
+        "description": "Mức giá chuẩn hóa theo chi tiêu trung bình/người: BUDGET (< 50.000 VND, $ · Bình dân), MODERATE (50.000–150.000 VND, $$ · Trung bình), UPSCALE (150.000–500.000 VND, $$$ · Khá cao), LUXURY (> 500.000 VND, $$$$ · Cao cấp)."
+      },
+      "AreaSummary": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "city"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "name": {
+            "type": "string"
+          },
+          "city": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "AreaSummaryListEnvelope": {
+        "type": "object",
+        "required": [
+          "success",
+          "message",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "const": true
+          },
+          "message": {
+            "type": "string"
+          },
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AreaSummary"
+            }
+          },
+          "timestamp": {
+            "type": "string",
+            "format": "date-time"
           }
         }
       },
@@ -3983,11 +4137,31 @@
               }
             },
             "additionalProperties": false
+          },
+          "priceLevel": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PriceLevel"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "areaId": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Id"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "minProperties": 1,
         "additionalProperties": false,
-        "description": "ADMIN P0. Không có cập nhật RELOCATED hay merge bản ghi."
+        "description": "ADMIN. Không có cập nhật RELOCATED hay merge bản ghi."
       },
       "ProposalCreate": {
         "type": "object",

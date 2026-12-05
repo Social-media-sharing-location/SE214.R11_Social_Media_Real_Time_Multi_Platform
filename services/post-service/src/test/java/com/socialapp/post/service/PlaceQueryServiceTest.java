@@ -5,6 +5,7 @@ import com.socialapp.common.exception.ForbiddenException;
 import com.socialapp.common.exception.ServiceUnavailableException;
 import com.socialapp.common.security.CurrentUserContext;
 import com.socialapp.post.client.FanpageAmenitiesClient;
+import com.socialapp.post.dto.AreaResponse;
 import com.socialapp.post.dto.PlacePatchRequest;
 import com.socialapp.post.dto.PlaceResponse;
 import com.socialapp.post.repository.PlaceReadRepository;
@@ -197,6 +198,130 @@ class PlaceQueryServiceTest {
         serviceWithAmenities.search("cafe", "cafe", 4.0, List.of("drink-quality"), List.of("wifi"), 0, 10);
         verify(repository).searchVisible(
                 List.of("cafe"), "cafe", 4.0, List.of("drink-quality"), List.of("p1", "p2"), PageRequest.of(0, 10));
+    }
+
+    @Test
+    void validatesPriceLevelsAndAreaIdsSyntaxCaseDeduplicationAndMaxLimit() {
+        for (String bad : new String[]{"", " ", "BUDGET,", ",BUDGET", "BUDGET,,MODERATE", "x".repeat(256)}) {
+            assertThatThrownBy(() -> serviceWithAmenities.search(null, null, null, null, null, List.of(bad), null, 0, 20))
+                    .isInstanceOf(BadRequestException.class);
+            assertThatThrownBy(() -> serviceWithAmenities.search(null, null, null, null, null, null, List.of(bad), 0, 20))
+                    .isInstanceOf(BadRequestException.class);
+        }
+        List<String> twentyOnePrices = Collections.nCopies(21, "BUDGET");
+        List<String> twentyOneAreas = IntStream.rangeClosed(1, 21).mapToObj(i -> "area-" + i).toList();
+        assertThatThrownBy(() -> serviceWithAmenities.search(null, null, null, null, null, twentyOnePrices, null, 0, 20))
+                .isInstanceOf(BadRequestException.class);
+        assertThatThrownBy(() -> serviceWithAmenities.search(null, null, null, null, null, null, twentyOneAreas, 0, 20))
+                .isInstanceOf(BadRequestException.class);
+        assertThatThrownBy(() -> serviceWithAmenities.search(null, null, null, null, null, List.of("CHEAP"), null, 0, 20))
+                .isInstanceOf(BadRequestException.class);
+        when(repository.findExistingAreaIds(List.of("unknown-area"))).thenReturn(Set.of());
+        assertThatThrownBy(() -> serviceWithAmenities.search(null, null, null, null, null, null, List.of("unknown-area"), 0, 20))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("unknown-area");
+
+        verifyNoInteractions(amenitiesClient);
+        verify(repository, never()).searchVisible(anyList(), any(), any(), anyList(), any(), anyList(), anyList(), any());
+
+        when(repository.findExistingAreaIds(List.of("hcm-quan-1"))).thenReturn(Set.of("hcm-quan-1"));
+        when(repository.searchVisible(
+                List.of(), null, null, List.of(), null, List.of("BUDGET", "MODERATE"), List.of("hcm-quan-1"), PageRequest.of(0, 20)))
+                .thenReturn(new PageImpl<>(List.of()));
+
+        serviceWithAmenities.search(
+                null, null, null, null, null,
+                List.of("budget,MODERATE", "BUDGET"),
+                List.of("HCM-Quan-1,hcm-quan-1"),
+                0, 20);
+        verify(repository).searchVisible(
+                List.of(), null, null, List.of(), null,
+                List.of("BUDGET", "MODERATE"), List.of("hcm-quan-1"), PageRequest.of(0, 20));
+    }
+
+    @Test
+    void rejectsInvalidPriceOrUnknownAreaBeforeCallingFanpageOrSearchVisible() {
+        assertThatThrownBy(() -> serviceWithAmenities.search(
+                null, null, null, null, List.of("wifi"), List.of("CHEAP"), null, 0, 20))
+                .isInstanceOf(BadRequestException.class);
+
+        when(repository.findExistingAreaIds(List.of("mars"))).thenReturn(Set.of());
+        assertThatThrownBy(() -> serviceWithAmenities.search(
+                null, null, null, null, List.of("wifi"), null, List.of("mars"), 0, 20))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("mars");
+
+        verifyNoInteractions(amenitiesClient);
+        verify(repository, never()).searchVisible(anyList(), any(), any(), anyList(), any(), anyList(), anyList(), any());
+    }
+
+    @Test
+    void dispatchesEightArgSearchVisibleOnlyWhenPriceOrAreaPresentAndListsAreas() {
+        List<AreaResponse> areas = List.of(new AreaResponse("hcm-quan-1", "Quận 1", "TP.HCM"));
+        when(repository.findAllAreas()).thenReturn(areas);
+        assertThat(service.listAreas()).isEqualTo(areas);
+
+        when(repository.searchVisible(List.of(), null, PageRequest.of(0, 20)))
+                .thenReturn(new PageImpl<>(List.of()));
+        service.search(null, null, null, List.of(), List.of(), List.of(), List.of(), 0, 20);
+        verify(repository).searchVisible(List.of(), null, PageRequest.of(0, 20));
+
+        when(repository.findExistingAttributeIds(List.of("drink-quality"))).thenReturn(Set.of("drink-quality"));
+        when(repository.searchVisible(List.of(), null, null, List.of("drink-quality"), null, PageRequest.of(0, 20)))
+                .thenReturn(new PageImpl<>(List.of()));
+        service.search(null, null, null, List.of("drink-quality"), List.of(), List.of(), List.of(), 0, 20);
+        verify(repository).searchVisible(List.of(), null, null, List.of("drink-quality"), null, PageRequest.of(0, 20));
+        verify(repository, never()).searchVisible(anyList(), any(), any(), anyList(), any(), anyList(), anyList(), any());
+
+        when(repository.searchVisible(
+                List.of(), null, null, List.of(), null, List.of("LUXURY"), List.of(), PageRequest.of(0, 20)))
+                .thenReturn(new PageImpl<>(List.of()));
+        service.search(null, null, null, List.of(), List.of(), List.of("luxury"), List.of(), 0, 20);
+        verify(repository).searchVisible(
+                List.of(), null, null, List.of(), null, List.of("LUXURY"), List.of(), PageRequest.of(0, 20));
+    }
+
+    @Test
+    void validatesPriceLevelAndAreaIdOnUpdatePlace() {
+        try {
+            CurrentUserContext.setForTests("admin", List.of("ADMIN"));
+            for (String badPrice : new String[]{"", "   ", "FREE"}) {
+                assertThatThrownBy(() -> service.updatePlace(
+                        "p1", new PlacePatchRequest(null, null, null, null, null, badPrice, null)))
+                        .isInstanceOf(BadRequestException.class);
+            }
+            for (String badArea : new String[]{"", "   ", "a".repeat(256)}) {
+                assertThatThrownBy(() -> service.updatePlace(
+                        "p1", new PlacePatchRequest(null, null, null, null, null, null, badArea)))
+                        .isInstanceOf(BadRequestException.class);
+            }
+            verify(repository, never()).update(any(), any());
+
+            PlacePatchRequest normalized = new PlacePatchRequest(null, null, null, null, null, "BUDGET", "hcm-quan-1");
+            PlaceResponse expected = new PlaceResponse(
+                    "p1", "Place", "cafe", List.of(), "ACTIVE", "ACTIVE",
+                    new PlaceResponse.Location("1 Lê Lợi", null, null),
+                    new PlaceResponse.Category("cafe", "Café"), List.of(), null, 0,
+                    "BUDGET", new PlaceResponse.Area("hcm-quan-1", "Quận 1", "TP.HCM"));
+            when(repository.update("p1", normalized)).thenReturn(expected);
+
+            PlaceResponse actual = service.updatePlace(
+                    "p1", new PlacePatchRequest(null, null, null, null, null, " budget ", " HCM-Quan-1 "));
+            assertThat(actual).isEqualTo(expected);
+            verify(repository).update("p1", normalized);
+
+            PlacePatchRequest clearPatch = new PlacePatchRequest(null, null, null, null, null, null, null, true, true);
+            PlaceResponse cleared = new PlaceResponse(
+                    "p1", "Place", "cafe", List.of(), "ACTIVE", "ACTIVE",
+                    new PlaceResponse.Location("1 Lê Lợi", null, null),
+                    new PlaceResponse.Category("cafe", "Café"), List.of(), null, 0,
+                    null, null);
+            when(repository.update("p1", clearPatch)).thenReturn(cleared);
+            assertThat(service.updatePlace("p1", clearPatch)).isEqualTo(cleared);
+            verify(repository).update("p1", clearPatch);
+        } finally {
+            CurrentUserContext.clearForTests();
+        }
     }
 
     @Test
