@@ -9,6 +9,8 @@ import {
   parseFanpageOwnerTransferResponse,
   parseFanpagePage,
   parseFanpagePlaceProfile,
+  parseFanpagePromotion,
+  parseFanpagePromotionPage,
   parsePageAdmin,
   parsePageAdminList,
   parsePageFollower,
@@ -18,6 +20,7 @@ import {
   type AmenityDefinitionDto,
   type AssignableAdminRole,
   type CreateFanpageInput,
+  type CreateFanpagePromotionInput,
   type DecisionAction,
   type FanpageDto,
   type FanpageMediaMetadata,
@@ -27,15 +30,22 @@ import {
   type FanpagePlaceInfoAdapter,
   type FanpagePlaceProfileDto,
   type FanpagePlaceProfileItemInput,
+  type FanpagePromotionDto,
+  type FanpagePromotionPage,
   type PageAdminDto,
   type PageFollowerDto,
   type PageFollowerPage,
+  type PromotionStatus,
+  type PromotionStatusAction,
+  type PromotionType,
   type SubmitVerificationInput,
   type UpdateFanpagePlaceProfileInput,
+  type UpdateFanpagePromotionInput,
   type VerificationDto,
   type VerificationPage,
   type VerificationStatus,
 } from "./fanpage-contract.ts";
+import type { ReportReason } from "./admin-dashboard-contract.ts";
 import {
   parseFanpageReviewReplies,
   parseFanpageReviewReply,
@@ -539,6 +549,136 @@ export function createFanpageApi(client: FanpageRequestClient) {
     return client.request<PageDto<ProfileDto>>(`/api/users/search${query}`);
   }
 
+  async function listFanpagePromotions(
+    pageId: string,
+    params: {
+      type?: PromotionType;
+      status?: PromotionStatus;
+      page?: number;
+      size?: number;
+      anonymous?: boolean;
+      signal?: AbortSignal;
+    } = {},
+  ): Promise<FanpagePromotionPage> {
+    const query = buildQuery({
+      type: params.type,
+      status: params.status,
+      page: params.page ?? 0,
+      size: params.size ?? 20,
+    });
+    const raw = await client.request<unknown>(
+      `/api/pages/${encodeURIComponent(pageId)}/promotions${query}`,
+      readRequestOptions(params),
+    );
+    return requireParsed(parseFanpagePromotionPage(raw), "FanpagePromotionPage");
+  }
+
+  async function listPlacePromotions(
+    placeId: string,
+    params: {
+      type?: PromotionType;
+      page?: number;
+      size?: number;
+      anonymous?: boolean;
+      signal?: AbortSignal;
+    } = {},
+  ): Promise<FanpagePromotionPage> {
+    const query = buildQuery({
+      type: params.type,
+      page: params.page ?? 0,
+      size: params.size ?? 20,
+    });
+    const raw = await client.request<unknown>(
+      `/api/places/${encodeURIComponent(placeId)}/promotions${query}`,
+      readRequestOptions(params),
+    );
+    return requireParsed(parseFanpagePromotionPage(raw), "FanpagePromotionPage");
+  }
+
+  async function getFanpagePromotion(
+    id: string,
+    options?: { anonymous?: boolean; signal?: AbortSignal },
+  ): Promise<FanpagePromotionDto> {
+    const raw = await client.request<unknown>(
+      `/api/promotions/${encodeURIComponent(id)}`,
+      readRequestOptions(options),
+    );
+    return requireParsed(parseFanpagePromotion(raw), "FanpagePromotion");
+  }
+
+  async function createFanpagePromotion(
+    pageId: string,
+    input: CreateFanpagePromotionInput,
+    idempotencyKey?: string,
+  ): Promise<FanpagePromotionDto> {
+    const headers: Record<string, string> = {};
+    if (idempotencyKey?.trim()) {
+      headers["Idempotency-Key"] = idempotencyKey.trim();
+    }
+    const raw = await client.request<unknown>(
+      `/api/pages/${encodeURIComponent(pageId)}/promotions`,
+      {
+        method: "POST",
+        ...(Object.keys(headers).length > 0 ? { headers } : {}),
+        body: input,
+      },
+    );
+    return requireParsed(parseFanpagePromotion(raw), "FanpagePromotion");
+  }
+
+  async function updateFanpagePromotion(
+    pageId: string,
+    promotionId: string,
+    input: UpdateFanpagePromotionInput,
+  ): Promise<FanpagePromotionDto> {
+    const raw = await client.request<unknown>(
+      `/api/pages/${encodeURIComponent(pageId)}/promotions/${encodeURIComponent(promotionId)}`,
+      { method: "PATCH", body: input },
+    );
+    return requireParsed(parseFanpagePromotion(raw), "FanpagePromotion");
+  }
+
+  async function transitionFanpagePromotionStatus(
+    pageId: string,
+    promotionId: string,
+    action: PromotionStatusAction,
+  ): Promise<FanpagePromotionDto> {
+    const raw = await client.request<unknown>(
+      `/api/pages/${encodeURIComponent(pageId)}/promotions/${encodeURIComponent(promotionId)}/status`,
+      { method: "POST", body: { action } },
+    );
+    return requireParsed(parseFanpagePromotion(raw), "FanpagePromotion");
+  }
+
+  async function deleteFanpagePromotion(
+    pageId: string,
+    promotionId: string,
+  ): Promise<void> {
+    await client.request<null>(
+      `/api/pages/${encodeURIComponent(pageId)}/promotions/${encodeURIComponent(promotionId)}`,
+      { method: "DELETE" },
+    );
+  }
+
+  async function reportFanpagePromotion(
+    promotionId: string,
+    reason: ReportReason,
+    description?: string,
+  ): Promise<unknown> {
+    const body: Record<string, unknown> = {
+      targetType: "FANPAGE_PROMOTION",
+      targetId: promotionId.trim(),
+      reason,
+    };
+    if (description?.trim()) {
+      body.description = description.trim();
+    }
+    return client.request<unknown>("/api/moderation/reports", {
+      method: "POST",
+      body,
+    });
+  }
+
   return {
     createFanpage,
     listFanpages,
@@ -572,6 +712,14 @@ export function createFanpageApi(client: FanpageRequestClient) {
     listPagePosts,
     createPagePost,
     searchUsers,
+    listFanpagePromotions,
+    listPlacePromotions,
+    getFanpagePromotion,
+    createFanpagePromotion,
+    updateFanpagePromotion,
+    transitionFanpagePromotionStatus,
+    deleteFanpagePromotion,
+    reportFanpagePromotion,
   };
 }
 
@@ -610,4 +758,12 @@ export const {
   listPagePosts,
   createPagePost,
   searchUsers,
+  listFanpagePromotions,
+  listPlacePromotions,
+  getFanpagePromotion,
+  createFanpagePromotion,
+  updateFanpagePromotion,
+  transitionFanpagePromotionStatus,
+  deleteFanpagePromotion,
+  reportFanpagePromotion,
 } = defaultApi;

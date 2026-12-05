@@ -18,6 +18,7 @@ import com.socialapp.fanpage.entity.Fanpage;
 import com.socialapp.fanpage.entity.PageAdmin;
 import com.socialapp.fanpage.entity.PageFollower;
 import com.socialapp.fanpage.repository.FanpageDeclaredAmenityRepository;
+import com.socialapp.fanpage.repository.FanpagePromotionRepository;
 import com.socialapp.fanpage.repository.FanpageRepository;
 import com.socialapp.fanpage.repository.FanpageSelfDeclaredProfileRepository;
 import com.socialapp.fanpage.repository.PageAdminRepository;
@@ -52,6 +53,9 @@ public class FanpageService {
 
     @Autowired(required = false)
     private FanpageDeclaredAmenityRepository declaredAmenityRepository;
+
+    @Autowired(required = false)
+    private FanpagePromotionRepository promotionRepository;
 
     @Transactional
     public Fanpage createPage(CreateFanpageRequest request) {
@@ -351,6 +355,9 @@ public class FanpageService {
         fanpageRepository.findById(pageId).ifPresent(page -> {
             if (declaredAmenityRepository != null) {
                 declaredAmenityRepository.deleteByFanpageId(pageId);
+            }
+            if (promotionRepository != null) {
+                promotionRepository.deleteByFanpageId(pageId);
             }
             if (selfDeclaredProfileRepository != null) {
                 selfDeclaredProfileRepository.deleteByFanpageId(pageId);

@@ -79,7 +79,10 @@ public class JwtAuthenticationFilter implements GlobalFilter, Ordered {
                         || pathMatcher.match("/api/places/{id}/attributes", path)
                         || pathMatcher.match("/api/places/{id}/posts", path)
                         || pathMatcher.match("/api/places/{id}/fanpage-profile", path)
+                        || pathMatcher.match("/api/places/{id}/promotions", path)
                         || pathMatcher.match("/api/pages/{id}/place-profile", path)
+                        || pathMatcher.match("/api/pages/{id}/promotions", path)
+                        || pathMatcher.match("/api/promotions/{id}", path)
                         || pathMatcher.match("/api/reviews/{id}/rating-summary", path)
                         || pathMatcher.match("/api/reviews/{id}/fanpage-replies", path));
         boolean postRead = HttpMethod.GET.equals(request.getMethod())

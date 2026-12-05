@@ -49,11 +49,12 @@ import {
 import { categoryLabel, type PlaceDetail } from "@/lib/place-contract";
 import { FanpageAdminsPanel } from "./fanpage-admins-panel";
 import { FanpageInfoPanel } from "./fanpage-info-panel";
+import { FanpagePromotionsPanel } from "./fanpage-promotions-panel";
 import { FanpageVerificationPanel } from "./fanpage-verification-panel";
 import { SecureImage } from "./secure-media";
 import { useSocial } from "./social-provider";
 
-type DetailTab = "posts" | "info" | "verification" | "admins" | "followers";
+type DetailTab = "posts" | "promotions" | "info" | "verification" | "admins" | "followers";
 type DetailError = { cause: unknown; context: FanpageErrorContext };
 
 function formatFanpageTimestamp(value: string | null | undefined, locale: Locale): string {
@@ -264,6 +265,7 @@ export function FanpageDetail({ id }: { id: string }) {
 
   const tabs: { id: DetailTab; label: string }[] = [
     { id: "posts", label: t("fanpage.tabPosts") },
+    { id: "promotions", label: t("fanpage.tabPromotions") },
     { id: "info", label: t("fanpage.tabInfo") },
     { id: "verification", label: t("fanpage.tabVerification") },
     { id: "admins", label: t("fanpage.tabAdmins") },
@@ -640,6 +642,16 @@ export function FanpageDetail({ id }: { id: string }) {
             </div>
           )}
         </div>
+      )}
+
+      {activeTab === "promotions" && (
+        <FanpagePromotionsPanel
+          page={page}
+          officialPlace={officialPlace}
+          isOwner={isOwner}
+          isManager={isManager}
+          onOpenVerification={() => setActiveTab("verification")}
+        />
       )}
 
       {activeTab === "info" && (

@@ -29,6 +29,7 @@ import com.socialapp.fanpage.entity.VerificationStatus;
 import com.socialapp.fanpage.repository.FanpagePlaceVerificationRepository;
 import com.socialapp.fanpage.repository.FanpageSelfDeclaredProfileRepository;
 import com.socialapp.fanpage.repository.FanpageDeclaredAmenityRepository;
+import com.socialapp.fanpage.repository.FanpagePromotionRepository;
 import com.socialapp.fanpage.repository.FanpageRepository;
 import com.socialapp.fanpage.repository.PageAdminRepository;
 import feign.FeignException;
@@ -56,6 +57,7 @@ public class FanpageVerificationService {
     private final FanpagePlaceVerificationRepository verificationRepository;
     private final FanpageSelfDeclaredProfileRepository profileRepository;
     private final FanpageDeclaredAmenityRepository declaredAmenityRepository;
+    private final FanpagePromotionRepository promotionRepository;
     private final PlaceClient placeClient;
     private final JdbcTemplate jdbcTemplate;
     private final EntityManager entityManager;
@@ -299,6 +301,7 @@ public class FanpageVerificationService {
             }
         });
         declaredAmenityRepository.movePlaceForFanpage(page.getId(), sourcePlaceId, targetPlaceId);
+        promotionRepository.movePlaceForFanpage(page.getId(), sourcePlaceId, targetPlaceId);
         verificationRepository.findByFanpageIdAndPlaceIdAndStatus(page.getId(), sourcePlaceId, VerificationStatus.APPROVED)
                 .ifPresent(verification -> {
                     verification.setPlaceId(targetPlaceId);

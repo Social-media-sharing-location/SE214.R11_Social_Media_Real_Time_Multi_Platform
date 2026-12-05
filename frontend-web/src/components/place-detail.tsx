@@ -16,6 +16,7 @@ import {
   mergeFanpageReply,
 } from "@/components/fanpage-review-replies";
 import { PlaceOfficialFanpageSection } from "@/components/place-official-fanpage";
+import { PlaceOfficialPromotionsSection } from "@/components/place-official-promotions";
 import { Button } from "@/components/ui/button";
 import { DEFAULT_LOCALE, resolveLocaleTools, translate, type CopyKey, type Locale } from "@/lib/i18n";
 import { getPlaceFanpageProfile, isManagedFanpage } from "@/lib/fanpage-api";
@@ -989,6 +990,13 @@ export function PlaceDetail({
           locale={locale}
         />
       )}
+
+      <PlaceOfficialPromotionsSection
+        placeId={place.id}
+        placeBusinessStatus={place.businessStatus}
+        authenticated={authenticated}
+        locale={locale}
+      />
 
       <PlaceAttributesSummary
         placeId={place.id}

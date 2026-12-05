@@ -408,3 +408,54 @@ test('SE214-45 chat request & Fanpage inbox keys exist in both vi and en diction
   assert.match(translate('vi', 'messages.noteLimit', { count: 12 }), /12.*500/);
   assert.match(translate('en', 'messages.noteLimit', { count: 12 }), /12.*500/);
 });
+
+test('SE214-58 fanpage promotions and admin target keys exist in both vi and en dictionaries', () => {
+  const required = [
+    'fanpage.tabPromotions',
+    'fanpage.promoUnverifiedNotice',
+    'fanpage.promoCreateCta',
+    'fanpage.promoEditHeading',
+    'fanpage.promoTypePromotion',
+    'fanpage.promoTypeOffer',
+    'fanpage.promoTypeEvent',
+    'fanpage.promoAudiencePublic',
+    'fanpage.promoAudienceFollowers',
+    'fanpage.promoStatusAll',
+    'fanpage.promoStatusDraft',
+    'fanpage.promoStatusScheduled',
+    'fanpage.promoStatusActive',
+    'fanpage.promoStatusPaused',
+    'fanpage.promoStatusEnded',
+    'fanpage.promoStatusExpired',
+    'fanpage.promoStatusRemoved',
+    'fanpage.promoSaveDraft',
+    'fanpage.promoPublishNow',
+    'fanpage.promoActionPublish',
+    'fanpage.promoActionPause',
+    'fanpage.promoActionResume',
+    'fanpage.promoActionEnd',
+    'fanpage.promoActionEdit',
+    'fanpage.promoActionDelete',
+    'fanpage.promoCopyVoucher',
+    'fanpage.promoVoucherCopied',
+    'fanpage.promoReportCta',
+    'fanpage.promoReportSent',
+    'fanpage.promoReportError',
+    'fanpage.promoEmpty',
+    'fanpage.promoRemovedNotice',
+    'place.officialPromotionsHeading',
+    'place.officialPromotionsDisclaimer',
+    'admin.targetFanpagePromotion',
+    'report.reasonSpam',
+    'report.reasonHarassment',
+    'report.reasonHateSpeech',
+    'report.reasonNudity',
+    'report.reasonViolence',
+    'report.reasonMisinformation',
+    'report.reasonOther',
+  ];
+  for (const key of required) {
+    assert.ok(DICTIONARY.vi[key]?.trim(), `vi missing ${key}`);
+    assert.ok(DICTIONARY.en[key]?.trim(), `en missing ${key}`);
+  }
+});

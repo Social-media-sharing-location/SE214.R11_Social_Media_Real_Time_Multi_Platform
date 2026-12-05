@@ -77,6 +77,7 @@ function mountPlaceDetail({
         if (name === './secure-media' || name === '@/components/secure-media') return { SecureImage: 'SecureImage' };
         if (name === './review-community-rating' || name === '@/components/review-community-rating') return { ReviewCommunityRating: 'ReviewCommunityRating' };
         if (name === './place-official-fanpage' || name === '@/components/place-official-fanpage') return { PlaceOfficialFanpageSection: 'PlaceOfficialFanpageSection' };
+        if (name === './place-official-promotions' || name === '@/components/place-official-promotions') return { PlaceOfficialPromotionsSection: 'PlaceOfficialPromotionsSection' };
         if (name === './fanpage-review-replies' || name === '@/components/fanpage-review-replies') {
           return {
             FanpageRepliesList: 'FanpageRepliesList',
@@ -1075,4 +1076,11 @@ test('SE214-43 AC3: PlaceDetail forces canRate=false in Fanpage mode even when b
     'AC3: PlaceDetail must override permissions.canRate=true to false while acting as Fanpage',
   );
   assert.ok(ratingWidget.props.fanpageModeHint);
+
+  const promoIdx = nodes.findIndex(n => n.type === 'PlaceOfficialPromotionsSection');
+  const attrIdx = nodes.findIndex(n => n.type === 'PlaceAttributesSummary');
+  assert.ok(promoIdx >= 0, 'PlaceDetail mounts PlaceOfficialPromotionsSection');
+  assert.ok(promoIdx < attrIdx, 'PlaceOfficialPromotionsSection stays separate before PlaceAttributesSummary and ReviewCommunityRating');
+  assert.equal(nodes[promoIdx].props.placeId, 'place-fp');
+  assert.equal(nodes[promoIdx].props.authenticated, true);
 });

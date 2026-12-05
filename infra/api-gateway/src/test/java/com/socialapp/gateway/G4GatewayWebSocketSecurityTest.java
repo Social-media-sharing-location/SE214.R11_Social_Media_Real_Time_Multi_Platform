@@ -116,6 +116,14 @@ class G4GatewayWebSocketSecurityTest {
                         .header("X-User-Id", "forged").header("X-User-Roles", "ADMIN").build()),
                 MockServerWebExchange.from(MockServerHttpRequest.post("/api/fanpage-verifications")
                         .header("X-User-Id", "forged").build()),
+                MockServerWebExchange.from(MockServerHttpRequest.post("/api/pages/fp-1/promotions")
+                        .header("X-User-Id", "forged").build()),
+                MockServerWebExchange.from(MockServerHttpRequest.patch("/api/pages/fp-1/promotions/p-1")
+                        .header("X-User-Id", "forged").build()),
+                MockServerWebExchange.from(MockServerHttpRequest.post("/api/pages/fp-1/promotions/p-1/status")
+                        .header("X-User-Id", "forged").build()),
+                MockServerWebExchange.from(MockServerHttpRequest.delete("/api/pages/fp-1/promotions/p-1")
+                        .header("X-User-Id", "forged").build()),
                 MockServerWebExchange.from(MockServerHttpRequest.post("/api/chat/requests")
                         .header("X-User-Id", "forged").build()),
                 MockServerWebExchange.from(MockServerHttpRequest.post("/api/chat/conversations")
@@ -151,7 +159,10 @@ class G4GatewayWebSocketSecurityTest {
     @ValueSource(strings = {
             "/api/places/place-1/posts",
             "/api/places/place-1/fanpage-profile",
+            "/api/places/place-1/promotions",
             "/api/pages/fp-1/place-profile",
+            "/api/pages/fp-1/promotions",
+            "/api/promotions/promo-1",
             "/api/reviews/rev-1/fanpage-replies",
             "/api/amenities"
     })
@@ -194,6 +205,8 @@ class G4GatewayWebSocketSecurityTest {
                 .contains("/api/fanpage-verifications/**")
                 .contains("/api/amenities")
                 .contains("/api/places/{id}/fanpage-profile")
+                .contains("/api/places/{id}/promotions")
+                .contains("/api/promotions/{id}")
                 .contains("/api/reviews/**")
                 .doesNotContain("/internal/");
 

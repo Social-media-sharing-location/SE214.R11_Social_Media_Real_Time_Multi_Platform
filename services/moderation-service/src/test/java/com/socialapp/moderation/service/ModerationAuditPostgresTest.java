@@ -5,6 +5,7 @@ import com.socialapp.common.event.AdminAuditEvent;
 import com.socialapp.common.event.KafkaTopics;
 import com.socialapp.common.exception.ConflictException;
 import com.socialapp.common.security.CurrentUserContext;
+import com.socialapp.moderation.config.ReportsTargetTypeConstraintSynchronizer;
 import com.socialapp.moderation.dto.ResolveReportRequest;
 import com.socialapp.moderation.entity.AdminAuditLog;
 import com.socialapp.moderation.entity.Report;
@@ -190,6 +191,24 @@ class ModerationAuditPostgresTest {
         var logs = auditLogRepository.search(null, "REPORT", saved.getId(), null, PageRequest.of(0, 10)).getContent();
         assertThat(logs).extracting(AdminAuditLog::getOutcome)
                 .containsExactlyInAnyOrder(AdminAuditEvent.OUTCOME_SUCCESS, AdminAuditEvent.OUTCOME_FAILED);
+    }
+
+    @Test
+    void constraintSynchronizer_expandsOutdatedReportsTargetTypeCheckForFanpagePromotion() {
+        jdbc.execute("alter table \"" + SCHEMA + "\".reports drop constraint if exists reports_target_type_check");
+        jdbc.execute("alter table \"" + SCHEMA + "\".reports add constraint reports_target_type_check "
+                + "check (target_type in ('POST','COMMENT','REEL','STORY','USER','GROUP','FANPAGE'))");
+
+        new ReportsTargetTypeConstraintSynchronizer(jdbc, SCHEMA).synchronize();
+
+        Report saved = reportRepository.saveAndFlush(Report.builder()
+                .reporterId("reporter-promo")
+                .targetType(ReportTargetType.FANPAGE_PROMOTION)
+                .targetId("promo-1")
+                .reason(ReportReason.MISINFORMATION)
+                .status(ReportStatus.PENDING)
+                .build());
+        assertThat(saved.getTargetType()).isEqualTo(ReportTargetType.FANPAGE_PROMOTION);
     }
 
     @Test

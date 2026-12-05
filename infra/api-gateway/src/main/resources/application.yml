@@ -119,6 +119,28 @@ spring:
                 redis-rate-limiter.replenishRate: ${RATE_LIMIT_REPLENISH:50}
                 redis-rate-limiter.burstCapacity: ${RATE_LIMIT_BURST:100}
                 key-resolver: "#{@userOrIpKeyResolver}"
+        - id: fanpage-place-promotions-read
+          uri: lb://FANPAGE-SERVICE
+          predicates:
+            - Path=/api/places/{id}/promotions
+            - Method=GET
+          filters:
+            - name: RequestRateLimiter
+              args:
+                redis-rate-limiter.replenishRate: ${RATE_LIMIT_REPLENISH:50}
+                redis-rate-limiter.burstCapacity: ${RATE_LIMIT_BURST:100}
+                key-resolver: "#{@userOrIpKeyResolver}"
+        - id: fanpage-promotions-read
+          uri: lb://FANPAGE-SERVICE
+          predicates:
+            - Path=/api/promotions/{id}
+            - Method=GET
+          filters:
+            - name: RequestRateLimiter
+              args:
+                redis-rate-limiter.replenishRate: ${RATE_LIMIT_REPLENISH:50}
+                redis-rate-limiter.burstCapacity: ${RATE_LIMIT_BURST:100}
+                key-resolver: "#{@userOrIpKeyResolver}"
         - id: fanpage-service
           uri: lb://FANPAGE-SERVICE
           predicates:
