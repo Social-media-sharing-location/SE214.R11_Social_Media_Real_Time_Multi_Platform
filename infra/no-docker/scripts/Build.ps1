@@ -16,12 +16,19 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Backend build/tests failed; runtime JARs were not replaced.' }
     $apps = Join-Path $script:ProjectRoot 'apps'
     New-Item -ItemType Directory -Force -Path $apps | Out-Null
-    foreach ($service in $script:ServiceDefinitions) {
+    foreach ($service in $script:ServiceDefinitions | Where-Object { $_.Runtime -ne 'python' }) {
         $jar = Join-Path $script:ProjectRoot ("{0}\.runtime\build\{1}.jar" -f $service.Module, $service.Name)
         if (-not (Test-Path -LiteralPath $jar)) { throw "Missing fresh JAR for $($service.Name)." }
     }
-    foreach ($service in $script:ServiceDefinitions) {
+    foreach ($service in $script:ServiceDefinitions | Where-Object { $_.Runtime -ne 'python' }) {
         Copy-Item -LiteralPath (Join-Path $script:ProjectRoot ("{0}\.runtime\build\{1}.jar" -f $service.Module, $service.Name)) -Destination (Join-Path $apps "$($service.Name).jar") -Force
+    }
+    # Python services: (re)create the virtual environment under .runtime and install pinned requirements.
+    foreach ($service in $script:ServiceDefinitions | Where-Object { $_.Runtime -eq 'python' }) {
+        $python = Get-ServicePython $service
+        if (-not (Test-Path -LiteralPath $python)) { & py -3 -m venv (Split-Path (Split-Path $python -Parent) -Parent) }
+        & $python -m pip install --disable-pip-version-check -r (Join-Path $script:ProjectRoot "$($service.Module)\requirements.txt")
+        if ($LASTEXITCODE -ne 0) { throw "pip install failed for $($service.Name)." }
     }
 } finally { Pop-Location }
 Write-Host 'Fresh backend runtime artifacts built. Run Doctor.ps1, then Start.ps1.'

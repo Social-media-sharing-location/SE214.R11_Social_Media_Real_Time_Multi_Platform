@@ -26,7 +26,7 @@ New-Item -ItemType Directory -Force -Path $OutputDirectory | Out-Null
 $apps = Join-Path $OutputDirectory 'apps'
 New-Item -ItemType Directory -Force -Path $apps | Out-Null
 
-foreach ($service in $script:ServiceDefinitions) {
+foreach ($service in $script:ServiceDefinitions | Where-Object { $_.Runtime -ne 'python' }) {
     $jar = Get-ServiceJar $service
     if (-not (Test-Path -LiteralPath $jar)) { throw "Missing built artifact: $jar" }
     Copy-Item -LiteralPath $jar -Destination (Join-Path $apps "$($service.Name).jar")

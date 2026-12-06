@@ -124,8 +124,9 @@ try {
         $batch = @($businessServices[$offset..$last])
         foreach ($service in $batch) {
             Write-Host "Starting $($service.Name)..."
-            Start-ManagedProcess -Name $service.Name -Kind 'spring' -FilePath $java `
-                -ArgumentList @($javaOptions + @('-jar', (Quote-NativeArgument (Get-ServiceJar $service)))) `
+            $launch = Get-ServiceLaunch -Service $service -JavaPath $java -JavaOptions $javaOptions
+            Start-ManagedProcess -Name $service.Name -Kind 'spring' -FilePath $launch.FilePath `
+                -ArgumentList $launch.ArgumentList -WorkingDirectory $launch.WorkingDirectory `
                 -Environment (Get-ServiceProcessEnvironment -Service $service -Cloud $cloud) | Out-Null
         }
         foreach ($service in $batch) {
