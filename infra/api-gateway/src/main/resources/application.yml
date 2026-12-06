@@ -211,6 +211,16 @@ spring:
                 redis-rate-limiter.replenishRate: ${RATE_LIMIT_MODERATION_REPLENISH:20}
                 redis-rate-limiter.burstCapacity: ${RATE_LIMIT_MODERATION_BURST:40}
                 key-resolver: "#{@userOrIpKeyResolver}"
+        - id: recommendation-service
+          uri: lb://RECOMMENDATION-SERVICE
+          predicates:
+            - Path=/api/recommendations/**
+          filters:
+            - name: RequestRateLimiter
+              args:
+                redis-rate-limiter.replenishRate: ${RATE_LIMIT_RECOMMENDATION_REPLENISH:100}
+                redis-rate-limiter.burstCapacity: ${RATE_LIMIT_RECOMMENDATION_BURST:200}
+                key-resolver: "#{@userOrIpKeyResolver}"
 
         # ---------- Aggregated Swagger docs (one UI at /swagger-ui.html instead
         # of separate per-service ports) — each route proxies a single
@@ -284,6 +294,12 @@ spring:
             - Path=/docs/moderation-service/v3/api-docs
           filters:
             - RewritePath=/docs/moderation-service/v3/api-docs, /v3/api-docs
+        - id: recommendation-service-docs
+          uri: lb://RECOMMENDATION-SERVICE
+          predicates:
+            - Path=/docs/recommendation-service/v3/api-docs
+          filters:
+            - RewritePath=/docs/recommendation-service/v3/api-docs, /v3/api-docs
 
 springdoc:
   swagger-ui:
@@ -311,6 +327,8 @@ springdoc:
         url: /docs/feed-service/v3/api-docs
       - name: moderation-service
         url: /docs/moderation-service/v3/api-docs
+      - name: recommendation-service
+        url: /docs/recommendation-service/v3/api-docs
 
 jwt:
   secret: ${JWT_SECRET:change-this-social-app-jwt-secret-key-must-be-at-least-256-bits}

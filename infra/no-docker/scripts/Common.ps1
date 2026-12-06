@@ -25,6 +25,7 @@ $script:ServiceDefinitions = @(
     [pscustomobject]@{ Name = 'notification-service'; Port = 8093; Module = 'services\notification-service'; Stage = 30; Store = 'mongo';    MongoKey = 'MONGODB_NOTIFICATION_URI' },
     [pscustomobject]@{ Name = 'feed-service';        Port = 8094; Module = 'services\feed-service';           Stage = 30; Store = '' },
     [pscustomobject]@{ Name = 'moderation-service';  Port = 8095; Module = 'services\moderation-service';     Stage = 30; Store = 'postgres'; Schema = 'sma_moderation'; EnvPrefix = 'MODERATION' },
+    [pscustomobject]@{ Name = 'recommendation-service'; Port = 8096; Module = 'services\recommendation-service'; Stage = 30; Store = 'postgres'; Schema = 'sma_recommendation'; EnvPrefix = 'RECOMMENDATION' },
     [pscustomobject]@{ Name = 'api-gateway';         Port = 8080; Module = 'infra\api-gateway';               Stage = 25; Store = '' }
 )
 
@@ -184,6 +185,16 @@ function Get-ServiceProcessEnvironment {
         $environment.ADMIN_BOOTSTRAP_TOKEN = [string]$Cloud.ADMIN_BOOTSTRAP_TOKEN
         foreach ($key in @('SMTP_HOST', 'SMTP_PORT', 'SMTP_USERNAME', 'SMTP_PASSWORD', 'SMTP_AUTH', 'SMTP_STARTTLS',
                 'PASSWORD_RESET_FROM', 'PASSWORD_RESET_OTP_TTL', 'PASSWORD_RESET_MAX_ATTEMPTS')) {
+            if ($Cloud.ContainsKey($key) -and -not [string]::IsNullOrWhiteSpace([string]$Cloud[$key])) {
+                $environment[$key] = [string]$Cloud[$key]
+            }
+        }
+    }
+
+    if ($Service.Name -eq 'recommendation-service') {
+        # AI provider settings are optional; without a key the service reports aiConfigured=false.
+        foreach ($key in @('AI_PROVIDER', 'GEMINI_API_KEY', 'GEMINI_CHAT_MODEL', 'GEMINI_EMBEDDING_MODEL',
+                'OPENAI_API_KEY', 'OPENAI_CHAT_MODEL', 'OPENAI_EMBEDDING_MODEL')) {
             if ($Cloud.ContainsKey($key) -and -not [string]::IsNullOrWhiteSpace([string]$Cloud[$key])) {
                 $environment[$key] = [string]$Cloud[$key]
             }
