@@ -1,0 +1,95 @@
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { test } from 'node:test';
+import { ApiClient, ApiError, SessionChangedError } from '../src/lib/api-client.ts';
+
+const session = { accountId: 'user-1', email: 'one@example.test', accessToken: 'access', refreshToken: 'refresh' };
+async function fixture(t, handler, options = {}) {
+  const calls = [];
+  const server = createServer(async (req, res) => {
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    const call = { path: req.url, method: req.method, body: raw ? JSON.parse(raw) : undefined };
+    calls.push(call);
+    const result = await handler(call);
+    res.writeHead(result.status ?? 200, { 'Content-Type': result.raw ? 'text/html' : 'application/json' });
+    res.end(result.raw ?? JSON.stringify(result.body ?? { success: true, data: 'ready' }));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  return { calls, client: new ApiClient({ baseUrl: `http://127.0.0.1:${server.address().port}`, startupRetryMs: 2, maxStartupWaitMs: 1_000, ...options }) };
+}
+
+test('reads recover from gateway 502, 503 and 504 without treating HTML as data', async t => {
+  const statuses = [502, 503, 504, 200];
+  const { client, calls } = await fixture(t, () => {
+    const status = statuses.shift();
+    return status === 200 ? { body: { success: true, data: ['loaded'] } } : { status, raw: '<html>backend starting</html>' };
+  });
+  assert.deepEqual(await client.request('/api/feed/me'), ['loaded']);
+  assert.equal(calls.length, 4);
+  assert.ok(calls.every(call => call.method === 'GET'));
+});
+
+test('application and rate limit errors remain visible without retries', async t => {
+  for (const status of [400, 401, 403, 404, 429, 500]) {
+    const { client, calls } = await fixture(t, () => ({ status, body: { success: false, message: 'real error' } }));
+    await assert.rejects(client.request('/api/areas', { anonymous: true }), error => error instanceof ApiError && error.status === status);
+    assert.equal(calls.length, 1);
+  }
+});
+
+test('writes are never replayed when a proxy returns 502', async t => {
+  for (const method of ['POST', 'PATCH', 'PUT', 'DELETE']) {
+    const { client, calls } = await fixture(t, () => ({ status: 502, raw: '<html>upstream unavailable</html>' }));
+    await assert.rejects(client.request('/api/posts', { method, body: { content: 'once' } }), error => error instanceof ApiError && error.status === 502);
+    assert.equal(calls.length, 1);
+  }
+});
+
+test('login waits for gateway recovery using reads and sends credentials only once', async t => {
+  let probes = 0;
+  const { client, calls } = await fixture(t, call => {
+    if (call.path === '/api/auth/me') {
+      probes++;
+      return probes < 3 ? { status: 502, raw: '<html>starting</html>' } : { status: 401, body: { success: false, message: 'unauthenticated' } };
+    }
+    return { body: { success: true, data: session } };
+  });
+  assert.deepEqual(await client.login('one@example.test', 'password'), session);
+  assert.deepEqual(calls.map(call => `${call.method} ${call.path}`), [
+    'GET /api/auth/me', 'GET /api/auth/me', 'GET /api/auth/me', 'POST /api/auth/login',
+  ]);
+  assert.deepEqual(calls.at(-1).body, { email: 'one@example.test', password: 'password' });
+  assert.ok(calls.slice(0, -1).every(call => call.body === undefined));
+});
+
+test('aborting a pending retry prevents another HTTP request', async t => {
+  const controller = new AbortController();
+  let timer;
+  const { client, calls } = await fixture(t, () => {
+    timer = setTimeout(() => controller.abort(), 20);
+    return { status: 503, raw: '<html>starting</html>' };
+  }, { startupRetryMs: 100 });
+  t.after(() => clearTimeout(timer));
+  await assert.rejects(client.request('/api/feed/me', { signal: controller.signal }), error => error.name === 'AbortError');
+  assert.equal(calls.length, 1);
+});
+
+test('session changes stop a pending retry before it can send old account headers', async t => {
+  let timer;
+  const { client, calls } = await fixture(t, () => {
+    timer = setTimeout(() => client.setSession(null), 20);
+    return { status: 502, raw: '<html>starting</html>' };
+  }, { startupRetryMs: 100 });
+  t.after(() => clearTimeout(timer));
+  client.setSession(session);
+  await assert.rejects(client.request('/api/feed/me'), SessionChangedError);
+  assert.equal(calls.length, 1);
+});
+
+test('an unavailable backend eventually returns its error instead of retrying forever', { timeout: 2_000 }, async t => {
+  const { client, calls } = await fixture(t, () => ({ status: 502, raw: '<html>still unavailable</html>' }), { startupRetryMs: 5, maxStartupWaitMs: 30 });
+  await assert.rejects(client.request('/api/feed/me'), error => error instanceof ApiError && error.status === 502);
+  assert.ok(calls.length >= 1);
+});

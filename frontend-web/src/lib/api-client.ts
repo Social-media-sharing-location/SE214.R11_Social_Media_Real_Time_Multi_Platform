@@ -29,6 +29,8 @@ export class ApiClient {
   private now: () => number;
   private refreshBackoffMs: number;
   private maxRefreshBackoffMs: number;
+  private startupRetryMs: number;
+  private maxStartupWaitMs: number;
   private refreshFailures = 0;
   private refreshRetryAt = 0;
   private lastRefreshError: unknown = null;
@@ -39,6 +41,8 @@ export class ApiClient {
       now?: () => number;
       refreshBackoffMs?: number;
       maxRefreshBackoffMs?: number;
+      startupRetryMs?: number;
+      maxStartupWaitMs?: number;
     } = {},
   ) {
     this.baseUrl = (options.baseUrl ?? "").replace(/\/$/, "");
@@ -46,6 +50,8 @@ export class ApiClient {
     this.now = options.now ?? (() => Date.now());
     this.refreshBackoffMs = Math.max(0, options.refreshBackoffMs ?? 1_000);
     this.maxRefreshBackoffMs = Math.max(this.refreshBackoffMs, options.maxRefreshBackoffMs ?? 30_000);
+    this.startupRetryMs = Math.max(1, options.startupRetryMs ?? 5_000);
+    this.maxStartupWaitMs = Math.max(0, options.maxStartupWaitMs ?? 600_000);
   }
   private resetRefreshBackoff() {
     this.refreshFailures = 0;
@@ -148,16 +154,44 @@ export class ApiClient {
     const multipart = typeof FormData !== "undefined" && body instanceof FormData;
     if (body !== undefined && !multipart) headers.set("Content-Type", "application/json");
     let response: Response;
+    const retryRead = (init.method ?? "GET").toUpperCase() === "GET";
+    const retryUntil = Date.now() + this.maxStartupWaitMs;
     try {
-      response = await fetch(`${this.baseUrl}${path}`, {
-        ...init, headers, body: body === undefined ? undefined : multipart ? body as FormData : JSON.stringify(body),
-        signal: init.signal ? AbortSignal.any([init.signal, AbortSignal.timeout(20_000)]) : AbortSignal.timeout(20_000),
-        cache: "no-store",
-      });
+      // Retry reads while native services start; write requests must never be replayed.
+      for (;;) {
+        if (epoch !== this.epoch) throw new SessionChangedError();
+        init.signal?.throwIfAborted();
+        response = await fetch(`${this.baseUrl}${path}`, {
+          ...init, headers, body: body === undefined ? undefined : multipart ? body as FormData : JSON.stringify(body),
+          signal: init.signal ? AbortSignal.any([init.signal, AbortSignal.timeout(20_000)]) : AbortSignal.timeout(20_000),
+          cache: "no-store",
+        });
+        if (epoch !== this.epoch) throw new SessionChangedError();
+        if (!retryRead || ![502, 503, 504].includes(response.status) || Date.now() >= retryUntil) break;
+        await response.body?.cancel();
+        await new Promise<void>((resolve, reject) => {
+          const abort = () => {
+            clearTimeout(timer);
+            init.signal?.removeEventListener("abort", abort);
+            reject(init.signal?.reason);
+          };
+          const timer = setTimeout(() => {
+            init.signal?.removeEventListener("abort", abort);
+            resolve();
+          }, Math.min(this.startupRetryMs, Math.max(0, retryUntil - Date.now())));
+          init.signal?.addEventListener("abort", abort, { once: true });
+          if (init.signal?.aborted) abort();
+        });
+      }
     } catch (error) {
       if (epoch !== this.epoch) throw new SessionChangedError();
+      if (init.signal?.aborted) throw init.signal.reason;
       if (error instanceof Error && error.name === "AbortError") throw error;
       throw new ApiError("Không kết nối được backend. Kiểm tra kết nối hoặc thử lại.", 0);
+    }
+    if (retryRead && [502, 503, 504].includes(response.status)) {
+      await response.body?.cancel();
+      throw new ApiError("Backend đang khởi động hoặc tạm chưa sẵn sàng. Vui lòng thử lại sau.", response.status);
     }
     if (epoch !== this.epoch) throw new SessionChangedError();
     if (response.status === 401 && !anonymous && retryAuth && this.session) {
@@ -226,6 +260,9 @@ export class ApiClient {
     return this.request<void>("/api/auth/password-reset/confirm", { method: "POST", anonymous: true, body: { email, otp, newPassword } });
   }
   async login(email: string, password: string) {
+    // Azure boots Auth before Gateway. Wait with a read so login credentials are sent only once.
+    try { await this.request("/api/auth/me", { anonymous: true }); }
+    catch (error) { if (!(error instanceof ApiError && error.status === 401)) throw error; }
     const session = await this.request<Session>("/api/auth/login", { method: "POST", body: { email, password }, anonymous: true });
     this.setSession(session);
     return session;
