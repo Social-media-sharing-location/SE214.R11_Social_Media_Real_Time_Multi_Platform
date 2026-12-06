@@ -24,7 +24,8 @@ test('reads recover from gateway 502, 503 and 504 without treating HTML as data'
   const statuses = [502, 503, 504, 200];
   const { client, calls } = await fixture(t, () => {
     const status = statuses.shift();
-    return status === 200 ? { body: { success: true, data: ['loaded'] } } : { status, raw: '<html>backend starting</html>' };
+    if (status === 200) return { body: { success: true, data: ['loaded'] } };
+    return status === 503 ? { status, body: { status: 503, error: 'Service Unavailable' } } : { status, raw: '<html>backend starting</html>' };
   });
   assert.deepEqual(await client.request('/api/feed/me'), ['loaded']);
   assert.equal(calls.length, 4);
@@ -92,4 +93,30 @@ test('an unavailable backend eventually returns its error instead of retrying fo
   const { client, calls } = await fixture(t, () => ({ status: 502, raw: '<html>still unavailable</html>' }), { startupRetryMs: 5, maxStartupWaitMs: 30 });
   await assert.rejects(client.request('/api/feed/me'), error => error instanceof ApiError && error.status === 502);
   assert.ok(calls.length >= 1);
+});
+
+test('structured backend errors preserve their message, code and details without retries', async t => {
+  for (const status of [502, 503, 504]) {
+    const { client, calls } = await fixture(t, () => ({ status, body: {
+      success: false, message: 'Amenity filter service is temporarily unavailable',
+      code: 'FEATURE_UNAVAILABLE', details: { feature: 'amenity-filter' },
+    } }), { maxStartupWaitMs: 30 });
+    await assert.rejects(client.request('/api/places'), error => error instanceof ApiError
+      && error.status === status && error.code === 'FEATURE_UNAVAILABLE'
+      && error.message === 'Amenity filter service is temporarily unavailable'
+      && error.details?.feature === 'amenity-filter');
+    assert.equal(calls.length, 1);
+  }
+});
+
+test('native Gateway unavailable envelopes recover while feature services are starting', async t => {
+  for (const message of ['Unable to find instance for POST-SERVICE', 'Dịch vụ tạm thời không khả dụng. Vui lòng thử lại sau.']) {
+    let starting = true;
+    const { client, calls } = await fixture(t, () => {
+      if (starting) { starting = false; return { status: 503, body: { success: false, message, timestamp: '2026-12-06T09:00:00Z' } }; }
+      return { body: { success: true, data: ['loaded'] } };
+    });
+    assert.deepEqual(await client.request('/api/places'), ['loaded']);
+    assert.equal(calls.length, 2);
+  }
 });

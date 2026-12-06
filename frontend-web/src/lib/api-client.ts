@@ -154,6 +154,7 @@ export class ApiClient {
     const multipart = typeof FormData !== "undefined" && body instanceof FormData;
     if (body !== undefined && !multipart) headers.set("Content-Type", "application/json");
     let response: Response;
+    let startupProxyFailure = false;
     const retryRead = (init.method ?? "GET").toUpperCase() === "GET";
     const retryUntil = Date.now() + this.maxStartupWaitMs;
     try {
@@ -167,7 +168,18 @@ export class ApiClient {
           cache: "no-store",
         });
         if (epoch !== this.epoch) throw new SessionChangedError();
-        if (!retryRead || ![502, 503, 504].includes(response.status) || Date.now() >= retryUntil) break;
+        startupProxyFailure = retryRead && [502, 503, 504].includes(response.status);
+        if (!startupProxyFailure) break;
+        const payload = await response.clone().json().catch(() => null);
+        // Gateway currently returns message-only errors for connection failures and missing instances.
+        const gatewayUnavailable = typeof payload?.message === "string"
+          && (payload.message === "Dịch vụ tạm thời không khả dụng. Vui lòng thử lại sau."
+            || payload.message.startsWith("Unable to find instance for "));
+        if (payload && typeof payload === "object" && payload.success === false && !gatewayUnavailable) {
+          startupProxyFailure = false;
+          break;
+        }
+        if (Date.now() >= retryUntil) break;
         await response.body?.cancel();
         await new Promise<void>((resolve, reject) => {
           const abort = () => {
@@ -189,7 +201,7 @@ export class ApiClient {
       if (error instanceof Error && error.name === "AbortError") throw error;
       throw new ApiError("Không kết nối được backend. Kiểm tra kết nối hoặc thử lại.", 0);
     }
-    if (retryRead && [502, 503, 504].includes(response.status)) {
+    if (startupProxyFailure) {
       await response.body?.cancel();
       throw new ApiError("Backend đang khởi động hoặc tạm chưa sẵn sàng. Vui lòng thử lại sau.", response.status);
     }
