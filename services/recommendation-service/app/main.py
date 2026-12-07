@@ -9,7 +9,7 @@ from typing import Any
 import httpx
 from fastapi import FastAPI
 
-from app import eureka, migrations
+from app import access_log, eureka, migrations
 from app.ai import build_providers
 from app.ai.base import AspectExtractor, EmbeddingProvider
 from app.analysis.canonicalizer import AspectCanonicalizer
@@ -17,9 +17,20 @@ from app.analysis.claims import AnalysisClaims
 from app.analysis.service import ReviewAnalysisService
 from app.analysis.store import AnalysisStore
 from app.client.post_service import PostTasteClient, TasteInputSource
+from app.client.recommendation_inputs import (
+    PlaceInputSource,
+    PostRecommendationClient,
+    RelationshipSource,
+    UserRecommendationClient,
+)
 from app.config import Settings, get_settings
 from app.db import make_engine, make_session_factory
 from app.errors import install_error_handlers
+from app.recommendations.candidates import Composite, Friends, Nearby, NewPlaces, Quality, TasteMatch
+from app.recommendations.place_profiles import PlaceProfiles
+from app.recommendations.router import router as recommendation_router
+from app.recommendations.service import RecommendationService
+from app.recommendations.store import RecommendationStore
 from app.taste.router import router as taste_router
 from app.taste.service import TasteProfileService
 
@@ -31,9 +42,12 @@ def create_app(
     *,
     ai: tuple[AspectExtractor, EmbeddingProvider] | None = None,
     post_service: TasteInputSource | None = None,
+    place_input: PlaceInputSource | None = None,
+    relationships: RelationshipSource | None = None,
 ) -> FastAPI:
-    """``ai`` and ``post_service`` let tests supply their own collaborators; production wires the real ones."""
+    """Production wires service clients and providers. Tests can supply fakes at those boundaries."""
     settings = settings or get_settings()
+    access_log.install()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -55,6 +69,15 @@ def create_app(
         app.state.taste_service = TasteProfileService(
             post_service or PostTasteClient(post_http, directory.post_service_url), analysis, canonicalizer, sessions
         )
+        store = RecommendationStore(sessions)
+        app.state.recommendation_service = RecommendationService(
+            app.state.taste_service,
+            place_input or PostRecommendationClient(post_http, directory.post_service_url),
+            relationships or UserRecommendationClient(post_http, lambda: directory.resolve("USER-SERVICE")),
+            PlaceProfiles(analysis, store),
+            Composite(TasteMatch(), Quality(), Nearby(), Friends(), NewPlaces()),
+            store,
+        )
         registration = await eureka.register(settings) if settings.eureka_enabled else None
         try:
             yield
@@ -67,6 +90,7 @@ def create_app(
     app = FastAPI(title="recommendation-service", lifespan=lifespan)
     install_error_handlers(app)
     app.include_router(taste_router)
+    app.include_router(recommendation_router)
 
     @app.get("/actuator/health")
     def health() -> dict[str, str]:

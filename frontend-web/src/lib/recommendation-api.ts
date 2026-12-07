@@ -1,0 +1,76 @@
+import { api, ApiError, type RequestOptions } from "./api-client.ts";
+import {
+  parseRecommendations, parseSavedPlaces, type Intent, type PlaceSummary, type RecommendationEvent,
+  type RecommendationResult,
+} from "./recommendation-contract.ts";
+import type { Locale } from "./i18n.ts";
+
+type RequestClient = { request<T>(path: string, options?: RequestOptions): Promise<T> };
+export type Origin = { latitude: number; longitude: number };
+
+type RecommendationQuery = {
+  intent?: Intent;
+  origin?: Origin;
+  locale?: Locale;
+  limit?: number;
+  signal?: AbortSignal;
+};
+
+export function createRecommendationApi(client: RequestClient) {
+  async function getRecommendations(query: RecommendationQuery = {}): Promise<RecommendationResult> {
+    // NFR-15: the browser sends the pair in a request header so proxy error URLs never contain it.
+    const { origin, intent, locale, limit, signal } = query;
+    const headers = origin ? { "X-Recommendation-Origin": `${origin.latitude},${origin.longitude}` } : undefined;
+    const params = new URLSearchParams();
+    if (intent) params.set("intent", intent);
+    if (locale) params.set("locale", locale);
+    if (limit) params.set("limit", String(limit));
+    const raw = await client.request<unknown>(`/api/recommendations${params.size ? `?${params}` : ""}`, { headers, signal });
+    const parsed = parseRecommendations(raw);
+    if (!parsed) throw new ApiError("Invalid recommendation response from server.", 502);
+    return parsed;
+  }
+
+  async function dismissRecommendation(placeId: string, position: number, modelVersion: string): Promise<void> {
+    await client.request<void>(`/api/recommendations/${encodeURIComponent(placeId)}/dismiss`, {
+      method: "POST",
+      body: { position, modelVersion },
+    });
+  }
+
+  async function undoRecommendationDismissal(placeId: string): Promise<void> {
+    await client.request<void>(`/api/recommendations/${encodeURIComponent(placeId)}/dismiss`, { method: "DELETE" });
+  }
+
+  async function getSavedPlaces(signal?: AbortSignal): Promise<PlaceSummary[]> {
+    const raw = await client.request<unknown>("/api/recommendations/saved", { signal });
+    const parsed = parseSavedPlaces(raw);
+    if (!parsed) throw new ApiError("Invalid saved places response from server.", 502);
+    return parsed;
+  }
+
+  async function setSavedPlace(placeId: string, saved: boolean): Promise<void> {
+    await client.request<void>(`/api/recommendations/saved/${encodeURIComponent(placeId)}`, {
+      method: saved ? "PUT" : "DELETE",
+    });
+  }
+
+  async function logRecommendationEvents(modelVersion: string, events: RecommendationEvent[]): Promise<void> {
+    if (events.length === 0) return;
+    await client.request<void>("/api/recommendations/events", {
+      method: "POST",
+      body: { modelVersion, events },
+      keepalive: true,
+    });
+  }
+
+  return {
+    getRecommendations, dismissRecommendation, undoRecommendationDismissal, getSavedPlaces, setSavedPlace,
+    logRecommendationEvents,
+  };
+}
+
+export const {
+  getRecommendations, dismissRecommendation, undoRecommendationDismissal, getSavedPlaces, setSavedPlace,
+  logRecommendationEvents,
+} = createRecommendationApi(api);

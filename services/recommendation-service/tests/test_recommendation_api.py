@@ -1,0 +1,465 @@
+"""HTTP contract and privacy tests with fake upstreams, real ranking and PostgreSQL."""
+
+import json
+import logging
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import select, text
+
+from app.client.post_service import AttributeAnswer, ReviewTasteInput, SelectionRate, TasteReview
+from app.client.recommendation_inputs import PlaceInput, PlaceReview, Relationships
+from app.main import create_app
+from app.models import PlaceAiProfile, RecommendationEvent
+
+NOW = datetime(2026, 11, 20, tzinfo=UTC)
+ROOT = "/api/recommendations"
+ATTRIBUTES = {"quiet": ("yên tĩnh", "cafe"), "food": ("món ăn", "restaurant-food")}
+RATES = [
+    SelectionRate(attribute_id=key, attribute_name=label, category_id=category, answered_reviews=30, total_reviews=100)
+    for key, (label, category) in ATTRIBUTES.items()
+]
+
+
+class FakePlaces:
+    def __init__(self):
+        self.rows = []
+        self.visible_friends = {}
+
+    def places(self):
+        return iter(self.rows)
+
+    def visible_friend_review_authors(self, viewer_id, review_ids):
+        return {key: value for key, value in self.visible_friends.get(viewer_id, {}).items() if key in review_ids}
+
+
+class FakeRelationships:
+    def __init__(self):
+        self.by_user = {}
+
+    def relationships(self, user_id):
+        return self.by_user.get(user_id, Relationships(friend_ids=set(), blocked_ids=set()))
+
+
+def _review(review_id, content=None, *, attribute=None, author=None, visibility="PUBLIC", author_score=5):
+    return PlaceReview(
+        review_id=review_id,
+        author_id=author or review_id,
+        visibility=visibility,
+        author_score=author_score,
+        content=content,
+        published_at=NOW,
+        content_version=1,
+        attribute_answers=[]
+        if attribute is None
+        else [AttributeAnswer(attribute_id=attribute, attribute_name=ATTRIBUTES[attribute][0], score=5)],
+    )
+
+
+def _place(place_id, *reviews, category="cafe", rating=4.5, count=10, **overrides):
+    values = {
+        "category_id": category,
+        "category_name": category,
+        "record_status": "ACTIVE",
+        "business_status": "ACTIVE",
+        "rating": rating,
+        "review_count": count,
+        "latitude": 10.0072,
+        "longitude": 106.0,
+    } | overrides
+    return PlaceInput(place_id=place_id, name=place_id.capitalize(), reviews=list(reviews), **values)
+
+
+def _get(client, user="cold", **params):
+    response = client.get(ROOT, params=params, headers={"X-User-Id": user})
+    assert response.status_code == 200, response.text
+    return response.json()["data"]
+
+
+@pytest.fixture
+def harness(sessions, settings, extractor, embeddings, post_service):
+    places = FakePlaces()
+    relationships = FakeRelationships()
+    post_service.returns("cold", ReviewTasteInput(reviews=[], selection_rates=RATES))
+    post_service.returns("other", ReviewTasteInput(reviews=[], selection_rates=RATES))
+    with TestClient(
+        create_app(
+            settings,
+            ai=(extractor, embeddings),
+            post_service=post_service,
+            place_input=places,
+            relationships=relationships,
+        )
+    ) as client:
+        yield SimpleNamespace(
+            client=client,
+            places=places,
+            relationships=relationships,
+            taste=post_service,
+            extractor=extractor,
+            embeddings=embeddings,
+            sessions=sessions,
+        )
+
+
+def _script(harness, review, attribute, vector):
+    content = review.content
+    label, category = ATTRIBUTES[attribute]
+    harness.extractor.script(
+        content,
+        json.dumps({"aspects": [{"aspect": label, "attributeId": attribute, "sentiment": 0.9, "evidence": content}]}),
+    )
+    harness.embeddings.script(content, *vector)
+    return TasteReview(
+        review_id=review.review_id,
+        # The user's own review is of a place they visited; the recommended places are other places.
+        place_id=f"visited-{attribute}",
+        primary_category_id=category,
+        primary_category_name=category,
+        content=content,
+        published_at=review.published_at,
+        content_version=1,
+        attribute_answers=review.attribute_answers,
+    )
+
+
+def test_different_tastes_rank_places_with_different_numeric_reasons_and_reuse_analysis(harness):
+    quiet = _review("quiet-review", "Ở đây thực sự yên tĩnh", attribute="quiet")
+    food = _review("food-review", "Món ăn ở đây đặc biệt ngon", attribute="food")
+    an = _script(harness, quiet, "quiet", [1, 0])
+    binh = _script(harness, food, "food", [0, 1])
+    harness.taste.returns("an", ReviewTasteInput(reviews=[an], selection_rates=RATES))
+    harness.taste.returns("binh", ReviewTasteInput(reviews=[binh], selection_rates=RATES))
+    harness.places.rows = [
+        _place("quiet", quiet, _review("second-quiet", attribute="quiet")),
+        _place("food", food, category="restaurant-food"),
+    ]
+
+    a = _get(harness.client, "an", limit=1)["items"][0]
+    b = _get(harness.client, "binh", limit=1)["items"][0]
+
+    assert a["placeId"] == "quiet"
+    assert b["placeId"] == "food"
+    assert any("2 bài" in reason and "yên tĩnh" in reason for reason in a["reasons"])
+    assert any("1 bài" in reason and "món ăn" in reason for reason in b["reasons"])
+    assert all("%" not in reason for reason in a["reasons"] + b["reasons"])
+    assert harness.extractor.received_contents == [quiet.content, food.content]
+    with harness.sessions() as session:
+        profile = session.get(PlaceAiProfile, "quiet")
+        assert profile.complete
+        assert profile.aspects["quiet"]["mentions"] == 1
+        assert profile.aspects["quiet"]["positive_reviews"] == 2
+
+    harness.places.rows[0].reviews.pop()
+    refreshed = _get(harness.client, "an", limit=1)["items"][0]
+    assert any("1 bài" in reason and "yên tĩnh" in reason for reason in refreshed["reasons"])
+    assert harness.extractor.received_contents == [quiet.content, food.content]
+
+
+def test_places_the_user_already_reviewed_are_never_recommended(harness):
+    visited = _review("visited-review", "Ở đây thực sự yên tĩnh", attribute="quiet")
+    an = _script(harness, visited, "quiet", [1, 0])
+    harness.taste.returns("an", ReviewTasteInput(reviews=[an], selection_rates=RATES))
+    harness.places.rows = [
+        _place("visited-quiet", visited),
+        _place("other-quiet", _review("other-review", attribute="quiet")),
+    ]
+
+    ids = [item["placeId"] for item in _get(harness.client, "an")["items"]]
+
+    assert "visited-quiet" not in ids
+    assert ids == ["other-quiet"]
+
+
+def test_cold_start_uses_bayesian_quality_and_filters_closed_merged_places(harness):
+    harness.places.rows = [
+        _place("forty", rating=4.6, count=40),
+        _place("one", rating=5, count=1),
+        _place("new", rating=None, count=0, category="fashion-store"),
+        _place("permanent", business_status="PERMANENTLY_CLOSED"),
+        _place("temporary", business_status="TEMPORARILY_CLOSED"),
+        _place("relocated", business_status="RELOCATED"),
+        _place("merged", record_status="MERGED"),
+        _place("merged-pointer", merged_into_place_id="forty"),
+    ]
+    data = _get(harness.client)
+
+    assert data["coldStart"] is True
+    assert [item["placeId"] for item in data["items"]] == ["forty", "new", "one"]
+    assert data["items"][0]["rating"] == 4.6
+    assert any("40 lượt" in reason for reason in data["items"][0]["reasons"])
+
+
+def test_anonymous_friends_review_and_blocks_cannot_supply_a_friend_reason(harness):
+    hidden_text = "Không gian thật yên tĩnh"
+    hidden = _review("hidden", hidden_text, author="anonymous-friend-id", visibility="FRIENDS", attribute="quiet")
+    blocked = _review("blocked", author="blocked-friend-id", attribute="quiet")
+    _script(harness, hidden, "quiet", [1, 0])
+    harness.places.rows = [
+        _place("quiet", hidden, blocked, _review("public", author="visible-friend-id")),
+    ]
+    harness.relationships.by_user["cold"] = Relationships(
+        friend_ids={"visible-friend-id", "blocked-friend-id"},
+        blocked_ids={"blocked-friend-id"},
+        friend_names={"visible-friend-id": "Lan", "blocked-friend-id": "Tên bị chặn"},
+    )
+
+    outsider = _get(harness.client)
+    public_friend = _get(harness.client, "other")
+    payload = json.dumps([outsider, public_friend], ensure_ascii=False)
+    for secret in ["anonymous-friend-id", "blocked-friend-id", "visible-friend-id", hidden_text]:
+        assert secret not in payload
+    assert "1 người bạn đánh giá cao" in outsider["items"][0]["reasons"]
+    assert outsider["items"][0]["friendPraise"] == {"names": ["Lan"], "count": 1}
+    assert public_friend["items"][0]["friendPraise"] is None
+    assert "Tên bị chặn" not in payload
+    assert all("người bạn" not in reason for reason in public_friend["items"][0]["reasons"])
+
+    harness.relationships.by_user["cold"].blocked_ids.add("visible-friend-id")
+    after_block = _get(harness.client)["items"][0]
+    assert after_block["reasons"] == ["0 lượt đánh giá có thể xem"]
+    assert after_block["friendPraise"] is None
+    assert after_block["score"] < outsider["items"][0]["score"]
+
+
+def test_dismissal_is_idempotent_personal_and_penalizes_similar_vectors(harness):
+    original = _review("original", "reliable original")
+    similar = _review("similar", "similar review")
+    different = _review("different", "different review")
+    for review, vector in [(original, [1, 0]), (similar, [1, 0]), (different, [0, 1])]:
+        harness.embeddings.script(review.content, *vector)
+    harness.places.rows = [_place("original", original), _place("similar", similar), _place("different", different)]
+    before = {item["placeId"]: item["score"] for item in _get(harness.client)["items"]}
+    headers = {"X-User-Id": "cold"}
+    for _ in range(2):
+        response = harness.client.post(f"{ROOT}/original/dismiss", headers=headers, json={"position": 2})
+        assert response.status_code == 200
+
+    after = {item["placeId"]: item["score"] for item in _get(harness.client)["items"]}
+    assert "original" not in after
+    assert after["similar"] < before["similar"]
+    assert after["different"] == before["different"]
+    assert "original" in {item["placeId"] for item in _get(harness.client, "other")["items"]}
+    with harness.sessions() as session:
+        events = list(session.scalars(select(RecommendationEvent)))
+        assert [(event.type, event.user_id, event.place_id, event.position) for event in events] == [
+            ("dismiss", "cold", "original", 2)
+        ]
+
+
+def test_coordinates_are_optional_transient_and_removed_from_access_logs(harness, caplog):
+    harness.places.rows = [_place("a")]
+    headers = {"X-User-Id": "cold"}
+    assert _get(harness.client)["items"][0]["distanceMeters"] is None
+    lat, lng = "10.000123", "106.000456"
+    response = harness.client.get(ROOT, params={"lat": lat, "lng": lng}, headers=headers)
+    assert response.headers["cache-control"] == "private, no-store"
+    item = response.json()["data"]["items"][0]
+    assert 780 <= item["distanceMeters"] <= 800
+    assert f"Cách bạn {item['distanceMeters']} m" in item["reasons"]
+    proxied = harness.client.get(ROOT, headers=headers | {"X-Recommendation-Origin": f"{lat},{lng}"})
+    assert proxied.json()["data"]["items"][0]["distanceMeters"] == item["distanceMeters"]
+    invalid_header = harness.client.get(ROOT, headers=headers | {"X-Recommendation-Origin": "91.123,0"})
+    assert invalid_header.status_code == 400
+    assert "91.123" not in invalid_header.text
+    assert harness.client.get(ROOT, params={"lat": lat}, headers=headers).status_code == 400
+    assert harness.client.get(ROOT, params={"lat": "999.123", "lng": lng}, headers=headers).status_code == 400
+
+    with caplog.at_level(logging.INFO, logger="uvicorn.access"):
+        logging.getLogger("uvicorn.access").info(
+            '%s - "%s %s HTTP/%s" %d', "127.0.0.1", "GET", f"{ROOT}?lat={lat}&lng={lng}", "1.1", 200
+        )
+    assert lat not in caplog.text and lng not in caplog.text
+    assert f"GET {ROOT} HTTP" in caplog.text
+
+    version = response.json()["data"]["modelVersion"]
+    body = {
+        "modelVersion": version,
+        "events": [
+            {"placeId": "a", "type": "impression", "position": 1},
+            {"placeId": "a", "type": "click", "position": 1},
+        ],
+    }
+    assert harness.client.post(f"{ROOT}/events", headers=headers, json=body | {"lat": lat}).status_code == 400
+    assert harness.client.post(f"{ROOT}/events", headers=headers, json=body).status_code == 200
+    assert harness.client.get(ROOT).status_code == 401
+    with harness.sessions() as session:
+        rows = session.execute(text("select type, position, model_version from recommendation_event order by id"))
+        assert list(rows) == [("impression", 1, version), ("click", 1, version)]
+        stored_columns = session.execute(
+            text(
+                "select column_name from information_schema.columns where table_name in "
+                "('place_ai_profile', 'recommendation_dismissal', 'recommendation_event')"
+            )
+        ).scalars()
+        assert {"lat", "lng", "latitude", "longitude", "distance_meters"}.isdisjoint(stored_columns)
+
+
+def test_quote_uses_current_public_unblocked_evidence_without_extra_ai(harness):
+    public = _review("public", "Có chỗ để ngồi học yên tĩnh", attribute="quiet")
+    friends = _review("friends", "Riêng tư lắm, học cả ngày", attribute="quiet", visibility="FRIENDS")
+    blocked = _review("blocked", "Ổn nhất để học mà tôi từng biết", attribute="quiet", author="blocked-author")
+    for review in [friends, blocked, public]:
+        _script(harness, review, "quiet", [1, 0])
+    harness.places.rows = [_place("study-place", friends, blocked, public)]
+    # First build the shared cache for a different viewer.
+    _get(harness.client, "other")
+    harness.relationships.by_user["cold"] = Relationships(friend_ids=set(), blocked_ids={"blocked-author"})
+    data = _get(harness.client)
+    assert data["items"][0]["evidenceQuote"] == public.content
+    assert friends.content not in str(data)
+    assert blocked.content not in str(data)
+    assert harness.extractor.received_contents == [friends.content, blocked.content, public.content]
+
+    public.visibility = "FRIENDS"
+    assert _get(harness.client)["items"][0]["evidenceQuote"] is None
+    assert len(harness.extractor.received_contents) == 3
+
+
+def test_cards_use_stored_evidence_and_only_attribute_public_friends(harness, monkeypatch):
+    main_text = "☕ Không gian yên tĩnh để học. Nhiều ổ cắm, wifi mạnh. Hơi nóng."
+    minh = _review("r1", main_text, author="minh", attribute="quiet")
+    lan = _review("r2", "Bàn rộng, rất thoải mái.", author="lan", author_score=4)
+    friends_only = _review("r3", "Ghế ngồi mềm.", author="lan", visibility="FRIENDS")
+    friends_only.published_at += timedelta(seconds=1)
+    stranger = _review("r4", "Đồ uống vừa miệng.", author="stranger", author_score=4)
+    blocked = _review("r5", "Chỗ này rất tiện.", author="blocked")
+    blocked_private = _review("r6", "Chỗ riêng tư.", author="blocked", visibility="FRIENDS")
+    private_only = _review("r7", "Không gian riêng.", author="other-private", visibility="PRIVATE")
+    quiet = {"aspect": "yên tĩnh", "attributeId": "quiet", "sentiment": 0.9, "evidence": "yên tĩnh"}
+    others = [
+        {"aspect": label, "sentiment": sign, "evidence": excerpt}
+        for label, sign, excerpt in [
+            ("ổ cắm", 0.8, "Nhiều ổ cắm"),
+            ("wifi", 0.7, "wifi mạnh"),
+            ("nóng", -0.6, "Hơi nóng"),
+        ]
+    ]
+    harness.extractor.script(main_text, json.dumps({"aspects": [quiet, *others]}))
+    harness.places.rows = [_place("study", minh, lan, friends_only, stranger, blocked, blocked_private, private_only)]
+    harness.relationships.by_user["cold"] = Relationships(
+        friend_ids={"minh", "lan", "blocked"},
+        blocked_ids={"blocked"},
+        friend_names={"minh": "Minh Học Bài", "lan": "Lan Ăn Ngon", "blocked": "Bị chặn", "stranger": "Người lạ"},
+    )
+    harness.places.visible_friends["cold"] = {"r3": "lan", "r6": "blocked", "r7": "lan"}
+    _get(harness.client, "other")  # Warm the existing ranking cache and persist the fake analysis in PostgreSQL.
+
+    def fail_if_called(*args):
+        pytest.fail("Rendering card evidence must not call an AI provider")
+
+    monkeypatch.setattr(harness.extractor, "extract", fail_if_called)
+    monkeypatch.setattr(harness.embeddings, "embed", fail_if_called)
+    card = _get(harness.client, intent="study")["items"][0]
+    assert card["friendPraise"] == {"names": ["Lan Ăn Ngon", "Minh Học Bài"], "count": 2}
+    assert card["quote"] in {"☕ Không gian yên tĩnh để học.", "Nhiều ổ cắm, wifi mạnh."}
+    assert {(chip["label"], chip["icon"]) for chip in card["aspectChips"]} == {
+        ("Yên tĩnh", "quiet"),
+        ("Nhiều ổ cắm", "plug"),
+        ("Wifi mạnh", "wifi"),
+    }
+    assert len(card["reviewPreview"]) == 3
+    by_text = {review["text"]: review for review in card["reviewPreview"]}
+    assert by_text[lan.content]["authorName"] == "Lan Ăn Ngon"
+    assert by_text[friends_only.content]["authorName"] is None
+    preview = by_text[main_text]
+    assert preview["authorName"] == "Minh Học Bài"
+    assert [(main_text[span["start"] : span["end"]], span["sentiment"]) for span in preview["highlights"]] == [
+        ("yên tĩnh", "positive"),
+        ("Nhiều ổ cắm", "positive"),
+        ("wifi mạnh", "positive"),
+        ("Hơi nóng", "negative"),
+    ]
+    assert all(review.content not in str(card) for review in [blocked, blocked_private, private_only])
+
+    outsider = _get(harness.client, "other")["items"][0]
+    assert outsider["friendPraise"] is None
+    assert all(row["authorName"] is None for row in outsider["reviewPreview"])
+    assert friends_only.content not in str(outsider)
+
+
+def test_intents_change_order_repeatably_and_unknown_is_400(harness):
+    quiet = _review("quiet")
+    quiet.attribute_answers = [AttributeAnswer(attribute_id="quiet-space", attribute_name="Yên tĩnh", score=5)]
+    food = _review("food")
+    food.attribute_answers = [AttributeAnswer(attribute_id="food-quality", attribute_name="Món ăn", score=5)]
+    harness.places.rows = [_place("a-food", food), _place("z-study", quiet)]
+    assert _get(harness.client)["items"][0]["placeId"] == "a-food"
+    for _ in range(2):
+        result = _get(harness.client, intent="study")
+        assert result["items"][0]["placeId"] == "z-study"
+        assert result["items"][0]["tier"] is None
+    assert _get(harness.client, intent="quick", locale="en")["items"][0]["placeId"] == "a-food"
+    assert harness.client.get(ROOT, params={"intent": "other"}, headers={"X-User-Id": "cold"}).status_code == 400
+
+
+def test_profile_confidence_and_distinct_exploration(harness):
+    fresh = datetime.now(UTC) + timedelta(days=1)
+    reviews = [
+        TasteReview(
+            review_id=f"review-{index}",
+            place_id=f"visited-{index}",
+            primary_category_id="cafe",
+            primary_category_name="Cafe",
+            published_at=fresh,
+            content_version=1,
+            attribute_answers=[],
+        )
+        for index in range(2)
+    ]
+    harness.taste.returns("cold", ReviewTasteInput(reviews=reviews, selection_rates=RATES))
+    harness.places.rows = [
+        _place("established", count=40, rating=4.9),
+        _place("new", count=0, rating=None),
+        _place("visited-0", count=0, rating=None),
+    ]
+    result = _get(harness.client)
+    assert result["items"][0]["placeId"] == "established"
+    assert result["profileConfidence"] == pytest.approx(0.4)
+    assert result["surprise"]["placeId"] == "new"
+    assert all(row["placeId"] != "visited-0" for row in result["items"])
+
+    assert harness.client.post(f"{ROOT}/new/dismiss", headers={"X-User-Id": "cold"}).status_code == 200
+    assert _get(harness.client)["surprise"] is None
+
+
+def test_saves_are_private_idempotent_and_record_one_event(harness):
+    harness.places.rows = [_place("cafe", rating=4.7)]
+    client = harness.client
+    owner = {"X-User-Id": "cold"}
+    other = {"X-User-Id": "other"}
+    assert client.get(f"{ROOT}/saved").status_code == 401
+    assert client.put(f"{ROOT}/saved/unknown", headers=owner).status_code == 404
+    for _ in range(2):
+        assert client.put(f"{ROOT}/saved/cafe", headers=owner).status_code == 200
+    assert client.get(f"{ROOT}/saved", headers=other).json()["data"] == []
+    assert client.delete(f"{ROOT}/saved/cafe", headers=other).status_code == 200
+    saved = client.get(f"{ROOT}/saved", headers=owner)
+    assert saved.headers["cache-control"] == "private, no-store"
+    assert len(saved.json()["data"]) == 1
+    row = saved.json()["data"][0]
+    assert (row["placeId"], row["name"], row["categoryId"], row["rating"]) == ("cafe", "Cafe", "cafe", 4.7)
+    assert row["savedAt"]
+
+    assert client.delete(f"{ROOT}/saved/cafe", headers=owner).status_code == 200
+    assert client.get(f"{ROOT}/saved", headers=owner).json()["data"] == []
+    with harness.sessions() as session:
+        assert [
+            (event.type, event.user_id, event.place_id, event.position)
+            for event in session.scalars(select(RecommendationEvent))
+        ] == [("save", "cold", "cafe", None)]
+
+
+def test_undo_restores_only_the_callers_dismissed_place(harness):
+    harness.places.rows = [_place("cafe")]
+    client = harness.client
+    path = f"{ROOT}/cafe/dismiss"
+    for user in ["cold", "other"]:
+        assert client.post(path, headers={"X-User-Id": user}).status_code == 200
+        assert _get(client, user)["items"] == []
+    for _ in range(2):
+        assert client.delete(path, headers={"X-User-Id": "cold"}).status_code == 200
+    assert [row["placeId"] for row in _get(client)["items"]] == ["cafe"]
+    assert _get(client, "other")["items"] == []

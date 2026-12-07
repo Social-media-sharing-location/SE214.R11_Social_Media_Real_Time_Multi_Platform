@@ -2,8 +2,10 @@
 rating or attribute and nothing is ever written back to post-service."""
 
 from datetime import datetime
+from typing import Any
 
-from sqlalchemy import ARRAY, Boolean, DateTime, Double, ForeignKey, Index, Integer, String
+from sqlalchemy import ARRAY, BigInteger, Boolean, CheckConstraint, DateTime, Double, ForeignKey, Index, Integer, String
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -81,3 +83,50 @@ class AnalysisClaim(Base):
 
     review_id: Mapped[str] = mapped_column(String(255), primary_key=True)
     claimed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class PlaceAiProfile(Base):
+    """Shared aggregate of published reviews, without coordinates, author IDs or evidence quotes."""
+
+    __tablename__ = "place_ai_profile"
+
+    place_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    content_fingerprint: Mapped[str] = mapped_column(String(64))
+    aspects: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    vector: Mapped[list[float] | None] = mapped_column(ARRAY(Double), nullable=True)
+    complete: Mapped[bool] = mapped_column(Boolean)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class RecommendationDismissal(Base):
+    __tablename__ = "recommendation_dismissal"
+
+    user_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    place_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class RecommendationSavedPlace(Base):
+    __tablename__ = "recommendation_saved_place"
+
+    user_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    place_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    saved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class RecommendationEvent(Base):
+    """An interaction with a ranked result. Precise caller location never enters storage (NFR-15)."""
+
+    __tablename__ = "recommendation_event"
+    __table_args__ = (
+        CheckConstraint("type in ('impression', 'click', 'dismiss', 'save')", name="ck_recommendation_event_type"),
+        CheckConstraint("position between 1 and 30", name="ck_recommendation_event_position"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    user_id: Mapped[str] = mapped_column(String(255))
+    place_id: Mapped[str] = mapped_column(String(255))
+    type: Mapped[str] = mapped_column(String(12))
+    position: Mapped[int | None] = mapped_column(Integer)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    model_version: Mapped[str] = mapped_column(String(50))

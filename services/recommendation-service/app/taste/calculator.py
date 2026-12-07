@@ -107,6 +107,7 @@ class TasteProfile:
     category_mix: list[CategoryShare]
     aspects: list[AspectScore]
     semantic_vector: list[float] | None
+    profile_confidence: float
 
 
 @dataclass(frozen=True, eq=False)
@@ -133,6 +134,7 @@ def shrink(prior: float, observed: float, n: float) -> float:
 
 
 def confidence(n: float) -> float:
+    # W / (W + K), K = 3. Two fresh reviews have W = 2, giving 2 / (2 + 3) = 0.40.
     return n / (n + SHRINKAGE_K)
 
 
@@ -148,7 +150,9 @@ def compute(reviews: list[ReviewSignal], official_attributes: list[OfficialAttri
     aspects.extend(_free_scores(weighted, official_keys))
     aspects.sort(key=lambda aspect: (-aspect.interest, aspect.key))
 
-    return TasteProfile(_category_mix(weighted), aspects, _semantic_vector(weighted))
+    return TasteProfile(
+        _category_mix(weighted), aspects, _semantic_vector(weighted), confidence(sum(row.weight for row in weighted))
+    )
 
 
 def _rating(weighted: _Weighted, attribute: OfficialAttribute) -> RatedAttribute | None:

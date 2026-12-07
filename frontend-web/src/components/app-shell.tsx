@@ -107,12 +107,12 @@ function detailRoute(path: string) {
 const destinations: readonly (readonly [string, CopyKey, typeof Compass])[] = [
   ["", "nav.feed", Compass],
   ["places", "nav.places", MapPin],
+  ["for-you", "nav.forYou", Sparkles],
   ["pages", "nav.pages", Store],
   ["messages", "nav.messages", Mail],
   ["friends", "nav.friends", Users],
   ["notifications", "nav.notifications", Bell],
   ["proposals", "nav.proposals", MapPin],
-  ["taste", "nav.taste", Sparkles],
   ["settings", "nav.settings", Settings],
 ];
 
@@ -339,7 +339,6 @@ export function AppShell({ children }: { children: ReactNode }) {
         messages: t("messages.title"),
         friends: t("friends.title"),
         notifications: t("notifications.title"),
-        taste: t("taste.title"),
         settings: t("settings.title"),
         profile: isSelf ? (locale === "en" ? "My profile" : "Trang cá nhân") : (locale === "en" ? "Profile" : "Hồ sơ"),
         post: t("nav.feed"),
@@ -381,6 +380,12 @@ export function AppShell({ children }: { children: ReactNode }) {
       currentPath.current = pathname;
       returning.current = false;
       if (pathname !== "/") setMobileShowMap(false);
+    }
+    if (pathname === "/for-you") {
+      // The recommendation cards own this route's entrance and honor reduced motion.
+      screenMotion.stop();
+      screenMotion.set({ opacity: 1, y: 0 });
+      return;
     }
     screenMotion.set({ opacity: 0, y: 8 });
     void screenMotion.start({
@@ -796,7 +801,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             </div>
           )}
 
-          {!isFeedRoute && (
+          {!isFeedRoute && section !== "for-you" && (
             <div className="flex items-center justify-between gap-3 flex-wrap">
               <div className="flex items-center gap-2.5 min-w-0">
                 {backHref && (
