@@ -4,6 +4,7 @@ import json
 import logging
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from uuid import UUID
 
 import pytest
 from fastapi.testclient import TestClient
@@ -12,7 +13,11 @@ from sqlalchemy import select, text
 from app.client.post_service import AttributeAnswer, ReviewTasteInput, SelectionRate, TasteReview
 from app.client.recommendation_inputs import PlaceInput, PlaceReview, Relationships
 from app.main import create_app
-from app.models import PlaceAiProfile, RecommendationEvent
+from app.models import PlaceAiProfile, RankingModel, RecommendationEvent, RecommendationImpression
+from app.recommendations.scoring import FEATURE_NAMES
+from app.training import postgres
+from app.training.domain import TrainingRun
+from app.training.postgres import PostgresTrainingStore
 
 NOW = datetime(2026, 11, 20, tzinfo=UTC)
 ROOT = "/api/recommendations"
@@ -463,3 +468,138 @@ def test_undo_restores_only_the_callers_dismissed_place(harness):
         assert client.delete(path, headers={"X-User-Id": "cold"}).status_code == 200
     assert [row["placeId"] for row in _get(client)["items"]] == ["cafe"]
     assert _get(client, "other")["items"] == []
+
+
+def test_feedback_uses_the_served_snapshot_for_the_same_user_request_and_place(harness, monkeypatch):
+    monkeypatch.setattr(postgres, "ACTIVE_MODEL_TTL_SECONDS", 0)
+    harness.places.rows = [_place("cafe", count=10)]
+    client = harness.client
+    headers = {"X-User-Id": "cold", "X-Recommendation-Origin": "10,106"}
+    first = client.get(ROOT, headers=headers).json()["data"]
+    assert first["modelVersion"] == "default"
+    assert first["learnedModel"] is None
+
+    trained_at = datetime.now(UTC)
+    with harness.sessions.begin() as session:
+        session.add(
+            RankingModel(
+                version="ltr-test",
+                baseline_version="default",
+                trained_at=trained_at,
+                active=True,
+                weights=dict.fromkeys(FEATURE_NAMES, 0.0) | {"distance": 1.0},
+                n_samples=250,
+                n_positives=40,
+                n_train=200,
+                n_test=50,
+                training_interactions=78,
+                ndcg_before=0.3,
+                ndcg_after=0.9,
+            )
+        )
+    second = _get(client)
+    assert second["modelVersion"] == "ltr-test"
+    assert second["learnedModel"]["samples"] == 78
+    assert datetime.fromisoformat(second["learnedModel"]["trainedAt"]) == trained_at
+    assert second["items"][0]["score"] == 0.0
+    assert first["requestId"] != second["requestId"]
+
+    feedback = {
+        "requestId": first["requestId"],
+        "modelVersion": second["modelVersion"],  # Client may be stale. The snapshot supplies the version.
+        "events": [
+            {"placeId": "cafe", "type": "impression", "position": 1},
+            {"placeId": "cafe", "type": "click", "position": 1},
+        ],
+    }
+    assert client.post(f"{ROOT}/events", headers=headers, json=feedback).status_code == 200
+    assert client.post(f"{ROOT}/events", headers={"X-User-Id": "other"}, json=feedback).status_code == 200
+    context = {"requestId": first["requestId"], "position": 1}
+    assert client.put(f"{ROOT}/saved/cafe", headers=headers, json=context).status_code == 200
+    assert client.post(f"{ROOT}/cafe/dismiss", headers=headers, json=context).status_code == 200
+    assert (
+        client.post(
+            f"{ROOT}/events",
+            headers=headers,
+            json=feedback
+            | {
+                "requestId": second["requestId"],
+                "events": [{"placeId": "cafe", "type": "impression", "position": 1}],
+            },
+        ).status_code
+        == 200
+    )
+
+    old_id, new_id = UUID(first["requestId"]), UUID(second["requestId"])
+    with harness.sessions() as session:
+        old = session.get(RecommendationImpression, (old_id, "cold", "cafe"))
+        new = session.get(RecommendationImpression, (new_id, "cold", "cafe"))
+        assert set(old.features) == set(FEATURE_NAMES)
+        assert old.features["distance"] == pytest.approx(2 ** (-first["items"][0]["distanceMeters"] / 2000))
+        assert new.features["distance"] == 0
+        assert (old.model_version, new.model_version) == ("default", "ltr-test")
+        events = list(session.scalars(select(RecommendationEvent).order_by(RecommendationEvent.id)))
+        assert [(row.type, row.request_id, row.model_version) for row in events if row.user_id == "cold"] == [
+            ("impression", old_id, "default"),
+            ("click", old_id, "default"),
+            ("save", old_id, "default"),
+            ("dismiss", old_id, "default"),
+            ("impression", new_id, "ltr-test"),
+        ]
+        assert all(row.request_id is None for row in events if row.user_id == "other")
+    snapshots = list(PostgresTrainingStore(harness.sessions).impressions(datetime.now(UTC)))
+    by_request = {row.request_id: row for row in snapshots}
+    assert {event.kind for event in by_request[first["requestId"]].feedback} == {
+        "impression",
+        "click",
+        "save",
+        "dismiss",
+    }
+    assert [event.kind for event in by_request[second["requestId"]].feedback] == ["impression"]
+
+
+def test_internal_retrain_requires_operator_token_and_records_skipped_attempt(harness):
+    path = "/internal/recommendations/retrain"
+    assert harness.client.post(path).status_code == 404
+    harness.client.app.state.retrain_token = "test-secret"
+    assert harness.client.post(path, headers={"X-User-Id": "cold"}).status_code == 403
+    response = harness.client.post(path, headers={"X-Recommendation-Retrain-Token": "test-secret"})
+    assert response.status_code == 200
+    run = response.json()["data"]["run"]
+    assert run["reason"] == "insufficient_samples"
+    assert not run["active"]
+    with harness.sessions() as session:
+        attempt = session.get(RankingModel, run["version"])
+        assert attempt.reason == "insufficient_samples"
+        assert attempt.weights is None
+        assert session.scalar(select(RankingModel).where(RankingModel.active)) is None
+
+
+def test_postgres_promotion_keeps_one_active_model_and_records_a_stale_baseline(sessions):
+    store = PostgresTrainingStore(sessions)
+    result = {
+        "trained_at": datetime.now(UTC),
+        "weights": dict.fromkeys(FEATURE_NAMES, 0.0) | {"aspect": 1.0},
+        "n_samples": 240,
+        "n_positives": 50,
+        "n_train": 192,
+        "n_test": 48,
+        "training_interactions": 90,
+        "ndcg_before": 0.6,
+        "ndcg_after": 0.7,
+        "active": True,
+        "reason": None,
+    }
+    assert store.persist(TrainingRun(version="ltr-one", baseline_version="default", **result)).active
+    stale = store.persist(TrainingRun(version="ltr-stale", baseline_version="default", **result))
+    assert not stale.active
+    assert stale.reason == "baseline_changed"
+    assert store.persist(TrainingRun(version="ltr-two", baseline_version="ltr-one", **result)).active
+    assert store.load_active().config.model_version == "ltr-two"
+
+    with sessions() as session:
+        rows = {row.version: row for row in session.scalars(select(RankingModel))}
+        assert set(rows) == {"ltr-one", "ltr-stale", "ltr-two"}
+        assert rows["ltr-one"].active is False
+        assert rows["ltr-stale"].reason == "baseline_changed"
+        assert rows["ltr-two"].active is True

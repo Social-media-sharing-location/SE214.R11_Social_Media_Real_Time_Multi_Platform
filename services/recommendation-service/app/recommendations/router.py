@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, Header, Path, Query, Request, Response
 
 from app.errors import ApiError, success
 from app.identity import current_user_id
-from app.recommendations.schemas import DismissRequest, EventBatch, RecommendQuery
+from app.recommendations.schemas import EventBatch, FeedbackContext, RecommendQuery
 from app.recommendations.service import RecommendationService
 from app.recommendations.store import Interaction
 
@@ -47,7 +47,9 @@ def recommendations(
     response.headers["Cache-Control"] = "private, no-store"
     origin = _origin(query, location)
     return success(
-        service.recommend(user_id, origin, query.limit, query.intent, query.locale).model_dump(by_alias=True)
+        service.recommend(user_id, origin, query.limit, query.intent, query.locale).model_dump(
+            by_alias=True, mode="json"
+        )
     )
 
 
@@ -58,8 +60,9 @@ def saved(user_id: UserId, service: Service, response: Response) -> dict[str, An
 
 
 @router.put("/saved/{place_id}")
-def save(place_id: PlaceId, user_id: UserId, service: Service) -> dict[str, Any]:
-    service.save(user_id, place_id)
+def save(place_id: PlaceId, user_id: UserId, service: Service, body: FeedbackContext | None = None) -> dict[str, Any]:
+    context = body or FeedbackContext()
+    service.save(user_id, place_id, context.position, context.model_version, context.request_id)
     return success()
 
 
@@ -72,15 +75,20 @@ def unsave(place_id: PlaceId, user_id: UserId, service: Service) -> dict[str, An
 @router.post("/events")
 def log_events(body: EventBatch, user_id: UserId, service: Service) -> dict[str, Any]:
     service.record(
-        user_id, [Interaction(event.place_id, event.type, event.position) for event in body.events], body.model_version
+        user_id,
+        [Interaction(event.place_id, event.type, event.position) for event in body.events],
+        body.model_version,
+        body.request_id,
     )
     return success()
 
 
 @router.post("/{place_id}/dismiss")
-def dismiss(place_id: PlaceId, user_id: UserId, service: Service, body: DismissRequest | None = None) -> dict[str, Any]:
-    context = body or DismissRequest()
-    service.dismiss(user_id, place_id, context.position, context.model_version)
+def dismiss(
+    place_id: PlaceId, user_id: UserId, service: Service, body: FeedbackContext | None = None
+) -> dict[str, Any]:
+    context = body or FeedbackContext()
+    service.dismiss(user_id, place_id, context.position, context.model_version, context.request_id)
     return success()
 
 

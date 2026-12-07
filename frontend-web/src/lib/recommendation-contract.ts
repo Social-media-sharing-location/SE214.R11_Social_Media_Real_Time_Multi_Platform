@@ -43,7 +43,13 @@ export type RecommendationResult = {
   coldStart: boolean;
   profileConfidence: number;
   modelVersion: string;
+  requestId?: string;
+  learnedModel?: LearnedModel | null;
 };
+
+export type LearnedModel = { samples: number; trainedAt: string };
+
+export type FeedbackContext = Pick<RecommendationResult, "modelVersion" | "requestId"> & { position: number };
 
 export type RecommendationEvent = {
   placeId: string;
@@ -123,7 +129,7 @@ function item(value: unknown): Recommendation | null {
 
 export function parseRecommendations(value: unknown): RecommendationResult | null {
   if (!object(value)) return null;
-  const { items, surprise, coldStart, profileConfidence, modelVersion } = value;
+  const { items, surprise, coldStart, profileConfidence, modelVersion, requestId, learnedModel } = value;
   if (!Array.isArray(items) || typeof coldStart !== "boolean" || !numberInRange(profileConfidence, 0, 1) ||
       typeof modelVersion !== "string" || !modelVersion) {
     return null;
@@ -131,7 +137,16 @@ export function parseRecommendations(value: unknown): RecommendationResult | nul
   const parsed = items.map(item);
   const extra = suggestedPlace(surprise);
   if (!parsed.every(row => row !== null) || (surprise !== null && !extra)) return null;
-  return { items: parsed, surprise: extra, coldStart, profileConfidence, modelVersion };
+  if (requestId !== undefined && (typeof requestId !== "string" || !requestId)) return null;
+  const result: RecommendationResult = { items: parsed, surprise: extra, coldStart, profileConfidence, modelVersion };
+  if (requestId !== undefined) result.requestId = requestId;
+  if (learnedModel === null) result.learnedModel = null;
+  else if (learnedModel !== undefined) {
+    if (!object(learnedModel) || !count(learnedModel.samples) || typeof learnedModel.trainedAt !== "string" ||
+        !Number.isFinite(Date.parse(learnedModel.trainedAt))) return null;
+    result.learnedModel = { samples: learnedModel.samples, trainedAt: learnedModel.trainedAt };
+  }
+  return result;
 }
 
 export function parseSavedPlaces(value: unknown): PlaceSummary[] | null {

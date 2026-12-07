@@ -53,7 +53,7 @@ def sessions(engine: Engine) -> Iterator[sessionmaker[Session]]:
             text(
                 "truncate analysis_claim, user_taste_vector, user_aspect_override, review_aspect, "
                 "review_analysis, canonical_aspect, place_ai_profile, recommendation_dismissal, "
-                "recommendation_saved_place, recommendation_event cascade"
+                "recommendation_saved_place, recommendation_event, recommendation_impression, ranking_model cascade"
             )
         )
     yield make_session_factory(engine)

@@ -24,7 +24,7 @@ from app.client.recommendation_inputs import (
     UserRecommendationClient,
 )
 from app.config import Settings, get_settings
-from app.db import make_engine, make_session_factory
+from app.db import SessionFactory, make_engine, make_session_factory
 from app.errors import install_error_handlers
 from app.recommendations.candidates import Composite, Friends, Nearby, NewPlaces, Quality, TasteMatch
 from app.recommendations.place_profiles import PlaceProfiles
@@ -33,8 +33,18 @@ from app.recommendations.service import RecommendationService
 from app.recommendations.store import RecommendationStore
 from app.taste.router import router as taste_router
 from app.taste.service import TasteProfileService
+from app.training.logistic import fit_weights
+from app.training.postgres import ActiveModelCache, PostgresTrainingStore
+from app.training.router import router as training_router
+from app.training.service import TrainingService
 
 log = logging.getLogger(__name__)
+
+
+def compose_training(sessions: SessionFactory) -> tuple[TrainingService, ActiveModelCache]:
+    store = PostgresTrainingStore(sessions)
+    cache = ActiveModelCache(store)
+    return TrainingService(store, fit_weights, cache.invalidate), cache
 
 
 def create_app(
@@ -70,6 +80,8 @@ def create_app(
             post_service or PostTasteClient(post_http, directory.post_service_url), analysis, canonicalizer, sessions
         )
         store = RecommendationStore(sessions)
+        app.state.training_service, active_model = compose_training(sessions)
+        app.state.retrain_token = settings.recommendation_retrain_token.get_secret_value()
         app.state.recommendation_service = RecommendationService(
             app.state.taste_service,
             place_input or PostRecommendationClient(post_http, directory.post_service_url),
@@ -77,6 +89,7 @@ def create_app(
             PlaceProfiles(analysis, store),
             Composite(TasteMatch(), Quality(), Nearby(), Friends(), NewPlaces()),
             store,
+            active_model.get,
         )
         registration = await eureka.register(settings) if settings.eureka_enabled else None
         try:
@@ -91,6 +104,7 @@ def create_app(
     install_error_handlers(app)
     app.include_router(taste_router)
     app.include_router(recommendation_router)
+    app.include_router(training_router)
 
     @app.get("/actuator/health")
     def health() -> dict[str, str]:

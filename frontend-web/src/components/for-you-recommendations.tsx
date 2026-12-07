@@ -20,11 +20,11 @@ export function ForYouRecommendations() {
   const surprisePosition = (data.state.result?.items.length ?? 0) + 1;
   const numbers = new Intl.NumberFormat(locale, { maximumFractionDigits: 1 });
 
-  function bookmark(place: PlaceSummary) {
+  function bookmark(place: PlaceSummary, position: number) {
     return {
       saved: data.saved?.some(row => row.placeId === place.placeId) ?? false,
       disabled: data.saved === null || data.savePending.has(place.placeId),
-      toggle: () => void data.toggleSaved(place),
+      toggle: () => void data.toggleSaved(place, position),
     };
   }
 
@@ -42,15 +42,15 @@ export function ForYouRecommendations() {
       )}
       {data.state.result && !hero && !surprise && <p role="status">{t("forYou.empty")}</p>}
       {hero && <HeroCard key={hero.item.placeId} item={hero.item} t={t} numbers={numbers}
-        bookmark={bookmark(hero.item)} hidePending={data.hidePending}
+        bookmark={bookmark(hero.item, hero.position)} hidePending={data.hidePending}
         onHide={() => void data.hide(hero.item.placeId, hero.position)}
         onVisit={() => data.track(hero.item.placeId, hero.position, "click")} />}
       {(grid.length > 0 || surprise) && (
         <div className={styles.grid}>
           {grid.map(({ item, position }) => <PlaceCard key={item.placeId} item={item} t={t} numbers={numbers}
-            bookmark={bookmark(item)} onVisit={() => data.track(item.placeId, position, "click")} />)}
+            bookmark={bookmark(item, position)} onVisit={() => data.track(item.placeId, position, "click")} />)}
           {surprise && <SurpriseCard key={surprise.placeId} item={surprise} t={t} numbers={numbers}
-            bookmark={bookmark(surprise)}
+            bookmark={bookmark(surprise, surprisePosition)}
             onReveal={() => data.track(surprise.placeId, surprisePosition, "impression")}
             onVisit={() => data.track(surprise.placeId, surprisePosition, "click")} />}
         </div>
@@ -59,6 +59,8 @@ export function ForYouRecommendations() {
         {data.saved === null && <button type="button" className={styles.textAction} onClick={data.retrySaved}>{t("shell.retry")}</button>}
       </p>}
       <TasteDrawer confidence={data.state.result?.profileConfidence ?? null}
+        model={data.state.result?.learnedModel} receivedAt={data.state.status === "ready" ? data.state.receivedAt : 0}
+        locale={locale}
         saved={data.saved} pending={data.savePending} onRemove={place => void data.toggleSaved(place)}
         onCorrection={data.refresh} t={t} numbers={numbers} />
       {data.hideError && <p role="alert">{t(data.hideError === "undo" ? "forYou.undoError" : "forYou.dismissError")}</p>}

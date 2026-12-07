@@ -9,15 +9,19 @@ registered in Eureka as `RECOMMENDATION-SERVICE` (the gateway route `lb://RECOMM
 ## Endpoints (behind the gateway, which sets `X-User-Id`)
 - `GET /api/recommendations/me/taste`
 - `PUT /api/recommendations/me/taste/aspects/{key}` with `{"hidden": true|false}` ("Không đúng")
-- `GET /api/recommendations` trả về `items`, `surprise`, `coldStart`, `profileConfidence` và `modelVersion`.
+- `GET /api/recommendations` trả về `items`, `surprise`, `coldStart`, `profileConfidence`, `modelVersion`,
+  `requestId` và `learnedModel`. Khi có mô hình học đang hoạt động, `learnedModel` chứa
+  `{samples, trainedAt}`. `samples` đếm số impression trong tập fit có click, save hoặc dismiss
+  (tối đa một mẫu mỗi impression). Với trọng số mặc định, `learnedModel` là `null`.
   `limit` mặc định 10, tối đa 30. `intent` nhận `study`, `date`, `quick`, `chill`. Giá trị khác trả 400.
   `locale` nhận `vi` (mặc định) hoặc `en` cho nội dung lý do. Vị trí có thể gửi qua `X-Recommendation-Origin`
   hoặc cặp tham số `lat` và `lng`.
-- `POST /api/recommendations/{placeId}/dismiss` ẩn gợi ý. Body tùy chọn chứa `position` và `modelVersion`.
+- `POST /api/recommendations/{placeId}/dismiss` ẩn gợi ý. Body tùy chọn chứa `requestId`, `position` và `modelVersion`.
   `DELETE /api/recommendations/{placeId}/dismiss` hoàn tác.
 - `PUT` và `DELETE /api/recommendations/saved/{placeId}` lưu hoặc bỏ lưu quán.
+  Body của `PUT` nhận cùng ngữ cảnh tùy chọn như dismiss.
   `GET /api/recommendations/saved` trả danh sách của người gọi, gồm tên, danh mục, điểm và thời điểm lưu.
-- `POST /api/recommendations/events` nhận `{modelVersion, events: [{placeId, type, position}]}` với
+- `POST /api/recommendations/events` nhận `{requestId, modelVersion, events: [{placeId, type, position}]}` với
   `type` là `impression` hoặc `click`, và vị trí bắt đầu từ 1.
 - `GET /actuator/health`
 
@@ -33,6 +37,10 @@ Miền thuần               taste/calculator.py           │        ├─ can
                                                       │        └─ profile.py
 Adapters               client/* · analysis/* · ai/* · PostgreSQL stores
 ```
+
+CLI `training/retrain.py` và HTTP nội bộ `app/training/router.py` gọi chung
+`app/training/service.py` → `app/training/domain.py`. `app/main.py` ghép các adapter
+`app/training/postgres.py` và `app/training/logistic.py` vào tầng điều phối.
 
 Router xử lý hợp đồng HTTP và danh tính từ gateway. Tầng điều phối gọi adapter qua các interface đầu vào
 và truyền dữ liệu vào các hàm miền thuần. Miền thuần không import HTTP client, ORM hay cấu hình triển khai.
@@ -75,12 +83,60 @@ và truyền dữ liệu vào các hàm miền thuần. Miền thuần không im
 - **Migration 0002.** `place_ai_profile` chứa fingerprint, thống kê khía cạnh, vector, cờ hoàn tất và thời điểm cập nhật.
   `recommendation_dismissal` khóa theo người dùng và địa điểm. `recommendation_event` lưu người dùng,
   địa điểm, loại sự kiện, vị trí, thời điểm và phiên bản mô hình. Dismiss và sự kiện đầu tiên được ghi chung giao dịch.
+- **Migration 0004 · Học từ phản hồi.** Mỗi lần xếp hạng lưu snapshot theo `requestId`, người dùng và địa điểm.
+  Sáu tín hiệu là semantic, aspect (đã gồm trọng số intent), quality, distance decay, friends và novelty.
+  Snapshot còn lưu danh mục, mức trừ do dismissal và độ tương đồng từng cặp để phát lại MMR.
+  Theo NFR-15, khoảng cách 2 km chỉ đi vào log dưới dạng tín hiệu 0,5. Tọa độ, khoảng cách thô,
+  embedding và nội dung review không có trong snapshot. Sự kiện khớp cả ba khóa lấy phiên bản của snapshot.
+  Feedback cũ thiếu `requestId` vẫn ghi được như trước và nằm ngoài tập huấn luyện.
+- **Gán nhãn và đánh giá.** Sau 7 ngày từ lúc phục vụ, click/save có nhãn 1, dismiss có nhãn 0, cả hai
+  dùng trọng số mẫu 1. Click/save thắng khi cùng có dismiss. Impression đã báo hiển thị mà không tương tác
+  có nhãn 0 với trọng số 0,3. Snapshot thiếu tín hiệu hiển thị hoặc phản hồi không sinh mẫu.
+  Logistic regression dùng class balancing, chuẩn hóa theo tập train và L2. Hệ số 0,8 với độ lệch chuẩn 0,2
+  thành độ dốc 4 trên thang gốc. Bỏ phần hằng số, đưa độ dốc âm về 0 rồi chuẩn hóa tổng về 1 để giữ thang điểm MMR.
+  Ví dụ độ dốc `[4, 2, -1]` thành trọng số `[2/3, 1/3, 0]`.
+  Trọng số ứng viên là `α × trọng số học được + (1 − α) × trọng số mặc định`, với
+  `α = 0,8 × n_train / (n_train + 500)` và `n_train` là số impression dùng để fit. Mỗi tín hiệu
+  giữ ít nhất 20% trọng số mặc định. Với 500 mẫu train, α = 0,4. Nếu quality học được bằng 0 thì
+  quality của ứng viên là 0,6 × 0,24 = 0,144.
+  Giữ 20% request mới nhất để test, giữ nguyên các request cùng thời điểm và bỏ mẫu train có cửa sổ
+  phản hồi chạm mốc test. NDCG@10 tính theo request xếp hạng rồi lấy trung bình theo người dùng.
+  Ô bất ngờ có thể góp nhãn fit khi được mở, còn phép đo MMR dùng các ô thuộc danh sách xếp hạng.
+  Phép đo offline dựa vào những địa điểm đã thấy và vẫn chịu ảnh hưởng của vị trí hiển thị.
+- **Kích hoạt.** Cần ít nhất 200 impression có nhãn, 25 mẫu dương, mức tăng NDCG@10 từ 0,005 và
+  cận dưới 95% lớn hơn 0. Với mỗi người dùng holdout, lấy NDCG@10 của ứng viên trừ NDCG@10 của mô
+  hình hiện hành. Lấy mẫu có hoàn lại theo người dùng 2.000 lần (seed `21486`), mỗi lần lấy trung bình
+  chênh lệch. Cận dưới là phân vị 2,5% của các trung bình bootstrap. Ví dụ chênh lệch của hai người
+  là +0,10 và −0,02, mức tăng trung bình là +0,04 nhưng cận dưới là −0,02 nên ứng viên bị từ chối.
+  Các mã từ chối gồm `no_ndcg_improvement` khi mức tăng dưới 0,005, `insufficient_holdout_users` khi
+  không đủ hai người dùng để bootstrap và `uncertain_ndcg_improvement` khi cận dưới bằng 0 hoặc âm.
+  `ranking_model` lưu phiên bản, phiên bản đối chiếu, trọng số, số mẫu, kết quả và mã từ chối. Lần chạy
+  không thể fit có trọng số `null`. Một giao dịch kiểm tra lại phiên bản đối chiếu trước khi đổi cờ active.
+  Request đọc một bộ trọng số cho cả lần phục vụ. Cache có TTL 30 giây và được xóa sau khi kích hoạt trong
+  cùng tiến trình. Khi chưa có phiên bản active, ranker dùng trọng số `default`.
+
+## Huấn luyện lại
+
+Chạy trong thư mục service với cấu hình DB của môi trường cần huấn luyện.
+
+```bash
+python -m training.retrain
+```
+
+`POST /internal/recommendations/retrain` gọi trực tiếp recommendation-service, bên ngoài route
+`/api/recommendations/**` của gateway. Đặt biến `RECOMMENDATION_RETRAIN_TOKEN` trên service và gửi giá trị
+qua header `X-Recommendation-Retrain-Token`. Endpoint tắt khi biến trống. CLI và HTTP cùng trả số mẫu,
+trọng số, NDCG@10, cận dưới bootstrap (`ndcg_gain_lower_bound`) và quyết định kích hoạt.
 
 ## Đánh giá offline
 
 Chạy `python -m pip install -r evaluation/requirements.txt` và `python -m evaluation.run` từ
 thư mục service. Báo cáo và biểu đồ xuất ở `evaluation/`. Dữ liệu, cảm xúc và vector dùng trong phép thử
 đều được mô phỏng với seed cố định. Ranker AI gọi cùng hàm tính điểm và MMR với API.
+
+Đánh giá học từ phản hồi chạy bằng `python -m evaluation.learning_to_rank` với cùng requirements ở trên.
+Script chạy pipeline huấn luyện trên log **MÔ PHỎNG (SIMULATED)** trong bộ nhớ và xuất
+`evaluation/LEARNING_TO_RANK.md` cùng `evaluation/learning-to-rank.png`.
 
 ## Run
 ```bash
@@ -109,6 +165,7 @@ GEMINI_API_KEY=... python -m pytest tests/test_live_gemini.py   # real Gemini ca
 | `OPENAI_API_KEY` `OPENAI_CHAT_MODEL` `OPENAI_EMBEDDING_MODEL` | -, gpt-4o-mini, text-embedding-3-small |
 | `TASTE_MAX_NEW_ANALYSES` | 15 new LLM analyses per request |
 | `TASTE_ANALYSIS_CLAIM_TIMEOUT_SECONDS` | 300 |
+| `RECOMMENDATION_RETRAIN_TOKEN` | trống, endpoint huấn luyện nội bộ tắt |
 
 Without an API key the service still serves stored analyses and reports `aiConfigured=false`; it never invents AI output.
 Keys come only from the environment and are never logged.
