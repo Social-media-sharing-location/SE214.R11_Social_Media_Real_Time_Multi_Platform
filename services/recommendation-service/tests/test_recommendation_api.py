@@ -11,9 +11,20 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select, text
 
 from app.client.post_service import AttributeAnswer, ReviewTasteInput, SelectionRate, TasteReview
+from app.client.proactive_kafka import TYPE_HEADER, ProactiveKafka, encode
 from app.client.recommendation_inputs import PlaceInput, PlaceReview, Relationships
 from app.main import create_app
-from app.models import PlaceAiProfile, RankingModel, RecommendationEvent, RecommendationImpression
+from app.models import (
+    PlaceAiProfile,
+    ProactiveInputEvent,
+    ProactiveNotification,
+    RankingModel,
+    RecommendationEvent,
+    RecommendationImpression,
+)
+from app.recommendations.proactive import PLACE_MODERATION, POST_CREATED, TopicDispatcher
+from app.recommendations.proactive_policy import NEW_PLACE_WINDOW
+from app.recommendations.proactive_store import ProactiveStore
 from app.recommendations.scoring import FEATURE_NAMES
 from app.training import postgres
 from app.training.domain import TrainingRun
@@ -128,6 +139,214 @@ def _script(harness, review, attribute, vector):
         content_version=1,
         attribute_answers=review.attribute_answers,
     )
+
+
+@pytest.fixture
+def proactive(harness, monkeypatch):
+    app = harness.client.app
+    service = app.state.proactive_service
+    clock = SimpleNamespace(now=NOW)
+    monkeypatch.setattr(service, "_clock", lambda: clock.now)
+    store = ProactiveStore(harness.sessions)
+    dispatcher = TopicDispatcher()
+    dispatcher.subscribe(PLACE_MODERATION, service.moderation)
+    dispatcher.subscribe(POST_CREATED, service.post_created)
+    worker = ProactiveKafka("localhost:9092", dispatcher, service.deliver_next, service.retry_next, lambda: clock.now)
+    return SimpleNamespace(
+        dispatch=dispatcher.dispatch, store=store, worker=worker, deliver_next=service.deliver_next, clock=clock
+    )
+
+
+def _approval(place, *, at=NOW):
+    return {
+        "eventId": f"approve-{place.place_id}",
+        "eventType": "PROPOSAL_DECIDED",
+        "decision": "APPROVED",
+        "targetType": "PLACE",
+        "targetId": place.place_id,
+        "recipientId": "proposer",
+        "occurredAt": at.isoformat(),
+    }
+
+
+def _taste_for(harness, user, aspect):
+    own = _review(f"own-{user}", f"Chỗ {user} thích", attribute=aspect)
+    signal = _script(harness, own, aspect, [1, 0] if aspect == "quiet" else [0, 1])
+    harness.taste.returns(user, ReviewTasteInput(reviews=[signal], selection_rates=RATES))
+    harness.client.app.state.taste_service.snapshot(user)
+    return signal
+
+
+def _quiet_cafe(harness, place_id="quiet", *, count=2):
+    reviews = [
+        _review(f"{place_id}-{index}", f"Yên tĩnh {index} ở {place_id}", attribute="quiet", author=f"reviewer-{index}")
+        for index in range(count)
+    ]
+    place = _place(place_id, *reviews, count=count)
+    harness.places.rows.append(place)
+    harness.taste.returns("proposer", ReviewTasteInput(reviews=[], selection_rates=RATES))
+    for review in reviews:
+        _script(harness, review, "quiet", [1, 0])
+        harness.taste.returns(
+            review.author_id, ReviewTasteInput(reviews=[place.taste_review(review)], selection_rates=RATES)
+        )
+    return place
+
+
+def _deliver(proactive):
+    sent = []
+    while proactive.deliver_next(sent.append):
+        pass
+    return sent
+
+
+def test_proactive_refreshes_for_each_publication_and_deduplicates_redelivery(harness, proactive):
+    place = _quiet_cafe(harness)
+    first, second = place.reviews
+    place.reviews.clear()
+    approved = _approval(place)
+    proactive.dispatch(PLACE_MODERATION, approved)
+    with harness.sessions() as session:
+        assert session.get(PlaceAiProfile, place.place_id).aspects == {}
+
+    place.reviews.append(first)
+    pending = approved | {
+        "eventId": "pending-event",
+        "eventType": "PENDING_POST_PUBLISHED",
+        "targetType": "POST",
+        "targetId": first.review_id,
+        "recipientId": first.author_id,
+    }
+    proactive.dispatch(PLACE_MODERATION, pending)
+    place.reviews.append(second)
+    created = {"postId": second.review_id, "authorId": second.author_id, "privacy": "PUBLIC"}
+    proactive.worker._handle(POST_CREATED, json.dumps(created).encode(), int(NOW.timestamp() * 1000))
+
+    request_count = len(harness.taste.requested_authors)
+    proactive.dispatch(PLACE_MODERATION, approved)
+    proactive.dispatch(PLACE_MODERATION, pending)
+    proactive.dispatch(POST_CREATED, created)
+    assert len(harness.taste.requested_authors) == request_count
+    assert harness.extractor.received_contents == [first.content, second.content]
+    with harness.sessions() as session:
+        assert session.get(PlaceAiProfile, place.place_id).aspects["quiet"]["mentions"] == 2
+        assert len(list(session.scalars(select(ProactiveInputEvent)))) == 3
+
+
+@pytest.mark.parametrize("qualifier", ["insufficient", "friends-only", "old", "unknown-approval"])
+def test_proactive_requires_enough_current_public_analyses_and_a_recent_approval(harness, proactive, qualifier):
+    _taste_for(harness, "minh", "quiet")
+    place = _quiet_cafe(harness, count=1 if qualifier == "insufficient" else 2)
+    if qualifier == "friends-only":
+        place.reviews[1].visibility = "FRIENDS"
+    if qualifier == "unknown-approval":
+        review = place.reviews[0]
+        proactive.dispatch(POST_CREATED, {"postId": review.review_id, "authorId": review.author_id})
+    else:
+        at = NOW - NEW_PLACE_WINDOW if qualifier == "old" else NOW
+        proactive.dispatch(PLACE_MODERATION, _approval(place, at=at))
+    assert _deliver(proactive) == []
+
+
+def test_proactive_quiet_cafe_matches_minh_and_an_and_retries_delivery_with_the_same_payload(harness, proactive):
+    for user, aspect in [("minh", "quiet"), ("an", "quiet"), ("lan", "food")]:
+        _taste_for(harness, user, aspect)
+    place = _quiet_cafe(harness)
+    proactive.dispatch(PLACE_MODERATION, _approval(place))
+
+    attempted = []
+
+    def interrupted(event):
+        attempted.append(event)
+        raise TimeoutError("broker ack unavailable")
+
+    with pytest.raises(TimeoutError):
+        proactive.deliver_next(interrupted)
+    events = _deliver(proactive)
+    assert attempted[0] in events
+    assert {event.recipient_id for event in events} == {"minh", "an"}
+    assert {event.reason for event in events} == {"được khen yên tĩnh"}
+    assert all(event.place_id == place.place_id for event in events)
+    assert TYPE_HEADER == ("__TypeId__", b"com.socialapp.common.event.PlaceRecommendationEvent")
+    assert json.loads(encode(events[0])) == {
+        "eventId": str(events[0].event_id),
+        "recipientId": events[0].recipient_id,
+        "placeId": place.place_id,
+        "placeName": place.name,
+        "reason": "được khen yên tĩnh",
+        "occurredAt": NOW.isoformat(),
+    }
+
+
+def test_proactive_excludes_reviewed_dismissed_blocked_opted_out_duplicate_and_daily_limit(harness, proactive):
+    users = ["reviewed", "dismissed", "blocked", "disabled", "notified", "at-limit", "eligible"]
+    profiles = {user: _taste_for(harness, user, "quiet") for user in users}
+    place = _quiet_cafe(harness)
+    harness.taste.returns(
+        "reviewed",
+        ReviewTasteInput(
+            reviews=[profiles["reviewed"], place.taste_review(place.reviews[0])],
+            selection_rates=RATES,
+        ),
+    )
+    assert (
+        harness.client.post(f"{ROOT}/{place.place_id}/dismiss", headers={"X-User-Id": "dismissed"}).status_code == 200
+    )
+    harness.relationships.by_user["blocked"] = Relationships(friend_ids=set(), blocked_ids={"reviewer-0"})
+    proactive.store.set_enabled("disabled", False)
+    yesterday = NOW - timedelta(days=1)
+    with proactive.store.evaluation(PLACE_MODERATION, "previous") as evaluation:
+        evaluation.record_approval(place.place_id, yesterday)
+        evaluation.queue("notified", place.place_id, place.name, "reason", yesterday, set())
+    assert proactive.store.deliver_next(lambda _event: None, lambda: yesterday, lambda *_: True)
+    with proactive.store.evaluation(PLACE_MODERATION, "other-approval") as evaluation:
+        evaluation.record_approval("other", NOW)
+        evaluation.queue("at-limit", "other", "Other", "reason", NOW, set())
+    assert {event.recipient_id for event in _deliver(proactive)} == {"at-limit"}
+    proactive.dispatch(PLACE_MODERATION, _approval(place))
+    assert {event.recipient_id for event in _deliver(proactive)} == {"eligible"}
+
+
+def test_proactive_preference_is_per_user_and_optout_cancels_pending_delivery(harness, proactive):
+    path = f"{ROOT}/me/proactive"
+    headers = {"X-User-Id": "minh"}
+    assert harness.client.get(path).status_code == 401
+    assert harness.client.get(path, headers=headers).json()["data"] == {"enabled": True}
+    assert harness.client.put(path, headers=headers, json={"enabled": "false"}).status_code == 400
+    _taste_for(harness, "minh", "quiet")
+    place = _quiet_cafe(harness)
+    proactive.dispatch(PLACE_MODERATION, _approval(place))
+    with harness.sessions() as session:
+        pending = session.get(ProactiveNotification, ("minh", place.place_id))
+        assert pending is not None and pending.sent_at is None
+
+    assert harness.client.put(path, headers=headers, json={"enabled": False}).json()["data"] == {"enabled": False}
+    assert harness.client.get(path, headers=headers).json()["data"] == {"enabled": False}
+    assert harness.client.get(path, headers={"X-User-Id": "an"}).json()["data"] == {"enabled": True}
+    assert _deliver(proactive) == []
+    assert harness.client.put(path, headers=headers, json={"enabled": True}).json()["data"] == {"enabled": True}
+    another = _quiet_cafe(harness, "another")
+    proactive.dispatch(PLACE_MODERATION, _approval(another))
+    assert [event.recipient_id for event in _deliver(proactive)] == ["minh"]
+
+
+def test_proactive_rechecks_blocks_and_reviews_after_queuing(harness, proactive):
+    _taste_for(harness, "minh", "quiet")
+    an_taste = _taste_for(harness, "an", "quiet")
+    place = _quiet_cafe(harness)
+    proactive.dispatch(PLACE_MODERATION, _approval(place))
+    with harness.sessions() as session:
+        assert len(list(session.scalars(select(ProactiveNotification)))) == 2
+
+    harness.relationships.by_user["minh"] = Relationships(friend_ids=set(), blocked_ids={"reviewer-0"})
+    harness.taste.returns(
+        "an",
+        ReviewTasteInput(
+            reviews=[an_taste, place.taste_review(place.reviews[0]).model_copy(update={"review_id": "an-new-review"})],
+            selection_rates=RATES,
+        ),
+    )
+    assert _deliver(proactive) == []
 
 
 def test_different_tastes_rank_places_with_different_numeric_reasons_and_reuse_analysis(harness):

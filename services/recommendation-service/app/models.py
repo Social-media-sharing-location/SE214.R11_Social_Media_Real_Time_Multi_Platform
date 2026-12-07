@@ -202,3 +202,53 @@ class RankingModel(Base):
     ndcg_after: Mapped[float | None] = mapped_column(Double)
     active: Mapped[bool]
     reason: Mapped[str | None] = mapped_column(String(50))
+
+
+class ProactivePreference(Base):
+    __tablename__ = "proactive_preference"
+
+    user_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    enabled: Mapped[bool]
+
+
+class ProactiveInputEvent(Base):
+    __tablename__ = "proactive_input_event"
+
+    topic: Mapped[str] = mapped_column(String(64), primary_key=True)
+    event_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+
+
+class ProactivePlaceApproval(Base):
+    __tablename__ = "proactive_place_approval"
+
+    place_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    approved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class ProactivePlaceRetry(Base):
+    __tablename__ = "proactive_place_retry"
+    __table_args__ = (Index("ix_proactive_place_retry_due", "next_attempt_at", "place_id"),)
+
+    place_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    attempts: Mapped[int]
+    next_attempt_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class ProactiveNotification(Base):
+    """Durable Kafka outbox and notification history; one row per recipient and place."""
+
+    __tablename__ = "proactive_notification"
+    __table_args__ = (
+        Index("ix_proactive_notification_user_sent", "user_id", "sent_at"),
+        Index("ix_proactive_notification_pending", "queued_at", postgresql_where=text("sent_at is null")),
+    )
+
+    user_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    place_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    event_id: Mapped[UUID] = mapped_column(unique=True)
+    place_name: Mapped[str]
+    reason: Mapped[str]
+    # Needed only while delivery is pending, to recheck blocks before publishing.
+    evidence_author_ids: Mapped[list[str] | None] = mapped_column(ARRAY(String(255)))
+    queued_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

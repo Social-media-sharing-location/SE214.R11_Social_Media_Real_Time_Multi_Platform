@@ -40,6 +40,9 @@ class Settings(BaseSettings):
     post_service_connect_timeout: float = 3.0
     post_service_read_timeout: float = 5.0
 
+    kafka_enabled: bool = True
+    kafka_bootstrap_servers: str = "localhost:9092"
+
     # AI provider (Strategy: gemini | openai). Without a key nothing new is analysed (aiConfigured=false).
     ai_provider: Literal["gemini", "openai"] = "gemini"
     ai_connect_timeout: float = 5.0

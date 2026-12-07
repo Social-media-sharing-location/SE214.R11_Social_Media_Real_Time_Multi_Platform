@@ -2,6 +2,7 @@ package com.socialapp.notification.service;
 
 import com.socialapp.common.dto.ContentAccessResponse;
 import com.socialapp.common.event.PlaceModerationEvent;
+import com.socialapp.common.event.PlaceRecommendationEvent;
 import com.socialapp.common.event.PostDiscardedEvent;
 import com.socialapp.common.exception.ResourceNotFoundException;
 import com.socialapp.notification.client.UserRelationshipClient;
@@ -287,5 +288,28 @@ class NotificationServiceTest {
         assertThat(published.getRecipientId()).isEqualTo("author");
         assertThat(published.getTargetType()).isEqualTo("POST");
         verify(messaging).convertAndSendToUser(eq("author"), eq(NotificationService.QUEUE), any());
+    }
+
+    @Test
+    void placeRecommendationLinksToPlaceWithoutAnAuthorAndDeduplicatesRedelivery() {
+        var event = new PlaceRecommendationEvent("e1", "minh", "quiet-cafe", "Cà phê Lặng",
+                "được khen yên tĩnh", NOW);
+        Notification saved = service.notifyPlaceRecommendation(event);
+        assertThat(saved.getId()).isEqualTo("place-recommendation:e1");
+        assertThat(saved.getRecipientId()).isEqualTo("minh");
+        assertThat(saved.getActorId()).isNull();
+        assertThat(saved.getType()).isEqualTo(NotificationType.PLACE_RECOMMENDATION);
+        assertThat(saved.getTargetType()).isEqualTo("PLACE");
+        assertThat(saved.getTargetId()).isEqualTo("quiet-cafe");
+        assertThat(saved.getMessage()).isEqualTo("Quán mới hợp gu bạn: Cà phê Lặng · được khen yên tĩnh");
+        assertThat(saved.getCreatedAt()).isEqualTo(NOW);
+        verify(messaging).convertAndSendToUser(eq("minh"), eq(NotificationService.QUEUE),
+                eq(NotificationResponse.full(saved)));
+
+        saved.setRead(true);
+        when(repository.insert(any(Notification.class))).thenThrow(new DuplicateKeyException("duplicate"));
+        when(repository.findById(saved.getId())).thenReturn(Optional.of(saved));
+        assertThat(service.notifyPlaceRecommendation(event)).isSameAs(saved);
+        assertThat(saved.isRead()).isTrue();
     }
 }

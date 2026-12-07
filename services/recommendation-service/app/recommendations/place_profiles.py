@@ -2,6 +2,7 @@
 
 import json
 from collections.abc import Iterable
+from dataclasses import dataclass
 from datetime import datetime
 
 from app.ai.base import AttributeOption
@@ -55,10 +56,30 @@ def visible_reviews(place: PlaceInput, blocked_ids: set[str]) -> list[PlaceRevie
     return public_reviews(place, blocked_ids) if blocked_ids else place.reviews
 
 
+@dataclass(frozen=True)
+class PublicPlaceEvidence:
+    profile: PlaceProfile
+    analyzed_count: int
+    author_ids: set[str]
+    has_pending_analysis: bool
+
+
 class PlaceProfiles:
     def __init__(self, analysis: ReviewAnalysisService, store: RecommendationStore) -> None:
         self._analysis = analysis
         self._store = store
+
+    def public_evidence(self, place: PlaceInput) -> PublicPlaceEvidence:
+        # BR-09: unsolicited notifications only use identifiable PUBLIC evidence with a current analysis.
+        reviews = public_reviews(place, set())
+        analyses = self._analysis.stored_analyses([place.taste_review(review) for review in reviews])
+        analyzed = [review for review in reviews if review.review_id in analyses]
+        return PublicPlaceEvidence(
+            _aggregate(analyzed, analyses),
+            len(analyzed),
+            {review.author_id for review in analyzed if review.author_id is not None},
+            any((review.content or "").strip() and review.review_id not in analyses for review in reviews),
+        )
 
     def card_reviews(
         self, places: list[PlaceInput], blocked_ids: set[str], allowed_friends_reviews: set[str]

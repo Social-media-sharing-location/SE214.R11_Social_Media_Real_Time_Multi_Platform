@@ -52,11 +52,6 @@ from app.taste.service import TasteProfileService
 from app.training.domain import ActiveModel, snapshots
 
 
-def _eligible(place: PlaceInput) -> bool:
-    # BR-37, BR-40: listing is filtered on both sides of the service boundary.
-    return place.record_status == "ACTIVE" and place.business_status == "ACTIVE" and place.merged_into_place_id is None
-
-
 def _summary(place: PlaceInput) -> PlaceSummary:
     return PlaceSummary(
         place_id=place.place_id,
@@ -166,13 +161,7 @@ class RecommendationService:
     ) -> RecommendationResponse:
         # Bước 1: reuse the taste calculator and the user's corrections. No reviews yields empty signals.
         snapshot = self._taste.snapshot(user_id)
-        taste = Taste(
-            {
-                row.key: Preference(row.label, row.interest, row.confidence, row.strictness)
-                for row in snapshot.response.aspects
-            },
-            snapshot.vector,
-        )
+        taste = snapshot.ranking_taste()
         cold_start = snapshot.response.total_reviews == 0
 
         # Bước 2: filter unsupported places before AI work and obtain BR-09 relationships.
@@ -298,7 +287,7 @@ class RecommendationService:
 
     def _active_places(self) -> Iterator[PlaceInput]:
         try:
-            yield from (place for place in self._places.places() if _eligible(place))
+            yield from (place for place in self._places.places() if place.is_active())
         except RecommendationInputUnavailableError as failure:
             raise ServiceUnavailableError("Chưa lấy được dữ liệu gợi ý, vui lòng thử lại sau.") from failure
 

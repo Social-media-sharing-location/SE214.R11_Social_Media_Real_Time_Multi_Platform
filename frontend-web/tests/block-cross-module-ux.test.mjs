@@ -13,6 +13,7 @@ import * as i18n from '../src/lib/i18n.ts';
 import * as savedContract from '../src/lib/saved-contract.ts';
 import * as socialContract from '../src/lib/social-relationship-contract.ts';
 import { ApiError } from '../src/lib/api-client.ts';
+import { notificationHref } from '../src/lib/notification-link.ts';
 
 /**
  * SE214-38 / AT-37 cross-module block UX. Both components run through a hooks/jsx
@@ -48,6 +49,23 @@ const textOf = node => {
 };
 const tick = async () => { for (let i = 0; i < 16; i++) await Promise.resolve(); };
 const jsx = (type, props) => ({ type, props });
+
+test('the notification list renders an actorless place recommendation with a place icon and link', () => {
+  const event = { type: 'PLACE_RECOMMENDATION', targetType: 'PLACE', targetId: 'quiet cafe' };
+  const text = 'Quán mới hợp gu bạn: Cà phê Lặng · được khen yên tĩnh';
+  const view = load('screens.tsx', {
+    locale: 'vi', people: [], notifications: [{
+      id: 'recommendation-1', type: event.type, name: 'Thông báo', text,
+      href: notificationHref(event), unread: true, detail: '12:00',
+    }],
+  });
+  view.render(exports => exports.NotificationsScreen());
+  const row = view.find(node => node.props?.['data-notification']);
+  assert.equal(row.props.href, '/places/quiet%20cafe');
+  assert.ok(flatten(row).some(node => node.type === 'icon:MapPin'));
+  assert.match(textOf(row), /Quán mới hợp gu bạn: Cà phê Lặng · được khen yên tĩnh/);
+  assert.doesNotMatch(textOf(row), /Thông báo/);
+});
 const motionStub = {
   motion: new Proxy({}, { get: () => 'motion' }),
   AnimatePresence: 'animate-presence',

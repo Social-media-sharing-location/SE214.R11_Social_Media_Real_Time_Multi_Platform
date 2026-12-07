@@ -17,8 +17,8 @@ request that loses does NOT call the AI and simply uses what is stored (maybe no
 After winning, the analysis is looked up again because the previous holder may have just finished. A claim left by a
 crashed request expires after a few minutes, so it can never block a review forever.
 
-Only review text and attribute names reach the AI provider, never user identity (NFR-10); logs carry review ids and
-error classes only (NFR-06).
+Only review text and attribute names reach the AI provider, never user identity (NFR-10). Logs omit review data
+and report only the error class on failure (NFR-06).
 """
 
 import hashlib
@@ -114,7 +114,7 @@ class ReviewAnalysisService:
 
     def _analyze_one(self, review: TasteReview, category_attributes: list[AttributeOption]) -> ReviewAnalysis | None:
         if not self._claims.try_claim(review.review_id):
-            log.info("Review %s is being analysed by another request, skipping", review.review_id)
+            log.info("Review is being analysed by another request, skipping")
             return None
         try:
             already_done = self._store.analysis(review.review_id)
@@ -135,7 +135,7 @@ class ReviewAnalysisService:
             self._store.replace(analysis, self._to_review_aspects(review.review_id, extracted))
             return analysis
         except AiProviderError as failure:
-            log.warning("Review %s not analysed: %s", review.review_id, failure)
+            log.warning("Review not analysed (%s)", type(failure).__name__)
             return None
         finally:
             self._claims.release(review.review_id)

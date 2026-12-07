@@ -87,6 +87,25 @@ test("one navigation item opens the merged screen and legacy taste URLs redirect
   assert.match(drawer, /<details[\s\S]*opened &&[\s\S]*<TasteProfile/);
 });
 
+test("proactive preferences use the caller-scoped GET and PUT endpoints", async () => {
+  const calls = [];
+  let enabled = true;
+  const client = createRecommendationApi({
+    async request(path, options) {
+      calls.push([path, options.method, options.body]);
+      if (options.method === "PUT") enabled = options.body.enabled;
+      return { enabled };
+    },
+  });
+  assert.equal(await client.getProactivePreference(), true);
+  assert.equal(await client.setProactivePreference(false), false);
+  assert.equal(await client.getProactivePreference(), false);
+  const path = "/api/recommendations/me/proactive";
+  assert.deepEqual(calls, [
+    [path, undefined, undefined], [path, "PUT", { enabled: false }], [path, undefined, undefined],
+  ]);
+});
+
 test("model metadata is optional and feedback preserves the original request id", async () => {
   const requestId = "3634aeb7-327d-41d7-9475-9bdc2ddc931a";
   const learnedModel = { samples: 250, trainedAt: "2026-11-20T10:00:00Z" };

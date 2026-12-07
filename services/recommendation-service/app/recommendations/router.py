@@ -3,9 +3,11 @@
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Header, Path, Query, Request, Response
+from pydantic import BaseModel, ConfigDict, StrictBool
 
 from app.errors import ApiError, success
 from app.identity import current_user_id
+from app.recommendations.proactive import ProactiveRecommendations
 from app.recommendations.schemas import EventBatch, FeedbackContext, RecommendQuery
 from app.recommendations.service import RecommendationService
 from app.recommendations.store import Interaction
@@ -20,6 +22,19 @@ def _service(request: Request) -> RecommendationService:
 
 
 Service = Annotated[RecommendationService, Depends(_service)]
+
+
+class ProactivePreferenceBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: StrictBool
+
+
+def _proactive_preferences(request: Request) -> ProactiveRecommendations:
+    return request.app.state.proactive_service
+
+
+Preferences = Annotated[ProactiveRecommendations, Depends(_proactive_preferences)]
 
 
 def _origin(query: RecommendQuery, header: str | None) -> tuple[float, float] | None:
@@ -57,6 +72,18 @@ def recommendations(
 def saved(user_id: UserId, service: Service, response: Response) -> dict[str, Any]:
     response.headers["Cache-Control"] = "private, no-store"
     return success([row.model_dump(by_alias=True, mode="json") for row in service.saved(user_id)])
+
+
+@router.get("/me/proactive")
+def get_proactive(user_id: UserId, preferences: Preferences, response: Response) -> dict[str, Any]:
+    response.headers["Cache-Control"] = "private, no-store"
+    return success({"enabled": preferences.enabled(user_id)})
+
+
+@router.put("/me/proactive")
+def put_proactive(body: ProactivePreferenceBody, user_id: UserId, preferences: Preferences) -> dict[str, Any]:
+    preferences.set_enabled(user_id, body.enabled)
+    return success({"enabled": body.enabled})
 
 
 @router.put("/saved/{place_id}")

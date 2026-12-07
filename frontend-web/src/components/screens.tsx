@@ -11,7 +11,7 @@ import {
   type FormEvent,
   type ReactNode,
 } from "react";
-import { BadgeCheck, Building2, RefreshCw, Send } from "lucide-react";
+import { BadgeCheck, Building2, MapPin, RefreshCw, Send } from "lucide-react";
 import { useSocial } from "@/components/social-provider";
 import { motion, useAnimationControls } from "motion/react";
 import { PostCard } from "@/components/post-card";
@@ -1479,6 +1479,7 @@ export function NotificationsScreen() {
           <div className="person-list">
             {visible.map((item) => {
               const person = people.find((itemPerson) => itemPerson.id === item.actorId);
+              const placeRecommendation = item.type === "PLACE_RECOMMENDATION";
               return (
                 <Link
                   key={item.id}
@@ -1488,9 +1489,11 @@ export function NotificationsScreen() {
                   data-unread={item.unread}
                   onNavigate={() => { void run("read", () => readNotifications([item.id])); }}
                 >
-                  {person && <Avatar person={person} />}
+                  {placeRecommendation
+                    ? <MapPin className="shrink-0" size={20} aria-hidden="true" />
+                    : person && <Avatar person={person} />}
                   <div className="row-copy">
-                    <span><strong>{item.name}</strong> {item.text}</span>
+                    <span>{!placeRecommendation && <><strong>{item.name}</strong> </>}{item.text}</span>
                     <p className="line-clamp-2">{item.detail}</p>
                   </div>
                   {item.unread && <span className="notification-dot"><span className="sr-only">Unread</span></span>}

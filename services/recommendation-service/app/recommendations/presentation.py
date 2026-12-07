@@ -117,9 +117,18 @@ _CHIP_ALIASES = {
 }
 
 
-def _chip(key: str, label: str, evidence: str, locale: str) -> AspectChip:
+def _known_aspect_key(key: str, label: str) -> str:
     normalized = normalize(label)
-    known = key if key in _CHIP_COPY else _CHIP_ALIASES.get(normalized, normalized)
+    return key if key in _CHIP_COPY else _CHIP_ALIASES.get(normalized, normalized)
+
+
+def known_aspect_copy(key: str, label: str) -> str | None:
+    copy = _CHIP_COPY.get(_known_aspect_key(key, label))
+    return copy[1] if copy else None
+
+
+def _chip(key: str, label: str, evidence: str, locale: str) -> AspectChip:
+    known = _known_aspect_key(key, label)
     excerpt = normalize(evidence)
     if known == "ổ cắm" and ("nhiều ổ cắm" in excerpt or "nhiều ổ điện" in excerpt):
         known = "nhiều ổ cắm"

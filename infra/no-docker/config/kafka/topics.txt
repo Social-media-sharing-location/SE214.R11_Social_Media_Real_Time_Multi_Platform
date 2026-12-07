@@ -13,3 +13,4 @@ place-moderation-events
 fanpage-place-verified-events
 admin-audit-events
 chat-request-events
+place-recommendation-events
