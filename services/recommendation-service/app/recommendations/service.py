@@ -12,6 +12,7 @@
 """
 
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from uuid import UUID, uuid4
 
 from app.analysis.claims import Clock, utc_now
@@ -157,7 +158,15 @@ class RecommendationService:
         self._clock = clock
 
     def recommend(
-        self, user_id: str, origin: tuple[float, float] | None, limit: int, intent: Intent | None, locale: Locale
+        self,
+        user_id: str,
+        origin: tuple[float, float] | None,
+        limit: int,
+        intent: Intent | None,
+        locale: Locale,
+        *,
+        category_id: str | None = None,
+        place_ids: set[str] | None = None,
     ) -> RecommendationResponse:
         # Bước 1: reuse the taste calculator and the user's corrections. No reviews yields empty signals.
         snapshot = self._taste.snapshot(user_id)
@@ -168,7 +177,12 @@ class RecommendationService:
         started_at = self._clock()
         try:
             relationships = self._relationships.relationships(user_id)
-            places = list(self._active_places())
+            places = [
+                place
+                for place in self._active_places()
+                if (category_id is None or place.category_id == category_id)
+                and (place_ids is None or place.place_id in place_ids)
+            ]
         except RecommendationInputUnavailableError as failure:
             raise ServiceUnavailableError("Chưa lấy được dữ liệu gợi ý, vui lòng thử lại sau.") from failure
         # Places the user already reviewed were visited: recommending them adds nothing and their profile would
@@ -204,7 +218,9 @@ class RecommendationService:
         filtered = [row for row in scored if row.features.place.place_id not in dismissed_ids]
 
         # Bước 6: MMR chooses the order, leaving the weighted score intact for display and evaluation.
-        ranked = rerank(filtered, limit, config)
+        # A single-category request needs up to its full limit from that category.
+        rank_config = replace(config, category_cap=limit) if category_id is not None else config
+        ranked = rerank(filtered, limit, rank_config)
 
         # Bước 7: keep the official rating (Invariant 8.3-7) and read stored evidence for the displayed places.
         by_id = {place.place_id: place for place in places}

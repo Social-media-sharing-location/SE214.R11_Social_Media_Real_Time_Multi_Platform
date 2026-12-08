@@ -94,6 +94,27 @@ def _get(client, user="cold", **params):
     return response.json()["data"]
 
 
+def test_candidate_filters_intersect_and_allow_five_places_of_one_category(harness):
+    cafes = [f"cafe-{i}" for i in range(6)]
+    harness.places.rows = [*(_place(key) for key in cafes), _place("food", category="restaurant-food")]
+
+    default = _get(harness.client)
+    assert sum(row["categoryId"] == "cafe" for row in default["items"]) == 4
+    restricted = _get(harness.client, categoryId="cafe", placeIds=",".join([*cafes[1:], "food"]), limit=5)
+    assert {row["placeId"] for row in restricted["items"]} == set(cafes[1:])
+    assert restricted["surprise"] is None or restricted["surprise"]["placeId"] in cafes[1:]
+    assert len(_get(harness.client, categoryId="cafe", limit=5)["items"]) == 5
+    assert [row["placeId"] for row in _get(harness.client, placeIds="food")["items"]] == ["food"]
+    assert _get(harness.client, categoryId="cafe", placeIds="food")["items"] == []
+    assert _get(harness.client, placeIds=",".join(f"p{i}" for i in range(50)))["items"] == []
+
+
+@pytest.mark.parametrize("ids", ["", "a,,b", ",".join(f"p{i}" for i in range(51))])
+def test_invalid_place_ids_are_rejected(harness, ids):
+    response = harness.client.get(ROOT, params={"placeIds": ids}, headers={"X-User-Id": "cold"})
+    assert response.status_code == 400
+
+
 @pytest.fixture
 def harness(sessions, settings, extractor, embeddings, post_service):
     places = FakePlaces()

@@ -62,9 +62,15 @@ def recommendations(
     response.headers["Cache-Control"] = "private, no-store"
     origin = _origin(query, location)
     return success(
-        service.recommend(user_id, origin, query.limit, query.intent, query.locale).model_dump(
-            by_alias=True, mode="json"
-        )
+        service.recommend(
+            user_id,
+            origin,
+            query.limit,
+            query.intent,
+            query.locale,
+            category_id=query.category_id,
+            place_ids=set(query.place_ids.split(",")) if query.place_ids is not None else None,
+        ).model_dump(by_alias=True, mode="json")
     )
 
 
