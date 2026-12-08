@@ -64,7 +64,7 @@ function composerHarness({ responses = [], draft = {}, locale = 'vi' } = {}) {
       return next ?? { postId: 'post-new', postType: body.postType, visibility: body.visibility, placeId: body.placeId, publishStatus: 'PUBLISHED', editCount: 0, version: 1 };
     },
   };
-  const exports = {}, jsx = (type, props) => ({ type, props });
+  const exports = {}, jsx = (type, props, key) => ({ type, props, key });
   const fallback = new Proxy({}, { get: (_target, name) => `x:${String(name)}` });
   runInNewContext(ts.transpileModule(readFileSync(new URL('../src/components/composer.tsx', import.meta.url), 'utf8'),
     { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText, {
@@ -88,6 +88,7 @@ function composerHarness({ responses = [], draft = {}, locale = 'vi' } = {}) {
       : name.includes('social-provider') ? { useSocial: () => social }
       : name.includes('place-target-picker') ? { PlaceTargetPicker: 'place-target-picker' }
       : name.includes('deep-review-section') ? { DeepReviewSection: 'deep-review' }
+      : name.includes('review-ai-assist') ? { ReviewAiAssist: 'review-ai-assist' }
       : name.includes('lib/data') ? data
       : name.includes('lib/i18n') ? i18n
       : name.includes('lib/adapters') ? adapters
@@ -350,6 +351,44 @@ test('Minor #9: the deep review section is not rendered before a Place is chosen
 
   h.selectTarget({ kind: 'place', place: ACTIVE_PLACE });
   assert.ok(h.node(node => node.type === 'deep-review'), 'a category brings the section back');
+});
+
+test('SE214-98: composer resets assist results with draft inputs and shares the existing review rows', () => {
+  const h = composerHarness();
+  const assist = () => h.node(node => node.type === 'review-ai-assist');
+  const deepReview = () => h.node(node => node.type === 'deep-review');
+  h.click('composerToggle');
+  assert.equal(assist(), undefined, 'SHARE has no review assistant');
+
+  h.click('postTypeTabREVIEW');
+  assert.equal(assist().props.placeId, null);
+  const noPlaceKey = assist().key;
+  h.selectTarget({ kind: 'place', place: ACTIVE_PLACE });
+  assert.equal(assist().props.placeId, ACTIVE_PLACE.id);
+  assert.notEqual(assist().key, noPlaceKey);
+
+  const noTextKey = assist().key;
+  h.type('Quán ồn nhưng cà phê ngon');
+  assert.notEqual(assist().key, noTextKey);
+  const publicKey = assist().key;
+  assert.equal(assist().props.friends, false);
+  h.node(node => node.type === 'radio-group').props.onValueChange('Friends');
+  h.render();
+  assert.equal(assist().props.friends, true);
+  assert.notEqual(assist().key, publicKey);
+
+  const rows = [{ attributeId: 'quiet-space', score: null }];
+  deepReview().props.onChange(rows);
+  h.render();
+  assert.equal(assist().props.rows, rows);
+  assist().props.onChange([{ attributeId: 'quiet-space', score: 1 }]);
+  h.render();
+  assert.equal(deepReview().props.rows[0].score, 1);
+  assert.equal(h.calls.length, 0, 'applying scores never publishes');
+
+  assist().props.onUnavailable();
+  h.type('Đã sửa bản nháp');
+  assert.equal(assist().props.unavailable, true, '503 stays visible after editing the draft');
 });
 
 test('Minor #11: more than 20 media attachments are rejected before any upload', async () => {
