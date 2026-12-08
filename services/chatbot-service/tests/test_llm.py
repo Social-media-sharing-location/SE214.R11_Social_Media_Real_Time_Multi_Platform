@@ -12,7 +12,19 @@ from app.llm.decorators import CostTracking, Fallback, Retry
 from app.llm.fake import FakeChat
 from app.llm.gemini import GeminiChat
 from app.llm.openai import OpenAIChat
-from tests.helpers import answer
+from tests.helpers import answer, tool, turn
+
+
+def test_fallback_recovers_and_two_provider_failures_emit_ai_unavailable(app_client):
+    primary = FakeChat([ProviderError()])
+    fallback = FakeChat([answer("Có thể giúp bạn tìm quán.")])
+    with app_client(Fallback(Retry(primary), Retry(fallback))) as client:
+        assert turn(client, "Tìm quán")[-1][0] == "done"
+    assert len(primary.requests) == len(fallback.requests) == 1
+
+    broken = Fallback(FakeChat([ProviderError()]), FakeChat([ProviderError()]))
+    with app_client(broken) as client:
+        assert turn(client, "Tìm quán") == [("error", {"code": "AI_UNAVAILABLE"})]
 
 
 def test_retry_only_on_transient_errors():
@@ -125,6 +137,29 @@ def test_gemini_blocked_or_empty_response_is_a_permanent_provider_error(payload,
     with pytest.raises(ProviderError, match=error) as failure:
         asyncio.run(execute())
     assert not failure.value.transient
+
+
+def test_router_logs_only_provider_error_class_and_http_status(app_client, caplog):
+    model = FakeChat([ProviderError("private provider error", status_code=429)])
+    with app_client(model) as client:
+        assert turn(client, "private prompt") == [("error", {"code": "AI_UNAVAILABLE"})]
+    records = [record for record in caplog.records if record.name == "app.chat.router"]
+    assert [record.getMessage() for record in records] == ["Chat turn unavailable (ProviderError, status=429)"]
+    assert records[0].exc_info is None
+
+
+def test_fallback_keeps_the_provider_that_started_the_tool_followup(app_client):
+    primary = FakeChat([tool("search_places", {}), answer("Thử Mây.")])
+    secondary = FakeChat([])
+    with app_client(Fallback(primary, secondary)) as client:
+        assert turn(client, "Tìm quán")[-1][0] == "done"
+    assert len(primary.requests) == 2 and not secondary.requests
+
+    primary = FakeChat([ProviderError()])
+    secondary = FakeChat([tool("search_places", {}), answer("Thử Mây.")])
+    with app_client(Fallback(primary, secondary)) as client:
+        assert turn(client, "Tìm quán")[-1][0] == "done"
+    assert len(primary.requests) == 1 and len(secondary.requests) == 2
 
 
 def test_cost_tracking_logs_usage_and_no_message_text(caplog):

@@ -1,18 +1,15 @@
-"""Real HTTP clients backed by fake app-service responses."""
+"""In-memory Redis and real HTTP clients backed by fake app-service responses."""
 
+from datetime import datetime
 from typing import Any
 
 import httpx
 import pytest
+from fastapi.testclient import TestClient
 
-from app.clients.http import ServiceReader
-from app.clients.post_service import PostService
-from app.clients.recommendation_service import RecommendationService
-from app.tools.base import ToolRegistry
-from app.tools.compare_places import ComparePlaces
-from app.tools.my_recommendations import MyRecommendations
-from app.tools.place_details import PlaceDetails
-from app.tools.search_places import SearchPlaces
+from app.config import Settings
+from app.llm.base import ChatModel
+from app.main import create_app
 
 PLACE = {
     "id": "cafe-a",
@@ -24,6 +21,66 @@ PLACE = {
 }
 OTHER = {**PLACE, "id": "cafe-b", "name": "Lá", "rating": 4.6, "reviewCount": 24}
 CLOSED = {**PLACE, "id": "cafe-closed", "businessStatus": "PERMANENTLY_CLOSED"}
+
+
+class FakeRedis:
+    def __init__(self) -> None:
+        self.values: dict[str, int] = {}
+        self.expiries: dict[str, datetime] = {}
+        self.active: set[str] = set()
+        self.seed = 0
+
+    async def get(self, key: str) -> int:
+        return self.values.get(key, self.seed)
+
+    def lock(self, name: str, *, timeout: int) -> "FakeLock":
+        return FakeLock(self, name)
+
+    def pipeline(self, *, transaction: bool) -> "FakePipeline":
+        assert transaction
+        return FakePipeline(self)
+
+
+class FakeLock:
+    def __init__(self, redis: FakeRedis, name: str) -> None:
+        self.redis = redis
+        self.name = name
+
+    async def acquire(self, *, blocking: bool) -> bool:
+        assert not blocking
+        if self.name in self.redis.active:
+            return False
+        self.redis.active.add(self.name)
+        return True
+
+    async def release(self) -> None:
+        self.redis.active.remove(self.name)
+
+
+class FakePipeline:
+    def __init__(self, redis: FakeRedis) -> None:
+        self.redis = redis
+        self.increments: dict[str, int] = {}
+        self.expiries: dict[str, datetime] = {}
+
+    async def __aenter__(self) -> "FakePipeline":
+        return self
+
+    async def __aexit__(self, *_: Any) -> None:
+        pass
+
+    def incrby(self, key: str, value: int) -> "FakePipeline":
+        self.increments[key] = value
+        return self
+
+    def expireat(self, key: str, value: datetime) -> "FakePipeline":
+        self.expiries[key] = value
+        return self
+
+    async def execute(self) -> None:
+        for key, value in self.increments.items():
+            self.redis.values[key] = await self.redis.get(key) + value
+        self.redis.expiries.update(self.expiries)
 
 
 class AppServices:
@@ -97,21 +154,33 @@ class AppServices:
 
 
 @pytest.fixture
+def redis() -> FakeRedis:
+    return FakeRedis()
+
+
+@pytest.fixture
 def services() -> AppServices:
     return AppServices()
 
 
 @pytest.fixture
-def registry(services: AppServices):
-    async def base_url() -> str:
-        return "http://services.invalid"
+def app_client(redis: FakeRedis, services: AppServices):
+    def client(model: ChatModel | None = None, **overrides: Any) -> TestClient:
+        defaults = {
+            "eureka_enabled": False,
+            "gemini_api_key": "",
+            "openai_api_key": "",
+            "post_service_url": "http://post.invalid",
+            "recommendation_service_url": "http://recommendations.invalid",
+            "user_service_url": "http://users.invalid",
+        }
+        return TestClient(
+            create_app(
+                Settings(**(defaults | overrides)),
+                chat_model=model,
+                redis_client=redis,
+                service_transport=httpx.MockTransport(services.handle),
+            )
+        )
 
-    async def tools():
-        async with httpx.AsyncClient(transport=httpx.MockTransport(services.handle)) as http:
-            reader = ServiceReader(http, base_url)
-            post = PostService(reader, reader)
-            recommendations = RecommendationService(reader)
-            details = PlaceDetails(post, recommendations)
-            yield ToolRegistry(SearchPlaces(post), MyRecommendations(recommendations), details, ComparePlaces(details))
-
-    return tools
+    return client
