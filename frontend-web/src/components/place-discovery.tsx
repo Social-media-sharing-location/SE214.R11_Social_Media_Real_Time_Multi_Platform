@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { ExternalLink, MapPin, RotateCcw, Search, SlidersHorizontal, Star, X } from "lucide-react";
+import { ChevronDown, Coffee, ExternalLink, MapPin, Plus, RotateCcw, Search, ShoppingBag, SlidersHorizontal, Star, UtensilsCrossed, X } from "lucide-react";
 import { api, SessionChangedError } from "@/lib/api-client";
 import { DEFAULT_LOCALE, resolveLocaleTools, translate, type CopyKey, type Locale } from "@/lib/i18n";
 import {
@@ -63,6 +63,39 @@ function safeLocale(social: unknown): {
   };
 }
 
+function placeCategoryVisual(categoryId: string) {
+  switch (categoryId) {
+    case "cafe":
+      return {
+        Icon: Coffee,
+        gradient: "rgba(214, 182, 133, 0.05)",
+        iconBg: "rgba(214, 182, 133, 0.14)",
+        iconColor: "#d6b685",
+      };
+    case "restaurant-food":
+      return {
+        Icon: UtensilsCrossed,
+        gradient: "rgba(125, 168, 204, 0.05)",
+        iconBg: "rgba(125, 168, 204, 0.14)",
+        iconColor: "#7da8cc",
+      };
+    case "fashion-store":
+      return {
+        Icon: ShoppingBag,
+        gradient: "rgba(255, 255, 255, 0.03)",
+        iconBg: "rgba(255, 255, 255, 0.08)",
+        iconColor: "#f4f1ec",
+      };
+    default:
+      return {
+        Icon: MapPin,
+        gradient: "rgba(255, 255, 255, 0.025)",
+        iconBg: "var(--accent-soft)",
+        iconColor: "var(--accent-ink)",
+      };
+  }
+}
+
 function renderPlaceCard(place: PlaceDetail, locale: Locale, t: (key: CopyKey, params?: Record<string, string | number>) => string) {
   const directionsUrl = buildGoogleMapsDirectionsUrl(place.location.latitude, place.location.longitude);
   const primaryLabel = categoryDisplayName(place.primaryCategoryId, locale, place.primaryCategory?.name);
@@ -72,77 +105,120 @@ function renderPlaceCard(place: PlaceDetail, locale: Locale, t: (key: CopyKey, p
   });
   const hasScore = typeof place.rating === "number" && Number.isFinite(place.rating);
   const isClosed = place.businessStatus !== "ACTIVE";
+  const { Icon: CategoryIcon, gradient, iconBg, iconColor } = placeCategoryVisual(place.primaryCategoryId);
 
   return (
     <div key={place.id} className="bento-shell">
       <article
         data-testid={`place-card-${place.id}`}
-        className="bento-core p-4 flex flex-col justify-between gap-3 h-full min-w-0"
+        className="bento-core overflow-hidden flex flex-col justify-between h-full min-w-0"
       >
-        <div className="flex items-start justify-between gap-3 min-w-0">
-          <div className="min-w-0 flex-1 space-y-1.5">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span
-                className="inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
-                style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent-ink)" }}
-              >
-                {primaryLabel}
-              </span>
-              {secondaryItems.map(cat => (
-                <span
-                  key={cat.id}
-                  className="inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-medium border"
-                  style={{
-                    backgroundColor: "var(--surface-subtle)",
-                    borderColor: "var(--border-subtle)",
-                    color: "var(--text-sub)",
-                  }}
-                >
-                  {cat.label}
-                </span>
-              ))}
-              {isClosed && (
-                <span
-                  data-testid={`place-card-status-${place.id}`}
-                  className="inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
-                  style={
-                    place.businessStatus === "TEMPORARILY_CLOSED"
-                      ? { backgroundColor: "var(--score-amber-soft)", color: "var(--score-amber)" }
-                      : { backgroundColor: "rgba(204, 61, 83, 0.14)", color: "var(--danger)" }
-                  }
-                >
-                  {businessStatusLabel(place.businessStatus, locale)}
-                </span>
-              )}
-              {place.priceLevel && (
-                <span
-                  data-testid={`place-card-price-${place.id}`}
-                  className="inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-semibold border break-words"
-                  style={{
-                    backgroundColor: "var(--surface-subtle)",
-                    borderColor: "var(--border-subtle)",
-                    color: "var(--text-main)",
-                  }}
-                >
-                  {priceLevelLabel(place.priceLevel, locale)}
-                </span>
-              )}
-              {place.area && (
-                <span
-                  data-testid={`place-card-area-${place.id}`}
-                  className="inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-medium border break-words"
-                  style={{
-                    backgroundColor: "var(--surface-subtle)",
-                    borderColor: "var(--border-subtle)",
-                    color: "var(--text-sub)",
-                  }}
-                >
-                  {areaDisplayName(place.area, locale)}
-                </span>
-              )}
-            </div>
+        {/* Warm Category Header Strip */}
+        <div
+          className="px-4 py-3 flex items-center justify-between gap-2 border-b"
+          style={{ background: gradient, borderColor: "var(--border-subtle)" }}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <span
+              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl"
+              style={{ backgroundColor: iconBg, color: iconColor }}
+              aria-hidden="true"
+            >
+              <CategoryIcon size={16} />
+            </span>
+            <span
+              className="inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-bold truncate"
+              style={{ backgroundColor: "var(--surface-card)", color: "var(--text-main)" }}
+            >
+              {primaryLabel}
+            </span>
+          </div>
 
-            <h2 className="m-0 text-base font-bold leading-snug break-words [overflow-wrap:anywhere]" style={{ color: "var(--text-main)" }}>
+          <div
+            data-testid={`place-card-rating-${place.id}`}
+            className="shrink-0 rounded-full border px-2.5 py-1 text-right tabular-nums"
+            style={{
+              backgroundColor: hasScore ? "var(--surface-card)" : "var(--surface-subtle)",
+              borderColor: hasScore ? "color-mix(in srgb, var(--score-amber) 35%, var(--border-subtle))" : "var(--border-subtle)",
+              color: hasScore ? "var(--score-amber)" : "var(--text-sub)",
+            }}
+          >
+            {hasScore ? (
+              <span className="inline-flex items-center gap-1 text-xs font-bold">
+                <Star size={12} fill="currentColor" aria-hidden="true" />
+                <span>{(place.rating as number).toFixed(1)}</span>
+                {typeof place.reviewCount === "number" && (
+                  <span className="text-[10.5px] font-medium opacity-80">
+                    ({t("places.reviewsCount", { count: place.reviewCount })})
+                  </span>
+                )}
+              </span>
+            ) : (
+              <span className="text-[11px] font-semibold">{t("places.unratedBadge")}</span>
+            )}
+          </div>
+        </div>
+
+        <div className="p-4 flex flex-col justify-between gap-3 flex-1 min-w-0">
+          <div className="min-w-0 space-y-2">
+            {(secondaryItems.length > 0 || isClosed || place.priceLevel || place.area) && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {secondaryItems.map(cat => (
+                  <span
+                    key={cat.id}
+                    className="inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-medium border"
+                    style={{
+                      backgroundColor: "var(--surface-subtle)",
+                      borderColor: "var(--border-subtle)",
+                      color: "var(--text-sub)",
+                    }}
+                  >
+                    {cat.label}
+                  </span>
+                ))}
+                {isClosed && (
+                  <span
+                    data-testid={`place-card-status-${place.id}`}
+                    className="inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
+                    style={
+                      place.businessStatus === "TEMPORARILY_CLOSED"
+                        ? { backgroundColor: "var(--score-amber-soft)", color: "var(--score-amber)" }
+                        : { backgroundColor: "rgba(204, 61, 83, 0.14)", color: "var(--danger)" }
+                    }
+                  >
+                    {businessStatusLabel(place.businessStatus, locale)}
+                  </span>
+                )}
+                {place.priceLevel && (
+                  <span
+                    data-testid={`place-card-price-${place.id}`}
+                    className="inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-semibold border break-words"
+                    style={{
+                      backgroundColor: "var(--surface-subtle)",
+                      borderColor: "var(--border-subtle)",
+                      color: "var(--text-main)",
+                    }}
+                  >
+                    {priceLevelLabel(place.priceLevel, locale)}
+                  </span>
+                )}
+                {place.area && (
+                  <span
+                    data-testid={`place-card-area-${place.id}`}
+                    className="inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-medium border break-words"
+                    style={{
+                      backgroundColor: "var(--surface-subtle)",
+                      borderColor: "var(--border-subtle)",
+                      color: "var(--text-sub)",
+                    }}
+                  >
+                    {areaDisplayName(place.area, locale)}
+                  </span>
+                )}
+              </div>
+            )}
+
+            <h2 className="m-0 text-[17px] font-bold leading-snug tracking-tight break-words [overflow-wrap:anywhere]" style={{ color: "var(--text-main)" }}>
               <Link
                 href={`/places/${encodeURIComponent(place.id)}`}
                 className="no-underline hover:underline"
@@ -152,69 +228,38 @@ function renderPlaceCard(place: PlaceDetail, locale: Locale, t: (key: CopyKey, p
               </Link>
             </h2>
 
-            <p className="m-0 flex items-start gap-1.5 text-xs leading-relaxed break-words [overflow-wrap:anywhere]" style={{ color: "var(--text-sub)" }}>
+            <p className="m-0 flex items-start gap-1.5 text-[12.5px] leading-relaxed break-words [overflow-wrap:anywhere]" style={{ color: "var(--text-sub)" }}>
               <MapPin size={13} className="mt-0.5 shrink-0" style={{ color: "var(--accent)" }} aria-hidden="true" />
               <span>{place.location.address}</span>
             </p>
           </div>
 
           <div
-            data-testid={`place-card-rating-${place.id}`}
-            className="shrink-0 rounded-2xl border px-2.5 py-1.5 text-right tabular-nums"
-            style={{
-              backgroundColor: hasScore ? "var(--score-amber-soft)" : "var(--surface-subtle)",
-              borderColor: "var(--border-subtle)",
-              color: hasScore ? "var(--score-amber)" : "var(--text-sub)",
-            }}
+            className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t"
+            style={{ borderColor: "var(--border-subtle)" }}
           >
-            {hasScore ? (
-              <div className="flex flex-col items-end gap-0.5">
-                <span className="inline-flex items-center gap-1 text-xs font-bold">
-                  <Star size={12} fill="currentColor" aria-hidden="true" />
-                  <span>{(place.rating as number).toFixed(1)}</span>
-                </span>
-                {typeof place.reviewCount === "number" && (
-                  <span className="text-[10.5px] font-medium opacity-90">
-                    {t("places.reviewsCount", { count: place.reviewCount })}
-                  </span>
-                )}
-              </div>
-            ) : (
-              <span className="text-[11px] font-semibold">{t("places.unratedBadge")}</span>
+            <Link
+              href={`/places/${encodeURIComponent(place.id)}`}
+              data-testid={`place-card-view-${place.id}`}
+              className="vibe-cta inline-flex items-center rounded-full px-3.5 py-1.5 text-xs font-semibold no-underline"
+              style={{ background: "var(--vibe-gradient)", color: "var(--cta-fg)" }}
+            >
+              {t("places.viewDetail")}
+            </Link>
+
+            {directionsUrl && (
+              <a
+                href={directionsUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                data-testid={`place-card-directions-${place.id}`}
+                className="inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-semibold border border-[var(--border-strong)] bg-[var(--surface-translucent)] backdrop-blur-md text-foreground no-underline hover:bg-[var(--surface-tray)] transition-[background-color,border-color,transform] duration-150"
+              >
+                <span>{t("places.directions")}</span>
+                <ExternalLink size={11} aria-hidden="true" />
+              </a>
             )}
           </div>
-        </div>
-
-        <div
-          className="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t"
-          style={{ borderColor: "var(--border-subtle)" }}
-        >
-          <Link
-            href={`/places/${encodeURIComponent(place.id)}`}
-            data-testid={`place-card-view-${place.id}`}
-            className="inline-flex items-center rounded-full px-3 py-1.5 text-xs font-semibold no-underline"
-            style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent-ink)" }}
-          >
-            {t("places.viewDetail")}
-          </Link>
-
-          {directionsUrl && (
-            <a
-              href={directionsUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              data-testid={`place-card-directions-${place.id}`}
-              className="inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-semibold border no-underline"
-              style={{
-                backgroundColor: "var(--surface-subtle)",
-                borderColor: "var(--border-subtle)",
-                color: "var(--text-main)",
-              }}
-            >
-              <span>{t("places.directions")}</span>
-              <ExternalLink size={11} aria-hidden="true" />
-            </a>
-          )}
         </div>
       </article>
     </div>
@@ -467,6 +512,11 @@ export function PlaceDiscovery({
   }
 
   const readyData = resultState?.status === "ready" ? resultState.data : null;
+  const advancedFilterCount =
+    selectedAttributeIds.length +
+    selectedAmenityIds.length +
+    selectedPriceLevels.length +
+    selectedAreaIds.length;
 
   return (
     <div className="flex flex-col gap-4 min-w-0 pb-8">
@@ -474,29 +524,34 @@ export function PlaceDiscovery({
         <section className="bento-core p-4 sm:p-5 flex flex-col gap-4 min-w-0">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="min-w-0 flex-1 space-y-1">
-              <div className="flex items-center gap-2">
-                <SlidersHorizontal size={16} style={{ color: "var(--accent)" }} aria-hidden="true" />
-                <span className="text-xs font-bold uppercase tracking-wider" style={{ color: "var(--accent-ink)" }}>
-                  {t("places.discoverTitle")}
-                </span>
-              </div>
               <p className="m-0 text-sm break-words" style={{ color: "var(--text-sub)" }}>
                 {t("places.discoverSubtitle")}
               </p>
             </div>
-            {filtersActive && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                data-testid="place-filter-clear"
-                onClick={handleClearAll}
-                className="rounded-full shrink-0"
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {filtersActive && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  data-testid="place-filter-clear"
+                  onClick={handleClearAll}
+                  className="rounded-lg min-h-[38px] shrink-0"
+                >
+                  <RotateCcw size={13} aria-hidden="true" />
+                  <span>{t("places.filterClearAll")}</span>
+                </Button>
+              )}
+              <Link
+                href="/proposals"
+                data-testid="place-discovery-propose-cta"
+                className="inline-flex items-center gap-1.5 rounded-lg px-3.5 min-h-[38px] text-xs font-semibold no-underline shrink-0"
+                style={{ backgroundColor: "var(--accent)", color: "var(--accent-fg)" }}
               >
-                <RotateCcw size={13} aria-hidden="true" />
-                <span>{t("places.filterClearAll")}</span>
-              </Button>
-            )}
+                <Plus size={14} aria-hidden="true" />
+                <span>{locale === "en" ? "Propose a place" : "Đề xuất địa điểm"}</span>
+              </Link>
+            </div>
           </div>
 
           <form
@@ -516,7 +571,7 @@ export function PlaceDiscovery({
                 onChange={event => setSearchInput(event.target.value)}
                 placeholder={t("places.searchPlaceholder")}
                 aria-invalid={queryValidationError !== null}
-                className="rounded-full pr-9"
+                className="rounded-xl h-11 pr-10"
               />
               {searchInput && (
                 <button
@@ -528,10 +583,10 @@ export function PlaceDiscovery({
                     setAppliedQuery("");
                     setPage(0);
                   }}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 inline-flex items-center justify-center w-6 h-6 rounded-full border-0 cursor-pointer"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 inline-flex items-center justify-center w-7 h-7 rounded-full border-0 cursor-pointer"
                   style={{ backgroundColor: "var(--surface-subtle)", color: "var(--text-sub)" }}
                 >
-                  <X size={12} aria-hidden="true" />
+                  <X size={13} aria-hidden="true" />
                 </button>
               )}
             </div>
@@ -540,9 +595,9 @@ export function PlaceDiscovery({
               variant="secondary"
               data-testid="place-filter-submit"
               disabled={queryValidationError !== null}
-              className="rounded-full shrink-0"
+              className="rounded-xl h-11 px-4 shrink-0"
             >
-              <Search size={14} aria-hidden="true" />
+              <Search size={15} aria-hidden="true" />
               <span>{t("places.searchSubmit")}</span>
             </Button>
           </form>
@@ -558,97 +613,137 @@ export function PlaceDiscovery({
             </p>
           )}
 
-          {/* Category filter pills */}
-          <div className="flex flex-col gap-2 min-w-0">
-            <span className="text-xs font-bold uppercase tracking-wider" style={{ color: "var(--text-sub)" }}>
-              {t("places.filterCategoryLabel")}
-            </span>
-            <div role="group" aria-label={t("places.filterCategoryLabel")} className="flex flex-wrap gap-1.5">
-              <button
-                type="button"
-                data-testid="place-filter-category-all"
-                aria-pressed={categoryId === "all"}
-                onClick={() => handleSelectCategory("all")}
-                className="rounded-full px-3 py-1.5 text-xs font-semibold border cursor-pointer"
-                style={{
-                  backgroundColor: categoryId === "all" ? "var(--accent)" : "var(--surface-subtle)",
-                  borderColor: categoryId === "all" ? "var(--accent)" : "var(--border-subtle)",
-                  color: categoryId === "all" ? "var(--accent-fg)" : "var(--text-main)",
-                }}
-              >
-                {t("places.filterCategoryAll")}
-              </button>
-              {PROPOSAL_CATEGORIES.map(category => {
-                const active = categoryId === category.id;
-                return (
-                  <button
-                    key={category.id}
-                    type="button"
-                    data-testid={`place-filter-category-${category.id}`}
-                    aria-pressed={active}
-                    onClick={() => handleSelectCategory(category.id)}
-                    className="rounded-full px-3 py-1.5 text-xs font-semibold border cursor-pointer"
-                    style={{
-                      backgroundColor: active ? "var(--accent)" : "var(--surface-subtle)",
-                      borderColor: active ? "var(--accent)" : "var(--border-subtle)",
-                      color: active ? "var(--accent-fg)" : "var(--text-main)",
-                    }}
-                  >
-                    {categoryDisplayName(category.id, locale, category.label)}
-                  </button>
-                );
-              })}
+          {/* Category & Minimum rating primary controls */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 min-w-0">
+            <div className="flex flex-col gap-2 min-w-0">
+              <span className="text-xs font-semibold" style={{ color: "var(--text-sub)" }}>
+                {t("places.filterCategoryLabel")}
+              </span>
+              <div role="group" aria-label={t("places.filterCategoryLabel")} className="flex flex-wrap gap-1.5">
+                <button
+                  type="button"
+                  data-testid="place-filter-category-all"
+                  aria-pressed={categoryId === "all"}
+                  onClick={() => handleSelectCategory("all")}
+                  className="rounded-lg px-3 min-h-[38px] text-xs font-semibold border cursor-pointer"
+                  style={{
+                    backgroundColor: categoryId === "all" ? "var(--accent)" : "var(--surface-subtle)",
+                    borderColor: categoryId === "all" ? "var(--accent)" : "var(--border-subtle)",
+                    color: categoryId === "all" ? "var(--accent-fg)" : "var(--text-main)",
+                  }}
+                >
+                  {t("places.filterCategoryAll")}
+                </button>
+                {PROPOSAL_CATEGORIES.map(category => {
+                  const active = categoryId === category.id;
+                  return (
+                    <button
+                      key={category.id}
+                      type="button"
+                      data-testid={`place-filter-category-${category.id}`}
+                      aria-pressed={active}
+                      onClick={() => handleSelectCategory(category.id)}
+                      className="rounded-lg px-3 min-h-[38px] text-xs font-semibold border cursor-pointer"
+                      style={{
+                        backgroundColor: active ? "var(--accent)" : "var(--surface-subtle)",
+                        borderColor: active ? "var(--accent)" : "var(--border-subtle)",
+                        color: active ? "var(--accent-fg)" : "var(--text-main)",
+                      }}
+                    >
+                      {categoryDisplayName(category.id, locale, category.label)}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-2 min-w-0">
+              <span className="text-xs font-semibold" style={{ color: "var(--text-sub)" }}>
+                {t("places.filterRatingLabel")}
+              </span>
+              <div role="group" aria-label={t("places.filterRatingLabel")} className="flex flex-wrap gap-1.5">
+                <button
+                  type="button"
+                  data-testid="place-filter-rating-any"
+                  aria-pressed={minRating === null}
+                  onClick={() => handleSelectRating(null)}
+                  className="rounded-lg px-3 min-h-[38px] text-xs font-semibold border cursor-pointer"
+                  style={{
+                    backgroundColor: minRating === null ? "var(--accent)" : "var(--surface-subtle)",
+                    borderColor: minRating === null ? "var(--accent)" : "var(--border-subtle)",
+                    color: minRating === null ? "var(--accent-fg)" : "var(--text-main)",
+                  }}
+                >
+                  {t("places.filterRatingAny")}
+                </button>
+                {PLACE_RATING_THRESHOLDS.map(threshold => {
+                  const active = minRating === threshold;
+                  const cleanLabel = t("places.filterRatingAtLeast", { score: String(threshold) }).replace(/★/g, "").trim();
+                  return (
+                    <button
+                      key={threshold}
+                      type="button"
+                      data-testid={`place-filter-rating-${threshold}`}
+                      aria-pressed={active}
+                      onClick={() => handleSelectRating(threshold)}
+                      className="inline-flex items-center gap-1 rounded-lg px-3 min-h-[38px] text-xs font-semibold tabular-nums border cursor-pointer"
+                      style={{
+                        backgroundColor: active ? "var(--score-amber)" : "var(--surface-subtle)",
+                        borderColor: active ? "var(--score-amber)" : "var(--border-subtle)",
+                        color: active ? "#ffffff" : "var(--text-main)",
+                      }}
+                    >
+                      <Star size={12} fill={active ? "currentColor" : "none"} aria-hidden="true" />
+                      <span>{cleanLabel}</span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           </div>
 
-          {/* Minimum rating filter pills */}
-          <div className="flex flex-col gap-2 min-w-0">
-            <span className="text-xs font-bold uppercase tracking-wider" style={{ color: "var(--text-sub)" }}>
-              {t("places.filterRatingLabel")}
-            </span>
-            <div role="group" aria-label={t("places.filterRatingLabel")} className="flex flex-wrap gap-1.5">
-              <button
-                type="button"
-                data-testid="place-filter-rating-any"
-                aria-pressed={minRating === null}
-                onClick={() => handleSelectRating(null)}
-                className="rounded-full px-3 py-1.5 text-xs font-semibold border cursor-pointer"
-                style={{
-                  backgroundColor: minRating === null ? "var(--accent)" : "var(--surface-subtle)",
-                  borderColor: minRating === null ? "var(--accent)" : "var(--border-subtle)",
-                  color: minRating === null ? "var(--accent-fg)" : "var(--text-main)",
-                }}
-              >
-                {t("places.filterRatingAny")}
-              </button>
-              {PLACE_RATING_THRESHOLDS.map(threshold => {
-                const active = minRating === threshold;
-                return (
-                  <button
-                    key={threshold}
-                    type="button"
-                    data-testid={`place-filter-rating-${threshold}`}
-                    aria-pressed={active}
-                    onClick={() => handleSelectRating(threshold)}
-                    className="inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-semibold tabular-nums border cursor-pointer"
-                    style={{
-                      backgroundColor: active ? "var(--score-amber)" : "var(--surface-subtle)",
-                      borderColor: active ? "var(--score-amber)" : "var(--border-subtle)",
-                      color: active ? "#ffffff" : "var(--text-main)",
-                    }}
+          {/* Progressive Disclosure for Advanced Filters (Attributes, Amenities, Price, Area) */}
+          <details
+            data-testid="place-advanced-filters"
+            className="group rounded-xl border"
+            style={{
+              backgroundColor: "var(--surface-canvas)",
+              borderColor: "var(--border-subtle)",
+            }}
+          >
+            <summary
+              className="flex items-center justify-between gap-2 px-3.5 py-2.5 min-h-[42px] text-xs font-semibold cursor-pointer list-none select-none"
+              style={{ color: "var(--text-main)" }}
+            >
+              <span className="inline-flex items-center gap-2">
+                <SlidersHorizontal size={14} style={{ color: "var(--accent)" }} aria-hidden="true" />
+                <span>
+                  {locale === "en"
+                    ? "More filters (attributes, amenities, price, area)"
+                    : "Bộ lọc nâng cao (thuộc tính, tiện ích, mức giá, khu vực)"}
+                </span>
+                {advancedFilterCount > 0 && (
+                  <span
+                    className="tabular-nums rounded-full px-2 py-0.5 text-[11px] font-bold"
+                    style={{ backgroundColor: "var(--accent)", color: "var(--accent-fg)" }}
                   >
-                    <Star size={11} fill={active ? "currentColor" : "none"} aria-hidden="true" />
-                    <span>{t("places.filterRatingAtLeast", { score: String(threshold) })}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
+                    {advancedFilterCount}
+                  </span>
+                )}
+              </span>
+              <ChevronDown
+                size={15}
+                className="shrink-0 transition-transform group-open:rotate-180"
+                style={{ color: "var(--text-sub)" }}
+                aria-hidden="true"
+              />
+            </summary>
 
+            <div className="px-3.5 pb-4 pt-2 flex flex-col gap-4 border-t" style={{ borderColor: "var(--border-subtle)" }}>
           {/* Review Attributes filter chips */}
           <div className="flex flex-col gap-2 min-w-0">
             <div className="flex flex-wrap items-baseline justify-between gap-2 min-w-0">
-              <span className="text-xs font-bold uppercase tracking-wider" style={{ color: "var(--text-sub)" }}>
+              <span className="text-xs font-semibold" style={{ color: "var(--text-main)" }}>
                 {t("places.filterAttributesLabel")}
               </span>
               <p id="place-filter-attributes-hint" className="m-0 text-[11px] break-words" style={{ color: "var(--text-sub)" }}>
@@ -876,6 +971,8 @@ export function PlaceDiscovery({
               })}
             </div>
           </div>
+            </div>
+          </details>
 
           {hasActiveFilterPills && (
             <div
@@ -1069,25 +1166,36 @@ export function PlaceDiscovery({
 
       {!loading && readyData && readyData.content.length === 0 && (
         <div className="bento-shell">
-          <div data-testid="place-discovery-empty" className="bento-core p-6 text-center flex flex-col items-center gap-2">
+          <div data-testid="place-discovery-empty" className="bento-core p-8 text-center flex flex-col items-center gap-2.5">
             <p className="m-0 text-sm font-semibold" style={{ color: "var(--text-main)" }}>
               {t("places.discoveryEmpty")}
             </p>
-            <p className="m-0 text-xs" style={{ color: "var(--text-sub)" }}>
+            <p className="m-0 text-xs max-w-md leading-relaxed" style={{ color: "var(--text-sub)" }}>
               {t("places.discoveryEmptyHint")}
             </p>
-            {filtersActive && (
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                data-testid="place-discovery-empty-clear"
-                onClick={handleClearAll}
-                className="mt-1 rounded-full"
+            <div className="flex flex-wrap items-center justify-center gap-2 mt-2">
+              {filtersActive && (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  data-testid="place-discovery-empty-clear"
+                  onClick={handleClearAll}
+                  className="rounded-lg min-h-[40px]"
+                >
+                  {t("places.filterClearAll")}
+                </Button>
+              )}
+              <Link
+                href="/proposals"
+                data-testid="place-discovery-empty-propose"
+                className="inline-flex items-center gap-1.5 rounded-lg px-4 min-h-[40px] text-xs font-semibold no-underline"
+                style={{ backgroundColor: "var(--accent)", color: "var(--accent-fg)" }}
               >
-                {t("places.filterClearAll")}
-              </Button>
-            )}
+                <Plus size={14} aria-hidden="true" />
+                <span>{locale === "en" ? "Propose a new place" : "Đề xuất địa điểm mới"}</span>
+              </Link>
+            </div>
           </div>
         </div>
       )}

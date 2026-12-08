@@ -141,11 +141,11 @@ function useSocialState() {
   // Latest committed post cache, read by purges that finish after an await (never a stale closure).
   const postCache = useRef<{ posts: Post[]; feedIds: string[]; profilePostIds: Record<string, string[]> }>({ posts: [], feedIds: [], profilePostIds: {} });
   const [notifications, setNotifications] = useState<NotificationView[]>([]);
-  const [preferences, setPreferences] = useState({ audience: "Public", notifications: true }), [theme, setThemeState] = useState("light");
+  const [preferences, setPreferences] = useState({ audience: "Public", notifications: true }), [theme, setThemeState] = useState("dark");
   const setTheme = useCallback((next: string | ((current: string) => string)) => {
     setThemeState(current => {
-      const resolved = (typeof next === "function" ? next(current) : next) === "dark" ? "dark" : "light";
-      try { localStorage.setItem("vibesocial_theme", resolved); } catch { /* ignore storage errors */ }
+      const resolved = (typeof next === "function" ? next(current) : next) === "light" ? "light" : "dark";
+      try { localStorage.setItem("vibesocial.theme.mode", resolved); } catch { /* ignore storage errors */ }
       if (typeof document !== "undefined") {
         document.documentElement.dataset.theme = resolved;
         document.documentElement.classList.toggle("dark", resolved === "dark");
@@ -230,6 +230,46 @@ function useSocialState() {
     setPosts(current => { const next = new Map(current.map(post => [post.id, post])); for (const post of mapped) next.set(post.id, mergeHydratedPost(next.get(post.id), post)); return [...next.values()]; });
     return mapped;
   }, [ensureProfiles]);
+  const enrichFeedTypedMetadata = useCallback((feedPosts: Post[], version: number) => {
+    const candidates = feedPosts.filter(post => !post.postType && !post.placeId && post.id);
+    if (!candidates.length) return;
+    void Promise.all(candidates.map(async post => {
+      try {
+        const fullRaw = await api.request<PostDto>(`/api/posts/${encodeURIComponent(post.id)}`);
+        if (version !== api.getVersion()) return null;
+        const full = normalizePostDto(fullRaw);
+        if (!full || (!full.postType && !full.placeId)) return null;
+        const hydrated = toPost(full, [...profileCache.current.values()], api.getSession()?.accountId || "");
+        return hydrated ? { id: post.id, hydrated } : null;
+      } catch {
+        return null;
+      }
+    })).then(results => {
+      if (version !== api.getVersion()) return;
+      const updates = new Map<string, Post>();
+      for (const item of results) {
+        if (item) updates.set(item.id, item.hydrated);
+      }
+      if (!updates.size) return;
+      setPosts(current => current.map(existing => {
+        const enriched = updates.get(existing.id);
+        if (!enriched) return existing;
+        return {
+          ...existing,
+          postType: enriched.postType ?? existing.postType,
+          placeId: enriched.placeId ?? existing.placeId,
+          placeProposalId: enriched.placeProposalId ?? existing.placeProposalId,
+          publishStatus: enriched.publishStatus ?? existing.publishStatus,
+          version: enriched.version ?? existing.version,
+          editCount: enriched.editCount ?? existing.editCount,
+          authorScore: enriched.authorScore ?? existing.authorScore,
+          reviewAttributes: enriched.reviewAttributes ?? existing.reviewAttributes,
+          permissions: enriched.permissions ?? existing.permissions,
+          fanpageReplies: enriched.fanpageReplies ?? existing.fanpageReplies,
+        };
+      }));
+    });
+  }, []);
   const hydrateSavedIds = useCallback(async (rawItems: unknown, version: number): Promise<string[]> => {
     const parsed = parseSavedItemList(rawItems);
     if (!parsed.length) return [];
@@ -701,7 +741,7 @@ function useSocialState() {
           for (const request of incoming) if (!blockedSet.has(request.requesterId)) next[request.requesterId] = { status: "PENDING_RECEIVED", friendshipId: request.id };
           return next;
         });
-        const feed = value(result[1], []); const hydrated = await hydratePosts(feed); setFeedIds(hydrated.map(post => post.id)); feedPage.current = 0; setHasMoreFeed(feed.length === 20);
+        const feed = value(result[1], []); const hydrated = await hydratePosts(feed); setFeedIds(hydrated.map(post => post.id)); feedPage.current = 0; setHasMoreFeed(feed.length === 20); enrichFeedTypedMetadata(hydrated, version);
         if (result[5].status === "fulfilled") {
           const seq = ++savedLoadSeqRef.current;
           const reconciledSaved = await hydrateSavedIds(result[5].value, version);
@@ -716,19 +756,19 @@ function useSocialState() {
         ]);
         setFollowing(current => { const kept = current.filter(id => !blockedSet.has(id)); return kept.length === current.length ? current : kept; });
         if (version !== api.getVersion()) throw new SessionChangedError();
-        const failures = [...result, ...extra].filter(entry => entry.status === "rejected"); if (failures.length) setError(`Có ${failures.length} phần dữ liệu chưa tải được. Bấm thử lại để tải từ backend.`);
-      } catch (failure) { if (version === api.getVersion()) setError(failure instanceof Error ? failure.message : "Không tải được dữ liệu backend."); throw failure; }
+        const failures = [...result, ...extra].filter(entry => entry.status === "rejected"); if (failures.length) setError(`Có ${failures.length} mục chưa tải được. Bấm thử lại để cập nhật.`);
+      } catch (failure) { if (version === api.getVersion()) setError(failure instanceof Error ? failure.message : "Không thể kết nối máy chủ. Vui lòng thử lại."); throw failure; }
       finally { if (version === api.getVersion()) setLoading(false); if (refreshPending.current?.version === version) refreshPending.current = null; }
     })(); refreshPending.current = { version, promise }; return promise;
-  }, [ensureProfiles, hydratePosts, hydrateSavedIds, updateSaved, refreshNotifications, loadConversations, refreshChatRequests]);
+  }, [ensureProfiles, hydratePosts, enrichFeedTypedMetadata, hydrateSavedIds, updateSaved, refreshNotifications, loadConversations, refreshChatRequests]);
   const loadMoreFeed = useCallback(() => perform(async () => {
     if (feedPending.current) return;
     feedPending.current = true;
     try {
       const next = feedPage.current + 1, data = await api.request<PostDto[]>(`/api/feed/me?page=${next}&size=20`);
-      const hydrated = await hydratePosts(data); setFeedIds(current => [...new Set([...current, ...hydrated.map(post => post.id)])]); feedPage.current = next; setHasMoreFeed(data.length === 20);
+      const hydrated = await hydratePosts(data); setFeedIds(current => [...new Set([...current, ...hydrated.map(post => post.id)])]); feedPage.current = next; setHasMoreFeed(data.length === 20); enrichFeedTypedMetadata(hydrated, api.getVersion());
     } finally { feedPending.current = false; }
-  }), [perform, hydratePosts]);
+  }), [perform, hydratePosts, enrichFeedTypedMetadata]);
   const uploadMedia = useCallback((file: File, purpose: string) => perform(async (): Promise<Attachment> => {
     const previous = uploadedFiles.current.get(file)?.get(purpose);
     if (previous) return previous;
@@ -1426,7 +1466,7 @@ function useSocialState() {
       setLocaleState(storedLocale);
       if (typeof document !== "undefined") document.documentElement.lang = storedLocale;
       try {
-        const storedTheme = localStorage.getItem("vibesocial_theme");
+        const storedTheme = localStorage.getItem("vibesocial.theme.mode");
         if (storedTheme === "dark" || storedTheme === "light") setThemeState(storedTheme);
       } catch { /* ignore private-browsing storage errors */ }
       setReady(true);
@@ -1457,7 +1497,7 @@ function useSocialState() {
         setComposerDraft({ text: typeof stored.text === "string" ? stored.text : "", attachments: [], audience: typeof stored.audience === "string" ? normalizeAudiencePreference(stored.audience) : null });
         setMessageDrafts(stored.messages && typeof stored.messages === "object" ? Object.fromEntries(Object.entries(stored.messages).filter((entry): entry is [string, string] => typeof entry[1] === "string")) : {});
         if (stored.preferences && typeof stored.preferences.audience === "string") setPreferences({ audience: normalizeAudiencePreference(stored.preferences.audience), notifications: stored.preferences.notifications !== false });
-        setThemeState(localStorage.getItem("vibesocial_theme") === "dark" ? "dark" : "light");
+        setThemeState(localStorage.getItem("vibesocial.theme.mode") === "light" ? "light" : "dark");
       } catch { setStorageError("Không đọc được tùy chọn trình duyệt. Dữ liệu server không bị ảnh hưởng."); }
       setDraftAccount(session.accountId);
       try { await refreshData(); } catch { /* Retry banner displays errors; failed authentication clears the session. */ }

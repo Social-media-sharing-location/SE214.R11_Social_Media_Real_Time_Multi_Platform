@@ -11,7 +11,8 @@ import {
   type FormEvent,
   type ReactNode,
 } from "react";
-import { BadgeCheck, Building2, RefreshCw, Send } from "lucide-react";
+import { BadgeCheck, Bell, Building2, Camera, Globe, LogOut, Palette, RefreshCw, Send, Shield, User } from "lucide-react";
+import { Button as AntButton, Card as AntCard, Segmented as AntSegmented, Switch as AntSwitch } from "antd";
 import { useSocial } from "@/components/social-provider";
 import { motion, useAnimationControls } from "motion/react";
 import { PostCard } from "@/components/post-card";
@@ -149,7 +150,7 @@ function monogramInitials(name?: string): string {
 
 function monogramDataUrl(name?: string): string {
   const initials = monogramInitials(name).replace(/[<>&"']/g, "");
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#0f2930"/><stop offset="55%" stop-color="#0d9488"/><stop offset="100%" stop-color="#19242f"/></linearGradient></defs><rect width="96" height="96" rx="48" fill="url(#g)"/><text x="50%" y="53%" dominant-baseline="middle" text-anchor="middle" fill="#ffffff" font-family="system-ui,-apple-system,sans-serif" font-size="34" font-weight="700" letter-spacing="1">${initials}</text></svg>`;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96"><rect width="96" height="96" rx="48" fill="#2a2723"/><text x="50%" y="53%" dominant-baseline="middle" text-anchor="middle" fill="#f4f1ec" font-family="system-ui,-apple-system,sans-serif" font-size="34" font-weight="700" letter-spacing="1">${initials}</text></svg>`;
   return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
 }
 
@@ -217,9 +218,6 @@ function ProfileMeta({ person, isEn = false }: { person: Person; isEn?: boolean 
 function Empty({ title, children }: { title: string; children: ReactNode }) {
   return (
     <div className="empty-state">
-      <span className="empty-symbol" aria-hidden="true">
-        ✳
-      </span>
       <h2>{title}</h2>
       <p>{children}</p>
     </div>
@@ -868,7 +866,16 @@ export function MessagesScreen({
                     </Link>
                   );
                 })}
-                {!visible.length && <NoMatches isEn={isEn} />}
+                {!visible.length &&
+                  (query.trim() ? (
+                    <NoMatches isEn={isEn} />
+                  ) : (
+                    <Empty title={isEn ? "No conversations yet" : "Chưa có cuộc trò chuyện nào"}>
+                      {isEn
+                        ? "Start a conversation with a friend or open a chat request."
+                        : "Bắt đầu nhắn tin với bạn bè hoặc gửi yêu cầu trò chuyện mới."}
+                    </Empty>
+                  ))}
                 {effectiveFanpageId ? (
                   <Button
                     type="button"
@@ -1606,7 +1613,7 @@ export function ProfileScreen({ name = "" }: { name?: string }) {
                 className="profile-cover"
                 style={{
                   position: "relative",
-                  background: "linear-gradient(135deg, #0f2930 0%, #0d9488 55%, #19242f 100%)",
+                  background: "#16171d",
                 }}
               >
                 <svg
@@ -1665,7 +1672,12 @@ export function ProfileScreen({ name = "" }: { name?: string }) {
                     <h2 className="break-words">{person.name}</h2>
                     <span className="muted">
                       @
-                      {person.name.toLowerCase().replaceAll(" ", "")}
+                      {person.name
+                        .normalize("NFD")
+                        .replace(/[\u0300-\u036f]/g, "")
+                        .replace(/đ/gi, "d")
+                        .toLowerCase()
+                        .replace(/[^a-z0-9]+/g, "")}
                     </span>
                   </div>
                   <div className="row-actions">
@@ -1882,7 +1894,7 @@ export function SettingsScreen() {
   const isEn = locale === "en";
   const {
     self, updateProfile, updateAvatar, updateCover, preferences, setPreferences, theme, setTheme,
-    storageStatus, storageError,
+    storageStatus, storageError, logout,
   } = social;
   const action = useAsyncAction();
   const { run } = action;
@@ -1898,6 +1910,21 @@ export function SettingsScreen() {
   const [formError, setFormError] = useState("");
   const [media, setMedia] = useState<{ tone: "status" | "alert"; text: string } | null>(null);
   const [uploading, setUploading] = useState<"AVATAR" | "COVER" | "">("");
+  const [draftThemeOverride, setDraftThemeOverride] = useState<string | null>(null);
+  const [draftAudienceOverride, setDraftAudienceOverride] = useState<string | null>(null);
+  const [readReceiptsOverride, setReadReceiptsOverride] = useState<boolean | null>(null);
+  const [notificationsOverride, setNotificationsOverride] = useState<boolean | null>(null);
+
+  const draftTheme = draftThemeOverride ?? theme;
+  const draftAudience = draftAudienceOverride ?? preferences.audience;
+  const readReceipts = readReceiptsOverride ?? (self.readReceiptsEnabled ?? true);
+  const notificationsOn = notificationsOverride ?? preferences.notifications;
+
+  const themeSelectRef = useRef<HTMLSelectElement>(null);
+  const localeSelectRef = useRef<HTMLSelectElement>(null);
+  const audienceSelectRef = useRef<HTMLSelectElement>(null);
+  const readReceiptsRef = useRef<HTMLInputElement>(null);
+  const notificationsRef = useRef<HTMLInputElement>(null);
 
   // Review Focus #2: validate here so a video or a >10 MB frame never reaches `/api/media/upload`.
   async function upload(kind: "AVATAR" | "COVER", file: File | undefined, apply: (file: File) => Promise<void>) {
@@ -1959,304 +1986,571 @@ export function SettingsScreen() {
     });
   }
 
+  const fieldLabelClass = "flex flex-col gap-1.5 text-[12.5px] font-medium text-[var(--text-sub)]";
+  const selectControlClass =
+    "h-10 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-3.5 text-sm text-[var(--text-main)] outline-none transition-colors focus:border-[var(--border-accent)]";
+
   return (
     <Screen>
-      <p className="page-intro">{t("settings.subtitle")}</p>
-      <div className="bento-shell">
-        <div className="bento-core p-4 sm:p-6">
-          <form
-            key={self.id}
-            data-form="settings"
-            className="settings-form"
-            onSubmit={submit}
-            onChange={() => setStatus("dirty")}
-          >
-            <section className="settings-section">
-              <h2>{t("settings.profileSection")}</h2>
-              <p className="muted">
-                {isEn ? "The details people see on your profile." : "Thông tin hiển thị công khai trên trang cá nhân."}
-              </p>
-          <div className="profile-media-editor">
-            <div className="profile-media-slot">
-              <span
-                className="profile-media-frame"
-                data-kind="avatar"
+      <div className="max-w-[820px] mx-auto w-full flex flex-col gap-5 pb-8">
+        <p className="page-intro m-0 text-sm" style={{ color: "var(--text-sub)" }}>
+          {t("settings.subtitle")}
+        </p>
+        <form
+          key={self.id}
+          data-form="settings"
+          className="flex flex-col gap-5"
+          onSubmit={submit}
+          onChange={() => setStatus("dirty")}
+        >
+          {/* Card 1: Live Profile Hero & Media */}
+          <AntCard styles={{ body: { padding: 0 } }} className="overflow-hidden">
+            <div
+              className="profile-media-frame relative h-36 sm:h-44 w-full overflow-hidden border-b"
+              data-kind="cover"
+              style={{ backgroundColor: "#14151b", borderColor: "var(--border-subtle)" }}
+            >
+              <svg
+                aria-hidden="true"
+                viewBox="0 0 820 176"
+                preserveAspectRatio="none"
+                className="absolute inset-0 w-full h-full opacity-25 pointer-events-none"
+              >
+                <path d="M0 132 Q 220 84, 430 116 T 820 76" fill="none" stroke="#d6b685" strokeWidth="1.25" />
+                <circle cx="660" cy="54" r="22" fill="none" stroke="#d6b685" strokeWidth="1" opacity="0.6" />
+              </svg>
+              <img
+                key={self.cover || "default"}
+                src={assetUrl(self.cover || "/assets/post1_photo3.png")}
+                alt={isEn ? `${self.name || "Your"}'s cover photo` : `Ảnh bìa của ${self.name || "bạn"}`}
+                className="relative z-10 w-full h-full object-cover"
                 style={{
-                  position: "relative",
-                  background: "linear-gradient(135deg, #0f2930 0%, #0d9488 55%, #19242f 100%)",
+                  opacity: !self.cover || isPlaceholderMedia(self.cover) ? 0 : 1,
+                  transition: "opacity 0.25s ease",
+                }}
+                onError={(event) => {
+                  event.currentTarget.style.opacity = "0";
+                }}
+                onLoad={(event) => {
+                  if (!self.cover || isPlaceholderMedia(self.cover)) return;
+                  event.currentTarget.style.opacity = "1";
+                }}
+              />
+              <label
+                htmlFor="profile-cover-input"
+                data-action="upload-cover"
+                className="absolute bottom-3 right-3 z-20 inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold border cursor-pointer backdrop-blur-md transition-colors hover:border-[var(--border-accent)]"
+                style={{
+                  backgroundColor: "var(--surface-glass-strong)",
+                  borderColor: "var(--border-subtle)",
+                  color: "var(--text-main)",
                 }}
               >
-                <span
-                  aria-hidden="true"
-                  style={{
-                    position: "absolute",
-                    inset: 0,
-                    display: "grid",
-                    placeItems: "center",
-                    color: "#ffffff",
-                    fontSize: "15px",
-                    fontWeight: 700,
-                    letterSpacing: "0.04em",
-                    pointerEvents: "none",
-                  }}
-                >
-                  {monogramInitials(self.name)}
+                <Camera size={14} aria-hidden="true" />
+                <span>
+                  {uploading === "COVER"
+                    ? (isEn ? "Uploading…" : "Đang tải…")
+                    : (isEn ? "Change cover" : "Đổi ảnh bìa")}
                 </span>
-                <img
-                  key={self.avatar || "default"}
-                  src={assetUrl(self.avatar)}
-                  alt={isEn ? `${self.name || "Your"}'s avatar` : `Ảnh đại diện của ${self.name || "bạn"}`}
-                  style={{
-                    position: "relative",
-                    zIndex: 1,
-                    opacity: isPlaceholderMedia(self.avatar) ? 0 : 1,
-                    transition: "opacity 0.25s ease",
-                  }}
-                  onError={(event) => {
-                    event.currentTarget.style.opacity = "0";
-                  }}
-                  onLoad={(event) => {
-                    if (isPlaceholderMedia(self.avatar)) return;
-                    event.currentTarget.style.opacity = "1";
-                  }}
-                />
-              </span>
-              <div className="profile-media-copy">
-                <p className="profile-media-title">{isEn ? "Avatar" : "Ảnh đại diện"}</p>
-                <p className="profile-media-hint">{isEn ? "JPG, PNG, GIF or WebP · Max 10 MB" : "JPG, PNG, GIF hoặc WebP · Tối đa 10 MB"}</p>
-              </div>
-              <div className="profile-media-field">
-                <label className="profile-media-pick" htmlFor="profile-avatar-input" data-action="upload-avatar">
-                  {uploading === "AVATAR" ? (isEn ? "Uploading…" : "Đang tải…") : (isEn ? "Choose image" : "Chọn ảnh")}
-                </label>
-                <input
-                  id="profile-avatar-input"
-                  className="profile-media-input"
-                  type="file"
-                  name="avatar"
-                  data-input="avatar"
-                  accept="image/jpeg,image/png,image/gif,image/webp"
-                  disabled={!!uploading}
-                  onChange={(event) => pick("AVATAR", event)}
-                />
-              </div>
+              </label>
+              <input
+                id="profile-cover-input"
+                className="sr-only"
+                type="file"
+                name="cover"
+                data-input="cover"
+                accept="image/jpeg,image/png,image/gif,image/webp"
+                disabled={!!uploading}
+                onChange={(event) => pick("COVER", event)}
+              />
             </div>
-            <div className="profile-media-slot">
-              <span
-                className="profile-media-frame"
-                data-kind="cover"
-                style={{
-                  position: "relative",
-                  background: "linear-gradient(135deg, #0f2930 0%, #0d9488 55%, #19242f 100%)",
-                }}
-              >
-                <svg
-                  aria-hidden="true"
-                  viewBox="0 0 88 56"
+
+            <div className="px-5 sm:px-6 pb-5 pt-0 flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+              <div className="flex items-end gap-4 min-w-0">
+                <div className="relative -mt-10 shrink-0">
+                  <span
+                    className="profile-media-frame block w-20 h-20 rounded-full overflow-hidden border-4 relative"
+                    data-kind="avatar"
+                    style={{
+                      backgroundColor: "#181920",
+                      borderColor: "var(--surface-canvas)",
+                    }}
+                  >
+                    <span
+                      aria-hidden="true"
+                      className="absolute inset-0 grid place-items-center text-base font-bold tracking-wider pointer-events-none"
+                      style={{ color: "var(--accent-ink)" }}
+                    >
+                      {monogramInitials(self.name)}
+                    </span>
+                    <img
+                      key={self.avatar || "default"}
+                      src={assetUrl(self.avatar)}
+                      alt={isEn ? `${self.name || "Your"}'s avatar` : `Ảnh đại diện của ${self.name || "bạn"}`}
+                      className="relative z-10 w-full h-full object-cover"
+                      style={{
+                        opacity: isPlaceholderMedia(self.avatar) ? 0 : 1,
+                        transition: "opacity 0.25s ease",
+                      }}
+                      onError={(event) => {
+                        event.currentTarget.style.opacity = "0";
+                      }}
+                      onLoad={(event) => {
+                        if (isPlaceholderMedia(self.avatar)) return;
+                        event.currentTarget.style.opacity = "1";
+                      }}
+                    />
+                  </span>
+                  <label
+                    htmlFor="profile-avatar-input"
+                    data-action="upload-avatar"
+                    title={isEn ? "Change avatar" : "Đổi ảnh đại diện"}
+                    className="absolute -bottom-0.5 -right-0.5 z-20 w-7 h-7 rounded-full flex items-center justify-center border cursor-pointer transition-transform hover:scale-105"
+                    style={{
+                      backgroundColor: "var(--accent)",
+                      borderColor: "var(--surface-canvas)",
+                      color: "var(--accent-fg)",
+                    }}
+                  >
+                    <Camera size={13} aria-hidden="true" />
+                    <span className="sr-only">
+                      {uploading === "AVATAR"
+                        ? (isEn ? "Uploading…" : "Đang tải…")
+                        : (isEn ? "Choose image" : "Chọn ảnh")}
+                    </span>
+                  </label>
+                  <input
+                    id="profile-avatar-input"
+                    className="sr-only"
+                    type="file"
+                    name="avatar"
+                    data-input="avatar"
+                    accept="image/jpeg,image/png,image/gif,image/webp"
+                    disabled={!!uploading}
+                    onChange={(event) => pick("AVATAR", event)}
+                  />
+                </div>
+                <div className="min-w-0 pt-2">
+                  <p className="m-0 font-editorial text-lg font-semibold truncate" style={{ color: "var(--text-main)" }}>
+                    {self.name || (isEn ? "Your profile" : "Hồ sơ của bạn")}
+                  </p>
+                  <p className="m-0 text-xs truncate mt-0.5" style={{ color: "var(--text-sub)" }}>
+                    {[self.location, self.workplace].filter(Boolean).join(" · ") ||
+                      (isEn ? "JPG, PNG, GIF or WebP · Max 10 MB" : "JPG, PNG, GIF hoặc WebP · Tối đa 10 MB")}
+                  </p>
+                </div>
+              </div>
+              <p className="m-0 text-[11.5px] shrink-0" style={{ color: "var(--text-sub)" }}>
+                {isEn ? "JPG, PNG, GIF, WebP · Max 10 MB" : "JPG, PNG, GIF, WebP · Tối đa 10 MB"}
+              </p>
+            </div>
+            {media && (
+              <div className="px-5 sm:px-6 pb-4">
+                <p
+                  className="profile-media-feedback m-0 text-xs font-medium px-3 py-2 rounded-xl border"
+                  role={media.tone === "alert" ? "alert" : "status"}
                   style={{
-                    position: "absolute",
-                    inset: 0,
-                    width: "100%",
-                    height: "100%",
-                    opacity: 0.35,
-                    pointerEvents: "none",
+                    backgroundColor: "var(--surface-subtle)",
+                    borderColor: media.tone === "alert" ? "var(--danger)" : "var(--border-accent)",
+                    color: media.tone === "alert" ? "var(--danger)" : "var(--accent-ink)",
                   }}
                 >
-                  <path d="M0 44 Q 24 28, 46 38 T 88 24" fill="none" stroke="#5eead4" strokeWidth="1.5" />
-                  <circle cx="64" cy="20" r="4" fill="#5eead4" />
-                </svg>
-                <img
-                  key={self.cover || "default"}
-                  src={assetUrl(self.cover || "/assets/post1_photo3.png")}
-                  alt={isEn ? `${self.name || "Your"}'s cover photo` : `Ảnh bìa của ${self.name || "bạn"}`}
-                  style={{
-                    position: "relative",
-                    zIndex: 1,
-                    opacity: !self.cover || isPlaceholderMedia(self.cover) ? 0 : 1,
-                    transition: "opacity 0.25s ease",
-                  }}
-                  onError={(event) => {
-                    event.currentTarget.style.opacity = "0";
-                  }}
-                  onLoad={(event) => {
-                    if (!self.cover || isPlaceholderMedia(self.cover)) return;
-                    event.currentTarget.style.opacity = "1";
+                  {media.text}
+                </p>
+              </div>
+            )}
+          </AntCard>
+
+          {/* Card 2: Personal Info */}
+          <AntCard>
+            <div className="flex items-start gap-3 mb-5">
+              <span
+                className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0 border"
+                style={{
+                  backgroundColor: "var(--accent-soft)",
+                  borderColor: "var(--border-accent)",
+                  color: "var(--accent-ink)",
+                }}
+              >
+                <User size={17} aria-hidden="true" />
+              </span>
+              <div>
+                <h2 className="m-0 text-[15.5px] font-semibold" style={{ color: "var(--text-main)" }}>
+                  {t("settings.profileSection")}
+                </h2>
+                <p className="m-0 text-xs mt-0.5" style={{ color: "var(--text-sub)" }}>
+                  {isEn ? "The details people see on your profile." : "Thông tin hiển thị công khai trên trang cá nhân."}
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <label className={fieldLabelClass}>
+                <span>{isEn ? "Display name" : "Tên hiển thị"}</span>
+                <Input
+                  name="name"
+                  disabled={!!action.pending}
+                  defaultValue={self.name}
+                  required
+                  maxLength={60}
+                  pattern=".*\S.*"
+                  autoComplete="name"
+                  className="h-10 rounded-xl"
+                  onChange={(event) => event.target.setCustomValidity("")}
+                />
+              </label>
+              <label className={fieldLabelClass}>
+                <span>{isEn ? "Workplace" : "Nơi làm việc"}</span>
+                <Input
+                  name="workplace"
+                  disabled={!!action.pending}
+                  defaultValue={self.workplace || ""}
+                  maxLength={120}
+                  autoComplete="organization"
+                  className="h-10 rounded-xl"
+                  placeholder={isEn ? "e.g. UIT University" : "Ví dụ: Đại học UIT"}
+                />
+              </label>
+              <label className={`${fieldLabelClass} sm:col-span-2`}>
+                <span>{isEn ? "Bio" : "Tiểu sử"}</span>
+                <Textarea
+                  disabled={!!action.pending}
+                  name="bio"
+                  defaultValue={self.bio}
+                  maxLength={240}
+                  rows={3}
+                  className="rounded-xl resize-none"
+                />
+              </label>
+              <label className={fieldLabelClass}>
+                <span>{isEn ? "Location" : "Địa chỉ"}</span>
+                <Input
+                  name="location"
+                  disabled={!!action.pending}
+                  defaultValue={self.location}
+                  maxLength={80}
+                  autoComplete="address-level2"
+                  className="h-10 rounded-xl"
+                />
+              </label>
+              <label className={fieldLabelClass}>
+                <span>{isEn ? "Birthday" : "Ngày sinh"}</span>
+                <Input
+                  name="dob"
+                  type="date"
+                  disabled={!!action.pending}
+                  defaultValue={self.dob || ""}
+                  max={localTodayIso()}
+                  className="h-10 rounded-xl"
+                />
+              </label>
+              <label className={`${fieldLabelClass} sm:col-span-2`}>
+                <span>{isEn ? "Gender" : "Giới tính"}</span>
+                <select
+                  name="gender"
+                  disabled={!!action.pending}
+                  defaultValue={self.gender || ""}
+                  className={selectControlClass}
+                >
+                  <option value="">{isEn ? "Not specified" : "Chưa chọn"}</option>
+                  {PROFILE_GENDERS.map((gender) => (
+                    <option key={gender} value={gender}>
+                      {genderLabel(gender)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+          </AntCard>
+
+          {/* Card 3: Appearance & Language */}
+          <AntCard>
+            <div className="flex items-start gap-3 mb-4">
+              <span
+                className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0 border"
+                style={{
+                  backgroundColor: "var(--accent-soft)",
+                  borderColor: "var(--border-accent)",
+                  color: "var(--accent-ink)",
+                }}
+              >
+                <Palette size={17} aria-hidden="true" />
+              </span>
+              <div>
+                <h2 className="m-0 text-[15.5px] font-semibold" style={{ color: "var(--text-main)" }}>
+                  {t("settings.appearanceSection")}
+                </h2>
+                <p className="m-0 text-xs mt-0.5" style={{ color: "var(--text-sub)" }}>
+                  {isEn ? "Applies immediately on this browser." : "Áp dụng ngay trên trình duyệt này."}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-col divide-y" style={{ borderColor: "var(--border-subtle)" }}>
+              <div className="py-3.5 first:pt-1 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <p className="m-0 text-sm font-medium" style={{ color: "var(--text-main)" }}>
+                    {t("settings.themeLabel")}
+                  </p>
+                  <p className="m-0 text-xs mt-0.5" style={{ color: "var(--text-sub)" }}>
+                    {isEn ? "Switch between Noir dark and light paper." : "Chọn nền tối Noir hoặc nền sáng thanh lịch."}
+                  </p>
+                </div>
+                <AntSegmented
+                  shape="round"
+                  disabled={!!action.pending}
+                  value={draftTheme}
+                  options={[
+                    { label: t("settings.themeDark"), value: "dark" },
+                    { label: t("settings.themeLight"), value: "light" },
+                  ]}
+                  onChange={(value) => {
+                    const next = String(value);
+                    setDraftThemeOverride(next);
+                    if (themeSelectRef.current) themeSelectRef.current.value = next;
+                    setTheme(next);
+                    setStatus("dirty");
                   }}
                 />
-              </span>
-              <div className="profile-media-copy">
-                <p className="profile-media-title">{isEn ? "Cover photo" : "Ảnh bìa"}</p>
-                <p className="profile-media-hint">{isEn ? "JPG, PNG, GIF or WebP · Max 10 MB" : "JPG, PNG, GIF hoặc WebP · Tối đa 10 MB"}</p>
+                <select
+                  ref={themeSelectRef}
+                  className="sr-only"
+                  tabIndex={-1}
+                  aria-hidden="true"
+                  disabled={!!action.pending}
+                  key={theme}
+                  name="theme"
+                  defaultValue={theme}
+                >
+                  <option value="light">{t("settings.themeLight")}</option>
+                  <option value="dark">{t("settings.themeDark")}</option>
+                </select>
               </div>
-              <div className="profile-media-field">
-                <label className="profile-media-pick" htmlFor="profile-cover-input" data-action="upload-cover">
-                  {uploading === "COVER" ? (isEn ? "Uploading…" : "Đang tải…") : (isEn ? "Choose image" : "Chọn ảnh")}
-                </label>
+
+              <div className="py-3.5 last:pb-1 flex flex-wrap items-center justify-between gap-3" style={{ borderColor: "var(--border-subtle)" }}>
+                <div className="flex items-center gap-2">
+                  <Globe size={15} style={{ color: "var(--text-sub)" }} aria-hidden="true" />
+                  <div>
+                    <p className="m-0 text-sm font-medium" style={{ color: "var(--text-main)" }}>
+                      {t("settings.languageLabel")}
+                    </p>
+                    <p className="m-0 text-xs mt-0.5" style={{ color: "var(--text-sub)" }}>
+                      {isEn ? "Interface language across all modules." : "Ngôn ngữ hiển thị trên toàn bộ ứng dụng."}
+                    </p>
+                  </div>
+                </div>
+                <AntSegmented
+                  shape="round"
+                  disabled={!!action.pending}
+                  value={locale}
+                  options={[
+                    { label: t("settings.languageVi"), value: "vi" },
+                    { label: t("settings.languageEn"), value: "en" },
+                  ]}
+                  onChange={(value) => {
+                    const next = String(value);
+                    if (next === "vi" || next === "en") {
+                      if (localeSelectRef.current) localeSelectRef.current.value = next;
+                      setLocale(next);
+                    }
+                  }}
+                />
+                <select
+                  ref={localeSelectRef}
+                  className="sr-only"
+                  tabIndex={-1}
+                  aria-hidden="true"
+                  disabled={!!action.pending}
+                  key={locale}
+                  name="locale"
+                  defaultValue={locale}
+                  onChange={(event) => {
+                    event.stopPropagation?.();
+                    const next = event.target.value;
+                    if (next === "vi" || next === "en") setLocale(next);
+                  }}
+                >
+                  <option value="vi">{t("settings.languageVi")}</option>
+                  <option value="en">{t("settings.languageEn")}</option>
+                </select>
+              </div>
+            </div>
+          </AntCard>
+
+          {/* Card 4: Privacy & Notifications */}
+          <AntCard>
+            <div className="flex items-start gap-3 mb-4">
+              <span
+                className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0 border"
+                style={{
+                  backgroundColor: "var(--accent-soft)",
+                  borderColor: "var(--border-accent)",
+                  color: "var(--accent-ink)",
+                }}
+              >
+                <Shield size={17} aria-hidden="true" />
+              </span>
+              <div>
+                <h2 className="m-0 text-[15.5px] font-semibold" style={{ color: "var(--text-main)" }}>
+                  {isEn ? "Privacy & Notifications" : "Quyền riêng tư & Thông báo"}
+                </h2>
+                <p className="m-0 text-xs mt-0.5" style={{ color: "var(--text-sub)" }}>
+                  {isEn
+                    ? "Control default audience, read receipts, and alerts."
+                    : "Quản lý phạm vi bài đăng mặc định, biên nhận đã đọc và thông báo."}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-col divide-y" style={{ borderColor: "var(--border-subtle)" }}>
+              <div className="py-3.5 first:pt-1 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <p className="m-0 text-sm font-medium" style={{ color: "var(--text-main)" }}>
+                    {t("settings.audienceLabel")}
+                  </p>
+                  <p className="m-0 text-xs mt-0.5" style={{ color: "var(--text-sub)" }}>
+                    {isEn ? "Default audience applied to new posts." : "Áp dụng mặc định khi bạn tạo bài viết mới."}
+                  </p>
+                </div>
+                <AntSegmented
+                  shape="round"
+                  disabled={!!action.pending}
+                  value={draftAudience}
+                  options={[
+                    { label: t("composer.privacyPublic"), value: "Public" },
+                    { label: t("composer.privacyFriends"), value: "Friends" },
+                  ]}
+                  onChange={(value) => {
+                    const next = String(value);
+                    setDraftAudienceOverride(next);
+                    if (audienceSelectRef.current) audienceSelectRef.current.value = next;
+                    setStatus("dirty");
+                  }}
+                />
+                <select
+                  ref={audienceSelectRef}
+                  className="sr-only"
+                  tabIndex={-1}
+                  aria-hidden="true"
+                  key={preferences.audience}
+                  disabled={!!action.pending}
+                  name="audience"
+                  defaultValue={preferences.audience}
+                >
+                  {["Public", "Friends"].map((audience) => (
+                    <option key={audience} value={audience}>
+                      {audience === "Friends" ? t("composer.privacyFriends") : t("composer.privacyPublic")}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="py-3.5 flex items-center justify-between gap-4" style={{ borderColor: "var(--border-subtle)" }}>
+                <div>
+                  <p className="m-0 text-sm font-medium" style={{ color: "var(--text-main)" }}>
+                    {isEn ? "Read receipts" : "Biên nhận đã đọc"}
+                  </p>
+                  <p className="m-0 text-xs mt-0.5" style={{ color: "var(--text-sub)" }}>
+                    {isEn
+                      ? "Let conversation partners know when you have seen messages."
+                      : "Người trò chuyện thấy khi bạn đã xem tin nhắn."}
+                  </p>
+                </div>
+                <AntSwitch
+                  data-testid="settings-read-receipts-switch"
+                  checked={readReceipts}
+                  disabled={!!action.pending}
+                  onChange={(checked) => {
+                    setReadReceiptsOverride(checked);
+                    if (readReceiptsRef.current) readReceiptsRef.current.checked = checked;
+                    setStatus("dirty");
+                  }}
+                />
                 <input
-                  id="profile-cover-input"
-                  className="profile-media-input"
-                  type="file"
-                  name="cover"
-                  data-input="cover"
-                  accept="image/jpeg,image/png,image/gif,image/webp"
-                  disabled={!!uploading}
-                  onChange={(event) => pick("COVER", event)}
+                  ref={readReceiptsRef}
+                  className="sr-only"
+                  tabIndex={-1}
+                  aria-hidden="true"
+                  type="checkbox"
+                  name="readReceiptsEnabled"
+                  disabled={!!action.pending}
+                  defaultChecked={self.readReceiptsEnabled ?? true}
+                />
+              </div>
+
+              <div className="py-3.5 last:pb-1 flex items-center justify-between gap-4" style={{ borderColor: "var(--border-subtle)" }}>
+                <div className="flex items-center gap-2">
+                  <Bell size={15} style={{ color: "var(--text-sub)" }} aria-hidden="true" />
+                  <div>
+                    <p className="m-0 text-sm font-medium" style={{ color: "var(--text-main)" }}>
+                      {t("settings.notificationsLabel")}
+                    </p>
+                    <p className="m-0 text-xs mt-0.5" style={{ color: "var(--text-sub)" }}>
+                      {isEn ? "Show activity alerts on this browser." : "Nhận thông báo hoạt động mới trên trình duyệt."}
+                    </p>
+                  </div>
+                </div>
+                <AntSwitch
+                  checked={notificationsOn}
+                  disabled={!!action.pending}
+                  onChange={(checked) => {
+                    setNotificationsOverride(checked);
+                    if (notificationsRef.current) notificationsRef.current.checked = checked;
+                    setStatus("dirty");
+                  }}
+                />
+                <input
+                  ref={notificationsRef}
+                  className="sr-only"
+                  tabIndex={-1}
+                  aria-hidden="true"
+                  type="checkbox"
+                  name="notifications"
+                  disabled={!!action.pending}
+                  defaultChecked={preferences.notifications}
                 />
               </div>
             </div>
-          </div>
-          {media && (
-            <p className="profile-media-feedback" role={media.tone === "alert" ? "alert" : "status"}>
-              {media.text}
-            </p>
-          )}
-          <div className="settings-grid">
-            <label>
-              {isEn ? "Display name" : "Tên hiển thị"}
-              <Input
-                name="name"
-                disabled={!!action.pending}
-                defaultValue={self.name}
-                required
-                maxLength={60}
-                pattern=".*\S.*"
-                autoComplete="name"
-                onChange={(event) => event.target.setCustomValidity("")}
-              />
-            </label>
-            <label>
-              {isEn ? "Workplace" : "Nơi làm việc"}
-              <Input
-                name="workplace"
-                disabled={!!action.pending}
-                defaultValue={self.workplace || ""}
-                maxLength={120}
-                autoComplete="organization"
-                placeholder={isEn ? "e.g. UIT University" : "Ví dụ: Đại học UIT"}
-              />
-            </label>
-            <label className="settings-field-wide">
-              {isEn ? "Bio" : "Tiểu sử"}
-              <Textarea disabled={!!action.pending} name="bio" defaultValue={self.bio} maxLength={240} />
-            </label>
-            <label>
-              {isEn ? "Location" : "Địa chỉ"}
-              <Input
-                name="location"
-                disabled={!!action.pending}
-                defaultValue={self.location}
-                maxLength={80}
-                autoComplete="address-level2"
-              />
-            </label>
-            <label>
-              {isEn ? "Birthday" : "Ngày sinh"}
-              <Input
-                name="dob"
-                type="date"
-                disabled={!!action.pending}
-                defaultValue={self.dob || ""}
-                max={localTodayIso()}
-              />
-            </label>
-            <label>
-              {isEn ? "Gender" : "Giới tính"}
-              <select name="gender" disabled={!!action.pending} defaultValue={self.gender || ""}>
-                <option value="">{isEn ? "Not specified" : "Chưa chọn"}</option>
-                {PROFILE_GENDERS.map((gender) => (
-                  <option key={gender} value={gender}>
-                    {genderLabel(gender)}
-                  </option>
-                ))}
-              </select>
-            </label>
-          </div>
-          <label className="switch-row">
-            <span>
-              {isEn ? "Read receipts" : "Biên nhận đã đọc"}
-              <span className="settings-switch-hint">
-                {isEn ? "Let conversation partners know when you have seen messages." : "Người trò chuyện thấy khi bạn đã xem tin nhắn."}
-              </span>
-            </span>
-            <Input
-              className="h-5 w-5 shadow-none"
-              type="checkbox"
-              name="readReceiptsEnabled"
-              disabled={!!action.pending}
-              defaultChecked={self.readReceiptsEnabled ?? true}
-            />
-          </label>
-        </section>
-        <section className="settings-section">
-          <h2>{t("settings.appearanceSection")}</h2>
-          <div className="settings-grid">
-            <label>
-              {t("settings.themeLabel")}
-              <select disabled={!!action.pending} key={theme} name="theme" defaultValue={theme}>
-                <option value="light">{t("settings.themeLight")}</option>
-                <option value="dark">{t("settings.themeDark")}</option>
-              </select>
-            </label>
-            <label>
-              {t("settings.languageLabel")}
-              <select
-                disabled={!!action.pending}
-                key={locale}
-                name="locale"
-                defaultValue={locale}
-                onChange={(event) => {
-                  event.stopPropagation?.();
-                  const next = event.target.value;
-                  if (next === "vi" || next === "en") setLocale(next);
-                }}
-              >
-                <option value="vi">{t("settings.languageVi")}</option>
-                <option value="en">{t("settings.languageEn")}</option>
-              </select>
-            </label>
-          </div>
-        </section>
-        <section className="settings-section">
-          <h2>{isEn ? "Preferences" : "Tùy chọn"}</h2>
-          <label>
-            {t("settings.audienceLabel")}
-            <select key={preferences.audience} disabled={!!action.pending} name="audience" defaultValue={preferences.audience}>
-              {["Public", "Friends"].map((audience) => (
-                <option key={audience} value={audience}>
-                  {audience === "Friends" ? t("composer.privacyFriends") : t("composer.privacyPublic")}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="switch-row">
-            <span>{t("settings.notificationsLabel")}</span>
-            <Input
-              className="h-5 w-5 shadow-none"
-              type="checkbox"
-              name="notifications"
-              disabled={!!action.pending}
-              defaultChecked={preferences.notifications}
-            />
-          </label>
-          <p className="muted">
-            {isEn
-              ? "Preferences are saved on this browser. Default audience applies to new posts."
-              : "Tùy chọn lưu trên trình duyệt này. Quyền riêng tư mặc định áp dụng cho bài viết mới."}
-          </p>
-        </section>
-        <div className="settings-footer">
-          <p data-settings-status role="status">
-            {displayStatus} · {storageStatus}
-          </p>
-          {storageError && <p role="alert">{storageError}</p>}
-          {formError && <p role="alert">{formError}</p>}
-          <ActionFeedback {...action} isEn={isEn} />
-          <Button type="submit" className="primary-btn h-auto rounded-full" disabled={!!action.pending}>
-            {t("settings.save")}
-          </Button>
-        </div>
-      </form>
-        </div>
+          </AntCard>
+
+          {/* Footer Action Bar */}
+          <AntCard size="small">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0 flex-1 flex flex-col gap-1">
+                <p data-settings-status role="status" className="m-0 text-xs" style={{ color: "var(--text-sub)" }}>
+                  {displayStatus} · {storageStatus}
+                </p>
+                {storageError && <p role="alert" className="m-0 text-xs" style={{ color: "var(--danger)" }}>{storageError}</p>}
+                {formError && <p role="alert" className="m-0 text-xs" style={{ color: "var(--danger)" }}>{formError}</p>}
+                <ActionFeedback {...action} isEn={isEn} />
+              </div>
+              <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                {typeof logout === "function" && (
+                  <AntButton
+                    htmlType="button"
+                    shape="round"
+                    danger
+                    data-action="sign-out"
+                    icon={<LogOut size={14} aria-hidden="true" />}
+                    disabled={!!action.pending}
+                    onClick={() => void run("logout", logout)}
+                  >
+                    {t("shell.signOut")}
+                  </AntButton>
+                )}
+                <AntButton
+                  type="primary"
+                  htmlType="submit"
+                  shape="round"
+                  size="large"
+                  disabled={!!action.pending}
+                >
+                  {t("settings.save")}
+                </AntButton>
+              </div>
+            </div>
+          </AntCard>
+        </form>
       </div>
     </Screen>
   );

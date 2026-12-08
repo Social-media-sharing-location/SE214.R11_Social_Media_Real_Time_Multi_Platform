@@ -9,6 +9,7 @@ import os
 import urllib.request
 
 from test_next import BASE_URL, check, click, input_text, poll, submit
+from connected_ui_helpers import set_theme, switch_locale
 
 FIXTURE_URL = os.environ.get("FIXTURE_URL", "http://127.0.0.1:3399").rstrip("/")
 
@@ -52,19 +53,20 @@ async def run(browser):
 
     # Verify live VI <-> EN toggle, reload persistence, and zero horizontal overflow across 1440 / 390 / 320 in light & dark themes.
     await check(browser, 'document.documentElement.lang === "vi" && Boolean(document.querySelector(\'[data-testid="spatial-map-rail"]\'))', "default Vietnamese locale and Spatial Map Rail active on /")
-    await click(browser, '[data-testid="locale-en"]')
+    await switch_locale(browser, "en")
     await poll(browser, 'document.documentElement.lang === "en" && localStorage.getItem("vibesocial.locale") === "en"', "live switch to English updates document lang and storage")
     await browser.send("Page.reload")
     await poll(browser, 'document.readyState === "complete" && document.documentElement.lang === "en" && Boolean(document.querySelector(".nav-item"))', "English locale persists across reload", timeout=30)
-    await click(browser, '[data-testid="locale-vi"]')
+    await switch_locale(browser, "vi")
     await poll(browser, 'document.documentElement.lang === "vi" && localStorage.getItem("vibesocial.locale") === "vi"', "live switch back to Vietnamese works")
 
     # Verify Dark theme toggle persists across full reload (no mount useEffect clobber)
-    await click(browser, '.pill-dock .theme-toggle')
-    await poll(browser, 'document.documentElement.dataset.theme === "dark" && localStorage.getItem("vibesocial_theme") === "dark"', "dark theme activates via dock toggle")
+    await set_theme(browser, "light")
+    await set_theme(browser, "dark")
+    await poll(browser, 'document.documentElement.dataset.theme === "dark" && localStorage.getItem("vibesocial.theme.mode") === "dark"', "dark theme activates cleanly")
     await browser.send("Page.reload")
     await poll(browser, 'document.readyState === "complete" && document.documentElement.dataset.theme === "dark" && document.documentElement.classList.contains("dark")', "dark theme persists across full page reload", timeout=30)
-    await click(browser, '.pill-dock .theme-toggle')
+    await set_theme(browser, "light")
     await poll(browser, 'document.documentElement.dataset.theme === "light"', "light theme restores cleanly")
 
     try:
@@ -74,10 +76,11 @@ async def run(browser):
                 await browser.send("Emulation.setDeviceMetricsOverride", {
                     "width": width, "height": height, "deviceScaleFactor": 1, "mobile": mobile,
                 })
+                profile_sel = '.pill-dock a[href="/profile"]' if mobile else '.social-left-rail a[href="/profile"]'
                 await check(
                     browser,
-                    f"window.innerWidth === {width} && document.documentElement.scrollWidth <= window.innerWidth && (document.querySelector('.pill-dock a[href=\"/profile\"]')?.getBoundingClientRect().width || 0) > 0 && getComputedStyle(document.querySelector('.pill-dock .quick-nav')).position !== 'absolute'",
-                    f"zero horizontal overflow and visible mobile profile dock at {width}x{height} in {theme_name} theme",
+                    f"window.innerWidth === {width} && document.documentElement.scrollWidth <= window.innerWidth && (document.querySelector({json.dumps(profile_sel)})?.getBoundingClientRect().width || 0) > 0",
+                    f"zero horizontal overflow and visible profile dock at {width}x{height} in {theme_name} theme",
                 )
     finally:
         await browser.evaluate("document.documentElement.setAttribute('data-theme', 'light')")

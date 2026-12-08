@@ -191,16 +191,15 @@ async def run(browser):
     assert not any(message["content"] == "Tin nhắn mới bị từ chối" for message in state()["messages"]), "the rejected message is never persisted"
 
     # --- responsive craft floor: no horizontal overflow, light and dark ----------
+    from connected_ui_helpers import set_theme
     for width, height in ((1440, 900), (375, 812)):
         await viewport(browser, width, height)
         for route, selector in (("/friends/blocked", '[data-action="unblock"]'), ("/profile/user-2", ".profile-heading"), ("/messages/user-2", ".chat-blocked")):
             await navigate(browser, route, selector)
             await check(browser, "document.documentElement.scrollWidth <= window.innerWidth", f"no horizontal overflow {route} @{width} light")
-            await browser.evaluate("document.querySelector('.quick-nav .theme-toggle').click()")
-            await poll(browser, "document.documentElement.classList.contains('dark')", f"dark theme applied @{width}")
+            await set_theme(browser, "dark")
             await check(browser, "document.documentElement.scrollWidth <= window.innerWidth", f"no horizontal overflow {route} @{width} dark")
-            await browser.evaluate("document.querySelector('.quick-nav .theme-toggle').click()")
-            await poll(browser, "!document.documentElement.classList.contains('dark')", f"light theme restored @{width}")
+            await set_theme(browser, "light")
     await viewport(browser, 1440, 900)
 
     # --- Unblock recovery -------------------------------------------------------

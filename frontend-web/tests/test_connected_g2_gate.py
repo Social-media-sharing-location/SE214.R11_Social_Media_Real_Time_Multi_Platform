@@ -364,7 +364,10 @@ async def run(browser):
             await check(guest, "window.__geoCalls === 0", "AT-46 Place page makes zero GPS geolocation requests")
 
         async with chrome() as fallback_guest:
-            await fallback_guest.send("Page.addScriptToEvaluateOnNewDocument", {"source": GEO_COUNTER_SCRIPT})
+            fail_maps_script = """
+            window.google = { maps: { importLibrary: async () => { throw new Error('Google Maps blocked'); } } };
+            """
+            await fallback_guest.send("Page.addScriptToEvaluateOnNewDocument", {"source": GEO_COUNTER_SCRIPT + "\n" + fail_maps_script})
             await block_maps(fallback_guest)
             await navigate(fallback_guest, f"/places/{approved_place_id}", '[data-testid="place-directions-link"]')
             await poll(
