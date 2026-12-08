@@ -1,0 +1,100 @@
+"""Safety · numeric grounding · verify claims and rebuild answers from visible place facts."""
+
+import re
+from decimal import Decimal
+
+from app.safety.links import BARE_URL, clean_label, place_name_pattern, place_reference
+from app.safety.text import line_body_start, remove_empty_sections, sentences, visible_prose
+from app.tools.base import PlaceFacts
+
+# Matches "-4,5" and "+12", including a Unicode minus sign. Skips "many".
+_NUMBER = re.compile(r"[+\-\N{MINUS SIGN}]?\d+(?:[.,]\d+)?")
+# Matches "sao" or "reviews". Skips "km".
+_SCORE_UNIT = r"(?:điểm|sao|lượt|rating|score|stars?|reviews?)"
+# Matches "24/7" and "rating 4/5". Skips "4/5 stars" so it stays a numeric claim.
+_SLASH_NOTATION = re.compile(
+    rf"(?P<score>\b{_SCORE_UNIT}\b[: \t]+)?\b\d+/\d+\b(?![ \t]*{_SCORE_UNIT}\b)",
+    re.IGNORECASE,
+)
+
+
+def _numbers(text: str) -> set[Decimal]:
+    return {Decimal(token.replace(",", ".").replace("\N{MINUS SIGN}", "-")) for token in _NUMBER.findall(text)}
+
+
+def _filter_numbered_sentences(line: str, allowed: set[Decimal], place_names: re.Pattern[str]) -> str:
+    body_start = line_body_start(line)
+    kept = []
+    for sentence in sentences(line[body_start:]):
+        # Navigation, returned names and ordinary slash notation do not make numeric claims.
+        prose = place_names.sub(" ", " ".join(BARE_URL.sub(" ", sentence).split()))
+        prose = _SLASH_NOTATION.sub(lambda token: token[0] if token["score"] else " ", prose)
+        if _numbers(prose) <= allowed:
+            kept.append(sentence)
+    content = "".join(kept).strip()
+    if not content.strip(" \t*_~`#:"):
+        return ""
+    return line[:body_start] + content
+
+
+def _format_average(score: float) -> str:
+    return f"{score:.1f}".removesuffix(".0").replace(".", ",")
+
+
+def grounded_answer(places: list[PlaceFacts]) -> str:
+    if not places:
+        return "Mình chưa có dữ liệu địa điểm để xác nhận. Bạn muốn tìm theo tên hay khu vực nào?"
+    rows = []
+    for place in places:
+        rating = f"{place.rating:g} sao".replace(".", ",") if place.rating is not None else "chưa có điểm"
+        facts = [f"{rating}, {place.review_count} lượt đánh giá"]
+        address = ", ".join(
+            part for segment in clean_label(place.address or "").split(",") if (part := segment.strip())
+        )
+        if address:
+            facts.append(address)
+        averages = [
+            f"{name} {_format_average(item.average_score)}"
+            for item in place.attributes
+            if (name := clean_label(item.name))
+        ]
+        if averages:
+            facts.append(", ".join(averages))
+        labels = [label for item in place.aspects if (label := clean_label(item.label))]
+        if labels:
+            facts.append("Chủ đề review: " + ", ".join(labels))
+        rows.append(place_reference(place.link, clean_label(place.name)) + " · " + " · ".join(facts))
+    return "\n".join(rows)
+
+
+def _allowed_numbers(question: str, places: list[PlaceFacts]) -> set[Decimal]:
+    allowed = _numbers(question)
+    for place in places:
+        allowed.add(Decimal(place.review_count))
+        if place.rating is not None:
+            allowed.add(Decimal(str(place.rating)))
+        allowed.update(_numbers(place.price_level or ""))
+        # Catalog house numbers and districts are verified facts too.
+        allowed.update(_numbers(place.name))
+        allowed.update(_numbers(place.address or ""))
+        if place.area is not None:
+            allowed.update(_numbers(place.area.name or ""))
+        for attribute in place.attributes:
+            allowed.update(_numbers(_format_average(attribute.average_score)))
+    return allowed
+
+
+def verify_numbers(question: str, original_answer: str, places: list[PlaceFacts]) -> tuple[str, bool]:
+    allowed = _allowed_numbers(question, places)
+    numbered_names = [clean_label(place.name) for place in places if _NUMBER.search(place.name)]
+    place_names = place_name_pattern(numbered_names)
+    lines = [_filter_numbered_sentences(line, allowed, place_names) for line in original_answer.splitlines()]
+    answer = remove_empty_sections(lines)
+    original_prose = visible_prose(original_answer)
+    kept_prose = visible_prose(answer)
+    names = place_name_pattern([clean_label(place.name) for place in places])
+    # A surviving invitation cannot stand in for the place facts removed by numeric filtering.
+    lost_context = len(kept_prose) < len(original_prose) and (
+        len(kept_prose) * 2 < len(original_prose) or (bool(places) and not names.search(kept_prose))
+    )
+    return answer, lost_context
