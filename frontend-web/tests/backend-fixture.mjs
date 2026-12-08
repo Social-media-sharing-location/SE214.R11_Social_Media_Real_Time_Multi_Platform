@@ -2564,6 +2564,41 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
         valid(accessTokens.includes(optToken), 'Missing or invalid access token', 401, 'UNAUTHENTICATED');
         return optToken.replace('access-', '');
       };
+      if (path === '/api/chatbot/messages' && method === 'POST') {
+        entry.actor = resolveOptionalActor();
+        valid(entry.actor, 'Missing access token', 401);
+        valid(typeof body.message === 'string' && Array.isArray(body.history), 'Invalid chatbot message');
+        const places = [
+          { placeId: 'assistant-cafe-a', name: 'Cà phê Thư Viện', link: '/places/assistant-cafe-a', rating: 4.7,
+            reviewCount: 12, categoryId: 'cafe', area: { id: 'thu-duc', name: 'Thủ Đức' },
+            attributes: [{ attributeId: 'quiet-space', name: 'Không gian yên tĩnh', averageScore: 4.5 }],
+            aspects: [{ label: 'Yên tĩnh', praiseCount: 4, complaintCount: 0 }] },
+          { placeId: 'assistant-cafe-b', name: 'Góc Sách', link: '/places/assistant-cafe-b', rating: 4.5,
+            reviewCount: 8, categoryId: 'cafe', attributes: [], aspects: [] },
+        ];
+        entry.status = 200;
+        res.writeHead(200, {
+          'Content-Type': 'text/event-stream',
+          'Cache-Control': 'private, no-store, no-transform',
+          'X-Accel-Buffering': 'no',
+        });
+        const emit = (event, data) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+        emit('status', { message: 'Đang tìm quán...' });
+        // Leave the stream open between phases so the browser can observe progress and stop it.
+        let timer = setTimeout(() => {
+          emit('places', { places });
+          emit('places', { places: [places[0]] });
+          emit('comparison', { places });
+          emit('delta', { text: '**Gợi ý** ' });
+          timer = setTimeout(() => {
+            emit('delta', { text: '[Cà phê Thư Viện](/places/assistant-cafe-a).' });
+            emit('done', { usage: { promptTokens: 3, completionTokens: 5, totalTokens: 8 } });
+            res.end();
+          }, 500);
+        }, 1600);
+        res.once('close', () => clearTimeout(timer));
+        return;
+      }
       if (method === 'GET' && path === '/api/areas') {
         entry.actor = resolveOptionalActor();
         entry.status = 200;
