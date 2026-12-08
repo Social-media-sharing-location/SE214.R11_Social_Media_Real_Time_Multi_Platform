@@ -1,6 +1,7 @@
 """Refresh shared place profiles and reconstruct caller-visible profiles when blocks apply."""
 
 import json
+from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
@@ -64,15 +65,25 @@ class PublicPlaceEvidence:
     has_pending_analysis: bool
 
 
+@dataclass(frozen=True)
+class PublicAspectSummary:
+    label: str
+    praise_count: int
+    complaint_count: int
+
+
 class PlaceProfiles:
     def __init__(self, analysis: ReviewAnalysisService, store: RecommendationStore) -> None:
         self._analysis = analysis
         self._store = store
 
-    def public_evidence(self, place: PlaceInput) -> PublicPlaceEvidence:
+    def _public_analyses(self, place: PlaceInput) -> tuple[list[PlaceReview], dict[str, AnalyzedReview]]:
         # BR-09: unsolicited notifications only use identifiable PUBLIC evidence with a current analysis.
         reviews = public_reviews(place, set())
-        analyses = self._analysis.stored_analyses([place.taste_review(review) for review in reviews])
+        return reviews, self._analysis.stored_analyses([place.taste_review(review) for review in reviews])
+
+    def public_evidence(self, place: PlaceInput) -> PublicPlaceEvidence:
+        reviews, analyses = self._public_analyses(place)
         analyzed = [review for review in reviews if review.review_id in analyses]
         return PublicPlaceEvidence(
             _aggregate(analyzed, analyses),
@@ -80,6 +91,20 @@ class PlaceProfiles:
             {review.author_id for review in analyzed if review.author_id is not None},
             any((review.content or "").strip() and review.review_id not in analyses for review in reviews),
         )
+
+    def public_aspects(self, place: PlaceInput) -> list[PublicAspectSummary]:
+        # Reuse the current PUBLIC evidence read. Official attribute votes and private reviews
+        # cannot contribute to these AI praise/complaint counts.
+        reviews, analyses = self._public_analyses(place)
+        praise: Counter[str] = Counter()
+        complaints: Counter[str] = Counter()
+        for review in reviews:
+            if analyzed := analyses.get(review.review_id):
+                praise.update(aspect.aspect_key for aspect in analyzed.aspects if aspect.sentiment >= 0.3)
+                complaints.update(aspect.aspect_key for aspect in analyzed.aspects if aspect.sentiment <= -0.3)
+        keys = sorted(praise.keys() | complaints.keys(), key=lambda key: (-(praise[key] + complaints[key]), key))[:8]
+        labels = self._store.canonical_labels(set(keys))
+        return [PublicAspectSummary(labels[key], praise[key], complaints[key]) for key in keys if key in labels]
 
     def card_reviews(
         self, places: list[PlaceInput], blocked_ids: set[str], allowed_friends_reviews: set[str]
