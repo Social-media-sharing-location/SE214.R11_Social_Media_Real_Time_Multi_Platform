@@ -4,7 +4,7 @@ from typing import Any
 
 import httpx
 
-from app.ai import prompt
+from app.ai import privacy_prompt, prompt
 from app.ai.base import AiProviderError, AttributeOption
 from app.ai.http import embedding_values, post_json
 from app.config import Settings
@@ -32,6 +32,53 @@ _RESPONSE_SCHEMA: dict[str, Any] = {
     "required": ["aspects"],
 }
 
+_PRIVACY_SCHEMA: dict[str, Any] = {
+    "type": "OBJECT",
+    "properties": {
+        "hints": {
+            "type": "ARRAY",
+            "items": {
+                "type": "OBJECT",
+                "properties": {
+                    "kind": {"type": "STRING"},
+                    "evidence": {"type": "STRING"},
+                },
+                "required": ["kind", "evidence"],
+            },
+        }
+    },
+    "required": ["hints"],
+}
+
+
+def _generate_json(client: httpx.Client, settings: Settings, system: str, content: str, schema: dict[str, Any]) -> str:
+    # Luồng: 1. Gửi chỉ dẫn và dữ liệu vào Gemini. 2. Lấy văn bản JSON từ phản hồi.
+    # Bước 1: Gemini nhận chỉ dẫn hệ thống, dữ liệu riêng biệt và schema cho phản hồi.
+    body = {
+        "systemInstruction": {"parts": [{"text": system}]},
+        "contents": [{"role": "user", "parts": [{"text": content}]}],
+        "generationConfig": {
+            "temperature": 0,
+            "responseMimeType": "application/json",
+            "responseSchema": schema,
+        },
+    }
+    reply = post_json(
+        client,
+        "Gemini",
+        f"{BASE_URL}/models/{settings.gemini_chat_model}:generateContent",
+        {"x-goog-api-key": settings.gemini_api_key},
+        body,
+    )
+    # Bước 2: Lấy văn bản để lớp phân tích kiểm tra kết quả.
+    try:
+        text = reply["candidates"][0]["content"]["parts"][0]["text"]
+    except (KeyError, IndexError, TypeError) as missing:
+        raise AiProviderError("Gemini returned no text candidate") from missing
+    if not isinstance(text, str):
+        raise AiProviderError("Gemini returned no text candidate")
+    return text
+
 
 class GeminiAspectExtractor:
     def __init__(self, client: httpx.Client, settings: Settings) -> None:
@@ -51,34 +98,26 @@ class GeminiAspectExtractor:
         return self._settings.gemini_chat_model
 
     def extract(self, review_content: str, category_attributes: list[AttributeOption]) -> str:
-        body = {
-            "systemInstruction": {"parts": [{"text": prompt.SYSTEM}]},
-            "contents": [
-                {
-                    "role": "user",
-                    "parts": [{"text": prompt.user_message(review_content, category_attributes)}],
-                }
-            ],
-            "generationConfig": {
-                "temperature": 0,
-                "responseMimeType": "application/json",
-                "responseSchema": _RESPONSE_SCHEMA,
-            },
-        }
-        reply = post_json(
+        return _generate_json(
             self._client,
-            "Gemini",
-            f"{BASE_URL}/models/{self._settings.gemini_chat_model}:generateContent",
-            {"x-goog-api-key": self._settings.gemini_api_key},
-            body,
+            self._settings,
+            prompt.SYSTEM,
+            prompt.user_message(review_content, category_attributes),
+            _RESPONSE_SCHEMA,
         )
-        try:
-            text = reply["candidates"][0]["content"]["parts"][0]["text"]
-        except (KeyError, IndexError, TypeError) as missing:
-            raise AiProviderError("Gemini returned no text candidate") from missing
-        if not isinstance(text, str):
-            raise AiProviderError("Gemini returned no text candidate")
-        return text
+
+
+class GeminiIdentityHintDetector:
+    def __init__(self, client: httpx.Client, settings: Settings) -> None:
+        self._client = client
+        self._settings = settings
+
+    @property
+    def configured(self) -> bool:
+        return bool(self._settings.gemini_api_key.strip())
+
+    def detect(self, review_content: str) -> str:
+        return _generate_json(self._client, self._settings, privacy_prompt.SYSTEM, review_content, _PRIVACY_SCHEMA)
 
 
 class GeminiEmbeddingProvider:

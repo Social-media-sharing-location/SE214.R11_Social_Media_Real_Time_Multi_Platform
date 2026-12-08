@@ -2,10 +2,8 @@
 
 import hashlib
 import json
-from collections import OrderedDict, defaultdict
-from concurrent.futures import Future
+from collections import defaultdict
 from statistics import mean
-from threading import Lock
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -14,8 +12,7 @@ from app.analysis import parser
 from app.client.post_service import PostServiceUnavailableError, TasteInputSource
 from app.client.recommendation_inputs import PostRecommendationClient, RecommendationInputUnavailableError
 from app.errors import ApiError, ServiceUnavailableError
-
-_CACHE_SIZE = 256
+from app.review_assist.cache import DraftCache
 
 
 class ScoreSuggestion(BaseModel):
@@ -38,9 +35,7 @@ class ReviewAssistService:
         self._extractor = extractor
         self._places = places
         self._taste_input = taste_input
-        self._cache: OrderedDict[CacheKey, Suggestions] = OrderedDict()
-        self._in_flight: dict[CacheKey, Future[Suggestions]] = {}
-        self._lock = Lock()
+        self._cache = DraftCache[CacheKey, Suggestions]()
 
     def suggest(self, user_id: str, place_id: str, content: str) -> Suggestions:
         # Luồng: 1. Kiểm tra AI. 2. Đọc danh mục theo quyền người gọi. 3. Dùng cache hoặc phân tích và tính điểm.
@@ -70,39 +65,7 @@ class ReviewAssistService:
         # Băm cặp danh mục và nội dung để tái dùng kết quả mà không giữ toàn bộ bản nháp trong cache.
         # Catalog trong khóa giúp hết hiệu lực ngay khi thuộc tính của danh mục đổi.
         digest = hashlib.sha256(json.dumps([category_id, content]).encode("utf-8")).hexdigest()
-        return self._cached_scores((digest, tuple(options)), content, options)
-
-    def _cached_scores(self, key: CacheKey, content: str, options: list[AttributeOption]) -> Suggestions:
-        # Luồng: 1. Tìm cache hoặc lượt phân tích đang chạy. 2. Chia sẻ kết quả và giới hạn cache.
-        # Bước 1: Kiểm tra cache và giữ quyền phân tích bản nháp trong cùng một lần khóa.
-        with self._lock:
-            if key in self._cache:
-                self._cache.move_to_end(key)
-                return self._cache[key]
-            pending = self._in_flight.get(key)
-            if pending is None:
-                future: Future[Suggestions] = Future()
-                self._in_flight[key] = future
-        # Các request trùng bản nháp chia sẻ một lần gọi để tránh tốn phí AI. Bản nháp khác vẫn chạy song song.
-        if pending is not None:
-            return pending.result()
-
-        # Bước 2: Chia sẻ kết quả với các request đang chờ. Lỗi AI có thể thử lại ở lần gọi sau.
-        try:
-            suggestions = self._extract_scores(content, options)
-        except Exception as failure:
-            future.set_exception(failure)
-            raise
-        else:
-            with self._lock:
-                self._cache[key] = suggestions
-                if len(self._cache) > _CACHE_SIZE:
-                    self._cache.popitem(last=False)
-            future.set_result(suggestions)
-            return suggestions
-        finally:
-            with self._lock:
-                del self._in_flight[key]
+        return self._cache.get_or_compute((digest, tuple(options)), lambda: self._extract_scores(content, options))
 
     def _extract_scores(self, content: str, options: list[AttributeOption]) -> Suggestions:
         # Luồng: 1. Trích xuất và kiểm tra bằng ABSA SE214-80. 2. Gộp các nhận xét hợp lệ thành điểm sao.
