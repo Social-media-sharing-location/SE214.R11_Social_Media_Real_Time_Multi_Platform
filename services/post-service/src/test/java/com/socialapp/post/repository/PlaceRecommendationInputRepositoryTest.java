@@ -70,7 +70,7 @@ class PlaceRecommendationInputRepositoryTest {
         var last = repository.page(first.nextCursor(), 1);
         assertThat(last.places()).extracting(Place::placeId).containsExactly("b");
         assertThat(last.nextCursor()).isNull();
-        assertThat(last.places().getFirst().reviews()).isEmpty();
+        assertThat(last.places().get(0).reviews()).isEmpty();
     }
 
     @Test
@@ -83,7 +83,7 @@ class PlaceRecommendationInputRepositoryTest {
         review("deleted", "deleted-author", "PUBLIC", "DELETED", 1, 3);
         jdbc.update("insert into REC_INPUT.community_ratings values ('new', 3), ('new', 5)");
 
-        var result = repository.page("", 100).places().getFirst();
+        var result = repository.page("", 100).places().get(0);
         assertThat(result.reviewCount()).isEqualTo(2);
         // Community mean 4; weight is 1 + log2(3). The 5/5 FRIENDS review has weight 1.
         assertThat(result.rating()).isCloseTo(4.2789, within(0.0001));
