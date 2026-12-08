@@ -54,7 +54,7 @@ class Agent:
                 messages.append(Message("tool", result.model_text(), tool_call=call))
                 if result.error is None:
                     results.append(result)
-                    yield ProgressEvent(result.kind, {"places": [place.payload() for place in result.places]})
+                    yield ProgressEvent(result.kind, result.event_payload())
 
         output = Output(question, answer, results)
         await self._safety.run(output)

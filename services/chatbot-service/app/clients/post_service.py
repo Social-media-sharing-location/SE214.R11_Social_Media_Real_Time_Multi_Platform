@@ -28,8 +28,12 @@ class PostService:
         return parse(list[Area], await self._reader.get("/api/areas", caller))
 
     async def search(self, caller: str, params: dict[str, Any]) -> list[Place]:
-        payload = await self._reader.get("/api/places", caller, size=6, **params)
-        return [place for row in parse(PlacePage, payload).content if (place := row.visible_place()) is not None][:6]
+        rows = await self.catalog_search(caller, params, size=6)
+        return [place for row in rows if (place := row.visible_place()) is not None][:6]
+
+    async def catalog_search(self, caller: str, params: dict[str, Any], *, size: int) -> list[CatalogPlace]:
+        payload = await self._reader.get("/api/places", caller, size=size, **params)
+        return parse(PlacePage, payload).content
 
     async def place(self, caller: str, place_id: str) -> Place | None:
         data = await self._reader.get(f"/api/places/{place_id}", caller)

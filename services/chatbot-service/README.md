@@ -75,10 +75,30 @@ Modules can import peers and lower layers, including shared modules.
 | Command | `app/tools/` | Bind each model-selectable action to a validated argument schema and caller-scoped operation. |
 | Chain of Responsibility | `app/safety/chain.py`, `input_filters.py`, `output_filters.py` | Apply admission and answer checks in an explicit order. |
 
+### Tools
+
+| Tool | Purpose |
+| --- | --- |
+| `search_places` | Search caller-visible catalog places by area, category and other filters. |
+| `place_details` | Read verified facts and caller-visible reviews for one place. |
+| `my_recommendations` | Read the caller's personalized recommendations. |
+| `compare_places` | Compare two to four places using verified facts. |
+| `plan_itinerary` | Rank catalog places for two to four activities in one area and propose an outing. |
+
+The itinerary keeps the requested activity order by default. It offers a
+second order when the same stops can save at least 1 km or 20% of the total
+haversine distance. Missing stops have `place: null`, and distances connect
+consecutive found stops. A route with fewer than two found stops has
+`mapsUrl: null`. Directions URLs use only catalog coordinates and appear
+in the structured event. [Google Maps URL format](https://developers.google.com/maps/documentation/urls/get-started#directions-action)
+
+### Events
+
 | Event | JSON fields |
 | --- | --- |
 | `status` | `message` |
 | `places`, `comparison` | `places` with place IDs, names, links, ratings, review counts, official attributes and AI aspects |
+| `itinerary` | `stops` (each with `activity`, `categoryId` and place facts or `place: null`), `legKm`, `totalKm`, `mapsUrl`, and optional `alternative` with the same route fields |
 | `delta` | `text` |
 | `done` | `usage.promptTokens`, `usage.completionTokens`, `usage.totalTokens` |
 | `error` | `code` such as `AI_NOT_CONFIGURED`, `QUOTA_EXCEEDED`, `AI_UNAVAILABLE`, `INVALID_MESSAGE` or `TURN_IN_PROGRESS` |

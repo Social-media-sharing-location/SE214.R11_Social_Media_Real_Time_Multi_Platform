@@ -6,7 +6,7 @@ from typing import Any, Literal
 
 from app.llm.base import Usage
 
-EventName = Literal["status", "places", "comparison", "delta", "done", "error"]
+EventName = Literal["status", "places", "comparison", "itinerary", "delta", "done", "error"]
 
 
 def encode_event(name: EventName, data: dict[str, Any]) -> str:

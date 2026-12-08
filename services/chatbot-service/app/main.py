@@ -27,6 +27,7 @@ from app.tools.base import ToolRegistry
 from app.tools.compare_places import ComparePlaces
 from app.tools.my_recommendations import MyRecommendations
 from app.tools.place_details import PlaceDetails
+from app.tools.plan_itinerary import PlanItinerary
 from app.tools.search_places import SearchPlaces
 
 
@@ -76,7 +77,11 @@ def create_app(
             model = chat_model or _model(settings, providers)
             details = PlaceDetails(post, recommendations)
             tools = ToolRegistry(
-                SearchPlaces(post), details, MyRecommendations(recommendations), ComparePlaces(details)
+                SearchPlaces(post),
+                details,
+                MyRecommendations(recommendations),
+                ComparePlaces(details),
+                PlanItinerary(post, recommendations),
             )
             app.state.chat_inputs = Chain(
                 MessageLength(settings.chatbot_message_limit),

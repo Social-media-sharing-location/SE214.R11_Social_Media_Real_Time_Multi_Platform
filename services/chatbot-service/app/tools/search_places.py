@@ -2,11 +2,10 @@
 
 import re
 import unicodedata
-from typing import Literal
 
 from pydantic import Field
 
-from app.clients.models import Identifier, Rating
+from app.clients.models import CategoryId, Identifier, Rating
 from app.clients.post_service import PostService
 from app.tools.base import Arguments, Command, PlaceFacts, ToolResult
 
@@ -14,17 +13,29 @@ from app.tools.base import Arguments, Command, PlaceFacts, ToolResult
 _AREA_SEPARATOR = re.compile(r"[^a-z0-9]+")
 # Matches "quan " in "quan 1". Skips "quan" in "pho quan".
 _AREA_PREFIX = re.compile(r"^(tp |thanh pho |quan |huyen )")
+# Matches district abbreviations such as "q1" and "q 1". Skips non-numeric area names.
+_DISTRICT_SHORT = re.compile(r"^q ?([0-9]+)$")
 
 
 def _area_key(value: str) -> str:
     folded = unicodedata.normalize("NFD", value.casefold().replace("đ", "d"))
     words = _AREA_SEPARATOR.sub(" ", "".join(char for char in folded if not unicodedata.combining(char))).strip()
+    if match := _DISTRICT_SHORT.fullmatch(words):
+        return match[1]
     return _AREA_PREFIX.sub("", words)
+
+
+async def resolve_area(post: PostService, caller: str, value: str) -> str | None:
+    wanted = _area_key(value)
+    matches = [
+        area.id for area in await post.areas(caller) if value.casefold() == area.id or wanted == _area_key(area.name)
+    ]
+    return matches[0] if len(matches) == 1 else None
 
 
 class SearchArguments(Arguments):
     q: str | None = Field(default=None, min_length=1, max_length=160)
-    category_id: Literal["cafe", "restaurant-food", "fashion-store"] | None = Field(default=None, alias="categoryId")
+    category_id: CategoryId | None = Field(default=None, alias="categoryId")
     area_id: str | None = Field(default=None, alias="areaId", min_length=1, max_length=80)
     attribute_ids: list[Identifier] | None = Field(default=None, alias="attributeIds", min_length=1, max_length=5)
     min_rating: Rating | None = Field(default=None, alias="minRating")
@@ -46,14 +57,10 @@ class SearchPlaces(Command[SearchArguments]):
     async def run(self, caller: str, arguments: SearchArguments) -> ToolResult:
         params = arguments.model_dump(by_alias=True, exclude={"area_id", "attribute_ids"}, exclude_none=True)
         if arguments.area_id:
-            wanted = _area_key(arguments.area_id)
-            areas = await self._post.areas(caller)
-            matches = [
-                area.id for area in areas if arguments.area_id.casefold() == area.id or wanted == _area_key(area.name)
-            ]
-            if len(matches) != 1:
+            area_id = await resolve_area(self._post, caller, arguments.area_id)
+            if area_id is None:
                 return ToolResult(error="UNKNOWN_OR_AMBIGUOUS_AREA")
-            params["areaIds"] = matches[0]
+            params["areaIds"] = area_id
         if arguments.attribute_ids:
             params["attributeIds"] = ",".join(arguments.attribute_ids)
         return ToolResult(
