@@ -430,6 +430,14 @@
   background: var(--accent);
 }
 
+.proactiveToggle {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: fit-content;
+  cursor: pointer;
+}
+
 .drawerBody, .savedList {
   display: grid;
   gap: 0.75rem;

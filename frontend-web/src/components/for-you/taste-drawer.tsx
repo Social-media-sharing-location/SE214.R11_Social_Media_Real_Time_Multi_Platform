@@ -1,8 +1,9 @@
 import Link from "next/link";
 import { Bookmark, ChevronDown, Sparkles } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { TasteProfile } from "@/components/taste-profile";
 import type { CopyKey, Locale } from "@/lib/i18n";
+import { getProactivePreference, setProactivePreference } from "@/lib/recommendation-api";
 import type { LearnedModel, PlaceSummary } from "@/lib/recommendation-contract";
 import { percent } from "@/lib/taste-contract";
 import { placeHref, PlaceIcon } from "./place-cards";
@@ -51,6 +52,51 @@ function SavedList({ places, pending, onRemove, t, numbers }: {
   );
 }
 
+function ProactiveToggle({ t }: { t: Translate }) {
+  const [enabled, setEnabled] = useState<boolean | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    getProactivePreference(controller.signal).then(
+      value => { if (!controller.signal.aborted) setEnabled(value); },
+      () => { if (!controller.signal.aborted) setFailed(true); },
+    );
+    return () => controller.abort();
+  }, [attempt]);
+
+  async function save(value: boolean) {
+    setSaving(true);
+    setFailed(false);
+    try {
+      setEnabled(await setProactivePreference(value));
+    } catch {
+      setFailed(true);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div>
+      <label className={styles.proactiveToggle}>
+        <input type="checkbox" role="switch" checked={enabled ?? false} disabled={enabled === null || saving}
+          onChange={event => void save(event.currentTarget.checked)} />
+        {t("forYou.proactive")}
+      </label>
+      {failed && <p className={styles.caption} role="alert">
+        {t(enabled === null ? "forYou.proactiveLoadError" : "forYou.proactiveSaveError")}
+        {enabled === null && <> <button type="button" className="underline" onClick={() => {
+          setFailed(false);
+          setAttempt(attempt + 1);
+        }}>{t("forYou.proactiveRetry")}</button></>}
+      </p>}
+    </div>
+  );
+}
+
 export function TasteDrawer({ confidence, model, receivedAt, locale, saved, pending, onRemove, onCorrection, t, numbers }: {
   confidence: number | null;
   model?: LearnedModel | null;
@@ -87,6 +133,7 @@ export function TasteDrawer({ confidence, model, receivedAt, locale, saved, pend
       </summary>
       {opened && <div className={styles.drawerBody}>
         <p className={styles.caption}>{t("forYou.confidenceHint")}</p>
+        <ProactiveToggle t={t} />
         <TasteProfile onCorrection={onCorrection} />
         <SavedList places={saved} pending={pending} onRemove={onRemove} t={t} numbers={numbers} />
       </div>}

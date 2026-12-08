@@ -4,6 +4,7 @@ from collections.abc import Callable, Iterator
 from datetime import datetime
 from itertools import batched
 from typing import Protocol
+from urllib.parse import quote
 
 import httpx
 from pydantic import Field
@@ -36,6 +37,10 @@ class PlaceInput(_Dto):
     longitude: float | None = None
     price_level: str | None = None
     reviews: list[PlaceReview]
+
+    def is_active(self) -> bool:
+        # BR-37 / BR-40 mirror the catalog filter at the service boundary.
+        return self.record_status == "ACTIVE" and self.business_status == "ACTIVE" and self.merged_into_place_id is None
 
     def taste_review(self, review: PlaceReview) -> TasteReview:
         """The shared SE214-80 analysis input carries no author or visibility."""
@@ -70,6 +75,15 @@ class VisiblePost(_Dto):
 
 class VisiblePostBatch(_Dto):
     data: list[VisiblePost]
+
+
+class PublishedPost(_Dto):
+    place_id: str | None = None
+    publish_status: str | None = None
+
+
+class PublishedPostReply(_Dto):
+    data: PublishedPost
 
 
 class RecommendationInputUnavailableError(Exception):
@@ -107,6 +121,21 @@ class PostRecommendationClient:
                 if page.next_cursor == cursor:
                     raise ValueError("Pagination did not advance")
                 cursor = page.next_cursor
+        except Exception as failure:
+            raise RecommendationInputUnavailableError(type(failure).__name__) from failure
+
+    def published_place(self, post_id: str, owner_id: str) -> str | None:
+        # Moderation also publishes pending SHAREs, which the internal taste-input read does not return.
+        # Use the existing typed reader in the owner context carried by the moderation event.
+        try:
+            response = self._http.get(
+                f"{self._base_url()}/api/posts/{quote(post_id, safe='')}", headers={"X-User-Id": owner_id}
+            )
+            if response.status_code == 404:
+                return None
+            response.raise_for_status()
+            post = PublishedPostReply.model_validate(response.json()).data
+            return post.place_id if post.publish_status == "PUBLISHED" else None
         except Exception as failure:
             raise RecommendationInputUnavailableError(type(failure).__name__) from failure
 

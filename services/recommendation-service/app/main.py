@@ -1,9 +1,11 @@
 """Application wiring: settings -> database -> AI providers -> services -> HTTP routes."""
 
+import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import timedelta
+from threading import Event
 from typing import Any
 
 import httpx
@@ -17,6 +19,7 @@ from app.analysis.claims import AnalysisClaims
 from app.analysis.service import ReviewAnalysisService
 from app.analysis.store import AnalysisStore
 from app.client.post_service import PostTasteClient, TasteInputSource
+from app.client.proactive_kafka import ProactiveKafka
 from app.client.recommendation_inputs import (
     PlaceInputSource,
     PostRecommendationClient,
@@ -28,6 +31,8 @@ from app.db import SessionFactory, make_engine, make_session_factory
 from app.errors import install_error_handlers
 from app.recommendations.candidates import Composite, Friends, Nearby, NewPlaces, Quality, TasteMatch
 from app.recommendations.place_profiles import PlaceProfiles
+from app.recommendations.proactive import PLACE_MODERATION, POST_CREATED, ProactiveRecommendations, TopicDispatcher
+from app.recommendations.proactive_store import ProactiveStore
 from app.recommendations.router import router as recommendation_router
 from app.recommendations.service import RecommendationService
 from app.recommendations.store import RecommendationStore
@@ -75,26 +80,57 @@ def create_app(
         analysis = ReviewAnalysisService(
             extractor, embeddings, canonicalizer, AnalysisStore(sessions), claims, settings.taste_max_new_analyses
         )
-        app.state.sessions = sessions
-        app.state.taste_service = TasteProfileService(
-            post_service or PostTasteClient(post_http, directory.post_service_url), analysis, canonicalizer, sessions
+        taste_input = post_service or PostTasteClient(post_http, directory.post_service_url)
+        post_catalog = PostRecommendationClient(post_http, directory.post_service_url)
+        catalog = place_input or post_catalog
+        relationship_input = relationships or UserRecommendationClient(
+            post_http, lambda: directory.resolve("USER-SERVICE")
         )
+        app.state.sessions = sessions
+        taste = TasteProfileService(taste_input, analysis, canonicalizer, sessions)
+        app.state.taste_service = taste
         store = RecommendationStore(sessions)
+        profiles = PlaceProfiles(analysis, store)
         app.state.training_service, active_model = compose_training(sessions)
         app.state.retrain_token = settings.recommendation_retrain_token.get_secret_value()
         app.state.recommendation_service = RecommendationService(
-            app.state.taste_service,
-            place_input or PostRecommendationClient(post_http, directory.post_service_url),
-            relationships or UserRecommendationClient(post_http, lambda: directory.resolve("USER-SERVICE")),
-            PlaceProfiles(analysis, store),
+            taste,
+            catalog,
+            relationship_input,
+            profiles,
             Composite(TasteMatch(), Quality(), Nearby(), Friends(), NewPlaces()),
             store,
             active_model.get,
         )
+        proactive_store = ProactiveStore(sessions)
+        proactive = ProactiveRecommendations(
+            proactive_store,
+            taste_input,
+            catalog,
+            post_catalog.published_place,
+            profiles,
+            taste,
+            relationship_input,
+            active_model.get,
+        )
+        app.state.proactive_service = proactive
         registration = await eureka.register(settings) if settings.eureka_enabled else None
+        stop = Event()
+        worker = None
+        if settings.kafka_enabled:
+            dispatcher = TopicDispatcher()
+            dispatcher.subscribe(PLACE_MODERATION, proactive.moderation)
+            dispatcher.subscribe(POST_CREATED, proactive.post_created)
+            kafka = ProactiveKafka(
+                settings.kafka_bootstrap_servers, dispatcher, proactive.deliver_next, proactive.retry_next
+            )
+            worker = asyncio.create_task(asyncio.to_thread(kafka.run, stop))
         try:
             yield
         finally:
+            if worker is not None:
+                stop.set()
+                await worker
             if registration is not None:
                 await registration.stop()
             post_http.close()

@@ -28,6 +28,7 @@ class AspectEvidence:
     label: str
     positive_reviews: int
     contribution: float
+    key: str
 
 
 @dataclass(frozen=True)
@@ -97,7 +98,7 @@ def aspect_matches(
         contribution = match * weights[key] / weight
         total += contribution
         if contribution > 0 and aspect.positive_reviews:
-            evidence.append(AspectEvidence(preference.label, aspect.positive_reviews, contribution))
+            evidence.append(AspectEvidence(preference.label, aspect.positive_reviews, contribution, key))
     return total, tuple(sorted(evidence, key=lambda item: (-item.contribution, item.label)))
 
 

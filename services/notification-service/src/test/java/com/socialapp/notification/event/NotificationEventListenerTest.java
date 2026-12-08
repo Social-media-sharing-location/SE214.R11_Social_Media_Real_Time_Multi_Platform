@@ -4,8 +4,10 @@ import com.socialapp.common.event.ChatRequestEvent;
 import com.socialapp.common.event.CommentCreatedEvent;
 import com.socialapp.common.event.FollowEvent;
 import com.socialapp.common.event.FriendRequestEvent;
+import com.socialapp.common.event.KafkaTopics;
 import com.socialapp.common.event.MessageEvent;
 import com.socialapp.common.event.PlaceModerationEvent;
+import com.socialapp.common.event.PlaceRecommendationEvent;
 import com.socialapp.common.event.PostDiscardedEvent;
 import com.socialapp.common.event.PostTaggedEvent;
 import com.socialapp.common.event.ReactionEvent;
@@ -14,6 +16,7 @@ import com.socialapp.notification.document.NotificationType;
 import com.socialapp.notification.dto.NotificationResponse;
 import com.socialapp.notification.repository.NotificationRepository;
 import com.socialapp.notification.service.NotificationService;
+import org.apache.kafka.common.header.internals.RecordHeaders;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -21,8 +24,10 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.dao.DuplicateKeyException;
+import org.springframework.kafka.support.serializer.JsonDeserializer;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Optional;
 
@@ -36,7 +41,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * Unit tests for NotificationEventListener's six @KafkaListener methods,
+ * Unit tests for NotificationEventListener's @KafkaListener methods,
  * invoked directly (no real Kafka broker). Wraps a real NotificationService
  * around a mocked repository + SimpMessagingTemplate so both the "was a
  * notification created" outcome and its exact recipient/actor/type/message
@@ -50,6 +55,32 @@ class NotificationEventListenerTest {
 
     private SimpMessagingTemplate messagingTemplate;
     private NotificationEventListener listener;
+
+    @Test
+    void deserializesPythonRecommendationAndNotifiesItsRecipient() {
+        var headers = new RecordHeaders().add("__TypeId__",
+                "com.socialapp.common.event.PlaceRecommendationEvent".getBytes(StandardCharsets.UTF_8));
+        byte[] json = """
+                {"eventId":"e1","recipientId":"minh","placeId":"quiet-cafe",
+                 "placeName":"Cà phê Lặng","reason":"được khen yên tĩnh",
+                 "occurredAt":"2026-11-28T00:00:00+00:00"}
+                """.getBytes(StandardCharsets.UTF_8);
+        when(notificationRepository.insert(any(Notification.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+
+        try (var deserializer = new JsonDeserializer<PlaceRecommendationEvent>()) {
+            deserializer.addTrustedPackages("com.socialapp.common.event");
+            listener.onPlaceRecommendation(deserializer.deserialize(KafkaTopics.PLACE_RECOMMENDATION, headers, json));
+        }
+
+        var inserted = ArgumentCaptor.forClass(Notification.class);
+        verify(notificationRepository).insert(inserted.capture());
+        assertThat(inserted.getValue().getType()).isEqualTo(NotificationType.PLACE_RECOMMENDATION);
+        assertThat(inserted.getValue().getRecipientId()).isEqualTo("minh");
+        assertThat(inserted.getValue().getActorId()).isNull();
+        assertThat(inserted.getValue().getTargetId()).isEqualTo("quiet-cafe");
+        assertThat(inserted.getValue().getCreatedAt()).isEqualTo(Instant.parse("2026-11-28T00:00:00Z"));
+    }
 
     @BeforeEach
     void setUp() {

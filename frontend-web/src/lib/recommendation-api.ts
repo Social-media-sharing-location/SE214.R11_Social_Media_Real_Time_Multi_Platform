@@ -56,6 +56,20 @@ export function createRecommendationApi(client: RequestClient) {
     });
   }
 
+  async function readProactivePreference(options?: RequestOptions): Promise<boolean> {
+    const result = await client.request<{ enabled?: unknown } | null>("/api/recommendations/me/proactive", options);
+    if (typeof result?.enabled !== "boolean") throw new ApiError("Invalid proactive preference response.", 502);
+    return result.enabled;
+  }
+
+  function getProactivePreference(signal?: AbortSignal): Promise<boolean> {
+    return readProactivePreference({ signal });
+  }
+
+  function setProactivePreference(enabled: boolean): Promise<boolean> {
+    return readProactivePreference({ method: "PUT", body: { enabled } });
+  }
+
   async function logRecommendationEvents(
     modelVersion: string, events: RecommendationEvent[], requestId?: string,
   ): Promise<void> {
@@ -69,11 +83,11 @@ export function createRecommendationApi(client: RequestClient) {
 
   return {
     getRecommendations, dismissRecommendation, undoRecommendationDismissal, getSavedPlaces, setSavedPlace,
-    logRecommendationEvents,
+    logRecommendationEvents, getProactivePreference, setProactivePreference,
   };
 }
 
 export const {
   getRecommendations, dismissRecommendation, undoRecommendationDismissal, getSavedPlaces, setSavedPlace,
-  logRecommendationEvents,
+  logRecommendationEvents, getProactivePreference, setProactivePreference,
 } = createRecommendationApi(api);

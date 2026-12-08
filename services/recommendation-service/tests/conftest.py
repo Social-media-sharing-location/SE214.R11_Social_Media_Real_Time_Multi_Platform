@@ -22,7 +22,9 @@ TEST_DATABASE = os.environ.get("RECOMMENDATION_TEST_DB", "recommendation_test")
 
 @pytest.fixture(scope="session")
 def settings() -> Settings:
-    return Settings(db_name=TEST_DATABASE, eureka_enabled=False, post_service_url="http://post-service.invalid")
+    return Settings(
+        db_name=TEST_DATABASE, eureka_enabled=False, kafka_enabled=False, post_service_url="http://post-service.invalid"
+    )
 
 
 def _ensure_database(settings: Settings) -> None:
@@ -53,7 +55,9 @@ def sessions(engine: Engine) -> Iterator[sessionmaker[Session]]:
             text(
                 "truncate analysis_claim, user_taste_vector, user_aspect_override, review_aspect, "
                 "review_analysis, canonical_aspect, place_ai_profile, recommendation_dismissal, "
-                "recommendation_saved_place, recommendation_event, recommendation_impression, ranking_model cascade"
+                "recommendation_saved_place, recommendation_event, recommendation_impression, ranking_model, "
+                "proactive_preference, proactive_input_event, proactive_place_approval, proactive_notification, "
+                "proactive_place_retry cascade"
             )
         )
     yield make_session_factory(engine)

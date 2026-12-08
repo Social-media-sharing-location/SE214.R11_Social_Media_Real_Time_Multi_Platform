@@ -63,7 +63,7 @@ export type ResolvedPlaceSummary = PlaceDetail & { rating?: number | null; revie
 const subscribeSession = (listener: () => void) => api.subscribe(listener);
 const sessionSnapshot = () => api.getSession();
 const serverSessionSnapshot = () => null;
-type NotificationView = { id: string; actorId?: string; name: string; href: string; text: string; detail: string; unread: boolean };
+type NotificationView = { id: string; actorId?: string; type: string; name: string; href: string; text: string; detail: string; unread: boolean };
 type PendingSend = { clientMessageId: string; ownIdentityId: string; text: string; mediaUrl?: string; knownIds: Set<string>; resolve: () => void; reject: (error: Error) => void; timeout: ReturnType<typeof setTimeout> };
 const query = (values: Record<string, string | number>) => new URLSearchParams(Object.entries(values).map(([key, value]) => [key, String(value)])).toString();
 const unique = <T extends { id: string }>(items: T[]) => [...new Map(items.map(item => [item.id, item])).values()];
@@ -517,7 +517,10 @@ function useSocialState() {
       const name = fpTarget && item.actorId === fpTarget.fanpageId
         ? (fanpageProfileCache.current.get(fpTarget.fanpageId)?.name || "Fanpage")
         : (profileCache.current.get(item.actorId || "")?.name || "Thông báo");
-      return { id: item.id, actorId: item.actorId ?? undefined, name, href, text: item.message || item.type, detail: new Date(item.createdAt).toLocaleString("vi"), unread: !item.read };
+      return {
+        id: item.id, actorId: item.actorId ?? undefined, type: item.type, name, href,
+        text: item.message || item.type, detail: new Date(item.createdAt).toLocaleString("vi"), unread: !item.read,
+      };
     }));
   }, [ensureProfiles, ensureFanpageProfile]);
   const refreshNotifications = useCallback(async () => { await renderNotifications(await pages<NotificationDto>("/api/notifications/me")); }, [renderNotifications]);

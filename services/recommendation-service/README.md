@@ -169,3 +169,26 @@ GEMINI_API_KEY=... python -m pytest tests/test_live_gemini.py   # real Gemini ca
 
 Without an API key the service still serves stored analyses and reports `aiConfigured=false`; it never invents AI output.
 Keys come only from the environment and are never logged.
+
+## SE214-85 · Gợi ý chủ động
+
+- Worker Kafka đọc `place-moderation-events` và `post-created-events`. Đặt `KAFKA_ENABLED=false` để tắt worker
+  (các API vẫn hoạt động), và dùng `KAFKA_BOOTSTRAP_SERVERS` cho địa chỉ broker, mặc định `localhost:9092`.
+  Worker khởi động nền và thử lại khi broker chưa sẵn sàng. Khi nhóm consumer chưa có offset, worker đọc từ đầu
+  để ghi nhận thời gian duyệt từ dữ liệu Kafka còn lưu.
+- Quán phải còn hoạt động và được duyệt trong **14 ngày** gần nhất (`NEW_PLACE_WINDOW`). Ví dụ, lượt duyệt từ
+  đúng 14 ngày trước đã hết hạn. Chỉ xét khi có ít nhất **2 bài review PUBLIC** có tác giả xác định và phân tích
+  khớp với nội dung hiện tại (`MIN_ANALYZED_REVIEWS`). Một bài PUBLIC và một bài FRIENDS chỉ tính là một.
+- Dùng cùng bộ tính điểm và trọng số đang dùng trên For You, kể cả mô hình đã học khi được kích hoạt. Tier
+  **Rất hợp gu** của cả hai luồng yêu cầu cosine ≥ 0,65 và điểm khía cạnh ≥ 0,50. Ví dụ, 0,70 và 0,60 đạt;
+  0,64 và 0,60 chưa đạt. Thông báo dựa vào khía cạnh tích cực đóng góp mạnh nhất, dùng câu cố định để bảo vệ
+  danh tính tác giả (BR-09).
+- Mỗi người nhận tối đa **1 thông báo mỗi ngày UTC** (`MAX_PER_DAY`) và chỉ một lần cho mỗi quán. Bỏ qua
+  quán đã review hoặc đã ẩn, và bỏ qua khi có Block với bất kỳ tác giả PUBLIC nào góp vào bằng chứng.
+  Worker chỉ xét người đã có vector gu (được tạo khi mở Gu của bạn hoặc For You).
+- `GET/PUT /api/recommendations/me/proactive` đọc và lưu `{"enabled": true|false}` cho người gọi.
+  Mặc định bật. Khi nhận được phản hồi lưu tắt, các lượt gửi tiếp theo bị chặn, kể cả bản ghi đang chờ gửi.
+- Migration `0005` lưu ID đầu vào đã xử lý, thời gian duyệt, tùy chọn và outbox `proactive_notification`.
+  Với `PostCreatedEvent`, ID bài viết định danh lượt đăng. Offset chỉ commit sau giao dịch PostgreSQL.
+  Outbox giữ nguyên `eventId` khi gửi lại và đặt `sent_at` sau khi nhận ACK. notification-service dùng
+  `eventId` chống trùng và hiển thị thông báo trên trang quán.

@@ -79,7 +79,7 @@ function renderChildren(node) {
   return { ...node, props: { ...node.props, children: renderChildren(node.props?.children) } };
 }
 
-function setup({ locale = "vi", learnedModel } = {}) {
+function setup({ locale = "vi", learnedModel, preference = { enabled: true } } = {}) {
   const harness = hookHarness();
   const items = ["Lặng", "Góc Sách"].map(name => ({
     placeId: name, name, categoryId: "cafe", categoryName: "Cà phê", rating: 4.7,
@@ -100,6 +100,12 @@ function setup({ locale = "vi", learnedModel } = {}) {
   let confirmUndo;
   let locationCallback;
   const api = {
+    getProactivePreference: async () => preference.enabled,
+    setProactivePreference: async enabled => {
+      writes.push(["proactive", enabled]);
+      preference.enabled = enabled;
+      return enabled;
+    },
     getRecommendations: async query => {
       queries.push(query);
       return { items, surprise: null, profileConfidence: 0.4, modelVersion: "test", learnedModel };
@@ -128,6 +134,7 @@ function setup({ locale = "vi", learnedModel } = {}) {
     "./for-you/taste-drawer": renderModule("for-you/taste-drawer.tsx", {
       react: harness.react,
       "@/lib/taste-contract": { percent: value => Math.round(value * 100) },
+      "@/lib/recommendation-api": api,
     }),
   };
   const { ForYouRecommendations } = renderModule("for-you-recommendations.tsx", {
@@ -156,7 +163,7 @@ function setup({ locale = "vi", learnedModel } = {}) {
     await harness.flush();
   }
   return {
-    start, render, queries, writes, items,
+    start, render, queries, writes, items, flush: harness.flush,
     confirmHide: () => confirmHide(),
     confirmUndo: () => confirmUndo(),
     requestLocation: () => locationCallback,
@@ -184,6 +191,34 @@ test("the collapsed taste drawer shows localized model status only for an active
     assert.equal(drawer.props.open, undefined);
     assert.ok(byText(find(drawer, node => node.type === "summary"), "span", label));
   }
+});
+
+test("the taste drawer loads a default-on switch, saves opt-out and reloads the saved value", async () => {
+  const preference = { enabled: true };
+  const toggle = tree => find(tree, node => node.props?.role === "switch");
+  async function open(ui) {
+    await ui.start();
+    assert.equal(toggle(renderChildren(ui.render().drawer)), undefined);
+    ui.render().drawer.props.onToggle({ currentTarget: { open: true } });
+    const loading = renderChildren(ui.render().drawer);
+    assert.ok(byText(loading, "label", "Báo khi có quán mới hợp gu"));
+    assert.equal(toggle(loading).props.disabled, true);
+    await ui.flush();
+  }
+
+  const ui = setup({ preference });
+  await open(ui);
+  const input = toggle(renderChildren(ui.render().drawer));
+  assert.equal(input.props.checked, true);
+  assert.equal(input.props.disabled, false);
+  input.props.onChange({ currentTarget: { checked: false } });
+  await settle();
+  assert.equal(toggle(renderChildren(ui.render().drawer)).props.checked, false);
+  assert.deepEqual(ui.writes, [["proactive", false]]);
+
+  const reopened = setup({ preference });
+  await open(reopened);
+  assert.equal(toggle(renderChildren(reopened.render().drawer)).props.checked, false);
 });
 
 test("the hero hides after server confirmation and the toast restores it after undo", async () => {

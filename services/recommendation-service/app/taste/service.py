@@ -36,6 +36,7 @@ from app.client.post_service import (
 from app.db import SessionFactory
 from app.errors import NotFoundError, ServiceUnavailableError
 from app.models import CanonicalAspect, UserAspectOverride, UserTasteVector
+from app.recommendations.domain import Preference, Taste
 from app.taste import calculator
 from app.taste.calculator import AspectScore, Mention, OfficialAttribute, RatedAttribute, ReviewSignal, TasteProfile
 from app.taste.schemas import AspectView, CategoryShareView, TasteResponse
@@ -56,6 +57,15 @@ class TasteSnapshot:
     reviewed_place_ids: frozenset[str]
     """Places the user already reviewed (any visibility): SE214-81 never recommends them again."""
     profile_confidence: float
+
+    def ranking_taste(self) -> Taste:
+        return Taste(
+            {
+                row.key: Preference(row.label, row.interest, row.confidence, row.strictness)
+                for row in self.response.aspects
+            },
+            self.vector,
+        )
 
 
 class TasteProfileService:
@@ -81,7 +91,7 @@ class TasteProfileService:
         taste_input = self._fetch_taste_input(user_id)
 
         # Bước 2: AI analysis per review (reuse / re-analyse edited / skip when AI is not configured).
-        attributes = _attributes_by_category(taste_input)
+        attributes = attributes_by_category(taste_input)
         analyzed = self._analysis.ensure_analyzed(taste_input.reviews, attributes)
 
         # Bước 3: compute the profile from ratings, AI mentions and embeddings.
@@ -181,7 +191,7 @@ class TasteProfileService:
         )
 
 
-def _attributes_by_category(taste_input: ReviewTasteInput) -> dict[str, list[AttributeOption]]:
+def attributes_by_category(taste_input: ReviewTasteInput) -> dict[str, list[AttributeOption]]:
     grouped: dict[str, list[AttributeOption]] = defaultdict(list)
     for rate in taste_input.selection_rates:
         grouped[rate.category_id].append(AttributeOption(rate.attribute_id, rate.attribute_name))
