@@ -65,6 +65,86 @@ test("later place events update an existing place without moving it", () => {
   assert.deepEqual(mergePlaces([], [place, update, other]), [update, other]);
 });
 
+const stops = [
+  { activity: "Học bài", categoryId: "cafe", place },
+  { activity: "Ăn tối", categoryId: "restaurant-food", place: null },
+  { activity: "Mua áo", categoryId: "fashion-store", place: {
+    ...place, placeId: "shop", link: "/places/shop", name: "Tiệm Áo", categoryId: "fashion-store",
+  } },
+  { activity: "Uống cà phê", categoryId: "cafe", place: {
+    ...place, placeId: "last", link: "/places/last", name: "Cà phê B",
+  } },
+];
+const mapsBase = "https://www.google.com/maps/dir/?api=1&origin=10%2C106";
+const itinerary = {
+  stops, legKm: [2, 1.4], totalKm: 3.4, mapsUrl: mapsBase + "&destination=10%2C106.01&waypoints=10%2C106.02",
+  alternative: {
+    stops: [stops[0], stops[1], stops[3], stops[2]], legKm: [1, 1.4], totalKm: 2.4,
+    mapsUrl: mapsBase + "&destination=10%2C106.02&waypoints=10%2C106.01",
+  },
+};
+
+test("SSE parses an itinerary with both routes and rejects invalid distances and Maps URLs", async () => {
+  const events = [];
+  const frames = `event: itinerary\ndata: ${JSON.stringify(itinerary)}\n\n`;
+  for await (const event of parseChatbotStream(stream([encoder.encode(frames)]))) events.push(event);
+  assert.deepEqual(events, [{ type: "itinerary", itinerary }]);
+  for (const invalid of [
+    { ...itinerary, mapsUrl: "https://www.google.com.example/maps/dir/?api=1" },
+    { ...itinerary, mapsUrl: itinerary.mapsUrl + "&travelmode=walking" },
+    { ...itinerary, legKm: [1] },
+    { ...itinerary, totalKm: Infinity },
+    { ...itinerary, alternative: { ...itinerary.alternative, mapsUrl: "javascript:alert(1)" } },
+  ]) assert.equal(parseChatbotEvent("itinerary", invalid), null);
+});
+
+test("the itinerary toggle updates the stop list, distances and full Google Maps link", () => {
+  const source = readFileSync(new URL("../src/components/assistant/itinerary-card.tsx", import.meta.url), "utf8");
+  const { outputText } = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true },
+  });
+  const exports = {};
+  let selection = null;
+  const imports = {
+    "next/link": props => createElement("a", props),
+    "react": { useState: () => [selection, value => { selection = value; }] },
+    "react/jsx-runtime": jsxRuntime,
+    "./assistant.module.css": {},
+  };
+  runInNewContext(outputText, { exports, require: name => imports[name] });
+  const props = { itinerary, t: (key, values) => translate("vi", key, values), numbers: new Intl.NumberFormat("vi") };
+  const withMarkup = () => {
+    const view = exports.ItineraryCard(props);
+    const [toggle, list, footer] = view.props.children;
+    const markup = renderToStaticMarkup(view);
+    assert.match(markup, /Không tìm thấy địa điểm/);
+    assert.match(markup, /target="_blank" rel="noopener noreferrer"/);
+    return { toggle, list, footer, markup };
+  };
+  const original = withMarkup();
+  assert.match(original.markup, /Giữ thứ tự của bạn · 3,4 km/);
+  assert.match(original.markup, /Đường ngắn nhất · 2,4 km/);
+  assert.match(original.markup, /Tổng quãng đường · 3,4 km/);
+  assert.match(renderToStaticMarkup(original.list), /Học bài.*Ăn tối.*Mua áo.*Uống cà phê/);
+  assert.equal(original.footer.props.children[1].props.href, itinerary.mapsUrl);
+
+  const shortestButton = original.toggle.props.children[1];
+  assert.equal(shortestButton.props["aria-pressed"], false);
+  shortestButton.props.onClick();
+  const shortest = withMarkup();
+  assert.match(renderToStaticMarkup(shortest.list), /Học bài.*Ăn tối.*Uống cà phê.*Mua áo/);
+  assert.match(shortest.markup, /Tổng quãng đường · 2,4 km/);
+  assert.equal(shortest.footer.props.children[1].props.href, itinerary.alternative.mapsUrl);
+  assert.equal(shortest.toggle.props.children[1].props["aria-pressed"], true);
+
+  shortest.toggle.props.children[0].props.onClick();
+  assert.equal(withMarkup().footer.props.children[1].props.href, itinerary.mapsUrl);
+  const withoutAlternative = renderToStaticMarkup(exports.ItineraryCard({
+    ...props, itinerary: { ...itinerary, alternative: undefined },
+  }));
+  assert.doesNotMatch(withoutAlternative, /<button/);
+});
+
 test("answer Markdown renders safe elements and only links to individual places", () => {
   const source = readFileSync(new URL("../src/components/assistant/answer-markdown.tsx", import.meta.url), "utf8");
   const { outputText } = ts.transpileModule(source, {

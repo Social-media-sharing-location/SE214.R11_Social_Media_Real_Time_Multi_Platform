@@ -6,6 +6,7 @@ import { chatbotError } from "@/lib/chatbot-api";
 import type { resolveLocaleTools } from "@/lib/i18n";
 import { AnswerMarkdown } from "./answer-markdown";
 import { ComparisonTable } from "./comparison-table";
+import { ItineraryCard } from "./itinerary-card";
 import { PlaceChips } from "./place-chips";
 import type { AssistantTurn } from "./use-assistant";
 import styles from "./assistant.module.css";
@@ -46,6 +47,7 @@ export function MessageList({ turns, locale, t, onRetry }: Pick<LocaleTools, "lo
               </div>
               <PlaceChips places={turn.places} locale={locale} t={t} numbers={numbers} />
               <ComparisonTable places={turn.comparison} t={t} numbers={numbers} />
+              {turn.itinerary && <ItineraryCard itinerary={turn.itinerary} t={t} numbers={numbers} />}
               {turn.phase === "stopped" && <p className={styles.notice} role="status">{t("assistant.stopped")}</p>}
               {issue && <div className={styles.failure}>
                 <p className={styles.notice} role="alert">{t(issue.key)}</p>

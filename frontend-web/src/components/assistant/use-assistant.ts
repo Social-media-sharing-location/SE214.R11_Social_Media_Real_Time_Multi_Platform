@@ -2,7 +2,10 @@
 
 import { useEffect, useRef, useState } from "react";
 import { chatbotError, chatbotFailure, streamChatbot, type ChatbotFailure } from "@/lib/chatbot-api";
-import { mergePlaces, parseChatbotPlaces, type ChatbotEvent, type ChatbotHistoryEntry, type ChatbotPlace } from "@/lib/chatbot-contract";
+import {
+  mergePlaces, parseChatbotItinerary, parseChatbotPlaces,
+  type ChatbotEvent, type ChatbotHistoryEntry, type ChatbotItinerary, type ChatbotPlace,
+} from "@/lib/chatbot-contract";
 
 export type AssistantTurn = {
   id: string;
@@ -11,6 +14,7 @@ export type AssistantTurn = {
   status: string;
   places: ChatbotPlace[];
   comparison: ChatbotPlace[];
+  itinerary?: ChatbotItinerary;
   phase: "streaming" | "complete" | "stopped" | "failed";
   failure?: ChatbotFailure;
 };
@@ -30,6 +34,7 @@ function readTurns(key: string): AssistantTurn[] {
       if (!places || !comparison) continue;
       turns.push({
         id: row.id, question: row.question, text: row.text, phase: row.phase, status: "", places, comparison,
+        itinerary: parseChatbotItinerary(row.itinerary) ?? undefined,
         failure: row.phase === "failed" ? {
           status: typeof row.failure?.status === "number" ? row.failure.status : undefined,
           code: typeof row.failure?.code === "string" ? row.failure.code : undefined,
@@ -54,6 +59,7 @@ function applyEvent(turn: AssistantTurn, event: ChatbotEvent): AssistantTurn {
     case "status": return { ...turn, status: event.message };
     case "places": return { ...turn, places: mergePlaces(turn.places, event.places) };
     case "comparison": return { ...turn, comparison: mergePlaces([], event.places) };
+    case "itinerary": return { ...turn, itinerary: event.itinerary };
     case "delta": return { ...turn, text: turn.text + event.text };
     default: return turn;
   }

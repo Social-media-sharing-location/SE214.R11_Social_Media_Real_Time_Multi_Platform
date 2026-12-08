@@ -22,9 +22,15 @@ export type ChatbotPlace = {
   aspects: Aspect[];
 };
 
+type ItineraryCategory = "cafe" | "restaurant-food" | "fashion-store";
+type ItineraryStop = { activity: string; categoryId: ItineraryCategory; place: ChatbotPlace | null };
+type ItineraryOrder = { stops: ItineraryStop[]; legKm: number[]; totalKm: number; mapsUrl: string | null };
+export type ChatbotItinerary = ItineraryOrder & { alternative?: ItineraryOrder };
+
 export type ChatbotEvent =
   | { type: "status"; message: string }
   | { type: "places" | "comparison"; places: ChatbotPlace[] }
+  | { type: "itinerary"; itinerary: ChatbotItinerary }
   | { type: "delta"; text: string }
   | { type: "done"; usage: Usage }
   | { type: "error"; code: string };
@@ -100,6 +106,53 @@ export function parseChatbotPlaces(value: unknown): ChatbotPlace[] | null {
   return places;
 }
 
+function isDistance(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+
+// Matches the encoded "10.77%2C106.7". Skips addresses and unencoded separators.
+const MAP_POINT = "-?\\d+(?:\\.\\d+)?(?:e[+-]\\d+)?";
+const MAP_COORDINATES = `${MAP_POINT}%2C${MAP_POINT}`;
+
+function isMapsUrl(value: unknown, found: number): value is string | null {
+  if (found < 2) return value === null;
+  if (typeof value !== "string") return false;
+  const stops = `origin=${MAP_COORDINATES}&destination=${MAP_COORDINATES}`;
+  const waypoints = found > 2 ? `&waypoints=${Array(found - 2).fill(MAP_COORDINATES).join("%7C")}` : "";
+  const url = new RegExp(`^https://www\\.google\\.com/maps/dir/\\?api=1&${stops}${waypoints}$`);
+  return url.exec(value)?.[0] === value;
+}
+
+function parseItineraryOrder(value: unknown): ItineraryOrder | null {
+  if (!isRecord(value)) return null;
+  const { stops, legKm, totalKm, mapsUrl } = value;
+  if (!Array.isArray(stops) || stops.length < 2 || stops.length > 4 ||
+      !Array.isArray(legKm) || !legKm.every(isDistance) || !isDistance(totalKm)) return null;
+
+  const parsed: ItineraryStop[] = [];
+  let found = 0;
+  for (const stop of stops) {
+    if (!isRecord(stop)) return null;
+    const { activity, categoryId } = stop;
+    if (typeof activity !== "string" || !activity.trim() || activity.length > 120 ||
+        (categoryId !== "cafe" && categoryId !== "restaurant-food" && categoryId !== "fashion-store")) return null;
+    const place = parsePlace(stop.place);
+    if (!place && stop.place !== null) return null;
+    if (place) found++;
+    parsed.push({ activity, categoryId, place });
+  }
+  if (legKm.length !== Math.max(0, found - 1) || !isMapsUrl(mapsUrl, found)) return null;
+  return { stops: parsed, legKm, totalKm, mapsUrl };
+}
+
+export function parseChatbotItinerary(value: unknown): ChatbotItinerary | null {
+  if (!isRecord(value)) return null;
+  const original = parseItineraryOrder(value);
+  if (!original || value.alternative === undefined) return original;
+  const alternative = parseItineraryOrder(value.alternative);
+  return alternative ? { ...original, alternative } : null;
+}
+
 export function parseChatbotEvent(type: string, value: unknown): ChatbotEvent | null {
   if (!isRecord(value)) return null;
   switch (type) {
@@ -110,6 +163,10 @@ export function parseChatbotEvent(type: string, value: unknown): ChatbotEvent | 
     case "comparison": {
       const places = parseChatbotPlaces(value.places);
       return places ? { type, places } : null;
+    }
+    case "itinerary": {
+      const itinerary = parseChatbotItinerary(value);
+      return itinerary ? { type, itinerary } : null;
     }
     case "done": {
       if (!isRecord(value.usage)) return null;
