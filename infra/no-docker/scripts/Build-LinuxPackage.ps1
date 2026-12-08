@@ -13,7 +13,7 @@ if ($origin.Scheme -ne 'https' -or $origin.UserInfo -or $origin.Query -or $origi
     throw 'PagesOrigin must be an HTTPS origin.'
 }
 $cloud = Import-CloudEnvironment
-foreach ($service in $script:ServiceDefinitions) {
+foreach ($service in $script:ServiceDefinitions | Where-Object { $_.Runtime -ne 'python' }) {
     if (-not $BuildOnVm -and -not (Test-Path -LiteralPath (Get-ServiceJar $service))) { throw "Missing JAR for $($service.Name)." }
     if ($service.Store -eq 'mongo' -and ([string]$cloud[$service.MongoKey] -match '<db_password>|YOUR.PASSWORD')) {
         throw "Set $($service.MongoKey) before packaging."
@@ -42,7 +42,7 @@ function Write-SystemdEnvironment([string]$Path, [hashtable]$Values) {
 }
 $cloud.CORS_ALLOWED_ORIGINS = $origin.GetLeftPart([UriPartial]::Authority)
 $serviceLines = @()
-foreach ($service in ($script:ServiceDefinitions | Sort-Object Stage)) {
+foreach ($service in ($script:ServiceDefinitions | Where-Object { $_.Runtime -ne 'python' } | Sort-Object Stage)) {
     if (-not $BuildOnVm) {
         Copy-Item -LiteralPath (Get-ServiceJar $service) -Destination (Join-Path $packageRoot "apps/$($service.Name).jar")
     }

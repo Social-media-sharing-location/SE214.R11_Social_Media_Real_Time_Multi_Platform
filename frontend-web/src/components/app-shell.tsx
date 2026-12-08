@@ -16,6 +16,7 @@ import {
   LogOut,
   MapPin,
   Plus,
+  Sparkles,
   Store,
 } from "lucide-react";
 import { Button } from "./ui/button";
@@ -111,6 +112,7 @@ const destinations: readonly (readonly [string, CopyKey, typeof Compass])[] = [
   ["friends", "nav.friends", Users],
   ["notifications", "nav.notifications", Bell],
   ["proposals", "nav.proposals", MapPin],
+  ["taste", "nav.taste", Sparkles],
   ["settings", "nav.settings", Settings],
 ];
 
@@ -337,6 +339,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         messages: t("messages.title"),
         friends: t("friends.title"),
         notifications: t("notifications.title"),
+        taste: t("taste.title"),
         settings: t("settings.title"),
         profile: isSelf ? (locale === "en" ? "My profile" : "Trang cá nhân") : (locale === "en" ? "Profile" : "Hồ sơ"),
         post: t("nav.feed"),

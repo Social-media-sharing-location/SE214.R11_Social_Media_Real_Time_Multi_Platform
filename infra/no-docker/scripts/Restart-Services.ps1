@@ -31,8 +31,9 @@ foreach ($service in $services) {
         $_.Name -ne $service.Name -and (Test-ProcessRecordAlive $_)
     })
     Write-Host "Starting $($service.Name)..."
-    Start-ManagedProcess -Name $service.Name -Kind 'spring' -FilePath $java `
-        -ArgumentList @($javaOptions + @('-jar', (Quote-NativeArgument (Get-ServiceJar $service)))) `
+    $launch = Get-ServiceLaunch -Service $service -JavaPath $java -JavaOptions $javaOptions
+    Start-ManagedProcess -Name $service.Name -Kind 'spring' -FilePath $launch.FilePath `
+        -ArgumentList $launch.ArgumentList -WorkingDirectory $launch.WorkingDirectory `
         -Environment (Get-ServiceProcessEnvironment -Service $service -Cloud $cloud) | Out-Null
     if (-not (Wait-ServiceHealth -Name $service.Name -Port $service.Port -TimeoutSeconds 180)) {
         throw "$($service.Name) failed to restart; inspect its runtime logs."

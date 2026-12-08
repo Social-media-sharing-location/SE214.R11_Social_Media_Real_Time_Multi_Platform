@@ -31,6 +31,12 @@ $CloudEnvironment = @{
     SUPABASE_FANPAGE_PASSWORD = ""
     SUPABASE_MODERATION_USER = ""
     SUPABASE_MODERATION_PASSWORD = ""
+    SUPABASE_RECOMMENDATION_USER = ""
+    SUPABASE_RECOMMENDATION_PASSWORD = ""
+
+    # Optional AI provider for recommendation-service (AI_PROVIDER = "gemini" or "openai"). Never commit real keys.
+    GEMINI_API_KEY = ""
+    OPENAI_API_KEY = ""
 
     # One Atlas free cluster can host both logical databases.
     MONGODB_CHAT_URI = "mongodb+srv://<user>:<password>@<cluster>/chat_db?retryWrites=true&w=majority"

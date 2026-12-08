@@ -126,6 +126,11 @@ foreach ($tool in @('kafka', 'caddy', 'alloy')) {
 }
 
 foreach ($service in $script:ServiceDefinitions) {
+    if ($service.Runtime -eq 'python') {
+        $python = Get-ServicePython $service
+        Add-Check "Python venv $($service.Name)" (Test-Path -LiteralPath $python) $python
+        continue
+    }
     $jar = Get-ServiceJar $service
     Add-Check "JAR $($service.Name)" (Test-Path -LiteralPath $jar) $jar
 }

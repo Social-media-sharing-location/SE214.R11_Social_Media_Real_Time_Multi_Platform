@@ -1,0 +1,79 @@
+"""Application wiring: settings -> database -> AI providers -> services -> HTTP routes."""
+
+import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from datetime import timedelta
+from typing import Any
+
+import httpx
+from fastapi import FastAPI
+
+from app import eureka, migrations
+from app.ai import build_providers
+from app.ai.base import AspectExtractor, EmbeddingProvider
+from app.analysis.canonicalizer import AspectCanonicalizer
+from app.analysis.claims import AnalysisClaims
+from app.analysis.service import ReviewAnalysisService
+from app.analysis.store import AnalysisStore
+from app.client.post_service import PostTasteClient, TasteInputSource
+from app.config import Settings, get_settings
+from app.db import make_engine, make_session_factory
+from app.errors import install_error_handlers
+from app.taste.router import router as taste_router
+from app.taste.service import TasteProfileService
+
+log = logging.getLogger(__name__)
+
+
+def create_app(
+    settings: Settings | None = None,
+    *,
+    ai: tuple[AspectExtractor, EmbeddingProvider] | None = None,
+    post_service: TasteInputSource | None = None,
+) -> FastAPI:
+    """``ai`` and ``post_service`` let tests supply their own collaborators; production wires the real ones."""
+    settings = settings or get_settings()
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        migrations.upgrade_to_head(settings.database_url())  # like Flyway: schema is current before serving
+        engine = make_engine(settings.database_url())
+        sessions = make_session_factory(engine)
+        extractor, embeddings = ai or build_providers(settings)
+        post_http = httpx.Client(
+            timeout=httpx.Timeout(settings.post_service_read_timeout, connect=settings.post_service_connect_timeout)
+        )
+        directory = eureka.ServiceDirectory(settings, post_http)
+
+        canonicalizer = AspectCanonicalizer(sessions, embeddings)
+        claims = AnalysisClaims(sessions, timedelta(seconds=settings.taste_analysis_claim_timeout_seconds))
+        analysis = ReviewAnalysisService(
+            extractor, embeddings, canonicalizer, AnalysisStore(sessions), claims, settings.taste_max_new_analyses
+        )
+        app.state.sessions = sessions
+        app.state.taste_service = TasteProfileService(
+            post_service or PostTasteClient(post_http, directory.post_service_url), analysis, canonicalizer, sessions
+        )
+        registration = await eureka.register(settings) if settings.eureka_enabled else None
+        try:
+            yield
+        finally:
+            if registration is not None:
+                await registration.stop()
+            post_http.close()
+            engine.dispose()
+
+    app = FastAPI(title="recommendation-service", lifespan=lifespan)
+    install_error_handlers(app)
+    app.include_router(taste_router)
+
+    @app.get("/actuator/health")
+    def health() -> dict[str, str]:
+        return {"status": "UP"}
+
+    @app.get("/actuator/info")
+    def info() -> dict[str, Any]:
+        return {}
+
+    return app
