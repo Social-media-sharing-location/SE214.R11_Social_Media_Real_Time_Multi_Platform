@@ -1,5 +1,6 @@
 package com.socialapp.user.controller;
 
+import com.socialapp.user.dto.RecommendationRelationships;
 import com.socialapp.user.dto.RelationshipAccessResponse;
 import com.socialapp.user.service.FollowService;
 import com.socialapp.user.service.FriendshipService;
@@ -28,5 +29,10 @@ public class InternalRelationshipController {
     @GetMapping("/{id}/follower-ids")
     public List<String> followerIds(@PathVariable String id) {
         return follows.followerIds(id);
+    }
+
+    @GetMapping("/recommendation-relationships")
+    public RecommendationRelationships recommendationRelationships(@RequestParam String viewerId) {
+        return friendships.recommendationRelationships(viewerId);
     }
 }

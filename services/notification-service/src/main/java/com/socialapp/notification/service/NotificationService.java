@@ -1,6 +1,7 @@
 package com.socialapp.notification.service;
 
 import com.socialapp.common.event.PlaceModerationEvent;
+import com.socialapp.common.event.PlaceRecommendationEvent;
 import com.socialapp.common.event.PostDiscardedEvent;
 import com.socialapp.common.exception.ResourceNotFoundException;
 import com.socialapp.notification.document.Notification;
@@ -48,6 +49,13 @@ public class NotificationService {
         return createAndPushOnce("place-moderation:" + event.eventId(), event.recipientId(), event.actorId(),
                 decided ? NotificationType.PLACE_PROPOSAL : NotificationType.PENDING_POST,
                 event.targetType(), event.targetId(), message, event.occurredAt());
+    }
+
+    public Notification notifyPlaceRecommendation(PlaceRecommendationEvent event) {
+        String message = "Quán mới hợp gu bạn: " + event.placeName() + " · " + event.reason();
+        // BR-09: this recommendation has a Place target and no review author as its actor.
+        return createAndPushOnce("place-recommendation:" + event.eventId(), event.recipientId(), null,
+                NotificationType.PLACE_RECOMMENDATION, "PLACE", event.placeId(), message, event.occurredAt());
     }
 
     /**

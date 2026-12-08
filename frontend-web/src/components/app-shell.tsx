@@ -19,6 +19,7 @@ import {
   MapPin,
   Menu,
   Plus,
+  Sparkles,
   Store,
   X,
 } from "lucide-react";
@@ -110,6 +111,7 @@ function detailRoute(path: string) {
 const destinations: readonly (readonly [string, CopyKey, typeof Compass])[] = [
   ["", "nav.feed", Compass],
   ["places", "nav.places", MapPin],
+  ["for-you", "nav.forYou", Sparkles],
   ["pages", "nav.pages", Store],
   ["messages", "nav.messages", Mail],
   ["friends", "nav.friends", Users],
@@ -887,7 +889,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             </div>
           )}
 
-          {!isFeedRoute && (
+          {!isFeedRoute && section !== "for-you" && (
             <div className="flex items-center justify-between gap-3 flex-wrap">
               <div className="flex items-center gap-3 min-w-0">
                 {backHref && (

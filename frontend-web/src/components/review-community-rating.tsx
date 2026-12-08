@@ -183,6 +183,7 @@ export function ReviewCommunityRating({
       className="mt-2 border-t border-[var(--border-subtle)] pt-3 text-xs text-[var(--text-main)]"
       data-testid="review-community-rating"
       data-review-id={reviewId}
+      data-community-count={summary?.communityCount ?? 0}
     >
       <div className="flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex flex-wrap items-center gap-2.5 tabular-nums">
@@ -204,9 +205,6 @@ export function ReviewCommunityRating({
               {statusHint}
             </span>
           ) : null}
-          <span className="sr-only" data-testid="rating-community-count">
-            n={summary?.communityCount ?? 0}
-          </span>
         </div>
 
         {interactive && (

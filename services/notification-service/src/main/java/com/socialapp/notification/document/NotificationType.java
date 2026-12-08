@@ -21,5 +21,7 @@ public enum NotificationType {
     /** The recipient accepted a previously sent chat request (SE214-44). */
     CHAT_REQUEST_ACCEPTED,
     /** An Official Fanpage took over a Place where the recipient had published a REVIEW. */
-    FANPAGE_TAKEOVER
+    FANPAGE_TAKEOVER,
+    /** A new Place matches the recipient's taste based on public reviews (SE214-85). */
+    PLACE_RECOMMENDATION
 }

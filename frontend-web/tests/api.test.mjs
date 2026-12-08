@@ -32,8 +32,10 @@ test('login sends credentials, unwraps data and attaches Bearer to subsequent re
   const { client, calls } = await fixture(t, c => ({ body: { success: true, data: c.path.endsWith('/login') ? session : { id: 'user-1' } } }));
   assert.deepEqual(await client.login('one@example.test', 'password'), session);
   assert.deepEqual(await client.request('/api/users/me'), { id: 'user-1' });
-  assert.deepEqual(calls[0].body, { email: 'one@example.test', password: 'password' });
-  assert.equal(calls[1].authorization, 'Bearer access-old');
+  assert.equal(calls[0].path, '/api/auth/me');
+  assert.equal(calls[0].authorization, undefined);
+  assert.deepEqual(calls[1].body, { email: 'one@example.test', password: 'password' });
+  assert.equal(calls[2].authorization, 'Bearer access-old');
 });
 test('simultaneous 401s refresh once and retry each request with the new token', available, async t => {
   let refreshes = 0;

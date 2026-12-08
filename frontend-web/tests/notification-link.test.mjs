@@ -25,6 +25,7 @@ test('post, place, proposal, profile, request and message links', () => {
   assert.equal(notificationHref({ type: 'COMMENT', targetType: 'POST', targetId: 'p 1' }), '/post/p%201');
   assert.equal(notificationHref({ type: 'PENDING_POST', targetType: 'POST', targetId: 'p2' }), '/post/p2');
   assert.equal(notificationHref({ type: 'PLACE_PROPOSAL', targetType: 'PLACE', targetId: 'place-1' }), '/places/place-1');
+  assert.equal(notificationHref({ type: 'PLACE_RECOMMENDATION', targetType: 'PLACE', targetId: 'quiet cafe' }), '/places/quiet%20cafe');
   for (const flag of [undefined, '', '0', 'true', '1']) {
     withProposalsPreview(flag, () => {
       assert.equal(notificationHref({ type: 'PLACE_PROPOSAL', targetType: 'PROPOSAL', targetId: 'proposal-1' }), '/proposals');

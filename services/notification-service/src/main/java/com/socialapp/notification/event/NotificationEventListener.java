@@ -7,6 +7,7 @@ import com.socialapp.common.event.FriendRequestEvent;
 import com.socialapp.common.event.KafkaTopics;
 import com.socialapp.common.event.MessageEvent;
 import com.socialapp.common.event.PlaceModerationEvent;
+import com.socialapp.common.event.PlaceRecommendationEvent;
 import com.socialapp.common.event.PostDiscardedEvent;
 import com.socialapp.common.event.PostTaggedEvent;
 import com.socialapp.common.event.ReactionEvent;
@@ -44,6 +45,15 @@ public class NotificationEventListener {
             return;
         }
         notificationService.notifyPlaceModeration(event);
+    }
+
+    @KafkaListener(topics = KafkaTopics.PLACE_RECOMMENDATION, groupId = "${spring.kafka.consumer.group-id}")
+    public void onPlaceRecommendation(PlaceRecommendationEvent event) {
+        if (isBlank(event.eventId()) || isBlank(event.recipientId()) || isBlank(event.placeId())
+                || isBlank(event.placeName()) || isBlank(event.reason())) {
+            return;
+        }
+        notificationService.notifyPlaceRecommendation(event);
     }
 
     @KafkaListener(topics = KafkaTopics.FRIEND_REQUEST, groupId = "${spring.kafka.consumer.group-id}")

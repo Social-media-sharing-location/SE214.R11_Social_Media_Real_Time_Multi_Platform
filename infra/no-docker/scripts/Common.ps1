@@ -25,6 +25,7 @@ $script:ServiceDefinitions = @(
     [pscustomobject]@{ Name = 'notification-service'; Port = 8093; Module = 'services\notification-service'; Stage = 30; Store = 'mongo';    MongoKey = 'MONGODB_NOTIFICATION_URI' },
     [pscustomobject]@{ Name = 'feed-service';        Port = 8094; Module = 'services\feed-service';           Stage = 30; Store = '' },
     [pscustomobject]@{ Name = 'moderation-service';  Port = 8095; Module = 'services\moderation-service';     Stage = 30; Store = 'postgres'; Schema = 'sma_moderation'; EnvPrefix = 'MODERATION' },
+    [pscustomobject]@{ Name = 'recommendation-service'; Port = 8096; Module = 'services\recommendation-service'; Stage = 30; Store = 'postgres'; Schema = 'sma_recommendation'; EnvPrefix = 'RECOMMENDATION'; Runtime = 'python' },
     [pscustomobject]@{ Name = 'api-gateway';         Port = 8080; Module = 'infra\api-gateway';               Stage = 25; Store = '' }
 )
 
@@ -103,6 +104,33 @@ function Get-ServiceJar {
     $packaged = Join-Path $script:ProjectRoot ("apps\{0}.jar" -f $Service.Name)
     if (Test-Path -LiteralPath $packaged) { return $packaged }
     return Join-Path $script:ProjectRoot ("{0}\target\{1}.jar" -f $Service.Module, $Service.Name)
+}
+
+# recommendation-service is Python (SE214-80): its virtual environment lives under .runtime and is never committed.
+function Get-ServicePython {
+    param([Parameter(Mandatory)][pscustomobject]$Service)
+    return Join-Path $script:RuntimeRoot ("venvs\{0}\Scripts\python.exe" -f $Service.Name)
+}
+
+# One place that knows how a service is launched: `java -jar` for Spring Boot, uvicorn for the Python service.
+function Get-ServiceLaunch {
+    param(
+        [Parameter(Mandatory)][pscustomobject]$Service,
+        [Parameter(Mandatory)][string]$JavaPath,
+        [string[]]$JavaOptions = @()
+    )
+    if ($Service.Runtime -eq 'python') {
+        return @{
+            FilePath = (Get-ServicePython $Service)
+            ArgumentList = @('-m', 'uvicorn', 'app.asgi:app', '--host', '127.0.0.1', '--port', [string]$Service.Port)
+            WorkingDirectory = Join-Path $script:ProjectRoot $Service.Module
+        }
+    }
+    return @{
+        FilePath = $JavaPath
+        ArgumentList = @($JavaOptions + @('-jar', (Quote-NativeArgument (Get-ServiceJar $Service))))
+        WorkingDirectory = $script:ProjectRoot
+    }
 }
 
 function Add-JdbcParameter {
@@ -184,6 +212,17 @@ function Get-ServiceProcessEnvironment {
         $environment.ADMIN_BOOTSTRAP_TOKEN = [string]$Cloud.ADMIN_BOOTSTRAP_TOKEN
         foreach ($key in @('SMTP_HOST', 'SMTP_PORT', 'SMTP_USERNAME', 'SMTP_PASSWORD', 'SMTP_AUTH', 'SMTP_STARTTLS',
                 'PASSWORD_RESET_FROM', 'PASSWORD_RESET_OTP_TTL', 'PASSWORD_RESET_MAX_ATTEMPTS')) {
+            if ($Cloud.ContainsKey($key) -and -not [string]::IsNullOrWhiteSpace([string]$Cloud[$key])) {
+                $environment[$key] = [string]$Cloud[$key]
+            }
+        }
+    }
+
+    if ($Service.Name -eq 'recommendation-service') {
+        $environment.EUREKA_INSTANCE_HOST = '127.0.0.1'
+        # AI provider settings are optional; without a key the service reports aiConfigured=false.
+        foreach ($key in @('AI_PROVIDER', 'GEMINI_API_KEY', 'GEMINI_CHAT_MODEL', 'GEMINI_EMBEDDING_MODEL',
+                'OPENAI_API_KEY', 'OPENAI_CHAT_MODEL', 'OPENAI_EMBEDDING_MODEL')) {
             if ($Cloud.ContainsKey($key) -and -not [string]::IsNullOrWhiteSpace([string]$Cloud[$key])) {
                 $environment[$key] = [string]$Cloud[$key]
             }
