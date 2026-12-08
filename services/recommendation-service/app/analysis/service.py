@@ -77,6 +77,15 @@ class ReviewAnalysisService:
         self, reviews: list[TasteReview], attributes_by_category: dict[str, list[AttributeOption]]
     ) -> dict[str, AnalyzedReview]:
         """Returns the current analyses keyed by review id."""
+        return self._read_analyses(reviews, attributes_by_category)
+
+    def stored_analyses(self, reviews: list[TasteReview]) -> dict[str, AnalyzedReview]:
+        """Read still-current evidence. This path never calls the extractor or embedding provider."""
+        return self._read_analyses(reviews, None)
+
+    def _read_analyses(
+        self, reviews: list[TasteReview], attributes_by_category: dict[str, list[AttributeOption]] | None
+    ) -> dict[str, AnalyzedReview]:
         # Bước 1: which reviews already have an analysis of their current text?
         stored = self._store.analyses([review.review_id for review in reviews])
         current: dict[str, ReviewAnalysis] = {}
@@ -91,7 +100,7 @@ class ReviewAnalysisService:
                 pending.append(review)
 
         # Bước 2: analyse the missing ones (bounded per request, only when AI is configured).
-        if self.ai_configured:
+        if attributes_by_category is not None and self.ai_configured:
             for review in pending[: self._max_new]:
                 analysis = self._analyze_one(review, attributes_by_category.get(review.primary_category_id, []))
                 if analysis is not None:

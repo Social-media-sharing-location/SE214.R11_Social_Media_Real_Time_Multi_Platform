@@ -16,6 +16,7 @@ AI-derived aspects stay internal to this service; official ratings and attribute
 
 import logging
 from collections import defaultdict
+from dataclasses import dataclass
 from datetime import datetime
 
 from sqlalchemy import select
@@ -45,6 +46,18 @@ NEUTRAL_PLATFORM_RATE = 0.25
 """Platform prior while a category has no review at all."""
 
 
+@dataclass(frozen=True)
+class TasteSnapshot:
+    """The rendered taste profile and the internal signals needed by SE214-81."""
+
+    response: TasteResponse
+    vector: list[float] | None
+    attributes_by_category: dict[str, list[AttributeOption]]
+    reviewed_place_ids: frozenset[str]
+    """Places the user already reviewed (any visibility): SE214-81 never recommends them again."""
+    profile_confidence: float
+
+
 class TasteProfileService:
     def __init__(
         self,
@@ -61,11 +74,15 @@ class TasteProfileService:
         self._clock = clock
 
     def my_taste(self, user_id: str) -> TasteResponse:
+        return self.snapshot(user_id).response
+
+    def snapshot(self, user_id: str) -> TasteSnapshot:
         # Bước 1: reviews and platform statistics from post-service.
         taste_input = self._fetch_taste_input(user_id)
 
         # Bước 2: AI analysis per review (reuse / re-analyse edited / skip when AI is not configured).
-        analyzed = self._analysis.ensure_analyzed(taste_input.reviews, _attributes_by_category(taste_input))
+        attributes = _attributes_by_category(taste_input)
+        analyzed = self._analysis.ensure_analyzed(taste_input.reviews, attributes)
 
         # Bước 3: compute the profile from ratings, AI mentions and embeddings.
         signals = [_to_signal(review, analyzed.get(review.review_id)) for review in taste_input.reviews]
@@ -75,7 +92,9 @@ class TasteProfileService:
         hidden = self._hidden_keys(user_id)
         visible = [aspect for aspect in profile.aspects if aspect.key not in hidden]
         self._store_semantic_vector(user_id, profile.semantic_vector, len(taste_input.reviews))
-        return self._to_response(taste_input, len(analyzed), profile, visible)
+        response = self._to_response(taste_input, len(analyzed), profile, visible)
+        reviewed = frozenset(review.place_id for review in taste_input.reviews)
+        return TasteSnapshot(response, profile.semantic_vector, attributes, reviewed, profile.profile_confidence)
 
     def set_hidden(self, user_id: str, aspect_key: str, hidden: bool) -> None:
         """Persists the user's "Không đúng" correction for one aspect of their own profile."""

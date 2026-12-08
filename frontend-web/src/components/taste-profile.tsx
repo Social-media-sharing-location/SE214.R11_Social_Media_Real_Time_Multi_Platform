@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Sparkles, X } from "lucide-react";
+import { X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { getMyTaste, hideTasteAspect } from "@/lib/taste-api";
 import {
@@ -28,7 +28,7 @@ type LoadState =
  * -> "Không đúng" calls the backend first, and only after it succeeded removes the aspect from the screen,
  * so what is shown always matches what is stored.
  */
-export function TasteProfile() {
+export function TasteProfile({ onCorrection }: { onCorrection?: () => void } = {}) {
   const { t } = resolveLocaleTools(useSocial());
   const [state, setState] = useState<LoadState>({ status: "loading" });
   const [hideError, setHideError] = useState(false);
@@ -57,36 +57,28 @@ export function TasteProfile() {
           ? { status: "ready", taste: { ...current.taste, aspects: current.taste.aspects.filter(a => a.key !== key) } }
           : current,
       );
+      onCorrection?.();
     } catch {
       setHideError(true);
     }
   }
 
   return (
-    <section className="bento-shell" data-testid="taste-page" aria-labelledby="tasteTitle">
-      <div className="bento-core p-4 sm:p-5 space-y-4">
-        <header className="space-y-1">
-          <h1 id="tasteTitle" className="text-lg font-bold inline-flex items-center gap-2">
-            <Sparkles size={18} aria-hidden="true" />
-            {t("taste.title")}
-          </h1>
-          <p className="page-intro">{t("taste.intro")}</p>
-        </header>
-        {state.status === "loading" && (
-          <p role="status" data-testid="taste-loading">{t("taste.loading")}</p>
-        )}
-        {state.status === "error" && (
-          <div role="alert" data-testid="taste-error" className="space-y-2">
-            <p>{t("taste.loadError")}</p>
-            <Button type="button" className="secondary-btn h-auto rounded-full" onClick={retry}>
-              {t("shell.retry")}
-            </Button>
-          </div>
-        )}
-        {state.status === "ready" && (
-          <TasteBody taste={state.taste} t={t} onHide={hide} hideError={hideError} />
-        )}
-      </div>
+    <section className="space-y-4 text-sm" data-testid="taste-page" aria-label={t("taste.title")}>
+      {state.status === "loading" && (
+        <p role="status" data-testid="taste-loading">{t("taste.loading")}</p>
+      )}
+      {state.status === "error" && (
+        <div role="alert" data-testid="taste-error" className="space-y-2">
+          <p>{t("taste.loadError")}</p>
+          <Button type="button" className="secondary-btn h-auto rounded-full" onClick={retry}>
+            {t("shell.retry")}
+          </Button>
+        </div>
+      )}
+      {state.status === "ready" && (
+        <TasteBody taste={state.taste} t={t} onHide={hide} hideError={hideError} />
+      )}
     </section>
   );
 }
