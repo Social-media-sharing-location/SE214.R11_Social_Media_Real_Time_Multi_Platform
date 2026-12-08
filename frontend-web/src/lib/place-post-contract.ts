@@ -109,7 +109,7 @@ export type TypedPostCreatedResponse = {
 export type VisibilityPatchBody = { visibility: "PUBLIC"; expectedVersion: number };
 
 export const MAX_TYPED_POST_EDITS = 2;
-const MAX_REVIEW_ATTRIBUTES = 12;
+export const MAX_REVIEW_ATTRIBUTES = 12;
 
 export type SharePatchBody = { expectedVersion: number; content?: string; mediaIds?: string[] };
 export type ReviewPatchBody = {

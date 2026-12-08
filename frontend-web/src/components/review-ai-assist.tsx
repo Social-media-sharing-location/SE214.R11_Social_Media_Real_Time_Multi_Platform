@@ -2,14 +2,14 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { ApiError } from "@/lib/api-client";
 import { translate, type CopyKey, type Locale } from "@/lib/i18n";
-import { attributesForCategory, type DeepReviewDraftRow } from "@/lib/place-post-contract";
+import { attributesForCategory, MAX_REVIEW_ATTRIBUTES, type DeepReviewDraftRow } from "@/lib/place-post-contract";
 import {
   checkReviewPrivacy, suggestScores, type ReviewPrivacyHint, type ReviewScoreSuggestion,
 } from "@/lib/review-assist-api";
 
 // 1. Khi người dùng bấm, lấy gợi ý điểm và kiểm tra riêng tư cho bản nháp Bạn bè.
 // 2. Hiện kết quả của bản nháp hiện tại. Composer đổi key và hủy yêu cầu khi bản nháp thay đổi.
-// 3. Chỉ cập nhật điểm của các thuộc tính đang có khi người dùng chọn áp dụng.
+// 3. Khi người dùng chọn áp dụng, cập nhật hoặc thêm thuộc tính đúng lĩnh vực trong giới hạn của form rồi mở phần đánh giá chuyên sâu.
 
 const PRIVACY_KIND_LABEL: Record<ReviewPrivacyHint["kind"], CopyKey> = {
   WORKPLACE: "reviewAssist.kind.workplace",
@@ -41,13 +41,23 @@ export function ReviewAiAssist({
   locale: Locale;
 }) {
   const pending = useRef<AbortController | null>(null);
+  const section = useRef<HTMLElement>(null);
+  const revealOnApply = useRef(false);
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<ReviewAssistResult | null>(null);
   useLayoutEffect(() => () => pending.current?.abort(), []);
+  useLayoutEffect(() => {
+    if (!revealOnApply.current) return;
+    revealOnApply.current = false;
+    // Open the composer’s section after the applied rows render, so opening adds no unrated row.
+    section.current?.parentElement?.querySelector<HTMLButtonElement>("#deepReviewToggle[aria-expanded='false']")?.click();
+  }, [rows]);
 
   const t = (key: CopyKey, params?: Record<string, string | number>) => translate(locale, key, params);
   const selectedIds = new Set(rows.map(row => row.attributeId));
-  const applicableIds = new Set(attributesForCategory(categoryId).filter(option => selectedIds.has(option.id)).map(option => option.id));
+  const categoryIds = new Set(attributesForCategory(categoryId).map(option => option.id));
+  const atLimit = rows.length >= MAX_REVIEW_ATTRIBUTES;
+  const canApply = (attributeId: string) => categoryIds.has(attributeId) && (!atLimit || selectedIds.has(attributeId));
 
   async function requestSuggestions() {
     if (!placeId || !content.trim() || disabled || unavailable || pending.current) return;
@@ -78,11 +88,20 @@ export function ReviewAiAssist({
   }
 
   function applyScores(suggestions: ReviewScoreSuggestion[]) {
-    // FR-14: chỉ ghi điểm sau thao tác áp dụng, giữ nguyên các dòng còn lại của bản nháp.
-    const scores = new Map(suggestions.filter(item => applicableIds.has(item.attributeId))
+    // FR-14: giữ nguyên bản nháp cho đến khi người dùng áp dụng điểm.
+    const scores = new Map(suggestions.filter(item => canApply(item.attributeId))
       .map(item => [item.attributeId, item.suggestedScore]));
     if (!scores.size) return;
-    onChange(rows.map(row => ({ ...row, score: scores.get(row.attributeId) ?? row.score })));
+    const next = rows.map(row => {
+      const score = scores.get(row.attributeId);
+      return score === undefined ? row : { ...row, score };
+    });
+    for (const [attributeId, score] of scores) {
+      if (next.length >= MAX_REVIEW_ATTRIBUTES) break;
+      if (!selectedIds.has(attributeId)) next.push({ attributeId, score });
+    }
+    revealOnApply.current = true;
+    onChange(next);
   }
 
   const message = unavailable ? t("reviewAssist.unavailable")
@@ -91,7 +110,7 @@ export function ReviewAiAssist({
     : result && !result.scores.length ? t("reviewAssist.noScores") : "";
 
   return (
-    <section aria-label={t("reviewAssist.button")} className="space-y-2">
+    <section ref={section} aria-label={t("reviewAssist.button")} className="space-y-2">
       <div className="flex flex-wrap items-center gap-2">
         <Button type="button" variant="outline" size="sm" className="rounded-full"
           disabled={disabled || unavailable || loading || !placeId || !content.trim()} onClick={requestSuggestions}>
@@ -109,18 +128,20 @@ export function ReviewAiAssist({
                   <p className="m-0 font-semibold">{item.attributeName} <span className="text-muted-foreground">{t("reviewAssist.stars", { score: item.suggestedScore })}</span></p>
                   <blockquote className="m-0 text-muted-foreground">{`“${item.evidence}”`}</blockquote>
                 </div>
-                <Button type="button" variant="outline" size="sm" disabled={disabled || !applicableIds.has(item.attributeId)}
+                <Button type="button" variant="outline" size="sm" disabled={disabled || !canApply(item.attributeId)}
                   aria-label={t("reviewAssist.applyScore", { attribute: item.attributeName })} onClick={() => applyScores([item])}>
                   {t("reviewAssist.apply")}
                 </Button>
               </li>
             ))}
           </ul>
-          {result.scores.some(item => !applicableIds.has(item.attributeId)) && (
-            <p className="m-0 text-xs text-muted-foreground">{t("reviewAssist.addAttributes")}</p>
+          {atLimit && result.scores.some(item => categoryIds.has(item.attributeId) && !selectedIds.has(item.attributeId)) && (
+            <p role="status" className="m-0 text-xs text-muted-foreground">
+              {t("reviewAssist.attributeLimit", { limit: MAX_REVIEW_ATTRIBUTES })}
+            </p>
           )}
           <Button type="button" variant="secondary" size="sm"
-            disabled={disabled || !result.scores.some(item => applicableIds.has(item.attributeId))}
+            disabled={disabled || !result.scores.some(item => canApply(item.attributeId))}
             onClick={() => applyScores(result.scores)}>
             {t("reviewAssist.applyAll")}
           </Button>

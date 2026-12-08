@@ -12,6 +12,7 @@ const scores = [
   { attributeId: 'quiet-space', attributeName: 'Không gian yên tĩnh', suggestedScore: 1, evidence: 'Quán ồn' },
   { attributeId: 'drink-quality', attributeName: 'Chất lượng đồ uống', suggestedScore: 5, evidence: 'cà phê ngon' },
 ];
+const otherCategoryScore = { attributeId: 'food-quality', attributeName: 'Chất lượng món ăn', suggestedScore: 4, evidence: 'món ăn ngon' };
 const hint = { kind: 'WORKPLACE', evidence: 'Mình là nhân viên ca tối ở đây' };
 const copy = value => JSON.parse(JSON.stringify(value));
 const source = ts.transpileModule(readFileSync(new URL('../src/components/review-ai-assist.tsx', import.meta.url), 'utf8'), {
@@ -89,28 +90,65 @@ function harness({ api = {}, ...overrides } = {}) {
   };
 }
 
-test('review assist renders cafe scores without changing rows until apply', async () => {
-  const h = harness();
+test('review assist adds cafe rows only after apply and does not duplicate them on apply all', async () => {
+  const h = harness({ rows: [] });
   await h.request();
   assert.match(h.text, /Không gian yên tĩnh\s+1 sao\s+“Quán ồn”/);
   assert.match(h.text, /Chất lượng đồ uống\s+5 sao\s+“cà phê ngon”/);
-  assert.deepEqual(h.rows.map(row => row.score), [null, null]);
+  assert.deepEqual(h.rows, []);
+  assert.equal(h.button('Áp dụng').disabled, false);
+  assert.equal(h.button('Áp dụng', 1).disabled, false);
+  assert.equal(h.button('Áp dụng tất cả').disabled, false);
 
   h.button('Áp dụng').onClick();
   h.render();
-  assert.deepEqual(h.rows.map(row => row.score), [1, null]);
+  assert.deepEqual(h.rows, [{ attributeId: 'quiet-space', score: 1 }]);
   h.button('Áp dụng tất cả').onClick();
-  assert.deepEqual(h.rows.map(row => row.score), [1, 5]);
+  assert.deepEqual(h.rows, [{ attributeId: 'quiet-space', score: 1 }, { attributeId: 'drink-quality', score: 5 }]);
 });
 
-test('review assist applies only existing rows in the selected category', async () => {
-  const h = harness({ rows: [{ attributeId: 'drink-quality', score: null }, { attributeId: 'food-quality', score: 3 }],
-    api: { suggestScores: () => [...scores, { ...scores[0], attributeId: 'food-quality' }] } });
+test('review assist updates an existing row in place and preserves other rows', async () => {
+  const h = harness({ rows: [{ attributeId: 'drink-quality', score: 2 }, { attributeId: 'service-quality', score: null }] });
+  await h.request();
+
+  h.button('Áp dụng', 1).onClick();
+  assert.deepEqual(h.rows, [{ attributeId: 'drink-quality', score: 5 }, { attributeId: 'service-quality', score: null }]);
+});
+
+test('review assist ignores suggestions outside the selected category', async () => {
+  const h = harness({ rows: [], api: { suggestScores: () => [otherCategoryScore, scores[0]] } });
   await h.request();
   assert.equal(h.button('Áp dụng').disabled, true);
-  assert.equal(h.button('Áp dụng', 2).disabled, true);
   h.button('Áp dụng tất cả').onClick();
-  assert.deepEqual(h.rows, [{ attributeId: 'drink-quality', score: 5 }, { attributeId: 'food-quality', score: 3 }]);
+  assert.deepEqual(h.rows, [{ attributeId: 'quiet-space', score: 1 }]);
+});
+
+test('review assist explains the row limit and still updates existing rows at capacity', async () => {
+  // The cafe catalog has four entries, so extra rows model an already-full draft.
+  const limit = 12;
+  const rows = [{ attributeId: 'drink-quality', score: 2 }, ...Array.from({ length: limit - 1 }, (_, i) => ({
+    attributeId: `other-${i}`, score: null,
+  }))];
+  const h = harness({ rows });
+  await h.request();
+  assert.equal(h.button('Áp dụng').disabled, true);
+  assert.match(h.text, new RegExp(`tối đa ${limit} thuộc tính`, 'i'));
+  assert.equal(h.button('Áp dụng', 1).disabled, false);
+  h.button('Áp dụng tất cả').onClick();
+  assert.deepEqual(h.rows, [{ attributeId: 'drink-quality', score: 5 }, ...rows.slice(1)]);
+});
+
+test('review assist adds only as many suggestions as fit when applying all', async () => {
+  const rows = Array.from({ length: 11 }, (_, i) => ({ attributeId: `other-${i}`, score: null }));
+  const h = harness({ rows });
+  await h.request();
+  assert.equal(h.button('Áp dụng').disabled, false);
+  assert.equal(h.button('Áp dụng', 1).disabled, false);
+  h.button('Áp dụng tất cả').onClick();
+  h.render();
+  assert.deepEqual(h.rows, [...rows, { attributeId: 'quiet-space', score: 1 }]);
+  assert.equal(h.button('Áp dụng', 1).disabled, true);
+  assert.match(h.text, /tối đa 12 thuộc tính/i);
 });
 
 test('review assist checks Friends privacy in parallel and shows its quote, while Public requests only scores', async () => {
