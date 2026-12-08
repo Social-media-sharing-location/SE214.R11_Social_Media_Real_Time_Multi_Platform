@@ -1,0 +1,104 @@
+# Chatbot service · SE214-82
+
+The place discovery assistant runs on port 8097 and registers with Eureka as
+`CHATBOT-SERVICE`. The gateway authenticates `POST /api/chatbot/messages` and
+supplies `X-User-Id`. The Python service belongs on the private service network.
+
+## Run locally
+
+From `services/chatbot-service`, use Python 3.12 or later. Set
+`GEMINI_API_KEY` in your environment, start Redis and the app services, then run:
+
+```sh
+python -m pip install -r requirements.txt
+python -m uvicorn app.asgi:app --host 0.0.0.0 --port 8097 --no-access-log
+```
+
+Redis defaults to `localhost:6381`. Configure `REDIS_HOST`, `REDIS_PORT` and
+`REDIS_PASSWORD` as needed. Eureka defaults to `http://localhost:8761/eureka/`.
+For local direct calls, set `EUREKA_ENABLED=false` and supply
+`POST_SERVICE_URL`, `RECOMMENDATION_SERVICE_URL` and `USER_SERVICE_URL`.
+Health is available at `/actuator/health`.
+
+Gemini uses `GEMINI_CHAT_MODEL` (default `gemini-3.5-flash-lite`). Set
+`OPENAI_API_KEY` to enable fallback with `OPENAI_CHAT_MODEL` (default
+`gpt-4.1-mini`). `CHATBOT_MODEL_PRICES` maps model names to
+`[prompt, completion]` USD per million tokens. Estimated cost uses the
+standard token rates. `CHATBOT_DAILY_TOKEN_BUDGET` defaults to 150,000 actual
+tokens per caller per UTC day. Each admitted call can finish before its
+reported token usage is available. Subsequent calls check the updated budget.
+[Gemini pricing](https://ai.google.dev/gemini-api/docs/pricing#gemini-3.5-flash-lite) ·
+[OpenAI GPT-4.1 mini pricing](https://developers.openai.com/api/docs/models/gpt-4.1-mini)
+
+## Request and events
+
+```json
+{"message":"Quán nào yên tĩnh học nhóm gần Thủ Đức?","history":[]}
+```
+
+### Layers
+
+```text
+main / asgi                  startup and composition
+    |
+    v
+chat                         HTTP request and SSE frames
+    |
+    v
+agent                        bounded turn orchestration
+    |
+    v
+tools / safety / quota       commands, validation and admission
+    |
+    v
+llm / clients                provider and app-service adapters
+
+Shared at every layer        config / errors / identity / eureka
+```
+
+Modules can import peers and lower layers, including shared modules.
+`tests/test_layers.py` checks imports in the Python source.
+
+### Request flow
+
+- Bước 1. The gateway supplies the authenticated caller ID. The chat route validates the request envelope and checks model configuration.
+- Bước 2. The input chain checks message length, acquires the caller's Redis turn lease, checks quota and admits only recent, capped user and assistant text.
+- Bước 3. The agent builds the prompt and checks the remaining budget before each model step. A turn has at most four steps.
+- Bước 4. Tool Commands validate arguments and forward the caller's identity to app services. Structured results can stream immediately. Untrusted review text reaches the model only as bounded tool-result JSON, with author identity kept server-side (NFR-10).
+- Bước 5. The output chain verifies caller-visible place links and numeric claims, restores place references when needed and answers author questions from the BR-09 projection. Structured cards and tables carry ratings and review counts.
+- Bước 6. Redis records the providers' reported token usage and releases the lease. The route splits the validated answer into deltas and sends `done`. A failed turn ends with an `error` code.
+
+| Pattern | Where | Why |
+| --- | --- | --- |
+| Strategy + Adapter | `app/llm/base.py`, `gemini.py`, `openai.py` | Give the agent one chat interface while each provider keeps its own wire format. |
+| Decorator | `app/llm/decorators.py` | Compose retry, fallback and cost tracking while keeping request content out of logs (NFR-06). |
+| Command | `app/tools/` | Bind each model-selectable action to a validated argument schema and caller-scoped operation. |
+| Chain of Responsibility | `app/safety/chain.py`, `input_filters.py`, `output_filters.py` | Apply admission and answer checks in an explicit order. |
+
+| Event | JSON fields |
+| --- | --- |
+| `status` | `message` |
+| `places`, `comparison` | `places` with place IDs, names, links, ratings, review counts, official attributes and AI aspects |
+| `delta` | `text` |
+| `done` | `usage.promptTokens`, `usage.completionTokens`, `usage.totalTokens` |
+| `error` | `code` such as `AI_NOT_CONFIGURED`, `QUOTA_EXCEEDED`, `AI_UNAVAILABLE`, `INVALID_MESSAGE` or `TURN_IN_PROGRESS` |
+
+The UI can render structured cards and tables as they arrive. Concatenate
+the validated answer deltas as plain text and turn the verified
+`/places/{id}` paths into links. Treat all user and API text as text on
+rendering. API validation and missing authentication use the normal HTTP
+response codes. The completed stream ends with either `done` or `error`.
+
+## Verify
+
+```sh
+python -m pip install -r requirements-dev.txt
+ruff check .
+ruff format --check .
+python -m pytest -q -m 'not live'
+python -m pytest -q -m live
+```
+
+Unit tests use scripted models, HTTP mock transports and an in-memory Redis
+fake. The optional live test calls Gemini with fake app data and requires
+`GEMINI_API_KEY`.
