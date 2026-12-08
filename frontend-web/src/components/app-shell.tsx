@@ -17,6 +17,7 @@ import {
   MapPin,
   Plus,
   Sparkles,
+  Bot,
   Store,
 } from "lucide-react";
 import { Button } from "./ui/button";
@@ -108,6 +109,7 @@ const destinations: readonly (readonly [string, CopyKey, typeof Compass])[] = [
   ["", "nav.feed", Compass],
   ["places", "nav.places", MapPin],
   ["for-you", "nav.forYou", Sparkles],
+  ["assistant", "nav.assistant", Bot],
   ["pages", "nav.pages", Store],
   ["messages", "nav.messages", Mail],
   ["friends", "nav.friends", Users],
@@ -801,7 +803,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             </div>
           )}
 
-          {!isFeedRoute && section !== "for-you" && (
+          {!isFeedRoute && section !== "for-you" && section !== "assistant" && (
             <div className="flex items-center justify-between gap-3 flex-wrap">
               <div className="flex items-center gap-2.5 min-w-0">
                 {backHref && (
