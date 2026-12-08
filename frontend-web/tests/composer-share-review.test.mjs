@@ -19,30 +19,30 @@ const ACTIVE_PLACE = {
 
 async function settle() { for (let i = 0; i < 30; i++) await Promise.resolve(); }
 
-function composerHarness({ responses = [], draft = {}, locale = 'vi' } = {}) {
-  const slots = [], effects = [], calls = [], toasts = [];
-  let cursor = 0, nodes = [];
+function composerHarness({ responses = [], draft = {}, locale = 'vi', suggestedScores } = {}) {
+  const composerSlots = [], assistSlots = [], sectionSlots = [];
+  const effects = [], calls = [], toasts = [];
+  let slots = composerSlots, cursor = 0, nodes = [];
   const queue = [...responses];
   let composerDraft = { text: '', attachments: [], audience: null, postType: 'SHARE', target: null, authorScore: null, attributes: [], ...draft };
+  function scheduleEffect(callback, deps) {
+    const i = cursor++, old = slots[i];
+    if (!old || !deps || deps.some((value, index) => !Object.is(value, old.deps?.[index]))) {
+      const effect = slots[i] = { deps, cleanup: old?.cleanup };
+      effects.push(() => { effect.cleanup?.(); effect.cleanup = callback(); });
+    }
+  }
   const hooks = {
     useRef: initial => { const i = cursor++; return slots[i] ??= { current: initial }; },
-    useState: initial => { const i = cursor++; if (!(i in slots)) slots[i] = typeof initial === 'function' ? initial() : initial; return [slots[i], value => { slots[i] = typeof value === 'function' ? value(slots[i]) : value; }]; },
+    useState: initial => {
+      const state = slots, i = cursor++;
+      if (!(i in state)) state[i] = typeof initial === 'function' ? initial() : initial;
+      return [state[i], value => { state[i] = typeof value === 'function' ? value(state[i]) : value; }];
+    },
     useCallback: fn => fn,
     useMemo: fn => fn(),
-    useEffect: (callback, deps) => {
-      const i = cursor++, old = slots[i];
-      if (!old || !deps || deps.some((value, index) => !Object.is(value, old.deps?.[index]))) {
-        slots[i] = { deps, cleanup: old?.cleanup };
-        effects.push(() => { slots[i].cleanup?.(); slots[i].cleanup = callback(); });
-      }
-    },
-    useLayoutEffect: (callback, deps) => {
-      const i = cursor++, old = slots[i];
-      if (!old || !deps || deps.some((value, index) => !Object.is(value, old.deps?.[index]))) {
-        slots[i] = { deps, cleanup: old?.cleanup };
-        effects.push(() => { slots[i].cleanup?.(); slots[i].cleanup = callback(); });
-      }
-    },
+    useEffect: scheduleEffect,
+    useLayoutEffect: scheduleEffect,
   };
   const social = {
     self: { id: 'user-1', name: 'Thiên Sơn', avatar: 'share_avatar_circle.png', bio: '', location: '' },
@@ -64,13 +64,9 @@ function composerHarness({ responses = [], draft = {}, locale = 'vi' } = {}) {
       return next ?? { postId: 'post-new', postType: body.postType, visibility: body.visibility, placeId: body.placeId, publishStatus: 'PUBLISHED', editCount: 0, version: 1 };
     },
   };
-  const exports = {}, jsx = (type, props, key) => ({ type, props, key });
+  const jsx = (type, props, key) => ({ type, props, key });
   const fallback = new Proxy({}, { get: (_target, name) => `x:${String(name)}` });
-  runInNewContext(ts.transpileModule(readFileSync(new URL('../src/components/composer.tsx', import.meta.url), 'utf8'),
-    { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText, {
-    exports, Error, URL: { createObjectURL: file => `blob:${file.name}`, revokeObjectURL() {} }, setTimeout, clearTimeout, AbortController,
-    window: { crypto: { randomUUID: (() => { let n = 0; return () => `key-${++n}`; })() } },
-    require: name => name === 'react' ? hooks
+  const requireModule = name => name === 'react' ? hooks
       : name === 'react/jsx-runtime' ? { jsx, jsxs: jsx, Fragment: 'fragment' }
       : name.includes('api-client') ? { ApiError, SessionChangedError }
       : name.includes('motion/react') ? { motion: new Proxy({}, { get: () => 'motion' }), MotionConfig: 'motion-config' }
@@ -89,14 +85,32 @@ function composerHarness({ responses = [], draft = {}, locale = 'vi' } = {}) {
       : name.includes('place-target-picker') ? { PlaceTargetPicker: 'place-target-picker' }
       : name.includes('deep-review-section') ? { DeepReviewSection: 'deep-review' }
       : name.includes('review-ai-assist') ? { ReviewAiAssist: 'review-ai-assist' }
+      : name.includes('review-assist-api') ? { suggestScores: async () => suggestedScores }
       : name.includes('lib/data') ? data
       : name.includes('lib/i18n') ? i18n
       : name.includes('lib/adapters') ? adapters
       : name.includes('place-contract') ? placeContract
       : name.includes('place-post-contract') ? postContract
-      : fallback,
-  });
+      : fallback;
+  function load(component) {
+    const exports = {};
+    runInNewContext(ts.transpileModule(readFileSync(new URL(`../src/components/${component}.tsx`, import.meta.url), 'utf8'),
+      { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText, {
+      exports, Error, URL: { createObjectURL: file => `blob:${file.name}`, revokeObjectURL() {} }, setTimeout, clearTimeout, AbortController,
+      window: { crypto: { randomUUID: (() => { let n = 0; return () => `key-${++n}`; })() } },
+      require: requireModule,
+    });
+    return exports;
+  }
+  const { Composer } = load('composer');
+  const { ReviewAiAssist } = suggestedScores ? load('review-ai-assist') : {};
+  const { DeepReviewSection } = suggestedScores ? load('deep-review-section') : {};
   function flatten(tree) { return Array.isArray(tree) ? tree.flatMap(flatten) : tree && typeof tree === 'object' ? [tree, ...flatten(tree.props?.children)] : []; }
+  function renderComponent(component, props, componentSlots) {
+    slots = componentSlots;
+    cursor = 0;
+    return flatten(component(props));
+  }
   function textOf(node) {
     const parts = [];
     const walk = value => {
@@ -114,14 +128,26 @@ function composerHarness({ responses = [], draft = {}, locale = 'vi' } = {}) {
     setSignal(next) { social.composerSignal = next; },
     render(visible = isVisible) {
       isVisible = visible;
-      cursor = 0;
-      nodes = flatten(exports.Composer({ visible }));
+      nodes = renderComponent(Composer, { visible }, composerSlots);
+      const assist = nodes.find(node => node.type === 'review-ai-assist');
+      if (assist && ReviewAiAssist) {
+        nodes.push(...renderComponent(ReviewAiAssist, assist.props, assistSlots));
+      }
+      const section = nodes.find(node => node.type === 'deep-review');
+      if (section && DeepReviewSection) {
+        nodes.push(...renderComponent(DeepReviewSection, section.props, sectionSlots));
+      }
       for (const run of effects.splice(0)) run();
       return nodes;
     },
     node(predicate) { return nodes.find(predicate); },
     byId(id) { return nodes.find(node => node.props?.id === id); },
     list(predicate) { return nodes.filter(predicate); },
+    button(label) {
+      const node = nodes.find(node => node.type === 'ui' && textOf(node) === label);
+      assert.ok(node, `missing ${label} button`);
+      return node;
+    },
     alerts() { return nodes.filter(node => node.props?.role === 'alert').map(textOf); },
     statuses() { return nodes.filter(node => node.props?.role === 'status').map(textOf); },
     click(id) { const node = h.byId(id); assert.ok(node, `missing #${id}`); node.props.onClick({ detail: 1 }); h.render(); },
@@ -389,6 +415,34 @@ test('SE214-98: composer resets assist results with draft inputs and shares the 
   assist().props.onUnavailable();
   h.type('Đã sửa bản nháp');
   assert.equal(assist().props.unavailable, true, '503 stays visible after editing the draft');
+});
+
+test('SE214-98: applying all AI scores opens the collapsed deep review with exactly the suggested rows', async () => {
+  const h = composerHarness({
+    draft: { text: 'Quán ồn nhưng cà phê ngon', postType: 'REVIEW', target: { kind: 'place', place: ACTIVE_PLACE } },
+    suggestedScores: [
+      { attributeId: 'quiet-space', attributeName: 'Không gian yên tĩnh', suggestedScore: 1, evidence: 'Quán ồn' },
+      { attributeId: 'drink-quality', attributeName: 'Chất lượng đồ uống', suggestedScore: 5, evidence: 'cà phê ngon' },
+    ],
+  });
+  h.click('composerToggle');
+  await h.button('AI gợi ý').props.onClick();
+  h.render();
+  assert.equal(h.byId('deepReviewToggle').props['aria-expanded'], false);
+  assert.deepEqual(h.draft.attributes, []);
+
+  h.button('Áp dụng tất cả').props.onClick();
+  h.render();
+  assert.equal(h.byId('deepReviewToggle').props['aria-expanded'], true);
+  assert.deepEqual(copy(h.draft.attributes), [
+    { attributeId: 'quiet-space', score: 1 },
+    { attributeId: 'drink-quality', score: 5 },
+  ]);
+  assert.equal(h.list(node => node.props?.['data-attribute-id']).length, 2);
+
+  h.click('minimizeComposer');
+  h.click('composerToggle');
+  assert.equal(h.byId('deepReviewToggle').props['aria-expanded'], false);
 });
 
 test('Minor #11: more than 20 media attachments are rejected before any upload', async () => {

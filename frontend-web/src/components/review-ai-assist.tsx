@@ -9,7 +9,8 @@ import {
 
 // 1. Khi người dùng bấm, lấy gợi ý điểm và kiểm tra riêng tư cho bản nháp Bạn bè.
 // 2. Hiện kết quả của bản nháp hiện tại. Composer đổi key và hủy yêu cầu khi bản nháp thay đổi.
-// 3. Khi người dùng chọn áp dụng, cập nhật hoặc thêm thuộc tính đúng lĩnh vực trong giới hạn của form rồi mở phần đánh giá chuyên sâu.
+// 3. Khi người dùng chọn áp dụng, cập nhật hoặc thêm thuộc tính đúng lĩnh vực trong giới hạn của form.
+//    Sau đó báo Composer mở phần đánh giá chuyên sâu.
 
 const PRIVACY_KIND_LABEL: Record<ReviewPrivacyHint["kind"], CopyKey> = {
   WORKPLACE: "reviewAssist.kind.workplace",
@@ -27,7 +28,7 @@ type ReviewAssistResult = {
 };
 
 export function ReviewAiAssist({
-  placeId, categoryId, content, friends, rows, onChange, unavailable, onUnavailable, disabled, locale,
+  placeId, categoryId, content, friends, rows, onChange, onApplied, unavailable, onUnavailable, disabled, locale,
 }: {
   placeId: string | null;
   categoryId: string | null;
@@ -35,23 +36,16 @@ export function ReviewAiAssist({
   friends: boolean;
   rows: readonly DeepReviewDraftRow[];
   onChange: (next: DeepReviewDraftRow[]) => void;
+  onApplied?: () => void;
   unavailable: boolean;
   onUnavailable: () => void;
   disabled?: boolean;
   locale: Locale;
 }) {
   const pending = useRef<AbortController | null>(null);
-  const section = useRef<HTMLElement>(null);
-  const revealOnApply = useRef(false);
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<ReviewAssistResult | null>(null);
   useLayoutEffect(() => () => pending.current?.abort(), []);
-  useLayoutEffect(() => {
-    if (!revealOnApply.current) return;
-    revealOnApply.current = false;
-    // Open the composer’s section after the applied rows render, so opening adds no unrated row.
-    section.current?.parentElement?.querySelector<HTMLButtonElement>("#deepReviewToggle[aria-expanded='false']")?.click();
-  }, [rows]);
 
   const t = (key: CopyKey, params?: Record<string, string | number>) => translate(locale, key, params);
   const selectedIds = new Set(rows.map(row => row.attributeId));
@@ -100,8 +94,8 @@ export function ReviewAiAssist({
       if (next.length >= MAX_REVIEW_ATTRIBUTES) break;
       if (!selectedIds.has(attributeId)) next.push({ attributeId, score });
     }
-    revealOnApply.current = true;
     onChange(next);
+    onApplied?.();
   }
 
   const message = unavailable ? t("reviewAssist.unavailable")
@@ -110,7 +104,7 @@ export function ReviewAiAssist({
     : result && !result.scores.length ? t("reviewAssist.noScores") : "";
 
   return (
-    <section ref={section} aria-label={t("reviewAssist.button")} className="space-y-2">
+    <section aria-label={t("reviewAssist.button")} className="space-y-2">
       <div className="flex flex-wrap items-center gap-2">
         <Button type="button" variant="outline" size="sm" className="rounded-full"
           disabled={disabled || unavailable || loading || !placeId || !content.trim()} onClick={requestSuggestions}>

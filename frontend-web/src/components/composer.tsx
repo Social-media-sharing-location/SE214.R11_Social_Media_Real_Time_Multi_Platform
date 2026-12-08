@@ -303,6 +303,7 @@ export function Composer({ visible }: { visible: boolean }) {
   } = social;
   const [expanded, setExpanded] = useState(false);
   const [publishing, setPublishing] = useState(false);
+  const [deepReviewExpanded, setDeepReviewExpanded] = useState(false);
   const [reviewAiUnavailable, setReviewAiUnavailable] = useState(false);
   const publishingRef = useRef(false);
   const { text, attachments, audience: selectedAudience } = composerDraft;
@@ -338,6 +339,10 @@ export function Composer({ visible }: { visible: boolean }) {
     });
   const targetPlace = target?.kind === "place" ? target.place : null;
   const reviewCategoryId = targetCategoryId(target);
+  // The section used to reset when it unmounted, including when the draft is cleared.
+  if (deepReviewExpanded && (!visible || !expanded || postType !== "REVIEW" || !reviewCategoryId)) {
+    setDeepReviewExpanded(false);
+  }
   const targetClosedHard = isPlaceInteractionClosed(targetPlace);
   const targetTempClosed = Boolean(targetPlace && !targetClosedHard && targetPlace.businessStatus === "TEMPORARILY_CLOSED");
   const reviewTabBlocked = targetTempClosed || targetClosedHard;
@@ -867,6 +872,8 @@ export function Composer({ visible }: { visible: boolean }) {
                       categoryId={reviewCategoryId}
                       rows={attributes}
                       onChange={setAttributes}
+                      expanded={deepReviewExpanded}
+                      onExpandedChange={setDeepReviewExpanded}
                       disabled={publishing}
                       locale={locale}
                     />
@@ -892,6 +899,7 @@ export function Composer({ visible }: { visible: boolean }) {
                     friends={audience === "Friends"}
                     rows={attributes}
                     onChange={setAttributes}
+                    onApplied={() => setDeepReviewExpanded(true)}
                     unavailable={reviewAiUnavailable}
                     onUnavailable={() => setReviewAiUnavailable(true)}
                     disabled={publishing || reviewTabBlocked}
