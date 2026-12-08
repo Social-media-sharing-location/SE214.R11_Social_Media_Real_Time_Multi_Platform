@@ -28,6 +28,22 @@ def test_alternative_threshold(positions, offered):
     assert (shortest_alternative(tuple((0, lng) for lng in positions)) is not None) == offered
 
 
+@pytest.mark.parametrize(
+    ("longitudes", "original_km", "shortest_km", "offered"),
+    [
+        pytest.param((0, 0.036, 0.018), 6.00, 4.00, True, id="suggest-reorder"),
+        pytest.param((0, 0.0855, 0.081), 10.01, 9.51, False, id="keep-original"),
+    ],
+)
+def test_alternative_threshold_docstring_examples(longitudes, original_km, shortest_km, offered):
+    points = tuple((0, lng) for lng in longitudes)
+    shortest_path = tuple(sorted(points))
+
+    assert sum(leg_distances(points)) == pytest.approx(original_km, abs=0.005)
+    assert sum(leg_distances(shortest_path)) == pytest.approx(shortest_km, abs=0.005)
+    assert (shortest_alternative(points) is not None) == offered
+
+
 def test_alternative_is_the_shortest_open_path_and_default_can_be_optimal():
     points = ((0, 0), (0, 0.06), (0, 0.02), (0, 0.04))
     order = shortest_alternative(points)

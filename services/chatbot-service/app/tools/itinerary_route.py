@@ -1,4 +1,9 @@
-"""Select places and order their open path using only catalog coordinates and ranks."""
+"""Plan a route using catalog coordinates and personalized ranks.
+
+1. Choose one place per stop with best_choices.
+2. Find a shorter visiting order to suggest with shortest_alternative.
+3. Build the multi-stop Google Maps link with maps_url.
+"""
 
 from dataclasses import dataclass
 from itertools import pairwise, permutations, product
@@ -42,6 +47,18 @@ def best_choices(groups: list[list[Candidate]]) -> tuple[Candidate, ...]:
 
 
 def shortest_alternative(points: tuple[Coordinates, ...]) -> tuple[int, ...] | None:
+    """Try every permutation of the stops to find the shortest visiting order.
+
+    Return the shorter order if it saves at least 1 km or at least 20% of the
+    original total distance. Otherwise return None to avoid suggesting a
+    reorder for trivial savings.
+
+    With latitude 0 and longitudes (0, 0.036, 0.018), the distance drops from
+    about 6.00 km to 4.00 km. The 2.00 km savings exceed 1 km, so suggest a reorder.
+    With longitudes (0, 0.0855, 0.081) at the same latitude, the distance drops
+    from about 10.01 km to 9.51 km. The 0.50 km savings are below 1 km and 5% is
+    below 20%, so keep the original order.
+    """
     def distance(order: tuple[int, ...]) -> float:
         return sum(leg_distances(tuple(points[index] for index in order)))
 
