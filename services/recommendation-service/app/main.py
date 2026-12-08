@@ -36,6 +36,8 @@ from app.recommendations.proactive_store import ProactiveStore
 from app.recommendations.router import router as recommendation_router
 from app.recommendations.service import RecommendationService
 from app.recommendations.store import RecommendationStore
+from app.review_assist.router import router as review_assist_router
+from app.review_assist.service import ReviewAssistService
 from app.taste.router import router as taste_router
 from app.taste.service import TasteProfileService
 from app.training.logistic import fit_weights
@@ -82,6 +84,7 @@ def create_app(
         )
         taste_input = post_service or PostTasteClient(post_http, directory.post_service_url)
         post_catalog = PostRecommendationClient(post_http, directory.post_service_url)
+        app.state.review_assist_service = ReviewAssistService(extractor, post_catalog, taste_input)
         catalog = place_input or post_catalog
         relationship_input = relationships or UserRecommendationClient(
             post_http, lambda: directory.resolve("USER-SERVICE")
@@ -140,6 +143,7 @@ def create_app(
     install_error_handlers(app)
     app.include_router(taste_router)
     app.include_router(recommendation_router)
+    app.include_router(review_assist_router)
     app.include_router(training_router)
 
     @app.get("/actuator/health")
