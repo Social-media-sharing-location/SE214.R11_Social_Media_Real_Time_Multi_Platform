@@ -2,6 +2,7 @@
 
 from datetime import datetime
 from typing import Literal
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from pydantic.alias_generators import to_camel
@@ -70,12 +71,19 @@ class Recommendation(SuggestedPlace):
     review_preview: list[ReviewPreview]
 
 
+class LearnedModel(_Dto):
+    samples: int
+    trained_at: datetime
+
+
 class RecommendationResponse(_Dto):
     items: list[Recommendation]
     surprise: SuggestedPlace | None
     cold_start: bool
     profile_confidence: float
     model_version: str
+    request_id: UUID
+    learned_model: LearnedModel | None
 
 
 class Event(_Dto):
@@ -91,10 +99,12 @@ class EventBatch(_Dto):
 
     events: list[Event] = Field(min_length=1, max_length=30)
     model_version: str = Field(min_length=1, max_length=50)
+    request_id: UUID | None = None
 
 
-class DismissRequest(_Dto):
+class FeedbackContext(_Dto):
     model_config = ConfigDict(extra="forbid")
 
     position: int | None = Field(default=None, ge=1, le=30)
     model_version: str | None = Field(default=None, min_length=1, max_length=50)
+    request_id: UUID | None = None

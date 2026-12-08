@@ -8,7 +8,7 @@ import type { Intent, PlaceSummary, RecommendationResult } from "@/lib/recommend
 
 type State =
   | { status: "loading" | "error"; result?: undefined }
-  | { status: "ready"; result: RecommendationResult };
+  | { status: "ready"; result: RecommendationResult; receivedAt: number };
 
 const GRID_SIZE = 3;
 
@@ -34,7 +34,7 @@ export function useForYou(locale: Locale) {
     const request = new AbortController();
     activeRequest.current = request;
     getRecommendations({ intent: nextIntent, origin, locale, limit: GRID_SIZE + 2, signal: request.signal }).then(
-      result => { if (!request.signal.aborted) setState({ status: "ready", result }); },
+      result => { if (!request.signal.aborted) setState({ status: "ready", result, receivedAt: Date.now() }); },
       () => { if (!request.signal.aborted) setState({ status: "error" }); },
     );
   }, [locale]);
@@ -73,7 +73,7 @@ export function useForYou(locale: Locale) {
       ids.add(item.placeId);
       return [{ placeId: item.placeId, type: "impression" as const, position }];
     });
-    void logRecommendationEvents(result.modelVersion, events).catch(() => {});
+    void logRecommendationEvents(result.modelVersion, events, result.requestId).catch(() => {});
   }, [result, cards]);
 
   function refresh() {
@@ -114,7 +114,7 @@ export function useForYou(locale: Locale) {
     setHidePending(true);
     setHideError(null);
     try {
-      await dismissRecommendation(placeId, position, result.modelVersion);
+      await dismissRecommendation(placeId, position, result.modelVersion, result.requestId);
       setDismissed(previous => new Set(previous).add(placeId));
       setUndoTarget(placeId);
     } catch {
@@ -142,13 +142,16 @@ export function useForYou(locale: Locale) {
     }
   }
 
-  async function toggleSaved(place: PlaceSummary) {
+  async function toggleSaved(place: PlaceSummary, position?: number) {
     if (!saved || savePending.has(place.placeId)) return;
     const isSaved = saved.some(row => row.placeId === place.placeId);
     setSavedError(false);
     setSavePending(previous => new Set(previous).add(place.placeId));
     try {
-      await setSavedPlace(place.placeId, !isSaved);
+      const context = result && position !== undefined
+        ? { modelVersion: result.modelVersion, requestId: result.requestId, position }
+        : undefined;
+      await setSavedPlace(place.placeId, !isSaved, context);
       setSaved(previous => {
         const remaining = (previous ?? []).filter(row => row.placeId !== place.placeId);
         return isSaved ? remaining : [place, ...remaining];
@@ -161,7 +164,7 @@ export function useForYou(locale: Locale) {
   }
 
   function track(placeId: string, position: number, type: "impression" | "click") {
-    if (result) void logRecommendationEvents(result.modelVersion, [{ placeId, type, position }]).catch(() => {});
+    if (result) void logRecommendationEvents(result.modelVersion, [{ placeId, type, position }], result.requestId).catch(() => {});
   }
 
   return {

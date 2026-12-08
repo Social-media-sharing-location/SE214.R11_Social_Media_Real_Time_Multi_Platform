@@ -86,3 +86,21 @@ test("one navigation item opens the merged screen and legacy taste URLs redirect
   assert.match(component, /<TasteDrawer/);
   assert.match(drawer, /<details[\s\S]*opened &&[\s\S]*<TasteProfile/);
 });
+
+test("model metadata is optional and feedback preserves the original request id", async () => {
+  const requestId = "3634aeb7-327d-41d7-9475-9bdc2ddc931a";
+  const learnedModel = { samples: 250, trainedAt: "2026-11-20T10:00:00Z" };
+  assert.deepEqual(parseRecommendations({ ...result, requestId, learnedModel }).learnedModel, learnedModel);
+  assert.equal(parseRecommendations({ ...result, learnedModel: null }).learnedModel, null);
+  assert.equal(parseRecommendations({ ...result, learnedModel: { ...learnedModel, trainedAt: "invalid" } }), null);
+  const writes = [];
+  const client = createRecommendationApi({
+    async request(_path, options) { writes.push(options.body); },
+  });
+  const context = { requestId, modelVersion: result.modelVersion, position: 1 };
+  const events = [{ placeId: "cafe a", type: "click", position: 1 }];
+  await client.setSavedPlace("cafe a", true, context);
+  await client.dismissRecommendation("cafe a", 1, result.modelVersion, requestId);
+  await client.logRecommendationEvents(result.modelVersion, events, requestId);
+  assert.deepEqual(writes, [context, context, { requestId, modelVersion: result.modelVersion, events }]);
+});

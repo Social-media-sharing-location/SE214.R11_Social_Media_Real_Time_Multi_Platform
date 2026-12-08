@@ -48,7 +48,7 @@ class RankingConfig:
     dismissal_penalty: float = 0.15
     mmr_lambda: float = 0.85  # 85% relevance, 15% similarity to the already selected list
     category_cap: int = 4  # maximum of each category in the first ten results
-    model_version: str = "se214-81-v2"
+    model_version: str = "default"
 
 
 CONFIG = RankingConfig()

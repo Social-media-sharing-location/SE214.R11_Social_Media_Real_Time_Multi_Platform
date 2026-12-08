@@ -1,6 +1,6 @@
 import { api, ApiError, type RequestOptions } from "./api-client.ts";
 import {
-  parseRecommendations, parseSavedPlaces, type Intent, type PlaceSummary, type RecommendationEvent,
+  parseRecommendations, parseSavedPlaces, type FeedbackContext, type Intent, type PlaceSummary, type RecommendationEvent,
   type RecommendationResult,
 } from "./recommendation-contract.ts";
 import type { Locale } from "./i18n.ts";
@@ -31,10 +31,10 @@ export function createRecommendationApi(client: RequestClient) {
     return parsed;
   }
 
-  async function dismissRecommendation(placeId: string, position: number, modelVersion: string): Promise<void> {
+  async function dismissRecommendation(placeId: string, position: number, modelVersion: string, requestId?: string): Promise<void> {
     await client.request<void>(`/api/recommendations/${encodeURIComponent(placeId)}/dismiss`, {
       method: "POST",
-      body: { position, modelVersion },
+      body: { position, modelVersion, ...(requestId && { requestId }) },
     });
   }
 
@@ -49,17 +49,20 @@ export function createRecommendationApi(client: RequestClient) {
     return parsed;
   }
 
-  async function setSavedPlace(placeId: string, saved: boolean): Promise<void> {
+  async function setSavedPlace(placeId: string, saved: boolean, context?: FeedbackContext): Promise<void> {
     await client.request<void>(`/api/recommendations/saved/${encodeURIComponent(placeId)}`, {
       method: saved ? "PUT" : "DELETE",
+      ...(saved && context && { body: context }),
     });
   }
 
-  async function logRecommendationEvents(modelVersion: string, events: RecommendationEvent[]): Promise<void> {
+  async function logRecommendationEvents(
+    modelVersion: string, events: RecommendationEvent[], requestId?: string,
+  ): Promise<void> {
     if (events.length === 0) return;
     await client.request<void>("/api/recommendations/events", {
       method: "POST",
-      body: { modelVersion, events },
+      body: { modelVersion, events, ...(requestId && { requestId }) },
       keepalive: true,
     });
   }

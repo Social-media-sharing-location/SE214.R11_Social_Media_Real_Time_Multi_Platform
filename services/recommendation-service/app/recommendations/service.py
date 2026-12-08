@@ -11,7 +11,8 @@
    Keep precise location in request memory only (NFR-15).
 """
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from uuid import UUID, uuid4
 
 from app.analysis.claims import Clock, utc_now
 from app.client.recommendation_inputs import (
@@ -22,7 +23,7 @@ from app.client.recommendation_inputs import (
 )
 from app.errors import NotFoundError, ServiceUnavailableError
 from app.recommendations.candidates import CandidateSource, NewPlaces
-from app.recommendations.domain import CONFIG, PlaceProfile, Preference, Taste
+from app.recommendations.domain import PlaceProfile, Preference, Taste
 from app.recommendations.intents import Intent, intent_labels, intent_weights
 from app.recommendations.place_profiles import PlaceProfiles, visible_reviews
 from app.recommendations.presentation import (
@@ -37,6 +38,7 @@ from app.recommendations.presentation import (
 from app.recommendations.reasons import Locale, reason_copy
 from app.recommendations.schemas import (
     FriendPraise,
+    LearnedModel,
     PlaceSummary,
     Recommendation,
     RecommendationResponse,
@@ -47,6 +49,7 @@ from app.recommendations.schemas import (
 from app.recommendations.scoring import RankInput, aspect_matches, distance_meters, extract_features, rerank, score
 from app.recommendations.store import Interaction, RecommendationStore
 from app.taste.service import TasteProfileService
+from app.training.domain import ActiveModel, snapshots
 
 
 def _eligible(place: PlaceInput) -> bool:
@@ -146,6 +149,7 @@ class RecommendationService:
         profiles: PlaceProfiles,
         candidates: CandidateSource,
         store: RecommendationStore,
+        active_model: Callable[[], ActiveModel],
         clock: Clock = utc_now,
     ) -> None:
         self._taste = taste
@@ -154,6 +158,7 @@ class RecommendationService:
         self._profiles = profiles
         self._candidates = candidates
         self._store = store
+        self._active_model = active_model
         self._clock = clock
 
     def recommend(
@@ -200,15 +205,17 @@ class RecommendationService:
             [row for row in pool if row.place.place_id not in dismissed_ids], 2 * limit
         )
 
-        # Bước 4: weighted sum and the embedding-similarity dismissal deduction.
-        scored = [score(row, dismissed_vectors) for row in candidates]
+        # Bước 4: keep one model snapshot for scoring, presentation and impression attribution.
+        model = self._active_model()
+        config = model.config
+        scored = [score(row, dismissed_vectors, config) for row in candidates]
 
         # Bước 5: re-read dismissals after AI work so a concurrently completed dismissal is also excluded.
         dismissed_ids |= self._store.dismissed(user_id)
         filtered = [row for row in scored if row.features.place.place_id not in dismissed_ids]
 
         # Bước 6: MMR chooses the order, leaving the weighted score intact for display and evaluation.
-        ranked = rerank(filtered, limit)
+        ranked = rerank(filtered, limit, config)
 
         # Bước 7: keep the official rating (Invariant 8.3-7) and read stored evidence for the displayed places.
         by_id = {place.place_id: place for place in places}
@@ -255,12 +262,22 @@ class RecommendationService:
                     review_preview=_review_previews(reviews, names),
                 )
             )
+        # NFR-15: persist only the scoring features and derived replay values, excluding request coordinates.
+        request_id = uuid4()
+        surprise_score = score(explore, dismissed_vectors, config) if explore else None
+        self._store.save_impressions(
+            snapshots(str(request_id), user_id, self._clock(), ranked, surprise_score), config.model_version
+        )
         return RecommendationResponse(
             items=items,
             surprise=suggestions[explore_id] if explore_id else None,
             cold_start=cold_start,
             profile_confidence=snapshot.profile_confidence,
-            model_version=CONFIG.model_version,
+            model_version=config.model_version,
+            request_id=request_id,
+            learned_model=LearnedModel(samples=model.training_interactions, trained_at=model.trained_at)
+            if model.trained_at is not None
+            else None,
         )
 
     def _card_reviews(
@@ -296,21 +313,35 @@ class RecommendationService:
             if place_id in by_id
         ]
 
-    def save(self, user_id: str, place_id: str) -> None:
+    def save(
+        self, user_id: str, place_id: str, position: int | None, model_version: str | None, request_id: UUID | None
+    ) -> None:
         if not any(place.place_id == place_id for place in self._active_places()):
             raise NotFoundError("Unknown place")
-        self._store.save(user_id, place_id, self._clock(), CONFIG.model_version)
+        self._store.save(
+            user_id,
+            Interaction(place_id, "save", position),
+            self._clock(),
+            model_version or self._active_model().config.model_version,
+            request_id,
+        )
 
     def unsave(self, user_id: str, place_id: str) -> None:
         self._store.unsave(user_id, place_id)
 
-    def dismiss(self, user_id: str, place_id: str, position: int | None, model_version: str | None) -> None:
+    def dismiss(
+        self, user_id: str, place_id: str, position: int | None, model_version: str | None, request_id: UUID | None
+    ) -> None:
         self._store.dismiss(
-            user_id, Interaction(place_id, "dismiss", position), self._clock(), model_version or CONFIG.model_version
+            user_id,
+            Interaction(place_id, "dismiss", position),
+            self._clock(),
+            model_version or self._active_model().config.model_version,
+            request_id,
         )
 
-    def record(self, user_id: str, events: list[Interaction], model_version: str) -> None:
-        self._store.record(user_id, events, self._clock(), model_version)
+    def record(self, user_id: str, events: list[Interaction], model_version: str, request_id: UUID | None) -> None:
+        self._store.record(user_id, events, self._clock(), model_version, request_id)
 
     def undo_dismissal(self, user_id: str, place_id: str) -> None:
         self._store.undo_dismissal(user_id, place_id)

@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import parse_qsl, unquote, urlsplit
 
+from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import URL
 
@@ -56,6 +57,8 @@ class Settings(BaseSettings):
     taste_max_new_analyses: int = 15
     # A claim older than this is considered abandoned (crashed request) and may be taken over.
     taste_analysis_claim_timeout_seconds: int = 300
+    # Empty disables the direct-service retrain endpoint. The CLI uses local database access.
+    recommendation_retrain_token: SecretStr = SecretStr("")
 
     def database_url(self) -> URL:
         """SQLAlchemy URL for psycopg 3; the JDBC form of the cloud profile is translated to it."""

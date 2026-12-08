@@ -1,12 +1,14 @@
 """Pure feature extraction, weighted scoring and MMR re-ranking."""
 
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from math import asin, cos, radians, sin, sqrt
 
 from app.recommendations.domain import CONFIG, PlaceProfile, Preference, RankingConfig, Taste
 from app.vectors import cosine
+
+FEATURE_NAMES = ("semantic", "aspect", "quality", "distance", "friends", "novelty")
 
 
 @dataclass(frozen=True)
@@ -39,12 +41,16 @@ class Features:
     novelty: float
     evidence: tuple[AspectEvidence, ...]
 
+    def values(self) -> dict[str, float]:
+        return {name: getattr(self, name) for name in FEATURE_NAMES}
+
 
 @dataclass(frozen=True)
 class Scored:
     features: Features
     contributions: dict[str, float]
     total: float
+    penalty: float = 0.0
 
 
 def bayesian_quality(rating: float | None, count: int, config: RankingConfig = CONFIG) -> float:
@@ -116,23 +122,36 @@ def extract_features(
     )
 
 
-def score(features: Features, dismissed_vectors: Sequence[list[float]] = (), config: RankingConfig = CONFIG) -> Scored:
+def score(
+    features: Features,
+    dismissed_vectors: Sequence[list[float]] = (),
+    config: RankingConfig = CONFIG,
+    *,
+    logged_penalty: float | None = None,
+) -> Scored:
     # Weighted sum: similarity 0.8 and quality 0.9 contribute 0.22 * 0.8 + 0.24 * 0.9 = 0.392.
-    contributions = {
-        "semantic": config.semantic * features.semantic,
-        "aspect": config.aspect * features.aspect,
-        "quality": config.quality * features.quality,
-        "distance": config.distance * features.distance,
-        "friends": config.friends * features.friends,
-        "novelty": config.novelty * features.novelty,
-    }
-    similarity = max((cosine(features.place.profile.vector, vector) for vector in dismissed_vectors), default=0.0)
+    contributions = {name: value * getattr(config, name) for name, value in features.values().items()}
     # At similarity 0.9, a 0.15 * 0.9 deduction lowers 0.392 to 0.257.
-    penalty = config.dismissal_penalty * min(1.0, similarity) if similarity >= config.dismissal_threshold else 0.0
-    return Scored(features, contributions, max(0.0, sum(contributions.values()) - penalty))
+    penalty = logged_penalty
+    if penalty is None:
+        similarity = max((cosine(features.place.profile.vector, vector) for vector in dismissed_vectors), default=0.0)
+        penalty = config.dismissal_penalty * min(1.0, similarity) if similarity >= config.dismissal_threshold else 0.0
+    return Scored(features, contributions, max(0.0, sum(contributions.values()) - penalty), penalty)
 
 
-def rerank(candidates: Sequence[Scored], limit: int, config: RankingConfig = CONFIG) -> list[Scored]:
+def place_similarity(left: RankInput, right: RankInput) -> float:
+    similarity = cosine(left.profile.vector, right.profile.vector)
+    # Same-category fallback when vectors are absent.
+    return max(0.2, similarity) if left.category_id == right.category_id else similarity
+
+
+def rerank(
+    candidates: Sequence[Scored],
+    limit: int,
+    config: RankingConfig = CONFIG,
+    *,
+    similarity: Callable[[RankInput, RankInput], float] = place_similarity,
+) -> list[Scored]:
     """Select each next item by MMR while enforcing the category cap for positions 1-10."""
     pool = list(candidates)
     picked: list[Scored] = []
@@ -158,8 +177,5 @@ def rerank(candidates: Sequence[Scored], limit: int, config: RankingConfig = CON
         counts[selected.category_id] += 1
         for row in pool:
             place = row.features.place
-            similarity = cosine(place.profile.vector, selected.profile.vector)
-            if place.category_id == selected.category_id:
-                similarity = max(0.2, similarity)  # same-category fallback when vectors are absent
-            redundancy[place.place_id] = max(redundancy[place.place_id], similarity)
+            redundancy[place.place_id] = max(redundancy[place.place_id], similarity(place, selected))
     return picked

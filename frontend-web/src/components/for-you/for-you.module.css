@@ -412,6 +412,12 @@
   background: var(--surface-subtle);
 }
 
+.modelStatus {
+  grid-column: 2;
+  color: var(--text-sub);
+  font-size: 0.75rem;
+}
+
 .confidence progress::-webkit-progress-bar {
   background: var(--surface-subtle);
 }

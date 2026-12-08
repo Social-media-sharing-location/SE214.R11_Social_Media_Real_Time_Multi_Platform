@@ -3,9 +3,11 @@
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from typing import Literal
+from uuid import UUID
 
 from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.orm import Session
 
 from app.db import SessionFactory
 from app.models import (
@@ -13,9 +15,11 @@ from app.models import (
     PlaceAiProfile,
     RecommendationDismissal,
     RecommendationEvent,
+    RecommendationImpression,
     RecommendationSavedPlace,
 )
 from app.recommendations.domain import Aspect, PlaceProfile
+from app.training.domain import Impression
 
 
 @dataclass(frozen=True)
@@ -99,7 +103,9 @@ class RecommendationStore:
             query = select(RecommendationDismissal.place_id).where(RecommendationDismissal.user_id == user_id)
             return set(session.scalars(query))
 
-    def dismiss(self, user_id: str, event: Interaction, at: datetime, model_version: str) -> None:
+    def dismiss(
+        self, user_id: str, event: Interaction, at: datetime, model_version: str, request_id: UUID | None
+    ) -> None:
         with self._sessions() as session, session.begin():
             inserted = session.scalar(
                 insert(RecommendationDismissal)
@@ -108,7 +114,7 @@ class RecommendationStore:
                 .returning(RecommendationDismissal.place_id)
             )
             if inserted is not None:  # atomic with the first dismissal, including concurrent retries
-                session.add(self._event(user_id, event, at, model_version))
+                self._record(session, user_id, [event], at, model_version, request_id)
 
     def undo_dismissal(self, user_id: str, place_id: str) -> None:
         with self._sessions() as session, session.begin():
@@ -123,33 +129,84 @@ class RecommendationStore:
             )
             return {place_id: saved_at for place_id, saved_at in session.execute(query)}
 
-    def save(self, user_id: str, place_id: str, at: datetime, model_version: str) -> None:
+    def save(self, user_id: str, event: Interaction, at: datetime, model_version: str, request_id: UUID | None) -> None:
         with self._sessions() as session, session.begin():
             inserted = session.scalar(
                 insert(RecommendationSavedPlace)
-                .values(user_id=user_id, place_id=place_id, saved_at=at)
+                .values(user_id=user_id, place_id=event.place_id, saved_at=at)
                 .on_conflict_do_nothing()
                 .returning(RecommendationSavedPlace.place_id)
             )
             if inserted is not None:
                 # The same transaction creates the bookmark and its learning signal, once per successful save.
-                session.add(self._event(user_id, Interaction(place_id, "save", None), at, model_version))
+                self._record(session, user_id, [event], at, model_version, request_id)
 
     def unsave(self, user_id: str, place_id: str) -> None:
         with self._sessions() as session, session.begin():
             session.execute(delete(RecommendationSavedPlace).filter_by(user_id=user_id, place_id=place_id))
 
-    def record(self, user_id: str, events: list[Interaction], at: datetime, model_version: str) -> None:
+    def save_impressions(self, rows: list[Impression], model_version: str) -> None:
+        if not rows:
+            return
         with self._sessions() as session, session.begin():
-            session.add_all(self._event(user_id, event, at, model_version) for event in events)
+            session.execute(
+                insert(RecommendationImpression),
+                [
+                    {
+                        "request_id": UUID(row.request_id),
+                        "user_id": row.user_id,
+                        "place_id": row.place_id,
+                        "category_id": row.category_id,
+                        "position": row.position,
+                        "served_at": row.served_at,
+                        "model_version": model_version,
+                        "features": row.features,
+                        "penalty": row.penalty,
+                        "similarities": row.similarities,
+                    }
+                    for row in rows
+                ],
+            )
+
+    def record(
+        self, user_id: str, events: list[Interaction], at: datetime, model_version: str, request_id: UUID | None
+    ) -> None:
+        with self._sessions() as session, session.begin():
+            self._record(session, user_id, events, at, model_version, request_id)
 
     @staticmethod
-    def _event(user_id: str, event: Interaction, at: datetime, model_version: str) -> RecommendationEvent:
-        return RecommendationEvent(
-            user_id=user_id,
-            place_id=event.place_id,
-            type=event.type,
-            position=event.position,
-            at=at,
-            model_version=model_version,
+    def _record(
+        session: Session,
+        user_id: str,
+        events: list[Interaction],
+        at: datetime,
+        model_version: str,
+        request_id: UUID | None,
+    ) -> None:
+        versions: dict[str, str] = {}
+        if request_id is not None:
+            row = RecommendationImpression
+            versions = dict(
+                session.execute(
+                    select(row.place_id, row.model_version).where(
+                        row.request_id == request_id,
+                        row.user_id == user_id,
+                        row.place_id.in_({event.place_id for event in events}),
+                    )
+                )
+                .tuples()
+                .all()
+            )
+        # Unattributed feedback keeps its original behavior. Only a matching snapshot establishes training provenance.
+        session.add_all(
+            RecommendationEvent(
+                user_id=user_id,
+                place_id=event.place_id,
+                type=event.type,
+                position=event.position,
+                at=at,
+                model_version=versions.get(event.place_id, model_version),
+                request_id=request_id if event.place_id in versions else None,
+            )
+            for event in events
         )

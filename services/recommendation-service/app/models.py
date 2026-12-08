@@ -3,8 +3,22 @@ rating or attribute and nothing is ever written back to post-service."""
 
 from datetime import datetime
 from typing import Any
+from uuid import UUID
 
-from sqlalchemy import ARRAY, BigInteger, Boolean, CheckConstraint, DateTime, Double, ForeignKey, Index, Integer, String
+from sqlalchemy import (
+    ARRAY,
+    BigInteger,
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    Double,
+    ForeignKey,
+    ForeignKeyConstraint,
+    Index,
+    Integer,
+    String,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -121,6 +135,23 @@ class RecommendationEvent(Base):
     __table_args__ = (
         CheckConstraint("type in ('impression', 'click', 'dismiss', 'save')", name="ck_recommendation_event_type"),
         CheckConstraint("position between 1 and 30", name="ck_recommendation_event_position"),
+        ForeignKeyConstraint(
+            ("request_id", "user_id", "place_id"),
+            (
+                "recommendation_impression.request_id",
+                "recommendation_impression.user_id",
+                "recommendation_impression.place_id",
+            ),
+            name="fk_recommendation_event_impression",
+        ),
+        Index(
+            "ix_recommendation_event_impression",
+            "request_id",
+            "user_id",
+            "place_id",
+            "at",
+            postgresql_where=text("request_id is not null"),
+        ),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
@@ -130,3 +161,44 @@ class RecommendationEvent(Base):
     position: Mapped[int | None] = mapped_column(Integer)
     at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     model_version: Mapped[str] = mapped_column(String(50))
+    request_id: Mapped[UUID | None]
+
+
+class RecommendationImpression(Base):
+    """Coordinate-free serving snapshot. Linked events establish which cards were shown."""
+
+    __tablename__ = "recommendation_impression"
+    __table_args__ = (CheckConstraint("position between 1 and 30", name="ck_recommendation_impression_position"),)
+
+    request_id: Mapped[UUID] = mapped_column(primary_key=True)
+    user_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    place_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    category_id: Mapped[str] = mapped_column(String(255))
+    position: Mapped[int | None]
+    served_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    model_version: Mapped[str] = mapped_column(String(50))
+    features: Mapped[dict[str, float]] = mapped_column(JSONB)
+    penalty: Mapped[float] = mapped_column(Double)
+    similarities: Mapped[dict[str, float]] = mapped_column(JSONB)
+
+
+class RankingModel(Base):
+    __tablename__ = "ranking_model"
+    __table_args__ = (
+        CheckConstraint("not active or weights is not null", name="ck_ranking_model_active_weights"),
+        Index("uq_ranking_model_active", "active", unique=True, postgresql_where=text("active")),
+    )
+
+    version: Mapped[str] = mapped_column(String(50), primary_key=True)
+    baseline_version: Mapped[str] = mapped_column(String(50))
+    trained_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    weights: Mapped[dict[str, float] | None] = mapped_column(JSONB(none_as_null=True))
+    n_samples: Mapped[int]
+    n_positives: Mapped[int]
+    n_train: Mapped[int]
+    n_test: Mapped[int]
+    training_interactions: Mapped[int]
+    ndcg_before: Mapped[float | None] = mapped_column(Double)
+    ndcg_after: Mapped[float | None] = mapped_column(Double)
+    active: Mapped[bool]
+    reason: Mapped[str | None] = mapped_column(String(50))

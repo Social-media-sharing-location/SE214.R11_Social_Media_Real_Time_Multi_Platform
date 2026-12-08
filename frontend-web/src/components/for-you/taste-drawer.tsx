@@ -2,13 +2,24 @@ import Link from "next/link";
 import { Bookmark, ChevronDown, Sparkles } from "lucide-react";
 import { useState } from "react";
 import { TasteProfile } from "@/components/taste-profile";
-import type { CopyKey } from "@/lib/i18n";
-import type { PlaceSummary } from "@/lib/recommendation-contract";
+import type { CopyKey, Locale } from "@/lib/i18n";
+import type { LearnedModel, PlaceSummary } from "@/lib/recommendation-contract";
 import { percent } from "@/lib/taste-contract";
 import { placeHref, PlaceIcon } from "./place-cards";
 import styles from "./for-you.module.css";
 
 type Translate = (key: CopyKey, params?: Record<string, string | number>) => string;
+
+const RELATIVE_UNITS: [Intl.RelativeTimeFormatUnit, number][] = [
+  ["year", 365 * 86400], ["month", 30 * 86400], ["day", 86400], ["hour", 3600], ["minute", 60],
+];
+
+function relativeTime(trainedAt: string, now: number, locale: Locale): string {
+  const seconds = Math.max(0, (now - Date.parse(trainedAt)) / 1000);
+  const [unit, size] = RELATIVE_UNITS.find(([, size]) => seconds >= size) ?? ["second", 1];
+  return new Intl.RelativeTimeFormat(locale, { numeric: unit === "second" ? "auto" : "always" })
+    .format(-Math.floor(seconds / size), unit);
+}
 
 function SavedList({ places, pending, onRemove, t, numbers }: {
   places: PlaceSummary[] | null;
@@ -40,8 +51,11 @@ function SavedList({ places, pending, onRemove, t, numbers }: {
   );
 }
 
-export function TasteDrawer({ confidence, saved, pending, onRemove, onCorrection, t, numbers }: {
+export function TasteDrawer({ confidence, model, receivedAt, locale, saved, pending, onRemove, onCorrection, t, numbers }: {
   confidence: number | null;
+  model?: LearnedModel | null;
+  receivedAt: number;
+  locale: Locale;
   saved: PlaceSummary[] | null;
   pending: ReadonlySet<string>;
   onRemove: (place: PlaceSummary) => void;
@@ -66,6 +80,10 @@ export function TasteDrawer({ confidence, saved, pending, onRemove, onCorrection
             <span>{value}%</span>
           </>}
         </span>
+        {model && <span className={styles.modelStatus}>{t("forYou.learnedModel", {
+          samples: numbers.format(model.samples),
+          time: relativeTime(model.trainedAt, receivedAt, locale),
+        })}</span>}
       </summary>
       {opened && <div className={styles.drawerBody}>
         <p className={styles.caption}>{t("forYou.confidenceHint")}</p>

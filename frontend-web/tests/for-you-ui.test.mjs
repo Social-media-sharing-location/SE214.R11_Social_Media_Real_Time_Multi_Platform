@@ -79,7 +79,7 @@ function renderChildren(node) {
   return { ...node, props: { ...node.props, children: renderChildren(node.props?.children) } };
 }
 
-function setup() {
+function setup({ locale = "vi", learnedModel } = {}) {
   const harness = hookHarness();
   const items = ["Lặng", "Góc Sách"].map(name => ({
     placeId: name, name, categoryId: "cafe", categoryName: "Cà phê", rating: 4.7,
@@ -102,7 +102,7 @@ function setup() {
   const api = {
     getRecommendations: async query => {
       queries.push(query);
-      return { items, surprise: null, profileConfidence: 0.4, modelVersion: "test" };
+      return { items, surprise: null, profileConfidence: 0.4, modelVersion: "test", learnedModel };
     },
     getSavedPlaces: async () => [],
     logRecommendationEvents: async () => {},
@@ -125,10 +125,14 @@ function setup() {
       "motion/react": { motion: { article: "article" }, useReducedMotion: () => true },
     }),
     "./for-you/undo-toast": renderModule("for-you/undo-toast.tsx", {}),
+    "./for-you/taste-drawer": renderModule("for-you/taste-drawer.tsx", {
+      react: harness.react,
+      "@/lib/taste-contract": { percent: value => Math.round(value * 100) },
+    }),
   };
   const { ForYouRecommendations } = renderModule("for-you-recommendations.tsx", {
     "@/lib/i18n": i18n,
-    "@/components/social-provider": { useSocial: () => ({ locale: "vi" }) },
+    "@/components/social-provider": { useSocial: () => ({ locale }) },
     "./for-you/use-for-you": { useForYou },
     ...components,
   });
@@ -144,6 +148,7 @@ function setup() {
       chips: child(components["./for-you/intent-chips"].IntentChips),
       toast: child(components["./for-you/undo-toast"].UndoToast),
       grid: child(components["./for-you/place-cards"].PlaceCard),
+      drawer: child(components["./for-you/taste-drawer"].TasteDrawer),
     };
   }
   async function start() {
@@ -160,6 +165,26 @@ function setup() {
 
 const byText = (tree, type, label) => find(tree, node => node.type === type && node.props.children?.includes?.(label));
 const settle = () => new Promise(resolve => setImmediate(resolve));
+
+test("the collapsed taste drawer shows localized model status only for an active learned model", async () => {
+  const defaults = setup({ learnedModel: null });
+  await defaults.start();
+  assert.equal(find(defaults.render().drawer, node => typeof node.props?.children === "string" &&
+    node.props.children.includes("Gợi ý đã học")), undefined);
+
+  const trainedAt = new Date(Date.now() - (48 * 60 + 5) * 60_000).toISOString();
+  for (const [locale, label] of [
+    ["vi", "Gợi ý đã học từ 450 lượt tương tác · cập nhật 2 ngày trước"],
+    ["en", "Recommendations learned from 450 interactions · updated 2 days ago"],
+  ]) {
+    const ui = setup({ locale, learnedModel: { samples: 450, trainedAt } });
+    await ui.start();
+    const drawer = ui.render().drawer;
+    assert.equal(drawer.type, "details");
+    assert.equal(drawer.props.open, undefined);
+    assert.ok(byText(find(drawer, node => node.type === "summary"), "span", label));
+  }
+});
 
 test("the hero hides after server confirmation and the toast restores it after undo", async () => {
   const ui = setup();
