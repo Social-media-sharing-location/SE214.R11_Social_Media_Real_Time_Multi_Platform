@@ -160,10 +160,7 @@ async def run(browser):
 
     # Scenario 2: Maps failure fallback AT-45
     async with chrome() as fallback_browser:
-        fail_maps_script = """
-        window.google = { maps: { importLibrary: async () => { throw new Error('Google Maps blocked'); } } };
-        """
-        await fallback_browser.send("Page.addScriptToEvaluateOnNewDocument", {"source": GEO_COUNTER_SCRIPT + "\n" + fail_maps_script})
+        await fallback_browser.send("Page.addScriptToEvaluateOnNewDocument", {"source": GEO_COUNTER_SCRIPT})
         await block_maps(fallback_browser)
         await navigate(fallback_browser, "/places/place-1", '[data-testid="place-directions-link"]')
         await poll(

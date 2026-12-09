@@ -364,10 +364,7 @@ async def run(browser):
             await check(guest, "window.__geoCalls === 0", "AT-46 Place page makes zero GPS geolocation requests")
 
         async with chrome() as fallback_guest:
-            fail_maps_script = """
-            window.google = { maps: { importLibrary: async () => { throw new Error('Google Maps blocked'); } } };
-            """
-            await fallback_guest.send("Page.addScriptToEvaluateOnNewDocument", {"source": GEO_COUNTER_SCRIPT + "\n" + fail_maps_script})
+            await fallback_guest.send("Page.addScriptToEvaluateOnNewDocument", {"source": GEO_COUNTER_SCRIPT})
             await block_maps(fallback_guest)
             await navigate(fallback_guest, f"/places/{approved_place_id}", '[data-testid="place-directions-link"]')
             await poll(
@@ -388,16 +385,12 @@ async def run(browser):
 
         # AT-45 proposal form fallback -> Admin adds coordinates -> approved Place displays Admin coordinates
         async with chrome() as no_maps_user:
-            fail_maps_script = """
-            window.google = { maps: { importLibrary: async () => { throw new Error('Google Maps blocked'); } } };
-            """
-            await no_maps_user.send("Page.addScriptToEvaluateOnNewDocument", {"source": fail_maps_script})
             await block_maps(no_maps_user)
             await login(no_maps_user, "friend@example.test")
             await navigate(no_maps_user, "/proposals", '[data-form="place-proposal"]')
             await poll(
                 no_maps_user,
-                'document.querySelector("[role=alert]") !== null',
+                'document.querySelector("[role=alert]")?.textContent.includes("Google Maps is not configured")',
                 "AT-45 proposal form announces Maps unavailability",
             )
             await fill(no_maps_user, image, "Quán Fallback G2", "42 Nguyễn Huệ, Q.1, TP.HCM", category="restaurant-food")

@@ -513,14 +513,10 @@ async def run(browser):
 
         # AT-45 Maps blocked from start (friend@example.test): address-only omits latitude & longitude; author=200, outsider=404, Admin=200.
         async with chrome() as no_maps:
-            fail_maps_script = """
-            window.google = { maps: { importLibrary: async () => { throw new Error('Google Maps blocked'); } } };
-            """
-            await no_maps.send("Page.addScriptToEvaluateOnNewDocument", {"source": fail_maps_script})
             await block_maps(no_maps)
             await login(no_maps, "friend@example.test")
             await navigate(no_maps, "/proposals", '[data-form="place-proposal"]')
-            await poll(no_maps, 'document.querySelector("[role=alert]") !== null', "address fallback when Maps is unavailable")
+            await poll(no_maps, 'document.querySelector("[role=alert]")?.textContent.includes("Google Maps is not configured")', "address fallback when Maps is unavailable")
             await input_text(no_maps, '[name="name"]', "Address-only place")
             await select_option(no_maps, '[name="primaryCategoryId"]', "restaurant-food")
             await submit(no_maps, '[data-form="place-proposal"]')

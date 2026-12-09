@@ -549,9 +549,9 @@ export function SpatialMapRail({
           <div className="grid grid-cols-3 gap-2">
             {(
               [
-                [Coffee, locale === "en" ? "Café" : "Cà phê", "/places"],
-                [UtensilsCrossed, locale === "en" ? "Food" : "Ẩm thực", "/places"],
-                [ShoppingBag, locale === "en" ? "Fashion" : "Thời trang", "/places"],
+                [Coffee, locale === "en" ? "Café" : "Cà phê", "/places?category=cafe"],
+                [UtensilsCrossed, locale === "en" ? "Food" : "Ẩm thực", "/places?category=restaurant-food"],
+                [ShoppingBag, locale === "en" ? "Fashion" : "Thời trang", "/places?category=fashion-store"],
               ] as const
             ).map(([Icon, label, href]) => (
               <Link

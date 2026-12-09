@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type ChangeEvent, type FormEvent } from "react";
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { CheckCircle2, Clock, ImagePlus, MapPin, Search, ShieldCheck, Trash2 } from "lucide-react";
 import {
@@ -118,6 +118,8 @@ export function FanpageCreateDialog({
   const [contactPhone, setContactPhone] = useState("");
   const [selectedAmenities, setSelectedAmenities] = useState<string[]>([]);
   const [evidenceFiles, setEvidenceFiles] = useState<Partial<Record<EvidenceType, File>>>({});
+  const createdPageRef = useRef<FanpageDto | null>(null);
+  const uploadedEvidenceRef = useRef<EvidenceItem[] | null>(null);
 
   const requiredEvidence = requiredEvidenceTypesForCategory(
     selectedPlace?.primaryCategoryId,
@@ -129,6 +131,10 @@ export function FanpageCreateDialog({
 
   function handleOpenChange(nextOpen: boolean) {
     setError("");
+    if (!nextOpen) {
+      createdPageRef.current = null;
+      uploadedEvidenceRef.current = null;
+    }
     onOpenChange(nextOpen);
   }
 
@@ -196,10 +202,12 @@ export function FanpageCreateDialog({
       return;
     }
     setError("");
+    uploadedEvidenceRef.current = null;
     setEvidenceFiles((prev) => ({ ...prev, [type]: file }));
   }
 
   function removeEvidenceFile(type: EvidenceType) {
+    uploadedEvidenceRef.current = null;
     setEvidenceFiles((prev) => {
       const next = { ...prev };
       delete next[type];
@@ -256,8 +264,9 @@ export function FanpageCreateDialog({
       return;
     }
 
+    const obsoleteSecondaryType: EvidenceType = secondaryEvidenceType === "CATALOG" ? "MENU" : "CATALOG";
     const attachedEntries = (Object.entries(evidenceFiles) as [EvidenceType, File | undefined][]).filter(
-      (entry): entry is [EvidenceType, File] => Boolean(entry[1]),
+      (entry): entry is [EvidenceType, File] => Boolean(entry[1]) && entry[0] !== obsoleteSecondaryType,
     );
     const draftEvidence: EvidenceItem[] = attachedEntries.map(([type], idx) => ({
       mediaId: `draft-${idx}`,
@@ -281,22 +290,34 @@ export function FanpageCreateDialog({
     }
 
     setSubmitting(true);
+    let stage: "upload_media" | "create_fanpage" | "submit_verification" = "upload_media";
     try {
-      // 1. Upload required BR-15 evidence photos first so we never leave an orphan Fanpage on upload failure.
-      const uploadedEvidence: EvidenceItem[] = [];
-      for (const [type, file] of attachedEntries) {
-        const uploaded = await uploadFanpageMedia(file, "PAGE");
-        uploadedEvidence.push({ mediaId: uploaded.id, type });
+      // 1. Upload required BR-15 evidence photos first (reusing prior uploads on retry).
+      let uploadedEvidence = uploadedEvidenceRef.current;
+      if (!uploadedEvidence) {
+        const nextUploaded: EvidenceItem[] = [];
+        for (const [type, file] of attachedEntries) {
+          const uploaded = await uploadFanpageMedia(file, "PAGE");
+          nextUploaded.push({ mediaId: uploaded.id, type });
+        }
+        uploadedEvidence = nextUploaded;
+        uploadedEvidenceRef.current = nextUploaded;
       }
 
-      // 2. Create the Fanpage record
-      const created = await createFanpage({
-        name: name.trim(),
-        category: category || undefined,
-        description: description.trim(),
-      });
+      // 2. Create the Fanpage record once; reuse its ID if verification submission fails and user retries.
+      stage = "create_fanpage";
+      let created = createdPageRef.current;
+      if (!created) {
+        created = await createFanpage({
+          name: name.trim(),
+          category: category || undefined,
+          description: description.trim(),
+        });
+        createdPageRef.current = created;
+      }
 
       // 3. Submit Official Fanpage verification bundle (Place + BR-15 evidence + opening hours & amenities note)
+      stage = "submit_verification";
       const amenityLabels = selectedAmenities
         .map((id) => CANONICAL_AMENITIES_FALLBACK.find((a) => a.id === id)?.name ?? id)
         .join(", ");
@@ -315,6 +336,8 @@ export function FanpageCreateDialog({
         });
       }
 
+      createdPageRef.current = null;
+      uploadedEvidenceRef.current = null;
       setName("");
       setCategory("cafe");
       setDescription("");
@@ -328,7 +351,7 @@ export function FanpageCreateDialog({
       onCreated?.(created);
       router.push(`/pages/${encodeURIComponent(created.id)}`);
     } catch (cause) {
-      setError(mapFanpageError(cause, "create_fanpage", locale));
+      setError(mapFanpageError(cause, stage, locale));
     } finally {
       setSubmitting(false);
     }
@@ -728,12 +751,13 @@ export function FanpageCreateDialog({
                   <span className="truncate max-w-[180px]">{evidenceFiles.LICENSE.name}</span>
                   <button
                     type="button"
+                    aria-label={isEn ? "Remove license photo" : "Xóa ảnh giấy phép"}
                     onClick={() => removeEvidenceFile("LICENSE")}
                     disabled={submitting}
                     className="p-1 rounded-lg border-0 bg-transparent cursor-pointer"
                     style={{ color: "var(--danger)" }}
                   >
-                    <Trash2 size={13} />
+                    <Trash2 size={13} aria-hidden="true" />
                   </button>
                 </div>
               ) : (

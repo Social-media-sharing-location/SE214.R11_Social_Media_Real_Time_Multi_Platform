@@ -29,57 +29,23 @@ export function ProposalLocationPicker({
   const statusElement = useRef<HTMLParagraphElement>(null);
   const picker = useRef<ReturnType<typeof createProposalLocationPicker> | null>(null);
   const latest = useRef({ value, onChange, disabled, onStatusChange });
+  const lastCoords = useRef<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [status, setStatus] = useState<PickerStatus>({ phase: "loading", message: "Loading map…" });
   const descriptionId = useId();
+  const coordsKey = value ? `${value.latitude},${value.longitude}` : null;
 
   useLayoutEffect(() => {
     latest.current = { value, onChange, disabled, onStatusChange };
-    picker.current?.setValue(value);
-  }, [value, onChange, disabled, onStatusChange]);
+    if (lastCoords.current !== coordsKey) {
+      lastCoords.current = coordsKey;
+      picker.current?.setValue(value);
+    }
+  }, [value, coordsKey, onChange, disabled, onStatusChange]);
 
   useEffect(() => {
     if (!mapElement.current) return;
     const apiKey = (process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY ?? "").trim();
-    const hasInjectedGoogleMaps =
-      typeof window !== "undefined" &&
-      Boolean((window as { google?: { maps?: { importLibrary?: unknown } } }).google?.maps?.importLibrary);
-    if (!apiKey && !hasInjectedGoogleMaps && typeof window !== "undefined") {
-      let cancelled = false;
-      let osmPicker: {
-        setValue(v: ProposalPoint | null): void;
-        placeAtCenter(): void;
-        dispose(): void;
-      } | null = null;
-      void import("@/lib/osm-leaflet-map").then(({ createOsmLocationPicker }) => {
-        if (cancelled || !mapElement.current) return;
-        osmPicker = createOsmLocationPicker({
-          element: mapElement.current,
-          value: latest.current.value,
-          locale: isVi ? "vi" : "en",
-          onChange: point => {
-            if (!latest.current.disabled) latest.current.onChange(point);
-          },
-          onStatus: next => {
-            setStatus(next);
-            latest.current.onStatusChange?.(next);
-          },
-        });
-        picker.current = {
-          ready: Promise.resolve(),
-          setValue: v => osmPicker?.setValue(v),
-          placeAtCenter: () => osmPicker?.placeAtCenter(),
-          dispose: () => osmPicker?.dispose(),
-        };
-      });
-      return () => {
-        cancelled = true;
-        osmPicker?.dispose();
-        osmPicker = null;
-        picker.current = null;
-      };
-    }
-
     const session = createProposalLocationPicker({
       element: mapElement.current,
       value: latest.current.value,
@@ -98,7 +64,7 @@ export function ProposalLocationPicker({
       session.dispose();
       picker.current = null;
     };
-  }, [attempt, isVi]);
+  }, [attempt]);
 
   return (
     <section className="space-y-3 rounded-2xl border border-border bg-secondary/20 p-3.5" aria-label={isVi ? "Chọn vị trí đề xuất" : "Proposal location picker"}>

@@ -1913,21 +1913,13 @@ export function SettingsScreen() {
   const [formError, setFormError] = useState("");
   const [media, setMedia] = useState<{ tone: "status" | "alert"; text: string } | null>(null);
   const [uploading, setUploading] = useState<"AVATAR" | "COVER" | "">("");
-  const [draftThemeOverride, setDraftThemeOverride] = useState<string | null>(null);
   const [draftAudienceOverride, setDraftAudienceOverride] = useState<string | null>(null);
   const [readReceiptsOverride, setReadReceiptsOverride] = useState<boolean | null>(null);
   const [notificationsOverride, setNotificationsOverride] = useState<boolean | null>(null);
 
-  const draftTheme = draftThemeOverride ?? theme;
   const draftAudience = draftAudienceOverride ?? preferences.audience;
   const readReceipts = readReceiptsOverride ?? (self.readReceiptsEnabled ?? true);
   const notificationsOn = notificationsOverride ?? preferences.notifications;
-
-  const themeSelectRef = useRef<HTMLSelectElement>(null);
-  const localeSelectRef = useRef<HTMLSelectElement>(null);
-  const audienceSelectRef = useRef<HTMLSelectElement>(null);
-  const readReceiptsRef = useRef<HTMLInputElement>(null);
-  const notificationsRef = useRef<HTMLInputElement>(null);
 
   // Review Focus #2: validate here so a video or a >10 MB frame never reaches `/api/media/upload`.
   async function upload(kind: "AVATAR" | "COVER", file: File | undefined, apply: (file: File) => Promise<void>) {
@@ -2290,9 +2282,12 @@ export function SettingsScreen() {
             </div>
 
             <div className="flex flex-col divide-y" style={{ borderColor: "var(--border-subtle)" }}>
-              <div className="py-3.5 first:pt-1 flex flex-wrap items-center justify-between gap-3">
+              <div
+                className="py-3.5 first:pt-1 flex flex-wrap items-center justify-between gap-3"
+                onChange={(event) => event.stopPropagation()}
+              >
                 <div>
-                  <p className="m-0 text-sm font-medium" style={{ color: "var(--text-main)" }}>
+                  <p id="settings-theme-label" className="m-0 text-sm font-medium" style={{ color: "var(--text-main)" }}>
                     {t("settings.themeLabel")}
                   </p>
                   <p className="m-0 text-xs mt-0.5" style={{ color: "var(--text-sub)" }}>
@@ -2301,22 +2296,19 @@ export function SettingsScreen() {
                 </div>
                 <AntSegmented
                   shape="round"
+                  aria-labelledby="settings-theme-label"
                   disabled={!!action.pending}
-                  value={draftTheme}
+                  value={theme}
                   options={[
                     { label: t("settings.themeDark"), value: "dark" },
                     { label: t("settings.themeLight"), value: "light" },
                   ]}
                   onChange={(value) => {
                     const next = String(value);
-                    setDraftThemeOverride(next);
-                    if (themeSelectRef.current) themeSelectRef.current.value = next;
                     setTheme(next);
-                    setStatus("dirty");
                   }}
                 />
                 <select
-                  ref={themeSelectRef}
                   className="sr-only"
                   tabIndex={-1}
                   aria-hidden="true"
@@ -2330,11 +2322,15 @@ export function SettingsScreen() {
                 </select>
               </div>
 
-              <div className="py-3.5 last:pb-1 flex flex-wrap items-center justify-between gap-3" style={{ borderColor: "var(--border-subtle)" }}>
+              <div
+                className="py-3.5 last:pb-1 flex flex-wrap items-center justify-between gap-3"
+                style={{ borderColor: "var(--border-subtle)" }}
+                onChange={(event) => event.stopPropagation()}
+              >
                 <div className="flex items-center gap-2">
                   <Globe size={15} style={{ color: "var(--text-sub)" }} aria-hidden="true" />
                   <div>
-                    <p className="m-0 text-sm font-medium" style={{ color: "var(--text-main)" }}>
+                    <p id="settings-language-label" className="m-0 text-sm font-medium" style={{ color: "var(--text-main)" }}>
                       {t("settings.languageLabel")}
                     </p>
                     <p className="m-0 text-xs mt-0.5" style={{ color: "var(--text-sub)" }}>
@@ -2344,6 +2340,7 @@ export function SettingsScreen() {
                 </div>
                 <AntSegmented
                   shape="round"
+                  aria-labelledby="settings-language-label"
                   disabled={!!action.pending}
                   value={locale}
                   options={[
@@ -2353,13 +2350,11 @@ export function SettingsScreen() {
                   onChange={(value) => {
                     const next = String(value);
                     if (next === "vi" || next === "en") {
-                      if (localeSelectRef.current) localeSelectRef.current.value = next;
                       setLocale(next);
                     }
                   }}
                 />
                 <select
-                  ref={localeSelectRef}
                   className="sr-only"
                   tabIndex={-1}
                   aria-hidden="true"
@@ -2408,7 +2403,7 @@ export function SettingsScreen() {
             <div className="flex flex-col divide-y" style={{ borderColor: "var(--border-subtle)" }}>
               <div className="py-3.5 first:pt-1 flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <p className="m-0 text-sm font-medium" style={{ color: "var(--text-main)" }}>
+                  <p id="settings-audience-label" className="m-0 text-sm font-medium" style={{ color: "var(--text-main)" }}>
                     {t("settings.audienceLabel")}
                   </p>
                   <p className="m-0 text-xs mt-0.5" style={{ color: "var(--text-sub)" }}>
@@ -2417,6 +2412,7 @@ export function SettingsScreen() {
                 </div>
                 <AntSegmented
                   shape="round"
+                  aria-labelledby="settings-audience-label"
                   disabled={!!action.pending}
                   value={draftAudience}
                   options={[
@@ -2426,19 +2422,17 @@ export function SettingsScreen() {
                   onChange={(value) => {
                     const next = String(value);
                     setDraftAudienceOverride(next);
-                    if (audienceSelectRef.current) audienceSelectRef.current.value = next;
                     setStatus("dirty");
                   }}
                 />
                 <select
-                  ref={audienceSelectRef}
                   className="sr-only"
                   tabIndex={-1}
                   aria-hidden="true"
-                  key={preferences.audience}
+                  key={draftAudience}
                   disabled={!!action.pending}
                   name="audience"
-                  defaultValue={preferences.audience}
+                  defaultValue={draftAudience}
                 >
                   {["Public", "Friends"].map((audience) => (
                     <option key={audience} value={audience}>
@@ -2450,7 +2444,7 @@ export function SettingsScreen() {
 
               <div className="py-3.5 flex items-center justify-between gap-4" style={{ borderColor: "var(--border-subtle)" }}>
                 <div>
-                  <p className="m-0 text-sm font-medium" style={{ color: "var(--text-main)" }}>
+                  <p id="settings-read-receipts-label" className="m-0 text-sm font-medium" style={{ color: "var(--text-main)" }}>
                     {isEn ? "Read receipts" : "Biên nhận đã đọc"}
                   </p>
                   <p className="m-0 text-xs mt-0.5" style={{ color: "var(--text-sub)" }}>
@@ -2461,23 +2455,23 @@ export function SettingsScreen() {
                 </div>
                 <AntSwitch
                   data-testid="settings-read-receipts-switch"
+                  aria-labelledby="settings-read-receipts-label"
                   checked={readReceipts}
                   disabled={!!action.pending}
                   onChange={(checked) => {
                     setReadReceiptsOverride(checked);
-                    if (readReceiptsRef.current) readReceiptsRef.current.checked = checked;
                     setStatus("dirty");
                   }}
                 />
                 <input
-                  ref={readReceiptsRef}
+                  key={`read-receipts-${String(readReceipts)}`}
                   className="sr-only"
                   tabIndex={-1}
                   aria-hidden="true"
                   type="checkbox"
                   name="readReceiptsEnabled"
                   disabled={!!action.pending}
-                  defaultChecked={self.readReceiptsEnabled ?? true}
+                  defaultChecked={readReceipts}
                 />
               </div>
 
@@ -2485,7 +2479,7 @@ export function SettingsScreen() {
                 <div className="flex items-center gap-2">
                   <Bell size={15} style={{ color: "var(--text-sub)" }} aria-hidden="true" />
                   <div>
-                    <p className="m-0 text-sm font-medium" style={{ color: "var(--text-main)" }}>
+                    <p id="settings-notifications-label" className="m-0 text-sm font-medium" style={{ color: "var(--text-main)" }}>
                       {t("settings.notificationsLabel")}
                     </p>
                     <p className="m-0 text-xs mt-0.5" style={{ color: "var(--text-sub)" }}>
@@ -2494,23 +2488,23 @@ export function SettingsScreen() {
                   </div>
                 </div>
                 <AntSwitch
+                  aria-labelledby="settings-notifications-label"
                   checked={notificationsOn}
                   disabled={!!action.pending}
                   onChange={(checked) => {
                     setNotificationsOverride(checked);
-                    if (notificationsRef.current) notificationsRef.current.checked = checked;
                     setStatus("dirty");
                   }}
                 />
                 <input
-                  ref={notificationsRef}
+                  key={`notifications-${String(notificationsOn)}`}
                   className="sr-only"
                   tabIndex={-1}
                   aria-hidden="true"
                   type="checkbox"
                   name="notifications"
                   disabled={!!action.pending}
-                  defaultChecked={preferences.notifications}
+                  defaultChecked={notificationsOn}
                 />
               </div>
             </div>

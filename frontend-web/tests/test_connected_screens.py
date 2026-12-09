@@ -131,3 +131,41 @@ async def run(browser):
     await click(browser, "[data-notifications-read-all]")
     await server_check(lambda state: any(r["method"] == "PUT" and r["path"] in ("/api/notifications/read-all", "/api/notifications/notification-1/read") and 200 <= r["status"] < 300 for r in state["requests"]), "notification read persists server ID")
 
+    # Composer modal outside feed: PlaceTargetPicker must stack above AntModal and receive real pointer events.
+    control("/__test/seed-place", {
+        "place": {
+            "id": "place-modal-1",
+            "name": "Cà phê Modal Test",
+            "primaryCategoryId": "cafe",
+            "secondaryCategoryIds": [],
+            "businessStatus": "ACTIVE",
+            "recordStatus": "ACTIVE",
+            "location": {
+                "address": "10 Lê Lợi, Q.1, TP.HCM",
+                "latitude": 10.7769,
+                "longitude": 106.7009,
+            },
+        }
+    })
+    await navigate(browser, "/settings", '[data-form="settings"]')
+    await click(browser, '[data-testid="dock-new-experience"]')
+    await poll(browser, 'document.querySelector(\'[data-testid="composer-modal"] #shareTextInput\') !== null', "composer modal opens from dock outside feed")
+    await click(browser, '[data-testid="composer-modal"] button[aria-label^="Chọn địa điểm"], [data-testid="composer-modal"] button[aria-label^="Choose place"]')
+    await poll(browser, 'document.querySelector(".place-target-dialog #placeTargetSearch") !== null', "place picker opens from composer modal")
+    await check(
+        browser,
+        """(() => {
+            const input = document.querySelector(".place-target-dialog #placeTargetSearch");
+            if (!input) return false;
+            const rect = input.getBoundingClientRect();
+            const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+            return Boolean(hit && hit.closest(".place-target-dialog"));
+        })()""",
+        "place picker stacks above composer modal and receives pointer events",
+    )
+    await input_text(browser, ".place-target-dialog #placeTargetSearch", "Cà phê")
+    await poll(browser, 'document.querySelector(".place-target-dialog button[data-place-id]") !== null', "place picker lists matching places")
+    await click(browser, ".place-target-dialog button[data-place-id]")
+    await poll(browser, 'document.querySelector(".place-target-dialog") === null && document.querySelector(\'[data-testid="composer-modal"] .preview-open-btn\') !== null', "selected place attaches back into composer modal")
+
+

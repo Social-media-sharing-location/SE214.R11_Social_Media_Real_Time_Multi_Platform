@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { Be_Vietnam_Pro, Plus_Jakarta_Sans } from "next/font/google";
+import { AntdRegistry } from "@ant-design/nextjs-registry";
 import { SocialProvider } from "@/components/social-provider";
 import { AntdProvider } from "@/components/antd-provider";
 import { AppShell } from "@/components/app-shell";
@@ -36,11 +37,13 @@ export default function RootLayout({
       suppressHydrationWarning
     >
       <body>
-        <SocialProvider>
-          <AntdProvider>
-            <AppShell>{children}</AppShell>
-          </AntdProvider>
-        </SocialProvider>
+        <AntdRegistry>
+          <SocialProvider>
+            <AntdProvider>
+              <AppShell>{children}</AppShell>
+            </AntdProvider>
+          </SocialProvider>
+        </AntdRegistry>
       </body>
     </html>
   );

@@ -1,7 +1,6 @@
 "use client";
 
 import type { ReactNode } from "react";
-import { AntdRegistry } from "@ant-design/nextjs-registry";
 import { App as AntdApp, ConfigProvider, theme as antdTheme } from "antd";
 import { useSocial } from "./social-provider";
 
@@ -10,7 +9,6 @@ export function AntdProvider({ children }: { children: ReactNode }) {
   const isDark = mode !== "light";
 
   return (
-    <AntdRegistry>
       <ConfigProvider
         theme={{
           algorithm: isDark ? antdTheme.darkAlgorithm : antdTheme.defaultAlgorithm,
@@ -82,6 +80,5 @@ export function AntdProvider({ children }: { children: ReactNode }) {
       >
         <AntdApp>{children}</AntdApp>
       </ConfigProvider>
-    </AntdRegistry>
   );
 }

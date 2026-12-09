@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useRef } from "react";
-import type { MultiSpotMarker } from "@/lib/osm-leaflet-map";
+import { useEffect, useRef, useState } from "react";
+import { MapPin } from "lucide-react";
 import {
   loadGoogleMaps,
   resolveMapConstructors,
@@ -9,6 +9,14 @@ import {
   type GoogleMap,
   type MapsWindow,
 } from "@/lib/google-maps-loader";
+
+export interface MultiSpotMarker {
+  id: string;
+  name: string;
+  latitude: number;
+  longitude: number;
+  category?: string;
+}
 
 export function MiniSpotsMap({
   spots,
@@ -26,6 +34,7 @@ export function MiniSpotsMap({
   const containerRef = useRef<HTMLDivElement>(null);
   const gmapRef = useRef<{ map: GoogleMap; markers: AdvancedMarker[] } | null>(null);
   const latestSelect = useRef(onSelectSpot);
+  const [sdkError, setSdkError] = useState(false);
   const spotsSignature = spots.map((s) => `${s.id}:${s.latitude}:${s.longitude}`).join("|");
   const activeSpot = spots.find((s) => s.id === activePlaceId) ?? spots[0] ?? null;
 
@@ -40,6 +49,12 @@ export function MiniSpotsMap({
     let cancelResolve: (() => void) | null = null;
     const host = window as MapsWindow;
     const el = containerRef.current;
+    const previousAuthFailure = host.gm_authFailure;
+    const handleAuthFailure = () => {
+      if (!cancelled) setSdkError(true);
+      previousAuthFailure?.();
+    };
+    host.gm_authFailure = handleAuthFailure;
 
     void loadGoogleMaps(host, apiKey)
       .then((maps) => {
@@ -50,6 +65,7 @@ export function MiniSpotsMap({
       })
       .then((ctors) => {
         if (cancelled || !ctors || !el) return;
+        setSdkError(false);
         el.replaceChildren();
         const initial = spots.find((s) => s.id === activePlaceId) ?? spots[0];
         const map = new ctors.Map(el, {
@@ -72,12 +88,15 @@ export function MiniSpotsMap({
         gmapRef.current = { map, markers };
       })
       .catch(() => {
-        // Keep empty container silently if SDK fails
+        if (!cancelled) setSdkError(true);
       });
 
     return () => {
       cancelled = true;
       cancelResolve?.();
+      if (host.gm_authFailure === handleAuthFailure) {
+        host.gm_authFailure = previousAuthFailure;
+      }
       if (gmapRef.current) {
         for (const m of gmapRef.current.markers) m.map = null;
         gmapRef.current = null;
@@ -98,29 +117,27 @@ export function MiniSpotsMap({
 
   if (!activeSpot) return null;
 
-  if (useGoogleEmbed) {
-    const coords = `${activeSpot.latitude},${activeSpot.longitude}`;
-    const embedSrc = `https://maps.google.com/maps?q=${encodeURIComponent(coords)}&z=15&hl=vi&output=embed`;
+  if (useGoogleEmbed || sdkError) {
     return (
       <div
         role="region"
         aria-label={ariaLabel}
         data-testid="spatial-live-map"
-        className="h-48 w-full rounded-xl border overflow-hidden"
+        className="rounded-xl border px-3.5 py-3 flex items-center gap-2.5 text-xs"
         style={{
           borderColor: "var(--border-subtle)",
           backgroundColor: "var(--surface-subtle)",
+          color: "var(--text-sub)",
         }}
       >
-        <iframe
-          key={activeSpot.id}
-          title={`Google Maps - ${activeSpot.name}`}
-          src={embedSrc}
-          className="h-full w-full border-0"
-          loading="lazy"
-          referrerPolicy="no-referrer-when-downgrade"
-          allowFullScreen
-        />
+        <MapPin size={15} className="shrink-0" style={{ color: "var(--accent-ink)" }} aria-hidden="true" />
+        <span className="truncate">
+          <strong style={{ color: "var(--text-main)" }}>{activeSpot.name}</strong>
+          {" · "}
+          <span className="tabular-nums">
+            {activeSpot.latitude.toFixed(4)}, {activeSpot.longitude.toFixed(4)}
+          </span>
+        </span>
       </div>
     );
   }

@@ -82,9 +82,9 @@ function placeCategoryVisual(categoryId: string) {
     case "fashion-store":
       return {
         Icon: ShoppingBag,
-        gradient: "rgba(255, 255, 255, 0.03)",
-        iconBg: "rgba(255, 255, 255, 0.08)",
-        iconColor: "#f4f1ec",
+        gradient: "var(--surface-subtle)",
+        iconBg: "var(--surface-subtle)",
+        iconColor: "var(--text-main)",
       };
     default:
       return {
@@ -690,7 +690,7 @@ export function PlaceDiscovery({
                       style={{
                         backgroundColor: active ? "var(--score-amber)" : "var(--surface-subtle)",
                         borderColor: active ? "var(--score-amber)" : "var(--border-subtle)",
-                        color: active ? "#ffffff" : "var(--text-main)",
+                        color: active ? "var(--accent-fg)" : "var(--text-main)",
                       }}
                     >
                       <Star size={12} fill={active ? "currentColor" : "none"} aria-hidden="true" />

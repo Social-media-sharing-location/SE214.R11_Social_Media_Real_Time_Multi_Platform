@@ -7,52 +7,72 @@ const sessionVersion = () => api.getVersion();
 const serverVersion = () => -1;
 type Source = { path: string; epoch: number; url?: string; error?: string };
 
-let cachedEpoch = -1;
-let epochController: AbortController | null = null;
-const blobCache = new Map<string, Blob>();
-const inflightBlobs = new Map<string, Promise<Blob>>();
-
-function ensureEpochCache(epoch: number): AbortSignal {
-  if (cachedEpoch !== epoch) {
-    epochController?.abort();
-    epochController = new AbortController();
-    blobCache.clear();
-    inflightBlobs.clear();
-    cachedEpoch = epoch;
-  }
-  if (!epochController) epochController = new AbortController();
-  return epochController.signal;
+interface InflightEntry {
+  promise: Promise<Blob>;
+  controller: AbortController;
+  consumers: number;
 }
 
-async function fetchProtectedBlob(path: string, epoch: number): Promise<Blob> {
-  const signal = ensureEpochCache(epoch);
-  const existing = blobCache.get(path);
-  if (existing) return existing;
-  const inflight = inflightBlobs.get(path);
-  if (inflight) return inflight;
+let trackedEpoch = -1;
+const inflightBlobs = new Map<string, InflightEntry>();
 
-  const task = (async () => {
-    try {
-      const blob = await api.requestBlob(path, { signal });
-      if (api.getVersion() === epoch) blobCache.set(path, blob);
-      return blob;
-    } catch (error) {
-      const status = typeof error === "object" && error && "status" in error ? (error as { status?: number }).status : 0;
-      if (status === 429 && !signal.aborted && api.getVersion() === epoch) {
-        await new Promise((resolve) => setTimeout(resolve, 450));
-        if (!signal.aborted && api.getVersion() === epoch) {
-          const retryBlob = await api.requestBlob(path, { signal });
-          if (api.getVersion() === epoch) blobCache.set(path, retryBlob);
-          return retryBlob;
+export function clearInflightMedia(nextEpoch = api.getVersion()): void {
+  for (const entry of inflightBlobs.values()) {
+    entry.controller.abort();
+  }
+  inflightBlobs.clear();
+  trackedEpoch = nextEpoch;
+}
+
+function acquireProtectedBlob(path: string, epoch: number): { promise: Promise<Blob>; release: () => void } {
+  if (trackedEpoch !== epoch) {
+    clearInflightMedia(epoch);
+  }
+
+  let entry = inflightBlobs.get(path);
+  if (!entry) {
+    const controller = new AbortController();
+    const { signal } = controller;
+    const promise = (async () => {
+      try {
+        return await api.requestBlob(path, { signal });
+      } catch (error) {
+        const status =
+          typeof error === "object" && error && "status" in error
+            ? (error as { status?: number }).status
+            : 0;
+        if (status === 429 && !signal.aborted && api.getVersion() === epoch) {
+          await new Promise((resolve) => setTimeout(resolve, 450));
+          if (!signal.aborted && api.getVersion() === epoch) {
+            return await api.requestBlob(path, { signal });
+          }
+        }
+        throw error;
+      } finally {
+        if (inflightBlobs.get(path)?.controller === controller) {
+          inflightBlobs.delete(path);
         }
       }
-      throw error;
-    } finally {
-      inflightBlobs.delete(path);
-    }
-  })();
-  inflightBlobs.set(path, task);
-  return task;
+    })();
+    entry = { promise, controller, consumers: 0 };
+    inflightBlobs.set(path, entry);
+  }
+
+  entry.consumers += 1;
+  let released = false;
+  const currentEntry = entry;
+  return {
+    promise: currentEntry.promise,
+    release: () => {
+      if (released) return;
+      released = true;
+      currentEntry.consumers -= 1;
+      if (currentEntry.consumers <= 0 && inflightBlobs.get(path) === currentEntry) {
+        currentEntry.controller.abort();
+        inflightBlobs.delete(path);
+      }
+    },
+  };
 }
 
 function useMediaSource(path: string): { url?: string; error?: string } {
@@ -62,17 +82,19 @@ function useMediaSource(path: string): { url?: string; error?: string } {
   useEffect(() => {
     if (!protectedMedia || !api.getSession()) return;
     let active = true, objectUrl: string | undefined;
+    const request = acquireProtectedBlob(path, epoch);
     const dispose = () => {
       active = false;
+      request.release();
       if (objectUrl) { URL.revokeObjectURL(objectUrl); objectUrl = undefined; }
     };
     const unsubscribe = api.subscribe(() => {
       if (api.getVersion() !== epoch) {
-        ensureEpochCache(api.getVersion());
+        clearInflightMedia(api.getVersion());
         dispose();
       }
     });
-    void fetchProtectedBlob(path, epoch).then(blob => {
+    void request.promise.then(blob => {
       if (!active || api.getVersion() !== epoch) return;
       objectUrl = URL.createObjectURL(blob);
       setSource({ path, epoch, url: objectUrl });

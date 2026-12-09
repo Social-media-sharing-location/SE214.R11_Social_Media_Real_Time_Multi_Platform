@@ -128,8 +128,8 @@ export function FanpageDetail({ id }: { id: string }) {
             isManagedFanpage(loadedPage.id),
             listPagePosts(loadedPage.id, 0, 20),
             listFanpageFollowers(loadedPage.id, 0, 50),
-            loadedPage.verified && loadedPage.officialPlaceId
-              ? getOfficialPlace(loadedPage.officialPlaceId)
+            loadedPage.verified && loadedPage.officialPlaceId?.trim()
+              ? getOfficialPlace(loadedPage.officialPlaceId.trim())
               : Promise.resolve(null),
           ]);
 
@@ -382,7 +382,7 @@ export function FanpageDetail({ id }: { id: string }) {
                   >
                     {page.name}
                   </h2>
-                  {page.verified && page.officialPlaceId ? (
+                  {isOfficial ? (
                     <span
                       data-testid="fanpage-official-verified-badge"
                       className="fanpage-status-pill"
@@ -412,9 +412,9 @@ export function FanpageDetail({ id }: { id: string }) {
                     <Users size={13} aria-hidden="true" />
                     {t("fanpage.followersCount", { count: page.followerCount })}
                   </span>
-                  {page.verified && page.officialPlaceId && (
+                  {isOfficial && (
                     <Link
-                      href={`/places/${encodeURIComponent(page.officialPlaceId)}`}
+                      href={`/places/${encodeURIComponent(page.officialPlaceId!.trim())}`}
                       data-testid="fanpage-official-verified-link"
                       className="inline-flex items-center gap-1 font-semibold no-underline hover:underline"
                       style={{ color: "var(--accent-ink)" }}

@@ -5,6 +5,7 @@ import { createContext, useContext, useEffect, useRef, useState, type Context, t
 import { motion, useAnimationControls } from "motion/react";
 import { Button as AntButton, Modal as AntModal, Tooltip as AntTooltip } from "antd";
 import {
+  BarChart3,
   Compass,
   Flag,
   Mail,
@@ -19,6 +20,7 @@ import {
   MapPin,
   Menu,
   Plus,
+  ShieldCheck,
   Sparkles,
   Store,
   X,
@@ -33,6 +35,7 @@ import { assetUrl } from "@/lib/adapters";
 import { monogramAvatarDataUrl, resolveAvatarSrc } from "@/lib/avatar";
 import { DEFAULT_LOCALE, resolveLocaleTools, translate, type CopyKey, type Locale } from "@/lib/i18n";
 import { useProposalAdminAccess } from "./proposal-admin-access";
+import { useSystemAdminAccess } from "./system-admin-access";
 import { FanpageAdminNavItem } from "./fanpage-admin-nav";
 import { AdminDashboardNavItem } from "./admin-dashboard-nav";
 
@@ -236,6 +239,49 @@ function ShareFlightOverlay({
     >
       <Send size={18} strokeWidth={2.25} />
     </motion.div>
+  );
+}
+
+function MobileAdminDrawerLinks({
+  pathname,
+  adminLabel,
+  fanpageLabel,
+  onClose,
+}: {
+  pathname: string;
+  adminLabel: string;
+  fanpageLabel: string;
+  onClose: () => void;
+}) {
+  const { authorized } = useSystemAdminAccess();
+  if (!authorized) return null;
+  return (
+    <>
+      <Link
+        href="/admin"
+        onClick={onClose}
+        className="flex items-center gap-2.5 rounded-xl px-3 min-h-[44px] text-sm font-medium no-underline"
+        style={{
+          backgroundColor: pathname === "/admin" ? "var(--accent-soft)" : "transparent",
+          color: pathname === "/admin" ? "var(--accent-ink)" : "var(--text-main)",
+        }}
+      >
+        <BarChart3 size={17} aria-hidden="true" />
+        <span>{adminLabel}</span>
+      </Link>
+      <Link
+        href="/pages/verifications/admin"
+        onClick={onClose}
+        className="flex items-center gap-2.5 rounded-xl px-3 min-h-[44px] text-sm font-medium no-underline"
+        style={{
+          backgroundColor: pathname === "/pages/verifications/admin" ? "var(--accent-soft)" : "transparent",
+          color: pathname === "/pages/verifications/admin" ? "var(--accent-ink)" : "var(--text-main)",
+        }}
+      >
+        <ShieldCheck size={17} aria-hidden="true" />
+        <span>{fanpageLabel}</span>
+      </Link>
+    </>
   );
 }
 
@@ -1080,6 +1126,13 @@ export function AppShell({ children }: { children: ReactNode }) {
               </Link>
             ))}
 
+            <MobileAdminDrawerLinks
+              pathname={pathname}
+              adminLabel={t("nav.adminDashboard")}
+              fanpageLabel={t("nav.fanpageAdmin")}
+              onClose={() => setMobileMoreOpen(false)}
+            />
+
             {proposalAdmin.authorized && (
               <Link
                 href="/proposals/admin"
@@ -1115,6 +1168,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         footer={null}
         centered
         width={600}
+        zIndex={40}
         destroyOnHidden
         title={<span className="font-editorial text-base font-semibold">{t("composer.title")}</span>}
       >
