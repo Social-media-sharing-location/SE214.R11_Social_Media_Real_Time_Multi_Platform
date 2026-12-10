@@ -38,6 +38,7 @@ function loadTsx(relativePath, mocks = {}) {
         if (name === 'react/jsx-runtime') return { jsx, jsxs: jsx, Fragment: 'fragment' };
         if (name.endsWith('.css')) return {};
         if (name in mocks) return mocks[name];
+        if (name === './system-admin-access') return { useSystemAdminAccess: () => ({ authorized: false, loading: false, error: '', retry() {} }) };
         return new Proxy({}, { get: (_, key) => key });
       },
     },
@@ -204,7 +205,8 @@ test('Review Focus #3 & #4: FanpageDetail renders verified badge, follow toggle,
   const ownerInboxLink = owner.nodes.find(n => n.props?.['data-testid'] === 'fanpage-inbox-link');
   assert.equal(ownerInboxLink?.props?.href, '/messages?fanpage=pg-1', 'Official owner sees Fanpage inbox shortcut');
   assert.match(textOf(owner.tree), /18/);
-  assert.match(textOf(owner.tree), /Theo dõi/);
+  assert.ok(owner.nodes.some(n => n.props?.['data-testid'] === 'fanpage-owner-pill'), 'OWNER sees Page owner pill instead of self-follow button');
+  assert.equal(owner.nodes.some(n => n.props?.['data-testid'] === 'fanpage-follow-toggle'), false, 'OWNER does not see self-follow button');
 
   // 6 semantic tabs
   assert.ok(owner.nodes.some(n => n.props?.role === 'tablist'));
@@ -233,10 +235,12 @@ test('Review Focus #3 & #4: FanpageDetail renders verified badge, follow toggle,
   assert.equal(manager.nodes.find(n => n.props?.['data-testid'] === 'fanpage-inbox-link')?.props?.href, '/messages?fanpage=pg-1');
   assert.match(textOf(manager.tree), /Following/);
 
-  // Plain Viewer does NOT see post composer or Fanpage inbox shortcut
+  // Plain Viewer does NOT see post composer, Fanpage inbox shortcut, or internal management tabs
   const viewer = renderDetail({ selfId: 'u-viewer', isManager: false, following: false, locale: 'en' });
   assert.equal(viewer.nodes.some(n => n.props?.['data-form'] === 'fanpage-post'), false, 'Viewer cannot see post composer');
   assert.equal(viewer.nodes.some(n => n.props?.['data-testid'] === 'fanpage-inbox-link'), false, 'Viewer cannot see Fanpage inbox shortcut');
+  const viewerTabs = viewer.nodes.filter(n => n.props?.role === 'tab');
+  assert.equal(viewerTabs.length, 4, 'Viewer only sees 4 public tabs (hides Verification & Admins)');
   assert.match(textOf(viewer.tree), /Follow/);
 
   // Unverified / blank officialPlaceId page hides Fanpage inbox shortcut even for owner

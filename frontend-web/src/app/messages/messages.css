@@ -236,7 +236,7 @@
 }
 
 [data-theme="light"] .chat-official-badge {
-  color: #047857;
+  color: var(--status-open);
 }
 
 .chat-req-status {
@@ -264,7 +264,7 @@
 .chat-req-status[data-request-status="ACCEPTED"] {
   background: var(--status-open-soft);
   border-color: var(--status-open);
-  color: #047857;
+  color: var(--status-open);
 }
 
 [data-theme="dark"] .chat-req-status[data-request-status="ACCEPTED"] {

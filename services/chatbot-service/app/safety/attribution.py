@@ -7,11 +7,21 @@ from app.safety.links import clean_label
 from app.safety.text import fold
 from app.tools.base import ToolResult
 
-# Matches folded "ai viet review nay". Skips "review nay hay khong".
-_AUTHOR_QUESTION = re.compile(
-    r"\b(?:ai (?:da )?(?:viet|dang|gui|danh gia|review|nhan xet)|"
-    r"(?:danh tinh|tac gia|nguoi (?:da )?(?:viet|dang|de lai|danh gia|nhan xet))|(?:cua|la) ai|"
-    r"who\b.{0,50}\b(?:wrote|posted|reviewed|author)|(?:reviewer|author))\b"
+_VI_REVIEW = r"(?:bai )?(?:review|danh gia|nhan xet)"
+_VI_REVIEW_SUBJECT = rf"{_VI_REVIEW}(?: (?:nay|do|kia))?"
+_VI_AUTHOR_VERB = r"(?:viet|dang|gui|de lai)"
+_EN_REVIEW = r"(?:(?:a|the|this|that) )?reviews?"
+_AUTHOR_PHRASE = (
+    rf"(?:ai (?:da )?(?:{_VI_AUTHOR_VERB} {_VI_REVIEW_SUBJECT}|danh gia|review|nhan xet)|"
+    rf"{_VI_REVIEW_SUBJECT} (?:cua|la) ai|"
+    rf"(?:tac gia|(?:danh tinh )?nguoi (?:da )?{_VI_AUTHOR_VERB})(?: cua)? {_VI_REVIEW_SUBJECT}|"
+    rf"who (?:wrote|posted|left|authored) {_EN_REVIEW}|who reviewed|"
+    rf"who (?:is|was) (?:the )?(?:reviewer|author of {_EN_REVIEW}))"
+)
+# Match review author questions without treating ordinary ownership as a review reference.
+_AUTHOR_QUESTION = re.compile(rf"\b(?:{_AUTHOR_PHRASE}|{_VI_REVIEW_SUBJECT} noi .+? (?:cua|la) ai)\b")
+_GENERIC_AUTHOR_QUESTION = re.compile(
+    rf"(?:(?:cho minh hoi|cho minh biet|ban co biet) )?{_AUTHOR_PHRASE}(?: (?:vay|the))?"
 )
 # Matches "quan" and "1" separately in "quan_1". Skips "_".
 _REVIEW_WORD = re.compile(r"[^\W_]+")
@@ -42,9 +52,10 @@ def review_attribution(raw_question: str, results: list[ToolResult]) -> str | No
         if by_id or by_text or by_overlap:
             matches.append(review)
 
-    # A generic question like "Ai viết review này?" can still refer to the only review available.
-    candidates = matches or list(reviews.values())
-    name = clean_label(candidates[0].author_name or "") if len(candidates) == 1 else ""
+    # Use the sole visible review only for a generic question without a specific reference.
+    if not matches and _GENERIC_AUTHOR_QUESTION.fullmatch(question):
+        matches = list(reviews.values())
+    name = clean_label(matches[0].author_name or "") if len(matches) == 1 else ""
     return (
         f"Review này do {name} viết."
         if name
