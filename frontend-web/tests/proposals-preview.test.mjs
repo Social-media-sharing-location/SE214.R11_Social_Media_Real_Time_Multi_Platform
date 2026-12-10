@@ -117,11 +117,11 @@ test('CI workflow and environment example do not reference obsolete NEXT_PUBLIC_
   assert.doesNotMatch(readFileSync(new URL('../.env.example', import.meta.url), 'utf8'), /NEXT_PUBLIC_PROPOSALS_FIXTURE_PREVIEW/);
 });
 
-test('AppShell wraps desktop nav without clipping and scrolls active nav pill into view on mobile', () => {
+test('AppShell wraps desktop nav without clipping and provides mobile bottom nav', () => {
   const { nodes, navNode, scrolled } = shellNodes('/proposals/admin', true);
   const dock = nodes.find(n => String(n.props?.className ?? '').includes('pill-dock'));
-  assert.match(String(dock?.props?.className ?? ''), /\blg:rounded-\[26px\]/);
-  assert.match(String(navNode?.props?.className ?? ''), /\blg:flex-wrap\b/);
-  assert.match(String(navNode?.props?.className ?? ''), /\blg:overflow-visible\b/);
+  assert.ok(dock, 'renders sticky mobile top header with pill-dock hook');
+  assert.match(String(navNode?.props?.className ?? ''), /\bflex-col\b/);
+  assert.ok(nodes.some(n => n.props?.['data-testid'] === 'mobile-bottom-nav'), 'renders mobile bottom nav bar');
   assert.deepEqual(JSON.parse(JSON.stringify(scrolled)), [{ inline: 'nearest', block: 'nearest' }]);
 });

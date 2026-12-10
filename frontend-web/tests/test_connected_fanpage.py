@@ -12,8 +12,8 @@ PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip
 
 
 async def logout(browser):
-    await click(browser, '[data-action="sign-out"]')
-    await poll(browser, 'location.pathname === "/login" && document.querySelector("#login-email") !== null', "sign out to /login", timeout=20)
+    from connected_ui_helpers import sign_out_via_settings
+    await sign_out_via_settings(browser)
 
 
 async def login(browser, email):
@@ -71,20 +71,52 @@ async def create_fanpage_via_ui(browser, name, category="cafe", description="Kh�
     )
     await click(browser, '[data-testid="fanpage-open-create"]')
     await poll(browser, 'document.querySelector(\'[data-form="fanpage-create"]\') !== null', "create dialog opened", timeout=10)
+    # Select first verifiable place in the dialog
+    await poll(
+        browser,
+        '''Array.from(document.querySelectorAll('[data-form="fanpage-create"] button[type="button"]')).some(b => !b.disabled && b.textContent.includes('Quận 1'))''',
+        "verifiable place loaded in create dialog",
+        timeout=15,
+    )
+    await browser.evaluate('''(() => {
+      const btn = Array.from(document.querySelectorAll('[data-form="fanpage-create"] button[type="button"]'))
+        .find(b => !b.disabled && b.textContent.includes('Quận 1'));
+      if (btn) btn.click();
+    })()''')
     await input_text(browser, "#fanpage-create-name", name)
     await select_option(browser, "#fanpage-create-category", category)
     await input_text(browser, "#fanpage-create-description", description)
-    await submit(browser, '[data-form="fanpage-create"]')
-    await poll(
-        browser,
-        'location.pathname.startsWith("/pages/") && document.querySelector(\'[data-testid="fanpage-detail-name"]\') !== null',
-        f"redirected to created fanpage {name}",
-        timeout=20,
-    )
+    await input_text(browser, "#fanpage-create-hours", "07:00 - 22:00")
+    await input_text(browser, "#fanpage-create-phone", "0901234567")
+    with tempfile.TemporaryDirectory(prefix="fanpage-create-ev-") as ev_dir:
+        sp = Path(ev_dir) / "space.png"
+        mn = Path(ev_dir) / "menu.png"
+        png_bytes = base64.b64decode(PNG)
+        sp.write_bytes(png_bytes)
+        mn.write_bytes(png_bytes)
+        for sel, fpath in (("#fanpage-evidence-space", sp), ("#fanpage-evidence-menu", mn)):
+            doc = await browser.send("DOM.getDocument")
+            node = await browser.send("DOM.querySelector", {"nodeId": doc["root"]["nodeId"], "selector": sel})
+            if node.get("nodeId"):
+                await browser.send("DOM.setFileInputFiles", {"nodeId": node["nodeId"], "files": [str(fpath)]})
+                await browser.evaluate(f'''(() => {{
+                  const el = document.querySelector({json.dumps(sel)});
+                  if (el) el.dispatchEvent(new Event('change', {{ bubbles: true }}));
+                }})()''')
+        await submit(browser, '[data-form="fanpage-create"]')
+        await poll(
+            browser,
+            'location.pathname.startsWith("/pages/") && document.querySelector(\'[data-testid="fanpage-detail-name"]\') !== null',
+            f"redirected to created fanpage {name}",
+            timeout=20,
+        )
     return await browser.evaluate('location.pathname.split("/")[2]')
 
 
 async def check_viewport_and_theme(browser, route, width, height, theme, locale_btn):
+    from connected_ui_helpers import set_theme, switch_locale
+    expected_lang = "en" if locale_btn == "locale-en" else "vi"
+    await switch_locale(browser, expected_lang)
     await browser.send("Emulation.setDeviceMetricsOverride", {
         "width": width,
         "height": height,
@@ -92,13 +124,7 @@ async def check_viewport_and_theme(browser, route, width, height, theme, locale_
         "mobile": width < 768,
     })
     await navigate(browser, route, "#mainContent")
-    await click(browser, f'[data-testid="{locale_btn}"]')
-    expected_lang = "en" if locale_btn == "locale-en" else "vi"
-    await poll(browser, f'document.documentElement.lang === "{expected_lang}"', f"locale {expected_lang} on {route}")
-    current_theme = await browser.evaluate('document.documentElement.getAttribute("data-theme") || "light"')
-    if current_theme != theme:
-        await click(browser, ".theme-toggle")
-        await poll(browser, f'document.documentElement.getAttribute("data-theme") === "{theme}"', f"theme {theme} on {route}")
+    await set_theme(browser, theme)
     await check(
         browser,
         'document.documentElement.scrollWidth <= window.innerWidth',
@@ -231,10 +257,8 @@ async def run(browser):
         await poll(browser, 'document.querySelector(\'[data-testid="fanpage-follower-count"]\').innerText.includes("1")', "re-follow increments count to 1")
 
         await check(browser, 'document.querySelector(\'[data-form="fanpage-post"]\') === null', "non-manager viewer has no post composer")
-        await click(browser, 'button[role="tab"][data-tab="verification"]')
-        await poll(browser, 'document.body.innerText.includes("Chỉ chủ sở hữu (OWNER)") && document.querySelector(\'[data-form="fanpage-verification"]\') === null', "non-owner verification read-only")
-        await click(browser, 'button[role="tab"][data-tab="admins"]')
-        await poll(browser, 'document.body.innerText.includes("Chỉ OWNER mới được quản lý quản trị viên") && document.querySelector(\'[data-form="fanpage-admins"]\') === null', "non-owner admins read-only")
+        await check(browser, 'document.querySelector(\'button[role="tab"][data-tab="verification"]\') === null', "non-manager viewer does not see internal verification tab")
+        await check(browser, 'document.querySelector(\'button[role="tab"][data-tab="admins"]\') === null', "non-manager viewer does not see internal admins tab")
 
         for clone_name in ("Roastery Clone", "Roastery Reject Target"):
             cid = await create_fanpage_via_ui(browser, clone_name, "cafe", "Competing branch")

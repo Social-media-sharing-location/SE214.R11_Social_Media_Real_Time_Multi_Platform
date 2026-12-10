@@ -18,6 +18,6 @@ public class InternalPlaceRecommendationController {
     @GetMapping("/recommendation-input")
     public PlaceRecommendationInput recommendationInput(@RequestParam(defaultValue = "") String after,
                                                          @RequestParam(defaultValue = "100") int limit) {
-        return input.page(after, Math.clamp(limit, 1, 200));
+        return input.page(after, Math.max(1, Math.min(limit, 200)));
     }
 }

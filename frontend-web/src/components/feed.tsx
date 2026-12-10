@@ -1,6 +1,9 @@
 "use client";
+import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { motion, useAnimationControls } from "motion/react";
+import { Segmented, Tag } from "antd";
+import { Coffee, Compass, MapPin, Plus, ShoppingBag, Users, UtensilsCrossed } from "lucide-react";
 import { Button } from "./ui/button";
 import { PostCard } from "./post-card";
 import { useSocial } from "./social-provider";
@@ -136,7 +139,6 @@ export function Feed() {
         : byCategory;
 
   const displayList = list;
-  const spans = computeBentoSpans(displayList);
 
   const filterTabs: readonly (readonly ["recents" | "friends" | "popular", CopyKey])[] = [
     ["recents", "feed.filterRecents"],
@@ -144,115 +146,158 @@ export function Feed() {
     ["popular", "feed.filterPopular"],
   ];
 
-  const categoryTabs: readonly (readonly [CategoryFilter, CopyKey])[] = [
-    ["all", "feed.catAll"],
-    ["cafe", "feed.catCafe"],
-    ["restaurant-food", "feed.catFood"],
-    ["fashion-store", "feed.catFashion"],
+  const categoryTabs: readonly (readonly [CategoryFilter, CopyKey, typeof Compass])[] = [
+    ["all", "feed.catAll", Compass],
+    ["cafe", "feed.catCafe", Coffee],
+    ["restaurant-food", "feed.catFood", UtensilsCrossed],
+    ["fashion-store", "feed.catFashion", ShoppingBag],
   ];
 
   return (
     <section className="flex flex-col gap-4 min-w-0">
-      <header className="flex flex-wrap items-center justify-between gap-2.5 px-0.5 min-w-0">
-        <div className="flex items-center gap-2 min-w-0">
-          <h1 className="feed-title text-lg sm:text-xl font-bold tracking-tight m-0" style={{ color: "var(--text-main)" }}>
+      <header className="flex flex-wrap items-center justify-between gap-3 min-w-0">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <h1 className="feed-title font-editorial text-2xl sm:text-[26px] font-semibold tracking-[-0.02em] m-0" style={{ color: "var(--text-main)" }}>
             {t("feed.title")}
           </h1>
-          <span className="text-xs tabular-nums" style={{ color: "var(--text-sub)" }}>
+          <Tag
+            variant="filled"
+            style={{
+              margin: 0,
+              borderRadius: 999,
+              fontSize: 11,
+              fontWeight: 600,
+              color: "var(--accent-ink)",
+              backgroundColor: "var(--accent-soft)",
+            }}
+          >
             {t("feed.countSummary", { shown: displayList.length, total: posts.length })}
-          </span>
+          </Tag>
         </div>
 
-        <nav className="feed-filter-tabs flex items-center gap-1 rounded-full p-1 border" style={{ backgroundColor: "var(--surface-card)", borderColor: "var(--border-subtle)" }} aria-label="Feed filters">
-          {filterTabs.map(([value, labelKey]) => {
-            const active = filter === value;
-            return (
-              <Button
-                key={value}
-                variant="ghost"
-                className={`filter-tab rounded-full px-3 h-7 text-xs font-semibold ${active ? "active" : ""}`}
-                data-filter={value}
-                aria-pressed={active}
-                style={{
-                  backgroundColor: active ? "var(--accent)" : "transparent",
-                  color: active ? "var(--accent-fg)" : "var(--text-sub)",
-                }}
-                onClick={() => setFilter(value)}
-              >
-                {t(labelKey)}
-              </Button>
-            );
-          })}
+        <nav className="feed-filter-tabs" aria-label="Feed filters">
+          <Segmented<"recents" | "friends" | "popular">
+            shape="round"
+            value={filter}
+            onChange={(value) => setFilter(value)}
+            options={filterTabs.map(([value, labelKey]) => ({
+              value,
+              label: <span data-filter={value}>{t(labelKey)}</span>,
+            }))}
+          />
         </nav>
       </header>
 
-      {/* Category Pills */}
-      <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
-        {categoryTabs.map(([value, labelKey]) => {
-          const active = category === value;
-          return (
-            <button
-              key={value}
-              type="button"
-              data-category={value}
-              aria-pressed={active}
-              onClick={() => setCategory(value)}
-              className="shrink-0 rounded-full px-3 py-1 text-xs font-semibold border cursor-pointer"
-              style={{
-                backgroundColor: active ? "var(--accent-soft)" : "var(--surface-card)",
-                borderColor: active ? "var(--border-accent)" : "var(--border-subtle)",
-                color: active ? "var(--accent-ink)" : "var(--text-sub)",
-              }}
-            >
-              {t(labelKey)}
-            </button>
-          );
-        })}
+      {/* Category Filter via Ant Design Segmented */}
+      <div className="overflow-x-auto no-scrollbar pb-0.5">
+        <Segmented<CategoryFilter>
+          shape="round"
+          value={category}
+          onChange={(value) => setCategory(value)}
+          options={categoryTabs.map(([value, labelKey, CatIcon]) => ({
+            value,
+            label: (
+              <span data-category={value} className="inline-flex items-center gap-1.5 py-0.5">
+                <CatIcon size={13} aria-hidden="true" />
+                <span>{t(labelKey)}</span>
+              </span>
+            ),
+          }))}
+        />
       </div>
 
-      <div id="feedStream" className="w-full min-w-0 flex flex-col gap-4">
+      <div id="feedStream" className="w-full min-w-0 flex flex-col gap-5">
         <motion.div
           id="dynamicPostsFeed"
-          className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-stretch min-w-0"
-          style={{ display: "grid" }}
+          className="flex flex-col gap-5 min-w-0"
           animate={contentMotion}
         >
           {displayList.length ? (
             displayList.map((post, idx) => (
-              <div key={post.id} className={`min-w-0 flex ${spans[idx] ?? "xl:col-span-12"}`}>
+              <motion.div
+                key={post.id}
+                className="min-w-0 w-full"
+                initial={{ opacity: 0, y: 12 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.28, delay: Math.min(idx * 0.04, 0.2), ease: [0.22, 1, 0.36, 1] }}
+              >
                 <PostCard
                   post={post}
                   isActive={Boolean(post.placeId && post.placeId === activePlaceId)}
                   onFocusPlace={setActivePlaceId}
                 />
-              </div>
+              </motion.div>
             ))
           ) : (
-            <div
-              className="xl:col-span-12 bento-shell"
-              data-feed-empty
-              role="status"
-            >
-              <div className="bento-core p-8 text-center flex flex-col items-center gap-2">
-                <span className="text-2xl" aria-hidden="true" style={{ color: "var(--accent)" }}>
-                  ✳
+            <div className="bento-shell" data-feed-empty role="status">
+              <div className="bento-core p-8 text-center flex flex-col items-center gap-3">
+                <span
+                  className="w-12 h-12 rounded-2xl inline-flex items-center justify-center"
+                  style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent-ink)" }}
+                  aria-hidden="true"
+                >
+                  <MapPin size={22} />
                 </span>
-                <h2 className="text-base font-bold m-0" style={{ color: "var(--text-main)" }}>
-                  {loading ? t("feed.loading") : t("feed.empty")}
-                </h2>
-                {(category !== "all" || filter !== "recents") && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    className="rounded-full mt-2"
-                    onClick={() => {
-                      setCategory("all");
-                      setFilter("recents");
-                    }}
-                  >
-                    {t("feed.catAll")}
-                  </Button>
-                )}
+                <div className="space-y-1 max-w-md">
+                  <h2 className="text-base font-bold m-0" style={{ color: "var(--text-main)" }}>
+                    {loading ? t("feed.loading") : t("feed.empty")}
+                  </h2>
+                  {!loading && (
+                    <p className="text-xs leading-relaxed m-0" style={{ color: "var(--text-sub)" }}>
+                      Khám phá những quán cà phê, quán ăn hay cửa hàng quanh bạn, hoặc chia sẻ trải nghiệm đầu tiên cho bạn bè.
+                    </p>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                  {(category !== "all" || filter !== "recents") ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className="rounded-xl h-10"
+                      onClick={() => {
+                        setCategory("all");
+                        setFilter("recents");
+                      }}
+                    >
+                      {t("feed.catAll")}
+                    </Button>
+                  ) : (
+                    <>
+                      <Link
+                        href="/places"
+                        className="inline-flex items-center gap-1.5 rounded-xl px-4 h-10 text-xs font-semibold no-underline"
+                        style={{ backgroundColor: "var(--accent)", color: "var(--accent-fg)" }}
+                      >
+                        <Compass size={14} aria-hidden="true" />
+                        <span>{t("places.discoverCta")}</span>
+                      </Link>
+                      <Link
+                        href="/proposals"
+                        className="inline-flex items-center gap-1.5 rounded-xl px-4 h-10 text-xs font-semibold border no-underline"
+                        style={{
+                          backgroundColor: "var(--surface-card)",
+                          borderColor: "var(--border-strong)",
+                          color: "var(--text-main)",
+                        }}
+                      >
+                        <Plus size={14} aria-hidden="true" />
+                        <span>Đề xuất địa điểm</span>
+                      </Link>
+                      <Link
+                        href="/friends/suggestions"
+                        className="inline-flex items-center gap-1.5 rounded-xl px-4 h-10 text-xs font-semibold border no-underline"
+                        style={{
+                          backgroundColor: "var(--surface-card)",
+                          borderColor: "var(--border-strong)",
+                          color: "var(--text-main)",
+                        }}
+                      >
+                        <Users size={14} aria-hidden="true" />
+                        <span>Tìm bạn bè</span>
+                      </Link>
+                    </>
+                  )}
+                </div>
               </div>
             </div>
           )}

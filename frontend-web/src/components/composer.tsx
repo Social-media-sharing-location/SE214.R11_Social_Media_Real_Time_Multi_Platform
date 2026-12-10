@@ -15,7 +15,6 @@ import {
   ImagePlus,
   MapPin,
   Minus,
-  Plus,
   Smile,
   Star,
   X,
@@ -71,7 +70,7 @@ const ACCEPTED_FILE_TYPES = [
 ];
 const POST_TYPE_LABELS: Record<PostType, string> = { SHARE: "Chia sẻ", REVIEW: "Đánh giá" };
 
-const AVATAR_TONES = ["#0F766E", "#4338CA", "#047857", "#B45309"] as const;
+const AVATAR_TONES = ["#4F4685", "#383D5B", "#274B6E", "#646982"] as const;
 
 function initialsOf(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
@@ -282,7 +281,15 @@ function targetLabel(target: PlaceTarget | null, locale: Locale): string | null 
   return locale === "en" ? `${target.proposal.name} (pending)` : `${target.proposal.name} (chờ duyệt)`;
 }
 
-export function Composer({ visible }: { visible: boolean }) {
+export function Composer({
+  visible,
+  initialExpanded = false,
+  onPublished,
+}: {
+  visible: boolean;
+  initialExpanded?: boolean;
+  onPublished?: () => void;
+}) {
   const social = useSocial();
   const { locale, t } = safeLocale(social);
   const {
@@ -300,7 +307,7 @@ export function Composer({ visible }: { visible: boolean }) {
     setComposerDraft,
     composerSignal,
   } = social;
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(initialExpanded);
   const [publishing, setPublishing] = useState(false);
   const publishingRef = useRef(false);
   const { text, attachments, audience: selectedAudience } = composerDraft;
@@ -525,9 +532,11 @@ export function Composer({ visible }: { visible: boolean }) {
         clearDraft();
         setNotice(`Bài viết đã được lưu ở trạng thái chờ duyệt địa điểm.${skippedSuffix}`);
         setToast(`Bài viết đang chờ duyệt địa điểm.${skippedSuffix}`);
+        onPublished?.();
       } else {
         clearDraft();
         setToast(`🎉 Bài viết đã được đăng lên bảng tin.${skippedSuffix}`);
+        onPublished?.();
       }
       input.current?.focus({ preventScroll: true });
     } catch (cause) {
@@ -566,51 +575,107 @@ export function Composer({ visible }: { visible: boolean }) {
         if (event.key === "Tab") setKeyboardFocus(true);
       }}
     >
-      <div className="bento-core p-3 sm:p-4">
-        <Button
-          ref={toggle}
-          id="composerToggle"
-          type="button"
-          variant="ghost"
-          className="w-full h-auto justify-between gap-3 rounded-2xl px-3 py-2.5 text-left"
-          hidden={expanded}
-          aria-label={t("composer.toggleOpen")}
-          aria-expanded={expanded}
-          aria-controls="composerPanel"
-          style={{
-            display: expanded ? "none" : "flex",
-            backgroundColor: "var(--surface-subtle)",
-            color: "var(--text-main)",
-          }}
-          onClick={(event) => {
-            setKeyboardFocus(event.detail === 0);
-            focusTarget.current = "input";
-            setExpanded(true);
-          }}
-        >
-          <span className="flex items-center gap-2.5 min-w-0">
-            <img
-              className="w-8 h-8 rounded-full object-cover shrink-0 border"
-              style={{ borderColor: "var(--border-subtle)" }}
-              src={selfAvatarSrc}
-              alt=""
-              onError={(event) => {
-                const fallback = monogramDataUrl(selfDisplayName);
-                if (event.currentTarget.src !== fallback) event.currentTarget.src = fallback;
-              }}
-            />
-            <span className="text-sm font-medium truncate" style={{ color: "var(--text-sub)" }}>
-              {t("composer.placeholderShare")}
-            </span>
-          </span>
-          <span
-            className="inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-semibold shrink-0"
-            style={{ backgroundColor: "var(--accent)", color: "var(--accent-fg)" }}
+      <div className="bento-core p-4">
+        <div hidden={expanded} style={{ display: expanded ? "none" : "flex" }} className="flex-col gap-3">
+          <Button
+            ref={toggle}
+            id="composerToggle"
+            type="button"
+            variant="ghost"
+            className="w-full h-auto justify-start gap-3 rounded-2xl px-3.5 py-3 text-left transition-colors hover:brightness-105"
+            aria-label={t("composer.toggleOpen")}
+            aria-expanded={expanded}
+            aria-controls="composerPanel"
+            style={{
+              backgroundColor: "var(--surface-subtle)",
+              color: "var(--text-main)",
+            }}
+            onClick={(event) => {
+              setKeyboardFocus(event.detail === 0);
+              focusTarget.current = "input";
+              setExpanded(true);
+            }}
           >
-            <Plus aria-hidden="true" size={14} />
-            <span>{t("shell.newShort")}</span>
-          </span>
-        </Button>
+            <span className="vibe-avatar-ring inline-flex shrink-0">
+              <img
+                className="w-10 h-10 rounded-full object-cover shrink-0 block"
+                src={selfAvatarSrc}
+                alt=""
+                onError={(event) => {
+                  const fallback = monogramDataUrl(selfDisplayName);
+                  if (event.currentTarget.src !== fallback) event.currentTarget.src = fallback;
+                }}
+              />
+            </span>
+            <span className="text-[13px] sm:text-sm font-medium truncate flex-1" style={{ color: "var(--text-sub)" }}>
+              {locale === "en" ? "Where did you chill? Drop a review…" : "Hôm nay chill đâu? Review liền…"}
+            </span>
+          </Button>
+
+          <div
+            className="grid grid-cols-3 gap-1.5 sm:gap-2 pt-2.5 border-t"
+            style={{ borderColor: "var(--border-subtle)" }}
+          >
+            <motion.button
+              type="button"
+              whileTap={{ scale: 0.96 }}
+              onClick={() => {
+                setPostType("SHARE");
+                setExpanded(true);
+                setTimeout(() => mediaInput.current?.click(), 50);
+              }}
+              className="inline-flex items-center justify-center gap-1.5 sm:gap-2 rounded-xl min-h-[38px] px-2 text-[11.5px] sm:text-xs font-semibold border-0 bg-transparent hover:bg-[var(--surface-subtle)] cursor-pointer transition-colors whitespace-nowrap"
+              style={{ color: "var(--text-main)" }}
+            >
+              <span
+                className="w-6 h-6 rounded-lg inline-flex items-center justify-center shrink-0"
+                style={{ backgroundColor: "rgba(56, 189, 248, 0.14)", color: "var(--status-open)" }}
+                aria-hidden="true"
+              >
+                <ImagePlus size={14} />
+              </span>
+              <span>{locale === "en" ? "Photo" : "Ảnh / Video"}</span>
+            </motion.button>
+            <motion.button
+              type="button"
+              whileTap={{ scale: 0.96 }}
+              onClick={() => {
+                setPostType("REVIEW");
+                setExpanded(true);
+              }}
+              className="inline-flex items-center justify-center gap-1.5 sm:gap-2 rounded-xl min-h-[38px] px-2 text-[11.5px] sm:text-xs font-semibold border-0 bg-transparent hover:bg-[var(--surface-subtle)] cursor-pointer transition-colors whitespace-nowrap"
+              style={{ color: "var(--text-main)" }}
+            >
+              <span
+                className="w-6 h-6 rounded-lg inline-flex items-center justify-center shrink-0"
+                style={{ backgroundColor: "rgba(251, 191, 36, 0.14)", color: "var(--score-amber)" }}
+                aria-hidden="true"
+              >
+                <Star size={14} />
+              </span>
+              <span>{locale === "en" ? "Review" : "Đánh giá"}</span>
+            </motion.button>
+            <motion.button
+              type="button"
+              whileTap={{ scale: 0.96 }}
+              onClick={() => {
+                setExpanded(true);
+                setPickerOpen(true);
+              }}
+              className="inline-flex items-center justify-center gap-1.5 sm:gap-2 rounded-xl min-h-[38px] px-2 text-[11.5px] sm:text-xs font-semibold border-0 bg-transparent hover:bg-[var(--surface-subtle)] cursor-pointer transition-colors whitespace-nowrap"
+              style={{ color: "var(--text-main)" }}
+            >
+              <span
+                className="w-6 h-6 rounded-lg inline-flex items-center justify-center shrink-0"
+                style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent-ink)" }}
+                aria-hidden="true"
+              >
+                <MapPin size={14} />
+              </span>
+              <span>{locale === "en" ? "Place" : "Địa điểm"}</span>
+            </motion.button>
+          </div>
+        </div>
 
         <div id="composerPanel" className="composer-panel flex flex-col gap-3" hidden={!expanded}>
           {visible && expanded && (

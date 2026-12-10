@@ -25,15 +25,12 @@ async def authed_post(browser, path, body):
 
 
 async def check_viewport_theme_locale(browser, width, height, theme, locale_btn):
-    await viewport(browser, width, height)
-    await click(browser, f'[data-testid="{locale_btn}"]')
+    from connected_ui_helpers import set_theme, switch_locale
     expected_lang = "en" if locale_btn == "locale-en" else "vi"
-    await poll(browser, f'document.documentElement.lang === "{expected_lang}"', f"locale {expected_lang} at {width}x{height}")
-    current_theme = await browser.evaluate('document.documentElement.getAttribute("data-theme") || "light"')
-    if current_theme != theme:
-        await click(browser, ".theme-toggle")
-        await poll(browser, f'document.documentElement.getAttribute("data-theme") === "{theme}"', f"theme {theme} at {width}x{height}")
-    expected_label = "Discover places" if expected_lang == "en" else "Khám phá địa điểm"
+    await switch_locale(browser, expected_lang)
+    await viewport(browser, width, height)
+    await set_theme(browser, theme)
+    expected_label = "Places" if expected_lang == "en" else "Địa điểm"
     expected_cat = "All" if expected_lang == "en" else "Tất cả"
     await poll(browser, f'document.body.textContent.includes({json.dumps(expected_label)}) && document.querySelector(\'[data-testid="place-filter-category-all"]\')?.textContent?.includes({json.dumps(expected_cat)})', f"localized filter UI ({expected_lang}) at {width}x{height}")
     await check(
@@ -267,6 +264,9 @@ async def run(browser):
         })()''',
         "interactive attribute, amenity, price, and area chips rendered",
     )
+
+    # Expand progressive-disclosure advanced filters panel before clicking inner chips
+    await browser.evaluate('const d = document.querySelector(\'[data-testid="place-advanced-filters"]\'); if (d) d.open = true;')
 
     # Attribute filter (`drink-quality`) -> 3 places (`hl-loi`, `hl-hue`, `muoi`), excludes `pho` & `archived`.
     await click(browser, '[data-testid="place-filter-attr-drink-quality"]')
