@@ -255,7 +255,8 @@ async def run(browser):
         timeout=20,
     )
 
-    await click(browser, '[data-testid="locale-en"]')
+    from connected_ui_helpers import set_theme, switch_locale
+    await switch_locale(browser, "en")
     await poll(
         browser,
         """(() => {
@@ -271,8 +272,7 @@ async def run(browser):
         timeout=15,
     )
 
-    await click(browser, ".pill-dock .theme-toggle")
-    await poll(browser, "document.documentElement.dataset.theme === 'dark'", "dark theme active")
+    await set_theme(browser, "dark")
 
     try:
         for theme_name in ("light", "dark"):
@@ -282,9 +282,8 @@ async def run(browser):
                 await assert_no_overflow(browser, f"/places/place-live-attr {theme_name} {w}x{h}")
     finally:
         await viewport(browser, 1440, 900)
-        await click(browser, ".pill-dock .theme-toggle")
-        await click(browser, '[data-testid="locale-vi"]')
-        await poll(browser, "document.documentElement.dataset.theme === 'light' && document.documentElement.lang === 'vi'", "restored light + vi")
+        await set_theme(browser, "light")
+        await switch_locale(browser, "vi")
 
     await check(browser, "window.__geoCalls === 0", "zero navigator.geolocation calls across entire suite")
     print("PASS SE214-34: AT-27/28/29 Place Pros & Cons summary, pre-#78 fallback, AC3 live sync, i18n, and overflow checks", flush=True)

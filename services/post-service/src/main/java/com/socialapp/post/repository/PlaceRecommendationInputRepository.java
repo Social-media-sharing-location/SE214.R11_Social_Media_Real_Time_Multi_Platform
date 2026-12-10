@@ -64,7 +64,7 @@ public class PlaceRecommendationInputRepository {
                     official.rating(), official.reviewCount(), place.latitude(), place.longitude(),
                     place.priceLevel(), List.copyOf(place.reviews()));
         }).toList();
-        return new PlaceRecommendationInput(result, places.size() > limit ? page.getLast().placeId() : null);
+        return new PlaceRecommendationInput(result, places.size() > limit ? page.get(page.size() - 1).placeId() : null);
     }
 
     private Map<String, List<ReviewScoring.ReviewInput>> loadReviews(Map<String, List<Review>> reviews) {

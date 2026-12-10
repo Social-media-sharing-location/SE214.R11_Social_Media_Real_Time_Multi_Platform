@@ -1,30 +1,27 @@
-/* Theme tokens */
+/* Theme tokens — inherit from tokens.css so warm Lifestyle Social palette applies everywhere */
 :root,
 [data-theme="light"] {
   --font-primary: var(--font-bento-sans, "Be Vietnam Pro", "Plus Jakarta Sans", "Segoe UI Variable Display", system-ui, -apple-system, sans-serif);
-  --bg-window: var(--surface-canvas, #edf2f1);
-  --bg-sidebar: var(--surface-card, #ffffff);
-  --bg-feed: var(--surface-canvas, #edf2f1);
-  --text-main: #0f172a;
-  --text-sub: #52656e;
-  --border-subtle: rgba(15, 23, 42, 0.09);
-  --card-blue: var(--surface-card, #ffffff);
-  --card-yellow: var(--surface-card, #ffffff);
-  --card-text: #0f172a;
-  --nav-hover: var(--surface-subtle, #e1eae8);
-  --share-dock-bg: var(--surface-card, #ffffff);
-  --share-capsule-bg: var(--surface-subtle, #e1eae8);
-  --share-input-color: #0f172a;
-  --share-input-placeholder: #52656e;
-  --share-emoji-color: #52656e;
-  --share-tools-color: #334155;
-  --share-tools-hover: #0f172a;
-  --share-send-btn-bg: var(--accent, #0d9488);
+  --bg-window: var(--surface-canvas, #eceef4);
+  --bg-sidebar: var(--surface-card, rgba(255, 255, 255, 0.74));
+  --bg-feed: var(--surface-canvas, #eceef4);
+  --card-blue: var(--surface-card, rgba(255, 255, 255, 0.74));
+  --card-yellow: var(--surface-card, rgba(255, 255, 255, 0.74));
+  --card-text: var(--text-main, #141622);
+  --nav-hover: var(--surface-subtle, rgba(17, 19, 29, 0.045));
+  --share-dock-bg: var(--surface-card, rgba(255, 255, 255, 0.74));
+  --share-capsule-bg: var(--surface-subtle, rgba(17, 19, 29, 0.045));
+  --share-input-color: var(--text-main, #141622);
+  --share-input-placeholder: var(--text-sub, #54586e);
+  --share-emoji-color: var(--text-sub, #54586e);
+  --share-tools-color: var(--text-sub, #54586e);
+  --share-tools-hover: var(--text-main, #141622);
+  --share-send-btn-bg: var(--accent, #4338ca);
   --share-send-btn-color: var(--accent-fg, #ffffff);
-  --share-send-btn-hover: #0f766e;
-  --share-privacy-menu-bg: #ffffff;
-  --share-privacy-menu-text: #0f172a;
-  --share-privacy-menu-hover: #e1eae8;
+  --share-send-btn-hover: var(--accent-ink, #3730a3);
+  --share-privacy-menu-bg: var(--surface-glass-strong, rgba(250, 251, 254, 0.92));
+  --share-privacy-menu-text: var(--text-main, #141622);
+  --share-privacy-menu-hover: var(--surface-subtle, rgba(17, 19, 29, 0.045));
   /* Danger tokens: 4.82:1 on #ffffff for 11-12px badge/error text (WCAG AA). */
   --danger: #cc3d53;
   --danger-hover-bg: #cc3d53;
@@ -32,42 +29,39 @@
 }
 
 :root {
-  --left-rail: 240px;
-  --right-rail: 280px;
+  --left-rail: 248px;
+  --right-rail: 320px;
   --feed-width: min(
-    760px,
+    680px,
     calc(100vw - var(--left-rail) - var(--right-rail) - 64px)
   );
 }
 
 [data-theme="dark"] {
-  --bg-window: var(--surface-canvas, #090e12);
-  --bg-sidebar: var(--surface-card, #111921);
-  --bg-feed: var(--surface-canvas, #090e12);
-  --text-main: #ecf4f6;
-  --text-sub: #8fa3b3;
-  --border-subtle: rgba(236, 244, 246, 0.09);
-  --card-blue: var(--surface-card, #111921);
-  --card-yellow: var(--surface-card, #111921);
-  --card-text: #ecf4f6;
-  --nav-hover: var(--surface-subtle, #19242f);
-  --share-dock-bg: var(--surface-card, #111921);
-  --share-capsule-bg: var(--surface-subtle, #19242f);
-  --share-input-color: #ecf4f6;
-  --share-input-placeholder: #8fa3b3;
-  --share-emoji-color: #8fa3b3;
-  --share-tools-color: #cbd5e1;
-  --share-tools-hover: #ecf4f6;
-  --share-send-btn-bg: var(--accent, #2dd4bf);
-  --share-send-btn-color: var(--accent-fg, #042f2e);
-  --share-send-btn-hover: #5eead4;
-  --share-privacy-menu-bg: #111921;
-  --share-privacy-menu-text: #ecf4f6;
-  --share-privacy-menu-hover: #19242f;
-  /* >7.2:1 on #121318 and #090e12 (WCAG AA/AAA) — hover label uses #090e12 (>7.8:1). */
+  --bg-window: var(--surface-canvas, #07080d);
+  --bg-sidebar: var(--surface-card, rgba(18, 20, 30, 0.68));
+  --bg-feed: var(--surface-canvas, #07080d);
+  --card-blue: var(--surface-card, rgba(18, 20, 30, 0.68));
+  --card-yellow: var(--surface-card, rgba(18, 20, 30, 0.68));
+  --card-text: var(--text-main, #f4f5f8);
+  --nav-hover: var(--surface-subtle, rgba(255, 255, 255, 0.055));
+  --share-dock-bg: var(--surface-card, rgba(18, 20, 30, 0.68));
+  --share-capsule-bg: var(--surface-subtle, rgba(255, 255, 255, 0.055));
+  --share-input-color: var(--text-main, #f4f5f8);
+  --share-input-placeholder: var(--text-sub, #9ea3b8);
+  --share-emoji-color: var(--text-sub, #9ea3b8);
+  --share-tools-color: #d4d7e6;
+  --share-tools-hover: var(--text-main, #f4f5f8);
+  --share-send-btn-bg: var(--accent, #c7bfff);
+  --share-send-btn-color: var(--accent-fg, #0b0c14);
+  --share-send-btn-hover: var(--accent-ink, #dbd5ff);
+  --share-privacy-menu-bg: var(--surface-glass-strong, rgba(15, 17, 26, 0.88));
+  --share-privacy-menu-text: var(--text-main, #f4f5f8);
+  --share-privacy-menu-hover: var(--surface-subtle, rgba(255, 255, 255, 0.055));
+  /* >7.2:1 on #121318 and #0b0a12 (WCAG AA/AAA) — hover label uses #0f1014 (>7.8:1). */
   --danger: #ff758f;
   --danger-hover-bg: #ff758f;
-  --danger-hover-text: #090e12;
+  --danger-hover-text: #0f1014;
 }
 
 /* Application layout */
@@ -249,10 +243,15 @@ body {
   color: var(--text-main);
 }
 
-.nav-item.active {
+.nav-item.active:not(.social-nav-link) {
   color: var(--bg-window);
   font-weight: 700;
   background: var(--text-main);
+}
+.social-nav-link.active {
+  color: var(--text-main);
+  font-weight: 600;
+  background: transparent;
 }
 
 .nav-icon {
@@ -268,7 +267,7 @@ body {
   text-align: left;
 }
 
-.nav-item .badge {
+.nav-item:not(.social-nav-link) .badge {
   font-family: var(--font-primary);
   font-size: 10px;
   font-weight: 700;
@@ -2383,24 +2382,24 @@ select:focus-visible {
   flex-direction: column;
   gap: 20px;
 }
-.screen-content form label,
-.platform-dialog form label {
+.screen-content form label:not(.ant-segmented-item):not([data-action]),
+.platform-dialog form label:not(.ant-segmented-item):not([data-action]) {
   display: flex;
   flex-direction: column;
   gap: 8px;
   font-size: 13px;
   font-weight: 600;
-  margin: 18px 0;
+  margin: 12px 0;
 }
-.screen-content form input:not([type="checkbox"]),
+.screen-content form input:not([type="checkbox"]):not([type="radio"]):not(.sr-only),
 .screen-content textarea,
-.screen-content select,
-.platform-dialog input,
+.screen-content select:not(.sr-only),
+.platform-dialog input:not([type="checkbox"]):not([type="radio"]),
 .platform-dialog textarea,
 .platform-dialog select {
   width: 100%;
   min-width: 0;
-  padding: 12px 14px;
+  padding: 8px 12px;
   border: 1px solid var(--border-subtle);
   border-radius: 10px;
   background: var(--bg-window);

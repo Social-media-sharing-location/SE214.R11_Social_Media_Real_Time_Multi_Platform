@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
   ArrowRight, ArrowUpRight, Eye, EyeOff, Flower2, Heart,
-  LockKeyhole, Mail, Moon, Music2, ShieldCheck, Sparkles, Star, Sun, Trees,
+  LockKeyhole, Mail, Moon, Music2, Phone, ShieldCheck, Sparkles, Star, Sun, Trees, User,
 } from "lucide-react";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
@@ -53,7 +53,10 @@ export function LoginScreen() {
   const [showPassword, setShowPassword] = useState(false);
   const [passwordFocused, setPasswordFocused] = useState(false);
   const [error, setError] = useState("");
-  const [registering, setRegistering] = useState(false);
+  const [registering, setRegistering] = useState(() => {
+    if (typeof window === "undefined") return false;
+    return new URLSearchParams(window.location.search).get("mode") === "register";
+  });
   const [fullName, setFullName] = useState("");
   const [phone, setPhone] = useState("");
   const [isPending, setPending] = useState(false);
@@ -62,6 +65,13 @@ export function LoginScreen() {
   const stageRef = useRef<HTMLDivElement>(null);
   const isPrivate = showPassword;
   const isSurprised = passwordFocused && !showPassword;
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    if (new URLSearchParams(window.location.search).get("mode") !== "register") return;
+    const timer = window.setTimeout(() => setRegistering(true), 0);
+    return () => window.clearTimeout(timer);
+  }, []);
 
   useEffect(() => { if (ready && session) router.replace("/"); }, [ready, session, router]);
 
@@ -77,7 +87,11 @@ export function LoginScreen() {
       setPassword("");
       router.replace("/");
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Không thể kết nối. Hãy thử lại.");
+      const raw = cause instanceof Error ? cause.message : "";
+      const localized = !isEn && /invalid credentials|bad credentials|unauthorized/i.test(raw)
+        ? "Email hoặc mật khẩu chưa đúng. Vui lòng kiểm tra lại."
+        : raw || (isEn ? "Could not connect. Please try again." : "Không thể kết nối. Hãy thử lại.");
+      setError(localized);
       passwordRef.current?.focus();
     } finally { submitting.current = false; setPending(false); }
   }
@@ -249,8 +263,8 @@ export function LoginScreen() {
           <div className="login-divider"><span />{isEn ? "enter your details" : "nhập thông tin của bạn"}<span /></div>
 
           <form onSubmit={submit} className="login-form" aria-busy={isPending}>
-            {registering && <div className="login-field"><label htmlFor="login-full-name">{t("login.fullNameLabel")}</label><div className="login-input-wrap"><Input id="login-full-name" name="fullName" autoComplete="name" required maxLength={100} value={fullName} disabled={isPending} onChange={(event) => setFullName(event.target.value)} /></div></div>}
-            {registering && <div className="login-field"><label htmlFor="login-phone">{t("login.phoneLabel")}</label><div className="login-input-wrap"><Input id="login-phone" name="phone" type="tel" autoComplete="tel" inputMode="tel" placeholder="0901234567" required pattern="\+?[0-9 .-]{8,20}" maxLength={20} value={phone} disabled={isPending} onChange={(event) => { setPhone(event.target.value); setError(""); }} /></div></div>}
+            {registering && <div className="login-field"><label htmlFor="login-full-name">{t("login.fullNameLabel")}</label><div className="login-input-wrap"><User aria-hidden="true" /><Input id="login-full-name" name="fullName" autoComplete="name" placeholder={isEn ? "Nguyen Van An" : "Nguyễn Văn An"} required maxLength={100} value={fullName} disabled={isPending} onChange={(event) => setFullName(event.target.value)} /></div></div>}
+            {registering && <div className="login-field"><label htmlFor="login-phone">{t("login.phoneLabel")}</label><div className="login-input-wrap"><Phone aria-hidden="true" /><Input id="login-phone" name="phone" type="tel" autoComplete="tel" inputMode="tel" placeholder="0901234567" required pattern="\+?[0-9 .\-]{8,20}" maxLength={20} value={phone} disabled={isPending} onChange={(event) => { setPhone(event.target.value); setError(""); }} /></div></div>}
             <div className="login-field">
               <label htmlFor="login-email">{t("login.emailLabel")}</label>
               <div className="login-input-wrap">
@@ -264,7 +278,7 @@ export function LoginScreen() {
             <div className="login-field">
               <div className="login-password-label">
                 <label htmlFor="login-password">{t("login.passwordLabel")}</label>
-                <PasswordResetDialog initialEmail={email} locale={locale} />
+                {!registering && <PasswordResetDialog initialEmail={email} locale={locale} />}
               </div>
               <div className="login-input-wrap"
                 onFocus={() => setPasswordFocused(true)}
@@ -293,7 +307,7 @@ export function LoginScreen() {
           <div className="login-small-note"><span />{isEn ? "Less mindless scrolling. More real places." : "Ít lướt vô thức. Nhiều kết nối thật hơn."}</div>
         </div>
 
-        <footer className="login-footer"><span>© 2026 VibeSocial</span><span>Made for good company <Flower2 aria-hidden="true" /></span></footer>
+        <footer className="login-footer"><span>© 2026 VibeSocial</span><span>{isEn ? "Made for good company" : "Dành cho những cuộc gặp gỡ thật"} <Flower2 aria-hidden="true" /></span></footer>
       </section>
     </div>
   );
