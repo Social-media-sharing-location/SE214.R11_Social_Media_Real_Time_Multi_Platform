@@ -7,12 +7,16 @@
   background: var(--surface-canvas, #090e12);
   color: var(--text-main, #ecf4f6);
 }
-[data-theme="dark"] .login-world {
-  --world-bg: #111921;
+[data-theme="dark"] .login-world,
+.dark .login-world {
+  --world-bg: #14171d;
+  background: var(--world-bg) !important;
   border: 1px solid var(--border-subtle);
 }
-[data-theme="dark"] .login-world.vibe-1 { --world-bg: #151c27; }
-[data-theme="dark"] .login-world.vibe-2 { --world-bg: #0f1f21; }
+[data-theme="dark"] .login-world.vibe-1,
+.dark .login-world.vibe-1 { --world-bg: #1c1327; background: var(--world-bg) !important; }
+[data-theme="dark"] .login-world.vibe-2,
+.dark .login-world.vibe-2 { --world-bg: #17142b; background: var(--world-bg) !important; }
 [data-theme="dark"] .login-brand,
 [data-theme="dark"] .world-content h2,
 [data-theme="dark"] .login-form-content h1,
@@ -57,7 +61,7 @@
   color: var(--accent-fg, #042f2e);
 }
 [data-theme="dark"] .login-submit:hover {
-  background: #5eead4;
+  background: var(--accent-ink);
 }
 [data-theme="dark"] .login-help-dialog {
   color: var(--text-main);

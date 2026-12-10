@@ -48,7 +48,7 @@ def test_exhausted_retries_raise_from_last_failure(call_vendor, sleep):
     last_response = httpx.Response(503, text=REVIEW)
     handler, post = call_vendor(httpx.Response(503), httpx.Response(503), last_response)
 
-    with pytest.raises(AiProviderError, match="^Gemini request failed: HTTPStatusError$") as error:
+    with pytest.raises(AiProviderError, match=r"^Gemini request failed: HTTPStatusError$") as error:
         post()
 
     assert isinstance(error.value.__cause__, httpx.HTTPStatusError)
@@ -61,7 +61,7 @@ def test_exhausted_retries_raise_from_last_failure(call_vendor, sleep):
 def test_permanent_http_errors_do_not_retry(call_vendor, sleep, status):
     handler, post = call_vendor(httpx.Response(status))
 
-    with pytest.raises(AiProviderError, match="^Gemini request failed: HTTPStatusError$"):
+    with pytest.raises(AiProviderError, match=r"^Gemini request failed: HTTPStatusError$"):
         post()
 
     assert handler.call_count == 1
@@ -71,7 +71,7 @@ def test_permanent_http_errors_do_not_retry(call_vendor, sleep, status):
 def test_invalid_json_does_not_retry(call_vendor, sleep):
     handler, post = call_vendor(httpx.Response(200, text="not json"))
 
-    with pytest.raises(AiProviderError, match="^Gemini request failed: JSONDecodeError$") as error:
+    with pytest.raises(AiProviderError, match=r"^Gemini request failed: JSONDecodeError$") as error:
         post()
 
     assert isinstance(error.value.__cause__, json.JSONDecodeError)
@@ -90,9 +90,7 @@ def test_transport_failure_then_success(call_vendor, sleep, exception):
 
 @pytest.mark.parametrize("status", [429, 500, 502, 503, 504])
 def test_retry_after_is_capped_at_two_seconds(call_vendor, sleep, status):
-    handler, post = call_vendor(
-        httpx.Response(status, headers={"Retry-After": "10"}), httpx.Response(200, json=REPLY)
-    )
+    handler, post = call_vendor(httpx.Response(status, headers={"Retry-After": "10"}), httpx.Response(200, json=REPLY))
 
     assert post() == REPLY
     assert handler.call_count == 2
@@ -120,9 +118,11 @@ def test_retry_shrinks_timeouts_and_stops_when_backoff_will_not_fit(monkeypatch,
     clock = Mock(side_effect=[0, 9, 11, 17])
     monkeypatch.setattr(http, "monotonic", clock)
     handler = Mock(side_effect=[httpx.ReadTimeout("first"), httpx.Response(503, headers={"Retry-After": "10"})])
-    with httpx.Client(transport=httpx.MockTransport(handler), timeout=httpx.Timeout(8.0, connect=5.0)) as client:
-        with pytest.raises(AiProviderError, match="^Gemini request failed: HTTPStatusError$"):
-            http.post_json(client, "Gemini", URL, {}, {})
+    with (
+        httpx.Client(transport=httpx.MockTransport(handler), timeout=httpx.Timeout(8.0, connect=5.0)) as client,
+        pytest.raises(AiProviderError, match=r"^Gemini request failed: HTTPStatusError$"),
+    ):
+        http.post_json(client, "Gemini", URL, {}, {})
 
     first, second = [call.args[0].extensions["timeout"] for call in handler.call_args_list]
     assert first["read"] == 8.0

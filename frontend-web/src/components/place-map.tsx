@@ -17,6 +17,7 @@ export function PlaceMap({
   onStatusChange?: (status: MapStatus) => void;
 }) {
   const isEn = locale === "en";
+  const apiKey = (process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY ?? "").trim();
   const mapElement = useRef<HTMLDivElement>(null);
   const statusElement = useRef<HTMLParagraphElement>(null);
   const mapSession = useRef<ReturnType<typeof createPlaceMap> | null>(null);
@@ -40,7 +41,7 @@ export function PlaceMap({
   }, [latitude, longitude, placeName, onStatusChange]);
 
   useEffect(() => {
-    if (!hasPoint || !mapElement.current || !latest.current.point) return;
+    if (!hasPoint || !latest.current.point || !mapElement.current) return;
     const session = createPlaceMap({
       element: mapElement.current,
       point: latest.current.point,
@@ -49,7 +50,7 @@ export function PlaceMap({
         setStatus(next);
         latest.current.onStatusChange?.(next);
       },
-      apiKey: process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY ?? "",
+      apiKey,
       mapId: process.env.NEXT_PUBLIC_GOOGLE_MAPS_MAP_ID || "DEMO_MAP_ID",
     });
     mapSession.current = session;
@@ -57,7 +58,7 @@ export function PlaceMap({
       session.dispose();
       mapSession.current = null;
     };
-  }, [attempt, hasPoint]);
+  }, [attempt, hasPoint, apiKey]);
 
   if (!point) {
     return (
@@ -84,17 +85,17 @@ export function PlaceMap({
         role={status.phase === "error" ? "alert" : "status"}
         className={
           status.phase === "error"
-            ? "text-sm text-destructive"
-            : "text-sm text-muted-foreground"
+            ? "text-sm text-destructive m-0"
+            : "text-sm text-muted-foreground m-0"
         }
       >
         {status.message}
       </p>
       <div
         ref={mapElement}
-        className="h-72 w-full rounded-md border border-border"
+        className="h-72 w-full rounded-xl border border-border"
         role="region"
-        aria-label={isEn ? `Location map for ${placeName}` : `Bản đồ vị trí ${placeName}`}
+        aria-label={isEn ? `Map location for ${placeName}` : `Vị trí bản đồ của ${placeName}`}
         aria-describedby={descriptionId}
         aria-busy={status.phase === "loading"}
         hidden={status.phase === "error"}
@@ -103,12 +104,13 @@ export function PlaceMap({
         <Button
           type="button"
           variant="outline"
+          className="rounded-full"
           onClick={() => {
             statusElement.current?.focus();
             setAttempt(current => current + 1);
           }}
         >
-          {isEn ? "Retry loading map" : "Thử tải lại bản đồ"}
+          {isEn ? "Retry map" : "Thử tải lại bản đồ"}
         </Button>
       )}
     </section>
