@@ -55,8 +55,8 @@ async def run(browser):
     assert not await browser.evaluate(f'window.mediaObjects.revoked.includes({json.dumps(owner_url)})'), 'mounted card must retain its own live URL'
     print('PASS protected card and preview image, Bearer header, no URL secrets, preview cleanup', flush=True)
 
-    await click(browser, '[data-action="sign-out"], [aria-label="Đăng xuất"], [aria-label="Sign out"]')
-    await poll(browser, "document.querySelector('#login-email')", 'logout returns to login')
+    from connected_ui_helpers import sign_out_via_settings
+    await sign_out_via_settings(browser)
     await poll(browser, f'window.mediaObjects.revoked.includes({json.dumps(owner_url)})', 'logout revokes the old account Blob URL')
     await login(browser, 'friend@example.test')
     # AT-08 hides a PRIVATE post from a stranger's feed, so the denial path is reached by deep link.

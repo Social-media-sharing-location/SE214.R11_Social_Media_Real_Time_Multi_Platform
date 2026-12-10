@@ -10,25 +10,27 @@ const block = (source, selector) => {
   return source.slice(start, source.indexOf('}', start));
 };
 
-test('tokens.css defines Spatial Bento Mineral Mist light and Deep Sonar dark tokens', () => {
+test('tokens.css defines Noir Champagne quiet luxury tokens without gradients or green colors', () => {
   const tokensCss = read('../src/app/tokens.css');
   const light = block(tokensCss, ':root,\n[data-theme="light"]');
-  assert.match(light, /--surface-canvas:\s*#edf2f1/);
-  assert.match(light, /--surface-card:\s*#ffffff/);
-  assert.match(light, /--surface-subtle:\s*#e1eae8/);
-  assert.match(light, /--text-main:\s*#0f172a/);
-  assert.match(light, /--accent:\s*#0d9488/);
-  assert.match(light, /--status-open:\s*#059669/);
-  assert.match(light, /--score-amber:\s*#d97706/);
+  assert.match(light, /--surface-canvas:\s*#f2f0ec/);
+  assert.match(light, /--surface-card:\s*rgba\(255,\s*255,\s*255,\s*0\.82\)/);
+  assert.match(light, /--surface-subtle:\s*rgba\(23,\s*22,\s*20,\s*0\.045\)/);
+  assert.match(light, /--text-main:\s*#171614/);
+  assert.match(light, /--accent:\s*#8c6a3b/);
+  assert.match(light, /--status-open:\s*#3b6b94/);
+  assert.match(light, /--score-amber:\s*#9a6d28/);
 
-  const dark = block(tokensCss, '[data-theme="dark"]');
-  assert.match(dark, /--surface-canvas:\s*#090e12/);
-  assert.match(dark, /--surface-card:\s*#111921/);
-  assert.match(dark, /--surface-subtle:\s*#19242f/);
-  assert.match(dark, /--text-main:\s*#ecf4f6/);
-  assert.match(dark, /--accent:\s*#2dd4bf/);
-  assert.match(dark, /--status-open:\s*#34d399/);
-  assert.match(dark, /--score-amber:\s*#fbbf24/);
+  const dark = block(tokensCss, '[data-theme="dark"],\n.dark');
+  assert.match(dark, /--surface-canvas:\s*#0c0d10/);
+  assert.match(dark, /--surface-card:\s*rgba\(20,\s*21,\s*26,\s*0\.76\)/);
+  assert.match(dark, /--surface-subtle:\s*rgba\(255,\s*255,\s*255,\s*0\.045\)/);
+  assert.match(dark, /--text-main:\s*#f4f1ec/);
+  assert.match(dark, /--accent:\s*#d6b685/);
+  assert.match(dark, /--status-open:\s*#7da8cc/);
+  assert.match(dark, /--score-amber:\s*#d6b685/);
+  assert.doesNotMatch(tokensCss, /#059669|#34d399|#10b981/i);
+  assert.doesNotMatch(tokensCss, /linear-gradient|radial-gradient/i);
 });
 
 test('legacy pastel fills are removed from legacy-layout.css and globals.css', () => {

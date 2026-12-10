@@ -83,7 +83,7 @@ function safeLocale(social: unknown): {
   };
 }
 
-const AVATAR_TONES = ["#0F766E", "#4338CA", "#047857", "#B45309"] as const;
+const AVATAR_TONES = ["#4F4685", "#383D5B", "#274B6E", "#646982"] as const;
 
 function initialsOf(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
@@ -137,8 +137,8 @@ function renderReviewScoreRing(score: number) {
           cy="22"
           r={radius}
           fill="none"
-          stroke="var(--surface-subtle)"
-          strokeWidth="4"
+          stroke="var(--surface-tray)"
+          strokeWidth="2.5"
         />
         <circle
           cx="22"
@@ -146,7 +146,7 @@ function renderReviewScoreRing(score: number) {
           r={radius}
           fill="none"
           stroke="var(--score-amber)"
-          strokeWidth="4"
+          strokeWidth="2.5"
           strokeLinecap="round"
           strokeDasharray={circumference}
           strokeDashoffset={offset}
@@ -154,7 +154,7 @@ function renderReviewScoreRing(score: number) {
       </svg>
       <span
         data-testid="post-review-score"
-        className="absolute text-xs font-bold tabular-nums"
+        className="font-editorial absolute text-[13px] font-semibold tabular-nums"
         style={{ color: "var(--score-amber)" }}
       >
         {clamped.toFixed(1)}
@@ -856,7 +856,7 @@ export function PostCard({
       }}
       className={`feed-card post-card bento-shell w-full flex flex-col ${isActive ? "is-active" : ""}${own ? " new-post" : ""}`}
     >
-      <div className="bento-core p-4 sm:p-5 flex-1 flex flex-col gap-3 min-w-0">
+      <div className="bento-core p-5 sm:p-6 flex-1 flex flex-col gap-3.5 min-w-0">
         {/* Card Header: Author + Variant Pill + Score Ring (REVIEW) + Menu */}
         <div className="flex items-start justify-between gap-2.5 min-w-0">
           <div className="flex items-center gap-2.5 min-w-0 flex-1">
@@ -864,12 +864,14 @@ export function PostCard({
               <Link
                 href={`/profile/${encodeURIComponent(post.authorId || "")}`}
                 aria-label={`View ${authorDisplayName} profile`}
-                className="shrink-0"
+                className={`shrink-0 ${isReview ? "vibe-avatar-ring inline-flex" : ""}`}
               >
                 {authorAvatarImg}
               </Link>
             ) : (
-              authorAvatarImg
+              <span className={isReview ? "vibe-avatar-ring inline-flex shrink-0" : "inline-flex shrink-0"}>
+                {authorAvatarImg}
+              </span>
             )}
 
             <div className="min-w-0 flex-1">
@@ -1004,25 +1006,43 @@ export function PostCard({
           </div>
         )}
 
-        {/* Bound Place Pill */}
+        {/* Bound Place Location Check-in Strip */}
         {post.placeId && (
-          <div className="flex flex-wrap items-center gap-2 min-w-0">
-            <Link
-              className="inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold no-underline border max-w-full"
-              style={{
-                backgroundColor: "var(--surface-subtle)",
-                borderColor: "var(--border-subtle)",
-                color: "var(--text-main)",
-              }}
-              data-testid="post-place-link"
-              href={`/places/${encodeURIComponent(post.placeId)}`}
+          <Link
+            className="group flex items-center gap-2.5 rounded-2xl px-3.5 py-2.5 no-underline border backdrop-blur-md transition-[border-color,background-color] duration-200 min-w-0 hover:border-[var(--border-accent)] hover:bg-[var(--surface-tray)]"
+            style={{
+              backgroundColor: "var(--surface-translucent)",
+              borderColor: "var(--border-subtle)",
+              color: "var(--text-main)",
+            }}
+            data-testid="post-place-link"
+            href={`/places/${encodeURIComponent(post.placeId)}`}
+          >
+            <span
+              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[var(--border-subtle)]"
+              style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent-warm, var(--accent))" }}
+              aria-hidden="true"
             >
-              <MapPin size={12} className="shrink-0" style={{ color: "var(--accent)" }} aria-hidden="true" />
-              <span className="truncate">
-                {post.location?.trim() || (locale === "en" ? "View place" : "Xem địa điểm")}
+              <MapPin size={14} />
+            </span>
+            <span className="min-w-0 flex-1 flex flex-col">
+              <span className="truncate text-[13.5px] font-semibold leading-tight group-hover:underline">
+                {post.location?.trim() || place?.name || (locale === "en" ? "View place" : "Xem địa điểm")}
               </span>
-            </Link>
-          </div>
+              {place?.location?.address && (
+                <span className="truncate text-[11.5px] leading-tight mt-0.5" style={{ color: "var(--text-sub)" }}>
+                  {place.location.address}
+                </span>
+              )}
+            </span>
+            <span
+              className="shrink-0 text-[11px] font-semibold opacity-80 group-hover:opacity-100 group-hover:translate-x-0.5 transition-[opacity,transform] duration-150"
+              style={{ color: "var(--accent-ink)" }}
+              aria-hidden="true"
+            >
+              {locale === "en" ? "View →" : "Xem →"}
+            </span>
+          </Link>
         )}
 
         {/* Body Copy */}
@@ -1030,7 +1050,7 @@ export function PostCard({
           <div className="min-w-0">
             <p
               data-post-text
-              className="m-0 text-[14.5px] leading-relaxed break-words [overflow-wrap:anywhere] whitespace-pre-wrap"
+              className="m-0 text-[15.5px] leading-[1.68] break-words [overflow-wrap:anywhere] whitespace-pre-wrap"
               style={{ color: "var(--text-main)" }}
             >
               {post.text}
@@ -1379,12 +1399,23 @@ export function PostCard({
               className={`action-btn save-btn sm:ml-auto rounded-full h-8 px-2 sm:px-2.5 gap-1 sm:gap-1.5 text-xs font-semibold whitespace-nowrap shrink-0 ${isSaved ? "saved" : ""}`}
               style={isSaved ? { backgroundColor: "var(--accent-soft)", color: "var(--accent-ink)" } : undefined}
             >
-              <Bookmark
-                className="action-svg shrink-0"
-                size={15}
-                fill={isSaved ? "currentColor" : "none"}
-                aria-hidden="true"
-              />
+              <AnimatePresence mode="wait" initial={false}>
+                <motion.span
+                  key={isSaved ? "saved" : "unsaved"}
+                  className="inline-flex items-center shrink-0"
+                  initial={{ scale: 0.6 }}
+                  animate={{ scale: 1 }}
+                  exit={{ scale: 0.7 }}
+                  transition={{ type: "spring", stiffness: 520, damping: 18 }}
+                >
+                  <Bookmark
+                    className="action-svg shrink-0"
+                    size={15}
+                    fill={isSaved ? "currentColor" : "none"}
+                    aria-hidden="true"
+                  />
+                </motion.span>
+              </AnimatePresence>
               <span className="btn-text hidden sm:inline">
                 {isSaved ? t("saved.buttonSaved") : t("saved.buttonSave")}
               </span>
