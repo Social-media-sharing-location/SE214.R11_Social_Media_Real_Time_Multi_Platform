@@ -17,6 +17,16 @@ import {
 } from "@/lib/proposal-contract";
 import { rememberPendingProposal } from "@/lib/place-post-contract";
 
+const PROPOSAL_CATEGORY_VI: Record<string, string> = {
+  cafe: "Cà phê",
+  "restaurant-food": "Nhà hàng / Ẩm thực",
+  "fashion-store": "Cửa hàng thời trang",
+};
+
+function proposalCategoryLabel(id: string, fallback: string, isEn: boolean): string {
+  return isEn ? fallback : (PROPOSAL_CATEGORY_VI[id] ?? fallback);
+}
+
 type UploadedMedia = { id: string; url: string };
 type FrozenProposalRequest = { key: string; body: CreateProposalBody };
 const imageTypes = ["image/jpeg", "image/png", "image/gif", "image/webp"];
@@ -406,29 +416,62 @@ export function PlaceProposalForm() {
           </p>
           <p className="text-xs text-muted-foreground m-0">
             {isEn
-              ? "Proposal form submits to the SE214-22 Place Proposal API with Idempotency-Key protection."
-              : "Biểu mẫu gửi đến API Đề xuất địa điểm SE214-22 với cơ chế bảo vệ Idempotency-Key."}
+              ? "Submissions are reviewed by moderators before appearing publicly on the place directory."
+              : "Đề xuất sẽ được quản trị viên duyệt trước khi hiển thị công khai trên danh sách địa điểm."}
           </p>
         </header>
         <form data-form="place-proposal" className="space-y-5" onSubmit={submit}>
           <div className="flex flex-col gap-1.5">
-            <label htmlFor="proposal-image" className="!my-0 !block !font-medium">
+            <label htmlFor="proposal-image" className="!my-0 !block text-sm !font-medium">
               {isEn ? "Place image *" : "Ảnh địa điểm *"}
             </label>
-            <input
-              ref={imageInput}
-              id="proposal-image"
-              name="image"
-              type="file"
-              accept="image/jpeg,image/png,image/gif,image/webp"
-              aria-label={t("proposals.imageLabel")}
-              aria-invalid={error ? true : undefined}
-              aria-describedby={error ? "proposal-form-error" : undefined}
-              className="w-full rounded-xl border border-border bg-background px-3 py-2 text-sm text-foreground file:mr-3 file:rounded-full file:border-0 file:bg-secondary file:px-3.5 file:py-1.5 file:text-xs file:font-semibold file:text-foreground hover:file:bg-secondary/80 cursor-pointer"
-              onChange={event => void selectImage(event)}
-              disabled={busy || uncertain}
-            />
-            {previewUrl && <img src={previewUrl} alt={t("proposals.imageAlt")} className="max-h-64 max-w-full self-start rounded-2xl object-cover border border-border" />}
+            <div
+              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-dashed px-4 py-3"
+              style={{
+                borderColor: "var(--border-strong)",
+                backgroundColor: "var(--surface-subtle)",
+              }}
+            >
+              <div className="min-w-0 flex-1">
+                <p className="m-0 text-sm font-medium truncate" style={{ color: "var(--text-main)" }}>
+                  {file
+                    ? file.name
+                    : isEn
+                      ? "JPEG, PNG, GIF, or WebP (max 10 MB)"
+                      : "Chọn ảnh mặt tiền hoặc không gian quán (tối đa 10 MB)"}
+                </p>
+                <p className="m-0 text-xs" style={{ color: "var(--text-sub)" }}>
+                  {file
+                    ? `${Math.max(1, Math.round(file.size / 1024))} KB`
+                    : isEn
+                      ? "Required so reviewers can verify the branch."
+                      : "Bắt buộc để quản trị viên xác minh đúng chi nhánh."}
+                </p>
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={busy || uncertain}
+                onClick={() => imageInput.current?.click()}
+                className="rounded-lg px-3.5 min-h-[40px] text-xs font-semibold shrink-0"
+              >
+                {file ? (isEn ? "Change photo" : "Đổi ảnh") : isEn ? "Choose photo" : "Chọn ảnh"}
+              </Button>
+              <input
+                ref={imageInput}
+                id="proposal-image"
+                name="image"
+                type="file"
+                accept="image/jpeg,image/png,image/gif,image/webp"
+                aria-label={t("proposals.imageLabel")}
+                aria-invalid={error ? true : undefined}
+                aria-describedby={error ? "proposal-form-error" : undefined}
+                className="sr-only"
+                onChange={event => void selectImage(event)}
+                disabled={busy || uncertain}
+              />
+            </div>
+            {previewUrl && <img src={previewUrl} alt={t("proposals.imageAlt")} className="max-h-64 max-w-full self-start rounded-xl object-cover border border-border" />}
             {!previewUrl && uploadedMedia && (
               <p data-preserved-media={uploadedMedia.id} className="text-sm text-muted-foreground">
                 {isEn ? `Uploaded image preserved (${uploadedMedia.id}).` : `Đã giữ ảnh tải lên (${uploadedMedia.id}).`}
@@ -436,27 +479,27 @@ export function PlaceProposalForm() {
             )}
           </div>
           <div className="flex flex-col gap-1.5">
-            <label htmlFor="proposal-name" className="!my-0 !block !font-medium">
+            <label htmlFor="proposal-name" className="!my-0 !block text-sm !font-medium">
               {isEn ? "Place name *" : `${t("proposals.nameLabel")} *`}
             </label>
-            <input id="proposal-name" name="name" aria-label={t("proposals.nameLabel")} aria-invalid={error ? true : undefined} aria-describedby={error ? "proposal-form-error" : undefined} className="w-full rounded-xl border border-border bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/30" value={name} onChange={event => { if (!submitting.current && !pendingRequest.current) setName(event.target.value); }} disabled={busy || uncertain} />
+            <input id="proposal-name" name="name" placeholder={isEn ? "e.g. Goc San Coffee…" : "Ví dụ: Cà phê Góc Sân…"} aria-label={t("proposals.nameLabel")} aria-invalid={error ? true : undefined} aria-describedby={error ? "proposal-form-error" : undefined} className="w-full rounded-xl border border-border bg-background px-3.5 py-2.5 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/30" value={name} onChange={event => { if (!submitting.current && !pendingRequest.current) setName(event.target.value); }} disabled={busy || uncertain} />
           </div>
           <div className="flex flex-col gap-1.5">
-            <label htmlFor="proposal-category" className="!my-0 !block !font-medium">
+            <label htmlFor="proposal-category" className="!my-0 !block text-sm !font-medium">
               {isEn ? "Category *" : `${t("proposals.categoryLabel")} *`}
             </label>
-            <select id="proposal-category" name="primaryCategoryId" aria-label={t("proposals.categoryLabel")} aria-invalid={error ? true : undefined} aria-describedby={error ? "proposal-form-error" : undefined} className="w-full rounded-xl border border-border bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/30" value={primaryCategoryId} onChange={event => { if (!submitting.current && !pendingRequest.current) setPrimaryCategoryId(event.target.value); }} disabled={busy || uncertain}>
+            <select id="proposal-category" name="primaryCategoryId" aria-label={t("proposals.categoryLabel")} aria-invalid={error ? true : undefined} aria-describedby={error ? "proposal-form-error" : undefined} className="w-full rounded-xl border border-border bg-background px-3.5 py-2.5 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/30" value={primaryCategoryId} onChange={event => { if (!submitting.current && !pendingRequest.current) setPrimaryCategoryId(event.target.value); }} disabled={busy || uncertain}>
               <option value="">{isEn ? "Select a category" : "Chọn danh mục"}</option>
               {PROPOSAL_CATEGORIES.map(item => (
-                <option key={item.id} value={item.id}>{item.label}</option>
+                <option key={item.id} value={item.id}>{proposalCategoryLabel(item.id, item.label, isEn)}</option>
               ))}
             </select>
           </div>
           <div className="flex flex-col gap-1.5">
-            <label htmlFor="proposal-address" className="!my-0 !block !font-medium">
+            <label htmlFor="proposal-address" className="!my-0 !block text-sm !font-medium">
               {isEn ? "Address (required if no map pin is selected)" : "Địa chỉ (bắt buộc nếu chưa chọn ghim bản đồ)"}
             </label>
-            <input id="proposal-address" name="address" aria-label={t("proposals.addressLabel")} aria-invalid={error ? true : undefined} aria-describedby={error ? "proposal-form-error" : undefined} className="w-full rounded-xl border border-border bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/30" value={address} onChange={event => { if (!submitting.current && !pendingRequest.current) setAddress(event.target.value); }} disabled={busy || uncertain} />
+            <input id="proposal-address" name="address" placeholder={isEn ? "e.g. 18B Nguyen Thi Minh Khai, District 1…" : "Ví dụ: 18B Nguyễn Thị Minh Khai, Quận 1…"} aria-label={t("proposals.addressLabel")} aria-invalid={error ? true : undefined} aria-describedby={error ? "proposal-form-error" : undefined} className="w-full rounded-xl border border-border bg-background px-3.5 py-2.5 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/30" value={address} onChange={event => { if (!submitting.current && !pendingRequest.current) setAddress(event.target.value); }} disabled={busy || uncertain} />
           </div>
           <div className="flex flex-wrap gap-2">
             <Button type="button" variant="outline" className="rounded-full" data-action="toggle-proposal-map" aria-expanded={pickerOpen} aria-controls="proposal-location" onClick={() => setPickerOpen(open => !open)} disabled={busy || uncertain}>
@@ -488,40 +531,20 @@ export function PlaceProposalForm() {
           >
             {pickerOpen && pickerStatus === "unconfigured" && (
               <div
-                className="relative overflow-hidden rounded-2xl border p-4"
+                className="rounded-xl border px-4 py-3 flex flex-wrap items-center justify-between gap-2"
                 style={{
-                  background: "radial-gradient(circle at 82% 22%, rgba(13, 148, 136, 0.14), transparent 55%), var(--surface-subtle)",
+                  backgroundColor: "var(--surface-subtle)",
                   borderColor: "var(--border-subtle)",
                 }}
               >
-                <svg
-                  aria-hidden="true"
-                  viewBox="0 0 420 120"
-                  className="pointer-events-none absolute inset-0 h-full w-full opacity-35"
-                >
-                  <path d="M0 30 H420 M0 65 H420 M0 98 H420 M70 0 V120 M170 0 V120 M280 0 V120 M360 0 V120" stroke="var(--map-grid)" strokeWidth="1" />
-                  <path d="M-10 88 C 80 72, 165 104, 260 66 S 365 40, 430 58" fill="none" stroke="var(--map-water-deep)" strokeWidth="8" strokeLinecap="round" opacity="0.55" />
-                  <circle cx="245" cy="64" r="6" fill="var(--accent)" />
-                  <circle cx="245" cy="64" r="14" fill="var(--accent)" opacity="0.2" />
-                </svg>
-                <div className="relative flex flex-wrap items-center justify-between gap-2">
-                  <span
-                    className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold"
-                    style={{
-                      backgroundColor: "var(--surface-card)",
-                      borderColor: "var(--border-subtle)",
-                      color: "var(--text-sub)",
-                    }}
-                  >
-                    <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: "var(--accent)" }} />
-                    {isEn ? "Saigon Map · Offline Preview" : "Bản đồ Sài Gòn · Chế độ địa chỉ"}
-                  </span>
-                  <span className="text-xs font-medium" style={{ color: "var(--text-sub)" }}>
-                    {isEn
-                      ? "Street address fallback active"
-                      : "Google Maps chưa được cấu hình · Dùng địa chỉ đường ở trên"}
-                  </span>
-                </div>
+                <span className="text-xs font-semibold" style={{ color: "var(--text-main)" }}>
+                  {isEn ? "Street address mode" : "Chế độ nhập địa chỉ đường"}
+                </span>
+                <span className="text-xs" style={{ color: "var(--text-sub)" }}>
+                  {isEn
+                    ? "Google Maps is not configured — enter the street address above to submit."
+                    : "Bản đồ Google Maps chưa cấu hình — bạn chỉ cần nhập địa chỉ đường ở trên."}
+                </span>
               </div>
             )}
             {pickerOpen && <ProposalLocationPicker value={coordinates} onChange={selectPoint} disabled={busy || uncertain} locale={locale} onStatusChange={handlePickerStatusChange} />}

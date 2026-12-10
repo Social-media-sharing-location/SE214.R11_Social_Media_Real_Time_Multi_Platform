@@ -30,6 +30,7 @@ from app.config import Settings, get_settings
 from app.db import SessionFactory, make_engine, make_session_factory
 from app.errors import install_error_handlers
 from app.recommendations.candidates import Composite, Friends, Nearby, NewPlaces, Quality, TasteMatch
+from app.recommendations.internal_router import router as recommendation_internal_router
 from app.recommendations.place_profiles import PlaceProfiles
 from app.recommendations.proactive import PLACE_MODERATION, POST_CREATED, ProactiveRecommendations, TopicDispatcher
 from app.recommendations.proactive_store import ProactiveStore
@@ -94,6 +95,8 @@ def create_app(
         app.state.taste_service = taste
         store = RecommendationStore(sessions)
         profiles = PlaceProfiles(analysis, store)
+        app.state.place_catalog = catalog
+        app.state.place_profiles = profiles
         app.state.training_service, active_model = compose_training(sessions)
         app.state.retrain_token = settings.recommendation_retrain_token.get_secret_value()
         app.state.recommendation_service = RecommendationService(
@@ -143,6 +146,7 @@ def create_app(
     install_error_handlers(app)
     app.include_router(taste_router)
     app.include_router(recommendation_router)
+    app.include_router(recommendation_internal_router)
     app.include_router(review_assist_router)
     app.include_router(training_router)
 

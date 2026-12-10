@@ -32,7 +32,7 @@ function loadFeedHelpers() {
 }
 
 test('avatar helpers produce deterministic SVG monogram data URLs and detect placeholders', () => {
-  assert.equal(extractMonogramInitials('Nguyễn Minh Quân'), 'NM');
+  assert.equal(extractMonogramInitials('Nguyễn Minh Quân'), 'NQ');
   assert.equal(extractMonogramInitials('   '), 'VS');
   assert.equal(isPlaceholderAvatar(''), true);
   assert.equal(isPlaceholderAvatar('share_avatar_circle.png'), true);

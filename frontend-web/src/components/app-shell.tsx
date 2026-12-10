@@ -3,8 +3,11 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { createContext, useContext, useEffect, useRef, useState, type Context, type ReactNode } from "react";
 import { motion, useAnimationControls } from "motion/react";
+import { Button as AntButton, Modal as AntModal, Tooltip as AntTooltip } from "antd";
 import {
+  BarChart3,
   Compass,
+  Flag,
   Mail,
   Users,
   Bell,
@@ -15,9 +18,12 @@ import {
   Send,
   LogOut,
   MapPin,
+  Menu,
   Plus,
+  ShieldCheck,
   Sparkles,
   Store,
+  X,
 } from "lucide-react";
 import { Button } from "./ui/button";
 import { useSocial } from "./social-provider";
@@ -29,6 +35,7 @@ import { assetUrl } from "@/lib/adapters";
 import { monogramAvatarDataUrl, resolveAvatarSrc } from "@/lib/avatar";
 import { DEFAULT_LOCALE, resolveLocaleTools, translate, type CopyKey, type Locale } from "@/lib/i18n";
 import { useProposalAdminAccess } from "./proposal-admin-access";
+import { useSystemAdminAccess } from "./system-admin-access";
 import { FanpageAdminNavItem } from "./fanpage-admin-nav";
 import { AdminDashboardNavItem } from "./admin-dashboard-nav";
 
@@ -74,7 +81,7 @@ function safeAvatarSrc(avatar?: string, name?: string): string {
 function safeMonogramFallback(name?: string): string {
   if (typeof monogramAvatarDataUrl === "function") return monogramAvatarDataUrl(name);
   const label = (name || "VS").trim().slice(0, 2).toUpperCase() || "VS";
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><rect width="64" height="64" rx="32" fill="#0d9488"/><text x="50%" y="52%" dominant-baseline="central" text-anchor="middle" fill="#ffffff" font-family="system-ui,sans-serif" font-size="24" font-weight="700">${label}</text></svg>`;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><rect width="64" height="64" rx="32" fill="#383d5b"/><text x="50%" y="52%" dominant-baseline="central" text-anchor="middle" fill="#f4f5f8" font-family="system-ui,sans-serif" font-size="24" font-weight="700">${label}</text></svg>`;
   return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
 }
 
@@ -112,7 +119,7 @@ const destinations: readonly (readonly [string, CopyKey, typeof Compass])[] = [
   ["messages", "nav.messages", Mail],
   ["friends", "nav.friends", Users],
   ["notifications", "nav.notifications", Bell],
-  ["proposals", "nav.proposals", MapPin],
+  ["proposals", "nav.proposals", Flag],
   ["settings", "nav.settings", Settings],
 ];
 
@@ -143,9 +150,10 @@ function renderLocaleSwitch({
         onClick={() => setLocale("vi")}
         className="px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-full text-[10.5px] sm:text-[11px] font-bold tabular-nums border-0 cursor-pointer"
         style={{
-          backgroundColor: locale === "vi" ? "var(--accent)" : "transparent",
-          color: locale === "vi" ? "var(--accent-fg)" : "var(--text-sub)",
-          transition: "background-color 0.2s var(--ease-spring), color 0.2s var(--ease-spring)",
+          backgroundColor: locale === "vi" ? "var(--accent-soft)" : "transparent",
+          borderColor: locale === "vi" ? "var(--border-accent)" : "transparent",
+          color: locale === "vi" ? "var(--text-main)" : "var(--text-sub)",
+          transition: "background-color 0.2s var(--ease-spring), border-color 0.2s var(--ease-spring), color 0.2s var(--ease-spring)",
         }}
       >
         VI
@@ -155,11 +163,12 @@ function renderLocaleSwitch({
         data-testid="locale-en"
         aria-pressed={locale === "en"}
         onClick={() => setLocale("en")}
-        className="px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-full text-[10.5px] sm:text-[11px] font-bold tabular-nums border-0 cursor-pointer"
+        className="px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-full text-[10.5px] sm:text-[11px] font-bold tabular-nums border cursor-pointer"
         style={{
-          backgroundColor: locale === "en" ? "var(--accent)" : "transparent",
-          color: locale === "en" ? "var(--accent-fg)" : "var(--text-sub)",
-          transition: "background-color 0.2s var(--ease-spring), color 0.2s var(--ease-spring)",
+          backgroundColor: locale === "en" ? "var(--accent-soft)" : "transparent",
+          borderColor: locale === "en" ? "var(--border-accent)" : "transparent",
+          color: locale === "en" ? "var(--text-main)" : "var(--text-sub)",
+          transition: "background-color 0.2s var(--ease-spring), border-color 0.2s var(--ease-spring), color 0.2s var(--ease-spring)",
         }}
       >
         EN
@@ -233,6 +242,49 @@ function ShareFlightOverlay({
   );
 }
 
+function MobileAdminDrawerLinks({
+  pathname,
+  adminLabel,
+  fanpageLabel,
+  onClose,
+}: {
+  pathname: string;
+  adminLabel: string;
+  fanpageLabel: string;
+  onClose: () => void;
+}) {
+  const { authorized } = useSystemAdminAccess();
+  if (!authorized) return null;
+  return (
+    <>
+      <Link
+        href="/admin"
+        onClick={onClose}
+        className="flex items-center gap-2.5 rounded-xl px-3 min-h-[44px] text-sm font-medium no-underline"
+        style={{
+          backgroundColor: pathname === "/admin" ? "var(--accent-soft)" : "transparent",
+          color: pathname === "/admin" ? "var(--accent-ink)" : "var(--text-main)",
+        }}
+      >
+        <BarChart3 size={17} aria-hidden="true" />
+        <span>{adminLabel}</span>
+      </Link>
+      <Link
+        href="/pages/verifications/admin"
+        onClick={onClose}
+        className="flex items-center gap-2.5 rounded-xl px-3 min-h-[44px] text-sm font-medium no-underline"
+        style={{
+          backgroundColor: pathname === "/pages/verifications/admin" ? "var(--accent-soft)" : "transparent",
+          color: pathname === "/pages/verifications/admin" ? "var(--accent-ink)" : "var(--text-main)",
+        }}
+      >
+        <ShieldCheck size={17} aria-hidden="true" />
+        <span>{fanpageLabel}</span>
+      </Link>
+    </>
+  );
+}
+
 export function AppShell({ children }: { children: ReactNode }) {
   const proposalAdmin = useProposalAdminAccess();
   const social = useSocial();
@@ -256,6 +308,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     logout,
     refreshData,
     openComposer,
+    composerSignal,
   } = social;
 
   const pathname = usePathname(),
@@ -270,6 +323,9 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [pending, setPending] = useState("");
   const [activePlaceId, setActivePlaceId] = useState<string | null>(null);
   const [mobileShowMap, setMobileShowMap] = useState(false);
+  const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
+  const [manualComposerOpen, setManualComposerOpen] = useState(false);
+  const [dismissedComposerSignal, setDismissedComposerSignal] = useState(composerSignal ?? 0);
   const pendingRef = useRef(false);
 
   const spatialFocus: SpatialFocusValue = { activePlaceId, setActivePlaceId };
@@ -289,7 +345,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   }
 
   useEffect(() => {
-    if (ready && !session && pathname !== "/login" && !isPublicPlacePath(pathname)) {
+    if (ready && !session && pathname !== "/login" && pathname !== "/register" && !isPublicPlacePath(pathname)) {
       router.replace("/login");
     }
   }, [ready, session, pathname, router]);
@@ -300,7 +356,15 @@ export function AppShell({ children }: { children: ReactNode }) {
     section === "profile" &&
     (!pathname.split("/")[2] ||
       decodeRoute(pathname.split("/")[2]) === self.id);
-  const composerVisible = pathname === "/" || isSelf || isPublicPlacePath(pathname);
+  const composerVisible = pathname === "/";
+  const composerModalOpen =
+    !composerVisible &&
+    (manualComposerOpen || (composerSignal ?? 0) > dismissedComposerSignal);
+
+  function closeComposerModal() {
+    setManualComposerOpen(false);
+    setDismissedComposerSignal(composerSignal ?? 0);
+  }
 
   const backHref = (() => {
     if (section === "post")
@@ -381,19 +445,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       returning.current = false;
       if (pathname !== "/") setMobileShowMap(false);
     }
-    if (pathname === "/for-you") {
-      // The recommendation cards own this route's entrance and honor reduced motion.
-      screenMotion.stop();
-      screenMotion.set({ opacity: 1, y: 0 });
-      return;
-    }
-    screenMotion.set({ opacity: 0, y: 8 });
-    void screenMotion.start({
-      opacity: 1,
-      y: 0,
-      transition: { duration: 0.24, ease: [0.32, 0.72, 0, 1] },
-    });
-  }, [pathname, screenMotion]);
+  }, [pathname]);
 
   useEffect(() => {
     const markReturn = () => {
@@ -445,7 +497,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   function triggerNewExperience() {
     if (!composerVisible) {
       openComposer?.();
-      router.push("/");
+      setManualComposerOpen(true);
       return;
     }
     const toggle = document.getElementById("composerToggle");
@@ -462,7 +514,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     }
   }
 
-  if (pathname === "/login") {
+  if (pathname === "/login" || pathname === "/register") {
     return (
       <main ref={mainRef} id="mainContent" tabIndex={-1} className="login-page">
         {children}
@@ -584,206 +636,288 @@ export function AppShell({ children }: { children: ReactNode }) {
         {locale === "en" ? "Skip to content" : "Chuyển đến nội dung chính"}
       </a>
 
-      {/* Floating Dynamic Pill Dock */}
-      <header className="sticky top-0 z-40 px-2 sm:px-4 pt-2 sm:pt-2.5 pb-1">
-        <div className="mx-auto max-w-[1520px]">
-          <div className="pill-dock rounded-[22px] lg:rounded-[26px] px-2 sm:px-3.5 py-1.5 flex flex-wrap lg:flex-nowrap items-center justify-between gap-1.5 sm:gap-2 min-w-0">
-            {/* Brand Mark */}
-            <Link
-              href="/"
-              className="flex items-center gap-2 pl-0.5 pr-1 py-0.5 rounded-full no-underline shrink-0 order-1"
-              style={{ color: "var(--text-main)" }}
+      {/* Mobile Top Header (< 1024px) */}
+      <header className="pill-dock lg:hidden sticky top-0 z-40 w-full">
+        <div className="px-3.5 h-14 flex items-center justify-between gap-2 min-w-0">
+          <Link
+            href="/"
+            className="flex items-center gap-2 py-1 rounded-lg no-underline shrink-0"
+            style={{ color: "var(--text-main)" }}
+          >
+            <span
+              className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0 vibe-cta"
+              style={{ background: "var(--vibe-gradient)", color: "var(--cta-fg)" }}
             >
-              <span
-                className="w-7 h-7 sm:w-8 sm:h-8 rounded-full flex items-center justify-center shrink-0"
-                style={{ backgroundColor: "var(--accent)", color: "var(--accent-fg)" }}
-              >
-                <MapPin size={15} aria-hidden="true" />
-              </span>
-              <span className="leading-tight hidden sm:block">
-                <span className="block text-[13.5px] font-bold tracking-tight">{t("brand.name")}</span>
-                <span
-                  className="block text-[10px] font-semibold uppercase tracking-wider"
-                  style={{ color: "var(--text-sub)" }}
-                >
-                  {t("brand.tagline")}
-                </span>
-              </span>
-            </Link>
+              <MapPin size={16} aria-hidden="true" />
+            </span>
+            <span className="font-editorial text-[17.5px] font-semibold tracking-[-0.025em]" translate="no">
+              {t("brand.name")}
+            </span>
+          </Link>
 
-            {/* Single Responsive Primary Navigation Pills (#navMenu) */}
-            <nav
-              ref={navRef}
-              id="navMenu"
-              aria-label={t("nav.primaryLabel")}
-              className="flex flex-nowrap lg:flex-wrap items-center gap-1 overflow-x-auto lg:overflow-visible no-scrollbar px-0.5 min-w-0 basis-full lg:basis-auto w-full lg:w-auto order-3 lg:order-2"
-            >
-              {destinations.map(([path, labelKey, Icon]) => {
-                const isActive = active === path;
-                return (
-                  <Link
-                    key={path}
-                    className={`nav-item inline-flex items-center gap-1.5 rounded-full px-2.5 sm:px-3 h-8 lg:h-9 text-xs lg:text-[12.5px] font-semibold shrink-0 no-underline ${isActive ? "active" : ""}`}
-                    href={`/${path}`}
-                    aria-current={isActive ? "page" : undefined}
-                    data-tab={path || "feed"}
-                    data-share-target={path === "messages" ? "messages" : undefined}
-                    style={{
-                      backgroundColor: isActive ? "var(--accent-soft)" : "transparent",
-                      color: isActive ? "var(--accent-ink)" : "var(--text-main)",
-                    }}
-                  >
-                    <Icon size={14} className="shrink-0" aria-hidden="true" />
-                    <span className="nav-label whitespace-nowrap">{t(labelKey)}</span>
-                    {path === "messages" && messageBadgeCount > 0 && (
-                      <span
-                        className="badge tabular-nums rounded-full px-1.5 text-[10.5px] font-bold"
-                        id="messagesBadge"
-                        style={{ backgroundColor: "var(--accent)", color: "var(--accent-fg)" }}
-                      >
-                        {messageBadgeCount}
-                      </span>
-                    )}
-                    {path === "friends" && requests.length > 0 && (
-                      <span
-                        className="badge tabular-nums rounded-full px-1.5 text-[10.5px] font-bold"
-                        id="friendsBadge"
-                        style={{ backgroundColor: "var(--status-open)", color: "var(--accent-fg)" }}
-                      >
-                        {requests.length}
-                      </span>
-                    )}
-                    {path === "notifications" && unreadNotifications > 0 && (
-                      <span
-                        className="badge tabular-nums rounded-full px-1.5 text-[10.5px] font-bold"
-                        id="notificationsBadge"
-                        style={{ backgroundColor: "var(--score-amber)", color: "var(--accent-fg)" }}
-                      >
-                        {unreadNotifications}
-                      </span>
-                    )}
-                  </Link>
-                );
-              })}
-              <FanpageAdminNavItem
-                active={pathname === "/pages/verifications/admin"}
-                label={t("nav.fanpageAdmin")}
-              />
-              <AdminDashboardNavItem
-                active={pathname === "/admin"}
-                label={t("nav.adminDashboard")}
-              />
-              {proposalAdmin.authorized && (
-                <Link
-                  className={`nav-item inline-flex items-center gap-1.5 rounded-full px-2.5 sm:px-3 h-8 lg:h-9 text-xs lg:text-[12.5px] font-semibold shrink-0 no-underline ${pathname === "/proposals/admin" ? "active" : ""}`}
-                  href="/proposals/admin"
-                  aria-current={pathname === "/proposals/admin" ? "page" : undefined}
-                  style={{
-                    backgroundColor: pathname === "/proposals/admin" ? "var(--accent-soft)" : "transparent",
-                    color: pathname === "/proposals/admin" ? "var(--accent-ink)" : "var(--text-main)",
-                  }}
-                >
-                  <MapPin size={14} className="shrink-0" aria-hidden="true" />
-                  <span className="nav-label whitespace-nowrap">{t("nav.proposalsAdmin")}</span>
-                </Link>
-              )}
-            </nav>
-
-            {/* Right Controls */}
-            <div className="quick-nav flex flex-nowrap items-center gap-1 sm:gap-1.5 shrink-0 order-2 lg:order-3">
-              {isFeedRoute && (
-                <button
-                  type="button"
-                  onClick={() => setMobileShowMap(v => !v)}
-                  aria-label={mobileShowMap ? t("shell.showFeed") : t("shell.showMap")}
-                  aria-pressed={mobileShowMap}
-                  className="lg:hidden inline-flex items-center justify-center gap-1 rounded-full w-8 h-8 p-0 sm:w-auto sm:px-2.5 text-xs font-semibold border cursor-pointer shrink-0"
-                  style={{
-                    backgroundColor: "var(--surface-subtle)",
-                    borderColor: "var(--border-subtle)",
-                    color: "var(--text-main)",
-                  }}
-                >
-                  <MapPin size={13} aria-hidden="true" />
-                  <span className="hidden sm:inline">{mobileShowMap ? t("shell.showFeed") : t("shell.showMap")}</span>
-                </button>
-              )}
-
+          <div className="quick-nav flex flex-nowrap items-center gap-1.5 shrink-0">
+            {isFeedRoute && (
               <button
                 type="button"
-                data-testid="dock-new-experience"
-                aria-label={t("shell.newExperience")}
-                title={t("shell.newExperience")}
-                onClick={triggerNewExperience}
-                className="inline-flex items-center justify-center gap-1 rounded-full w-8 h-8 p-0 sm:w-auto sm:px-3.5 text-xs font-semibold border-0 cursor-pointer shrink-0"
-                style={{ backgroundColor: "var(--accent)", color: "var(--accent-fg)" }}
-              >
-                <Plus size={14} aria-hidden="true" />
-                <span className="hidden sm:inline">{t("shell.newExperience")}</span>
-              </button>
-
-              {renderLocaleSwitch({ locale, setLocale, ariaLabel: t("shell.languageSwitch") })}
-
-              <Button
-                variant="ghost"
-                className="theme-toggle w-8 h-8 rounded-full p-0 shrink-0"
-                aria-label={t("shell.toggleTheme")}
-                onClick={() => setTheme(theme === "light" ? "dark" : "light")}
-              >
-                {theme === "light" ? <Moon size={15} /> : <Sun size={15} />}
-              </Button>
-
-              <Link
-                href="/profile"
-                aria-label={self.name || t("shell.viewProfile")}
-                title={self.name}
-                className="inline-flex items-center gap-1.5 rounded-full p-0.5 pr-0 xl:pr-2 border no-underline shrink-0"
+                onClick={() => setMobileShowMap(v => !v)}
+                aria-label={mobileShowMap ? t("shell.showFeed") : t("shell.showMap")}
+                aria-pressed={mobileShowMap}
+                className="inline-flex items-center justify-center gap-1 rounded-xl h-9 px-2.5 text-xs font-semibold border cursor-pointer shrink-0"
                 style={{
-                  backgroundColor: "var(--surface-subtle)",
-                  borderColor: "var(--border-subtle)",
-                  color: "var(--text-main)",
+                  backgroundColor: mobileShowMap ? "var(--accent-soft)" : "var(--surface-subtle)",
+                  borderColor: mobileShowMap ? "var(--border-accent)" : "var(--border-subtle)",
+                  color: mobileShowMap ? "var(--accent-ink)" : "var(--text-main)",
                 }}
               >
-                <img
-                  className="w-7 h-7 rounded-full object-cover block shrink-0"
-                  src={safeAvatarSrc(self.avatar, self.name)}
-                  alt={self.name}
-                  onError={e => {
-                    e.currentTarget.onerror = null;
-                    e.currentTarget.src = safeMonogramFallback(self.name);
-                  }}
-                />
-                <span className="hidden xl:inline text-xs font-semibold max-w-[110px] truncate">
-                  {self.name}
-                </span>
-              </Link>
+                <Compass size={14} aria-hidden="true" />
+                <span>{mobileShowMap ? t("shell.showFeed") : (locale === "en" ? "Explore" : "Khám phá")}</span>
+              </button>
+            )}
 
-              <Button
-                variant="ghost"
-                className="sign-in-link !w-8 !h-8 rounded-full p-0 shrink-0"
-                data-action="sign-out"
-                aria-label={t("shell.signOut")}
-                title={t("shell.signOut")}
-                disabled={!!pending}
-                onClick={() => void runAction("logout", logout)}
-              >
-                <LogOut size={15} aria-hidden="true" />
-              </Button>
-            </div>
+            <button
+              type="button"
+              aria-label={t("shell.newExperience")}
+              onClick={triggerNewExperience}
+              className="vibe-cta inline-flex items-center justify-center gap-1 rounded-xl h-9 px-3 text-xs font-semibold border-0 cursor-pointer shrink-0"
+              style={{ background: "var(--vibe-gradient)", color: "var(--cta-fg)" }}
+            >
+              <Plus size={15} aria-hidden="true" />
+              <span>{t("shell.newShort")}</span>
+            </button>
+
+            <Link
+              href="/profile"
+              aria-label={self.name || t("shell.viewProfile")}
+              className="vibe-avatar-ring inline-flex items-center no-underline shrink-0"
+            >
+              <img
+                className="w-7 h-7 rounded-full object-cover block"
+                width={28}
+                height={28}
+                src={safeAvatarSrc(self.avatar, self.name)}
+                alt={self.name}
+                onError={e => {
+                  e.currentTarget.onerror = null;
+                  e.currentTarget.src = safeMonogramFallback(self.name);
+                }}
+              />
+            </Link>
           </div>
         </div>
       </header>
 
-      {/* Spatial Workbench */}
-      <div className="spatial-workbench" data-split={isFeedRoute ? "true" : "false"}>
-        <main
-          ref={mainRef}
-          id="mainContent"
-          tabIndex={-1}
-          className={`min-w-0 w-full flex flex-col gap-4 ${
-            isFeedRoute && mobileShowMap ? "hidden lg:flex" : "flex"
-          } ${!isFeedRoute ? "max-w-5xl mx-auto" : ""}`}
-        >
+      {/* True 3-Column Social Network Shell (Left Sticky Rail | Center Stream | Right Discovery) */}
+      <div className="social-shell">
+        <aside className="social-left-rail no-scrollbar" aria-label={t("nav.primaryLabel")}>
+          {/* Brand Emblem */}
+          <AntTooltip title={t("brand.name")} placement="right">
+            <Link
+              href="/"
+              aria-label={t("brand.name")}
+              className="w-10 h-10 rounded-2xl flex items-center justify-center no-underline shrink-0 mb-2 vibe-cta"
+              style={{ background: "var(--vibe-gradient)", color: "var(--cta-fg)" }}
+            >
+              <MapPin size={19} strokeWidth={2.2} aria-hidden="true" />
+            </Link>
+          </AntTooltip>
+
+          {/* Floating 64px Icon Dock (#navMenu) */}
+          <nav
+            ref={navRef}
+            id="navMenu"
+            aria-label={t("nav.primaryLabel")}
+            className="flex flex-col items-center gap-1.5 flex-1 min-w-0 w-full"
+          >
+            {destinations.filter(([path]) => path !== "settings").map(([path, labelKey, Icon]) => {
+              const isActive = active === path;
+              const showGroupDivider = path === "messages";
+              return (
+                <div key={path} className="flex flex-col items-center">
+                  {showGroupDivider && (
+                    <span
+                      aria-hidden="true"
+                      className="w-6 h-px my-1.5 rounded-full shrink-0"
+                      style={{ backgroundColor: "var(--border-subtle)" }}
+                    />
+                  )}
+                  <AntTooltip title={t(labelKey)} placement="right">
+                    <Link
+                      className={`nav-item social-nav-link relative ${isActive ? "active" : ""}`}
+                      href={`/${path}`}
+                      aria-current={isActive ? "page" : undefined}
+                      data-tab={path || "feed"}
+                      data-share-target={path === "messages" ? "messages" : undefined}
+                    >
+                      {isActive && (
+                        <motion.div
+                          layoutId="left-nav-active-pill"
+                          aria-hidden="true"
+                          className="absolute inset-0 rounded-[14px] pointer-events-none"
+                          style={{
+                            background: "var(--accent-soft)",
+                            border: "1px solid var(--border-accent)",
+                          }}
+                          transition={{ type: "spring", stiffness: 420, damping: 32 }}
+                        />
+                      )}
+                      <Icon
+                        size={20}
+                        strokeWidth={isActive ? 2.25 : 1.85}
+                        className="shrink-0 relative z-10"
+                        style={isActive ? { color: "var(--accent-ink)" } : undefined}
+                        aria-hidden="true"
+                      />
+                      <span className="nav-label">{t(labelKey)}</span>
+                      {path === "messages" && messageBadgeCount > 0 && (
+                        <span
+                          className="badge tabular-nums absolute top-1 right-1 min-w-[16px] h-[16px] px-1 rounded-full text-[9.5px] leading-[16px] font-bold text-center z-20"
+                          id="messagesBadge"
+                          style={{ background: "var(--vibe-gradient)", color: "var(--cta-fg)" }}
+                        >
+                          {messageBadgeCount}
+                        </span>
+                      )}
+                      {path === "friends" && requests.length > 0 && (
+                        <span
+                          className="badge tabular-nums absolute top-1 right-1 min-w-[16px] h-[16px] px-1 rounded-full text-[9.5px] leading-[16px] font-bold text-center z-20"
+                          id="friendsBadge"
+                          style={{ backgroundColor: "var(--status-open)", color: "var(--accent-fg)" }}
+                        >
+                          {requests.length}
+                        </span>
+                      )}
+                      {path === "notifications" && unreadNotifications > 0 && (
+                        <span
+                          className="badge tabular-nums absolute top-1 right-1 min-w-[16px] h-[16px] px-1 rounded-full text-[9.5px] leading-[16px] font-bold text-center z-20"
+                          id="notificationsBadge"
+                          style={{ backgroundColor: "var(--score-amber)", color: "#11100e" }}
+                        >
+                          {unreadNotifications}
+                        </span>
+                      )}
+                    </Link>
+                  </AntTooltip>
+                </div>
+              );
+            })}
+
+            <span
+              aria-hidden="true"
+              className="w-6 h-px my-1.5 rounded-full shrink-0"
+              style={{ backgroundColor: "var(--border-subtle)" }}
+            />
+
+            {/* Circular Champagne + Action Button (In-place Composer Modal) */}
+            <AntTooltip title={t("shell.newExperience")} placement="right">
+              <AntButton
+                type="primary"
+                size="large"
+                shape="circle"
+                data-testid="dock-new-experience"
+                aria-label={t("shell.newExperience")}
+                onClick={triggerNewExperience}
+                icon={<Plus size={19} strokeWidth={2.4} aria-hidden="true" />}
+                className="shrink-0"
+              />
+            </AntTooltip>
+
+            <FanpageAdminNavItem
+              active={pathname === "/pages/verifications/admin"}
+              label={t("nav.fanpageAdmin")}
+            />
+            <AdminDashboardNavItem
+              active={pathname === "/admin"}
+              label={t("nav.adminDashboard")}
+            />
+            {proposalAdmin.authorized && (
+              <AntTooltip title={t("nav.proposalsAdmin")} placement="right">
+                <Link
+                  className={`nav-item social-nav-link ${pathname === "/proposals/admin" ? "active" : ""}`}
+                  href="/proposals/admin"
+                  aria-current={pathname === "/proposals/admin" ? "page" : undefined}
+                >
+                  <Flag size={19} className="shrink-0" aria-hidden="true" />
+                  <span className="nav-label">{t("nav.proposalsAdmin")}</span>
+                </Link>
+              </AntTooltip>
+            )}
+
+            {/* Bottom Utility Anchor: Settings + Profile Avatar */}
+            <div
+              className="mt-auto pt-2.5 border-t flex flex-col items-center gap-2 w-full shrink-0"
+              style={{ borderColor: "var(--border-subtle)" }}
+            >
+              {(() => {
+                const isSettingsActive = active === "settings";
+                return (
+                  <AntTooltip title={t("nav.settings")} placement="right">
+                    <Link
+                      className={`nav-item social-nav-link relative ${isSettingsActive ? "active" : ""}`}
+                      href="/settings"
+                      aria-current={isSettingsActive ? "page" : undefined}
+                      data-tab="settings"
+                    >
+                      {isSettingsActive && (
+                        <motion.div
+                          layoutId="left-nav-active-pill"
+                          aria-hidden="true"
+                          className="absolute inset-0 rounded-[14px] pointer-events-none"
+                          style={{
+                            background: "var(--accent-soft)",
+                            border: "1px solid var(--border-accent)",
+                          }}
+                          transition={{ type: "spring", stiffness: 420, damping: 32 }}
+                        />
+                      )}
+                      <Settings
+                        size={20}
+                        strokeWidth={isSettingsActive ? 2.25 : 1.85}
+                        className="shrink-0 relative z-10"
+                        style={isSettingsActive ? { color: "var(--accent-ink)" } : undefined}
+                        aria-hidden="true"
+                      />
+                      <span className="nav-label">{t("nav.settings")}</span>
+                    </Link>
+                  </AntTooltip>
+                );
+              })()}
+
+              <AntTooltip title={self.name || t("shell.viewProfile")} placement="right">
+                <Link
+                  href="/profile"
+                  aria-label={self.name || t("shell.viewProfile")}
+                  className="inline-flex items-center justify-center p-1 rounded-full no-underline transition-transform hover:scale-105"
+                  style={{ color: "var(--text-main)" }}
+                >
+                  <span className="vibe-avatar-ring inline-flex shrink-0">
+                    <img
+                      className="w-8 h-8 rounded-full object-cover block shrink-0"
+                      width={32}
+                      height={32}
+                      src={safeAvatarSrc(self.avatar, self.name)}
+                      alt={self.name}
+                      onError={e => {
+                        e.currentTarget.onerror = null;
+                        e.currentTarget.src = safeMonogramFallback(self.name);
+                      }}
+                    />
+                  </span>
+                </Link>
+              </AntTooltip>
+            </div>
+          </nav>
+        </aside>
+
+        {/* Center Stream + Right Discovery Rail */}
+        <div className="spatial-workbench" data-split={isFeedRoute ? "true" : "false"}>
+          <main
+            ref={mainRef}
+            id="mainContent"
+            tabIndex={-1}
+            className={`min-w-0 w-full flex flex-col gap-5 ${
+              isFeedRoute && mobileShowMap ? "hidden lg:flex" : "flex"
+            } ${pathname.startsWith("/post/") ? "max-w-[680px] mx-auto" : !isFeedRoute ? "max-w-5xl mx-auto" : ""}`}
+          >
           {loading && (
             <p role="status" className="text-xs px-3 py-2 rounded-full inline-flex self-start" style={{ backgroundColor: "var(--surface-subtle)", color: "var(--text-sub)" }}>
               {t("feed.loading")}
@@ -803,12 +937,12 @@ export function AppShell({ children }: { children: ReactNode }) {
 
           {!isFeedRoute && section !== "for-you" && (
             <div className="flex items-center justify-between gap-3 flex-wrap">
-              <div className="flex items-center gap-2.5 min-w-0">
+              <div className="flex items-center gap-3 min-w-0">
                 {backHref && (
                   <Link
-                    className="back-link inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold border no-underline shrink-0"
+                    className="back-link inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium border no-underline shrink-0 backdrop-blur-xl hover:bg-[var(--surface-tray)] hover:border-[var(--border-strong)] transition-[background-color,border-color,transform] duration-150"
                     style={{
-                      backgroundColor: "var(--surface-card)",
+                      backgroundColor: "var(--surface-translucent)",
                       borderColor: "var(--border-subtle)",
                       color: "var(--text-main)",
                     }}
@@ -821,7 +955,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                     <ArrowLeft size={14} /> {backHref === "/" ? t("post.backToFeed") : locale === "en" ? "Back" : "Quay lại"}
                   </Link>
                 )}
-                <h1 className="text-xl sm:text-2xl font-bold tracking-tight m-0 break-words" style={{ color: "var(--text-main)" }}>
+                <h1 className="font-editorial text-2xl sm:text-[26px] font-semibold tracking-[-0.02em] m-0 break-words" style={{ color: "var(--text-main)" }}>
                   {title}
                 </h1>
               </div>
@@ -848,7 +982,202 @@ export function AppShell({ children }: { children: ReactNode }) {
             />
           </div>
         )}
+        </div>
       </div>
+
+      {/* Mobile Bottom Tab Bar (< 1024px) — eliminates horizontal topbar overflow & ensures 44px+ touch targets */}
+      <nav
+        aria-label={locale === "en" ? "Mobile navigation" : "Điều hướng di động"}
+        data-testid="mobile-bottom-nav"
+        className="lg:hidden fixed bottom-0 inset-x-0 z-40 border-t"
+        style={{
+          backgroundColor: "var(--surface-card)",
+          borderColor: "var(--border-subtle)",
+          paddingBottom: "env(safe-area-inset-bottom, 0px)",
+        }}
+      >
+        <div className="grid grid-cols-5 items-center max-w-lg mx-auto">
+          {(
+            [
+              ["", "nav.feed", Compass],
+              ["places", "nav.places", MapPin],
+              ["pages", "nav.pages", Store],
+              ["messages", "nav.messages", Mail],
+            ] as readonly (readonly [string, CopyKey, typeof Compass])[]
+          ).map(([path, labelKey, Icon]) => {
+            const isActive = active === path;
+            return (
+              <Link
+                key={`mobile-${path || "feed"}`}
+                href={`/${path}`}
+                onClick={() => setMobileMoreOpen(false)}
+                aria-current={isActive ? "page" : undefined}
+                className="relative flex flex-col items-center justify-center gap-0.5 min-h-[52px] px-1 text-[11px] font-medium no-underline"
+                style={{ color: isActive ? "var(--accent-ink)" : "var(--text-sub)" }}
+              >
+                {isActive && (
+                  <motion.div
+                    layoutId="mobile-nav-active-bar"
+                    aria-hidden="true"
+                    className="absolute top-0 inset-x-4 h-[2.5px] rounded-full pointer-events-none"
+                    style={{ background: "var(--vibe-gradient)" }}
+                    transition={{ type: "spring", stiffness: 440, damping: 32 }}
+                  />
+                )}
+                <Icon size={18} aria-hidden="true" />
+                <span className="truncate max-w-full">{t(labelKey)}</span>
+                {path === "messages" && messageBadgeCount > 0 && (
+                  <span
+                    className="absolute top-1.5 right-3 tabular-nums rounded-full px-1.5 text-[10px] font-bold leading-4"
+                    style={{ backgroundColor: "var(--accent)", color: "var(--accent-fg)" }}
+                  >
+                    {messageBadgeCount}
+                  </span>
+                )}
+              </Link>
+            );
+          })}
+
+          <button
+            type="button"
+            aria-expanded={mobileMoreOpen}
+            aria-label={locale === "en" ? "More menu" : "Thêm mục"}
+            onClick={() => setMobileMoreOpen(open => !open)}
+            className="relative flex flex-col items-center justify-center gap-0.5 min-h-[52px] px-1 text-[11px] font-medium border-0 bg-transparent cursor-pointer"
+            style={{ color: mobileMoreOpen ? "var(--accent-ink)" : "var(--text-sub)" }}
+          >
+            {mobileMoreOpen ? <X size={18} aria-hidden="true" /> : <Menu size={18} aria-hidden="true" />}
+            <span>{locale === "en" ? "More" : "Thêm"}</span>
+            {(unreadNotifications > 0 || requests.length > 0) && (
+              <span
+                className="absolute top-2 right-4 w-2 h-2 rounded-full"
+                style={{ backgroundColor: "var(--score-amber)" }}
+              />
+            )}
+          </button>
+        </div>
+      </nav>
+
+      {mobileMoreOpen && (
+        <div
+          className="lg:hidden fixed inset-0 z-50 flex flex-col justify-end"
+          style={{ backgroundColor: "rgba(0, 0, 0, 0.36)" }}
+          onClick={() => setMobileMoreOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-label={locale === "en" ? "More destinations" : "Menu mở rộng"}
+            className="rounded-t-2xl border-t p-3.5 space-y-1 max-h-[85dvh] overflow-y-auto"
+            style={{
+              backgroundColor: "var(--surface-card)",
+              borderColor: "var(--border-subtle)",
+              overscrollBehavior: "contain",
+              paddingBottom: "calc(72px + env(safe-area-inset-bottom, 0px))",
+            }}
+            onClick={e => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between pb-2 border-b" style={{ borderColor: "var(--border-subtle)" }}>
+              <span className="text-sm font-semibold" style={{ color: "var(--text-main)" }}>
+                {locale === "en" ? "Menu" : "Danh mục khác"}
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  aria-label={locale === "en" ? "Close menu" : "Đóng menu"}
+                  onClick={() => setMobileMoreOpen(false)}
+                  className="inline-flex items-center justify-center w-9 h-9 rounded-lg border-0 bg-transparent cursor-pointer"
+                  style={{ color: "var(--text-sub)" }}
+                >
+                  <X size={18} aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+
+            {(
+              [
+                ["friends", "nav.friends", Users, requests.length],
+                ["notifications", "nav.notifications", Bell, unreadNotifications],
+                ["proposals", "nav.proposals", MapPin, 0],
+                ["settings", "nav.settings", Settings, 0],
+              ] as readonly (readonly [string, CopyKey, typeof Users, number])[]
+            ).map(([path, labelKey, Icon, count]) => (
+              <Link
+                key={`drawer-${path}`}
+                href={`/${path}`}
+                onClick={() => setMobileMoreOpen(false)}
+                className="flex items-center justify-between rounded-xl px-3 min-h-[44px] text-sm font-medium no-underline"
+                style={{
+                  backgroundColor: active === path ? "var(--accent-soft)" : "transparent",
+                  color: active === path ? "var(--accent-ink)" : "var(--text-main)",
+                }}
+              >
+                <span className="inline-flex items-center gap-2.5">
+                  <Icon size={17} aria-hidden="true" />
+                  <span>{t(labelKey)}</span>
+                </span>
+                {count > 0 && (
+                  <span
+                    className="tabular-nums rounded-full px-2 py-0.5 text-xs font-semibold"
+                    style={{ backgroundColor: "var(--accent)", color: "var(--accent-fg)" }}
+                  >
+                    {count}
+                  </span>
+                )}
+              </Link>
+            ))}
+
+            <MobileAdminDrawerLinks
+              pathname={pathname}
+              adminLabel={t("nav.adminDashboard")}
+              fanpageLabel={t("nav.fanpageAdmin")}
+              onClose={() => setMobileMoreOpen(false)}
+            />
+
+            {proposalAdmin.authorized && (
+              <Link
+                href="/proposals/admin"
+                onClick={() => setMobileMoreOpen(false)}
+                className="flex items-center gap-2.5 rounded-xl px-3 min-h-[44px] text-sm font-medium no-underline"
+                style={{ color: "var(--text-main)" }}
+              >
+                <MapPin size={17} aria-hidden="true" />
+                <span>{t("nav.proposalsAdmin")}</span>
+              </Link>
+            )}
+
+            <button
+              type="button"
+              disabled={!!pending}
+              onClick={() => {
+                setMobileMoreOpen(false);
+                void runAction("logout", logout);
+              }}
+              className="w-full flex items-center gap-2.5 rounded-xl px-3 min-h-[44px] text-sm font-medium border-0 bg-transparent cursor-pointer"
+              style={{ color: "var(--danger)" }}
+            >
+              <LogOut size={17} aria-hidden="true" />
+              <span>{t("shell.signOut")}</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      <AntModal
+        open={composerModalOpen}
+        onCancel={closeComposerModal}
+        footer={null}
+        centered
+        width={600}
+        zIndex={40}
+        destroyOnHidden
+        title={<span className="font-editorial text-base font-semibold">{t("composer.title")}</span>}
+      >
+        {composerModalOpen && (
+          <div data-testid="composer-modal" className="pt-2">
+            <Composer visible initialExpanded onPublished={closeComposerModal} />
+          </div>
+        )}
+      </AntModal>
 
       <Viewers />
       <ShareFlightOverlay flight={shareFlight} onComplete={clearShareFlight} />

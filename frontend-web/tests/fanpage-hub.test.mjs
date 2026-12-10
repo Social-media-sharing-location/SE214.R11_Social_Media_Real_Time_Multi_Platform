@@ -150,25 +150,53 @@ test('FanpageHub renders semantic tablist, search form, verified badge, and admi
   assert.match(textOf(adminNodes), /Discover/);
 });
 
-test('FanpageCreateDialog validates blank name locally, surfaces server 400 error as alert, and supports VI/EN', async () => {
+test('FanpageCreateDialog enforces mandatory SRS info (place, description, hours, phone, BR-15 photos), surfaces server 400 error, and supports VI/EN', async () => {
   let createdCalled = false;
+  let verifyCalled = false;
   const pushed = [];
+  const fakeFile = name => ({ name, type: 'image/jpeg', size: 1024 });
+  const samplePlace = {
+    id: 'pl-cafe-1',
+    name: 'Cà phê Góc Sân',
+    primaryCategoryId: 'cafe',
+    secondaryCategoryIds: [],
+    businessStatus: 'ACTIVE',
+    recordStatus: 'ACTIVE',
+    location: { address: '18B Nguyễn Thị Minh Khai, Q1', latitude: 10.78, longitude: 106.7 },
+  };
   const harness = makeStateHarness([
-    '   ', // name
-    'cafe', // category
-    '', // description
-    false, // submitting
-    '', // error
+    '   ', // 0: name
+    'cafe', // 1: category
+    '', // 2: description
+    false, // 3: submitting
+    '', // 4: error
+    '', // 5: placeQuery
+    [samplePlace], // 6: places
+    false, // 7: loadingPlaces
+    null, // 8: selectedPlace
+    '', // 9: openingHours
+    '', // 10: contactPhone
+    [], // 11: selectedAmenities
+    {}, // 12: evidenceFiles
   ]);
 
   const loadDialog = (locale, createImpl) =>
     loadTsx('../src/components/fanpage-create-dialog.tsx', {
       react: harness.react,
       'next/navigation': { useRouter: () => ({ push: p => pushed.push(p) }) },
+      'lucide-react': new Proxy({}, { get: (_, k) => String(k) }),
       './social-provider': { useSocial: () => ({ locale, setLocale() {} }) },
       '@/lib/i18n': i18n,
       '@/lib/fanpage-contract': contract,
-      '@/lib/fanpage-api': { createFanpage: createImpl },
+      '@/lib/fanpage-api': {
+        createFanpage: createImpl,
+        searchPlaces: async () => ({ content: [samplePlace], page: 0, size: 12, totalElements: 1, totalPages: 1, last: true }),
+        uploadFanpageMedia: async file => ({ id: `media-${file.name}`, url: `/api/media/${file.name}` }),
+        submitPageVerification: async () => {
+          verifyCalled = true;
+          return { id: 'ver-1', status: 'PENDING' };
+        },
+      },
       '@/lib/proposal-contract': proposalContract,
       '@/components/ui/dialog': {
         Dialog: ({ open, children }) => (open ? jsx('dialog-root', { children }) : null),
@@ -196,14 +224,29 @@ test('FanpageCreateDialog validates blank name locally, surfaces server 400 erro
   assert.equal(createdCalled, false, 'blank name blocked before API call');
   assert.match(String(harness.states[4]), /required/i);
 
-  // Now set a valid name and simulate server 400 profanity rejection
+  // Valid name alone without Place/BR-15 evidence must still be blocked
   harness.states[0] = 'Bad Word Page';
+  harness.states[2] = 'Cozy garden coffee shop with cold brew';
+  harness.states[8] = samplePlace;
+  harness.states[9] = '07:00 - 22:00';
+  harness.states[10] = '0901234567';
+  harness.states[12] = { SPACE: fakeFile('space.jpg') }; // Missing MENU for cafe
+  harness.states[4] = '';
+  harness.reset();
+  const treeMissingMenu = modEn.FanpageCreateDialog({ open: true, onOpenChange() {} });
+  await flatten(treeMissingMenu).find(n => n.type === 'form').props.onSubmit({ preventDefault() {} });
+  assert.equal(createdCalled, false, 'missing MENU evidence for cafe must block creation');
+  assert.match(String(harness.states[4]), /MENU/);
+
+  // Complete all required fields + SPACE & MENU photos -> hits API and surfaces server 400 profanity rejection
+  harness.states[12] = { SPACE: fakeFile('space.jpg'), MENU: fakeFile('menu.jpg') };
   harness.states[4] = '';
   harness.reset();
   const tree2 = modEn.FanpageCreateDialog({ open: true, onOpenChange() {} });
   const form2 = flatten(tree2).find(n => n.type === 'form');
   await form2.props.onSubmit({ preventDefault() {} });
   assert.equal(createdCalled, true);
+  assert.equal(verifyCalled, false);
   assert.match(String(harness.states[4]), /Profanity detected/);
 
   // Re-render with error populated and verify role="alert"
@@ -211,11 +254,14 @@ test('FanpageCreateDialog validates blank name locally, surfaces server 400 erro
   const treeErr = modEn.FanpageCreateDialog({ open: true, onOpenChange() {} });
   assert.ok(flatten(treeErr).some(n => n.props?.role === 'alert'));
 
-  // Verify VI label rendering
+  // Verify VI label rendering & full success path submitting verification
   const modVi = loadDialog('vi', async () => ({ id: 'pg-2' }));
+  harness.states[4] = '';
   harness.reset();
   const treeVi = modVi.FanpageCreateDialog({ open: true, onOpenChange() {} });
   assert.match(textOf(treeVi), /Tạo Fanpage mới/);
+  await flatten(treeVi).find(n => n.type === 'form').props.onSubmit({ preventDefault() {} });
+  assert.equal(verifyCalled, true, 'creating Fanpage submits BR-15 verification automatically');
 });
 
 function makeEffectHarness(initialStates = []) {
@@ -399,7 +445,7 @@ test('PR109-1 & PR109-2: FanpageHub localizes verification card metadata and Fan
   harness.states[4] = 'Another error';
   harness.reset();
   const openTree2 = mod.FanpageCreateDialog({ open: true, onOpenChange: v => closedCalls.push(v) });
-  const cancelBtn = flatten(openTree2).find(n => n.type === 'button' && n.props?.type === 'button');
+  const cancelBtn = flatten(openTree2).find(n => n.type === 'button' && n.props?.type === 'button' && n.props?.variant === 'ghost');
   cancelBtn.props.onClick();
   assert.equal(harness.states[4], '', 'Cancel clears stale error');
 
