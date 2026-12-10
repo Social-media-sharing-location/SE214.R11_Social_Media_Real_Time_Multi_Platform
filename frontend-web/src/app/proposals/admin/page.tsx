@@ -1,6 +1,6 @@
 import { PlaceProposalAdmin } from "@/components/place-proposal-admin";
 
-export const metadata = { title: "Review place proposals · VibeSocial" };
+export const metadata = { title: "Duyệt đề xuất địa điểm · VibeSocial" };
 
 export default function Page() {
   return <PlaceProposalAdmin />;

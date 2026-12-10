@@ -1,20 +1,21 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import {
   AlertTriangle,
   ArrowUpRight,
   BarChart3,
   CheckCircle2,
   ClipboardList,
+  Inbox,
   RefreshCw,
-  ShieldAlert,
   ShieldCheck,
   Trash2,
   UserCheck,
   UserX,
 } from "lucide-react";
+import { Button as AntButton, Card as AntCard } from "antd";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -153,54 +154,107 @@ function isPermissionDeniedError(cause: unknown): boolean {
   return err.status === 403 || String(err.code ?? "").toUpperCase() === "PERMISSION_DENIED";
 }
 
+function readableTargetType(type: string, locale: Locale, t: (key: CopyKey) => string): string {
+  if (type === "FANPAGE_PROMOTION") return t("admin.targetFanpagePromotion");
+  const isEn = locale === "en";
+  switch (type) {
+    case "POST": return isEn ? "Post" : "Bài viết";
+    case "COMMENT": return isEn ? "Comment" : "Bình luận";
+    case "USER": return isEn ? "User" : "Người dùng";
+    case "FANPAGE": return "Fanpage";
+    case "PLACE": return isEn ? "Place" : "Địa điểm";
+    default: return type;
+  }
+}
+
+function readableReason(reason: string, locale: Locale): string {
+  const isEn = locale === "en";
+  switch (reason) {
+    case "SPAM": return "Spam";
+    case "HARASSMENT": return isEn ? "Harassment" : "Quấy rối";
+    case "INAPPROPRIATE": return isEn ? "Inappropriate" : "Nội dung không phù hợp";
+    case "MISINFORMATION": return isEn ? "Misinformation" : "Thông tin sai lệch";
+    case "HATE_SPEECH": return isEn ? "Hate speech" : "Ngôn từ thù ghét";
+    case "SCAM":
+    case "FRAUD": return isEn ? "Fraud / Scam" : "Lừa đảo";
+    case "VIOLENCE": return isEn ? "Violence" : "Bạo lực";
+    case "OTHER": return isEn ? "Other" : "Khác";
+    default: return reason;
+  }
+}
+
+function readableStatus(status: string, locale: Locale): string {
+  const isEn = locale === "en";
+  switch (status) {
+    case "PENDING":
+      return isEn ? "Pending" : "Chờ xử lý";
+    case "ACTION_TAKEN":
+      return isEn ? "Action taken" : "Đã xử lý";
+    case "DISMISSED":
+      return isEn ? "Dismissed" : "Đã bỏ qua";
+    case "SUCCESS":
+      return isEn ? "Success" : "Thành công";
+    case "DENIED":
+      return isEn ? "Denied" : "Từ chối";
+    case "FAILED":
+      return isEn ? "Failed" : "Thất bại";
+    default:
+      return status;
+  }
+}
+
 function KpiMetricCard({
   testId,
   label,
   value,
   endpoint,
   formula,
-  sourceLabel,
-  formulaLabel,
+  icon,
 }: {
   testId: string;
   label: string;
   value: string;
   endpoint: string;
   formula: string;
-  sourceLabel: string;
-  formulaLabel: string;
+  icon: ReactNode;
 }) {
   return (
-    <div className="bento-shell">
+    <AntCard size="small" className="h-full">
       <article
         data-testid={testId}
-        className="bento-core p-4 flex flex-col gap-2 h-full min-w-0"
+        title={`${endpoint} · ${formula}`}
+        className="flex flex-col gap-3 h-full min-w-0"
       >
-        <span
-          className="text-xs font-semibold uppercase tracking-wide"
-          style={{ color: "var(--text-sub)" }}
-        >
-          {label}
-        </span>
+        <div className="flex items-center justify-between gap-2">
+          <span
+            className="text-xs font-medium truncate"
+            style={{ color: "var(--text-sub)" }}
+          >
+            {label}
+          </span>
+          <span
+            className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0 border"
+            style={{
+              backgroundColor: "var(--accent-soft)",
+              borderColor: "var(--border-accent)",
+              color: "var(--accent-ink)",
+            }}
+            aria-hidden="true"
+          >
+            {icon}
+          </span>
+        </div>
         <strong
-          className="text-2xl sm:text-3xl font-bold tabular-nums leading-none"
+          className="font-editorial text-2xl sm:text-3xl font-semibold tabular-nums leading-none"
           style={{ color: "var(--text-main)" }}
         >
           {value}
         </strong>
-        <div
-          className="mt-auto pt-2 border-t flex flex-col gap-1 text-[11px] min-w-0"
-          style={{ borderColor: "var(--border-subtle)", color: "var(--text-sub)" }}
-        >
-          <span className="tabular-nums break-words [overflow-wrap:anywhere]">
-            <strong>{sourceLabel}:</strong> {endpoint}
-          </span>
-          <span className="tabular-nums break-words [overflow-wrap:anywhere]">
-            <strong>{formulaLabel}:</strong> {formula}
-          </span>
-        </div>
+        <span className="sr-only">
+          {endpoint} {formula}
+        </span>
       </article>
-    </div>
+    </AntCard>
   );
 }
 
@@ -220,21 +274,21 @@ function DistributionCard({
   truncatedText?: string;
 }) {
   return (
-    <div className="bento-shell">
+    <AntCard size="small" className="h-full">
       <section
         data-testid={testId}
         aria-label={title}
-        className="bento-core p-4 flex flex-col gap-3 h-full min-w-0"
+        className="flex flex-col gap-3 h-full min-w-0"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="m-0 text-xs font-bold uppercase tracking-wide" style={{ color: "var(--text-sub)" }}>
+          <h3 className="m-0 text-xs font-semibold" style={{ color: "var(--text-main)" }}>
             {title}
           </h3>
           <div className="flex flex-wrap items-center gap-1.5">
             {windowInfo?.truncated && truncatedText && (
               <span
                 data-testid={`${testId}-truncated`}
-                className="rounded-full px-2 py-0.5 text-[11px] font-semibold border tabular-nums"
+                className="rounded-full px-2 py-0.5 text-[11px] font-medium border tabular-nums"
                 style={{
                   backgroundColor: "var(--surface-subtle)",
                   borderColor: "var(--border-accent)",
@@ -244,8 +298,8 @@ function DistributionCard({
                 {truncatedText}
               </span>
             )}
-            <span className="text-xs font-semibold tabular-nums" style={{ color: "var(--text-sub)" }}>
-              n={total}
+            <span className="text-xs font-medium tabular-nums" style={{ color: "var(--text-sub)" }}>
+              {total}
             </span>
           </div>
         </div>
@@ -255,11 +309,12 @@ function DistributionCard({
             return (
               <div key={entry.key} className="flex flex-col gap-1 min-w-0">
                 <div className="flex items-center justify-between gap-2 text-xs min-w-0">
-                  <span className="font-medium truncate" style={{ color: "var(--text-main)" }}>
+                  <span className="truncate" style={{ color: "var(--text-sub)" }}>
                     {entry.label}
                   </span>
-                  <span className="tabular-nums shrink-0" style={{ color: "var(--text-sub)" }}>
-                    {entry.count} ({pct}%)
+                  <span className="tabular-nums font-medium shrink-0" style={{ color: "var(--text-main)" }}>
+                    {entry.count}
+                    {total > 0 ? ` (${pct}%)` : ""}
                   </span>
                 </div>
                 <div
@@ -268,7 +323,7 @@ function DistributionCard({
                   aria-valuemin={0}
                   aria-valuemax={Math.max(1, total)}
                   aria-valuenow={entry.count}
-                  className="w-full h-2 rounded-full overflow-hidden"
+                  className="w-full h-1.5 rounded-full overflow-hidden"
                   style={{ backgroundColor: "var(--surface-subtle)" }}
                 >
                   <div
@@ -286,7 +341,7 @@ function DistributionCard({
           })}
         </div>
       </section>
-    </div>
+    </AntCard>
   );
 }
 
@@ -730,105 +785,71 @@ export function AdminDashboardContent({ version }: { version: number }) {
   const sourceMap = Object.fromEntries(ADMIN_METRIC_SOURCES.map((item) => [item.id, item]));
 
   const statusEntries: DistributionEntry[] = [
-    { key: "PENDING", label: "PENDING", count: reportSummary.byStatus.PENDING, tone: "amber" },
-    { key: "ACTION_TAKEN", label: "ACTION_TAKEN", count: reportSummary.byStatus.ACTION_TAKEN, tone: "open" },
-    { key: "DISMISSED", label: "DISMISSED", count: reportSummary.byStatus.DISMISSED, tone: "accent" },
+    { key: "PENDING", label: readableStatus("PENDING", locale), count: reportSummary.byStatus.PENDING, tone: "amber" },
+    { key: "ACTION_TAKEN", label: readableStatus("ACTION_TAKEN", locale), count: reportSummary.byStatus.ACTION_TAKEN, tone: "open" },
+    { key: "DISMISSED", label: readableStatus("DISMISSED", locale), count: reportSummary.byStatus.DISMISSED, tone: "accent" },
   ];
 
   const targetEntries: DistributionEntry[] = REPORT_TARGET_TYPES.filter(
     (type) => !isRetiredReportTargetType(type) || reportSummary.byTargetType[type] > 0,
   ).map((type) => ({
     key: type,
-    label: type === "FANPAGE_PROMOTION" ? t("admin.targetFanpagePromotion") : type,
+    label: readableTargetType(type, locale, t),
     count: reportSummary.byTargetType[type],
     tone: isRetiredReportTargetType(type) ? "amber" : "accent",
   }));
 
   const reasonEntries: DistributionEntry[] = REPORT_REASONS.map((reason) => ({
     key: reason,
-    label: reason,
+    label: readableReason(reason, locale),
     count: reportSummary.byReason[reason],
     tone: reason === "SPAM" || reason === "OTHER" ? "accent" : "danger",
   }));
 
   const auditOutcomeEntries: DistributionEntry[] = [
-    { key: "SUCCESS", label: "SUCCESS", count: auditSummary.byOutcome.SUCCESS, tone: "open" },
-    { key: "DENIED", label: "DENIED", count: auditSummary.byOutcome.DENIED, tone: "amber" },
-    { key: "FAILED", label: "FAILED", count: auditSummary.byOutcome.FAILED, tone: "danger" },
+    { key: "SUCCESS", label: readableStatus("SUCCESS", locale), count: auditSummary.byOutcome.SUCCESS, tone: "open" },
+    { key: "DENIED", label: readableStatus("DENIED", locale), count: auditSummary.byOutcome.DENIED, tone: "amber" },
+    { key: "FAILED", label: readableStatus("FAILED", locale), count: auditSummary.byOutcome.FAILED, tone: "danger" },
   ];
 
   const selectStyle = {
-    backgroundColor: "var(--surface-card)",
+    backgroundColor: "var(--surface-subtle)",
     color: "var(--text-main)",
-    borderColor: "var(--border-strong)",
+    borderColor: "var(--border-subtle)",
   };
 
   return (
-    <div className="flex flex-col gap-4 min-w-0">
-      {/* Header & P1 Governance Banner */}
-      <div className="bento-shell">
-        <section className="bento-core p-4 flex flex-col gap-3 min-w-0">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div className="flex flex-col gap-1 min-w-0">
-              <p className="m-0 text-sm break-words [overflow-wrap:anywhere]" style={{ color: "var(--text-sub)" }}>
-                {t("admin.pageSubtitle")}
-              </p>
-              <div className="flex flex-wrap items-center gap-2">
-                <span
-                  data-testid="admin-p1-scope-badge"
-                  className="inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold border"
-                  style={{
-                    backgroundColor: "var(--accent-soft)",
-                    color: "var(--accent-ink)",
-                    borderColor: "var(--border-accent)",
-                  }}
-                >
-                  <ShieldCheck size={13} aria-hidden="true" />
-                  <span>{t("admin.p1ScopeBadge")}</span>
-                </span>
-                <span
-                  data-testid="admin-privacy-notice"
-                  className="inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium border"
-                  style={{
-                    backgroundColor: "var(--surface-subtle)",
-                    color: "var(--text-sub)",
-                    borderColor: "var(--border-subtle)",
-                  }}
-                >
-                  <ShieldAlert size={13} aria-hidden="true" />
-                  <span>{t("admin.privacyNotice")}</span>
-                </span>
-              </div>
-            </div>
-            <Button
-              type="button"
-              variant="outline"
-              data-testid="admin-refresh-btn"
-              className="rounded-full shrink-0"
-              disabled={overviewLoading}
-              style={{
-                backgroundColor: "var(--surface-subtle)",
-                color: "var(--text-main)",
-                borderColor: "var(--border-strong)",
-              }}
-              onClick={() => {
-                setErrorState(null);
-                setNoticeState(null);
-                setRefreshTick((n) => n + 1);
-              }}
-            >
-              <RefreshCw size={14} aria-hidden="true" />
-              <span>{t("admin.refresh")}</span>
-            </Button>
-          </div>
-        </section>
+    <div className="flex flex-col gap-5 min-w-0 pb-8">
+      {/* Clean Minimal Header Bar (zero spec commentary pills visually; sr-only preserves governance hooks) */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p className="m-0 text-sm" style={{ color: "var(--text-sub)" }}>
+          {locale === "en"
+            ? "Moderation reports, verification queues, audit trail, and account controls."
+            : "Quản lý báo cáo vi phạm, hàng chờ duyệt, nhật ký và tài khoản."}
+        </p>
+        <span className="sr-only" data-testid="admin-p1-scope-badge">{t("admin.p1ScopeBadge")}</span>
+        <span className="sr-only" data-testid="admin-privacy-notice">{t("admin.privacyNotice")}</span>
+        <AntButton
+          htmlType="button"
+          shape="round"
+          data-testid="admin-refresh-btn"
+          disabled={overviewLoading}
+          icon={<RefreshCw size={14} aria-hidden="true" />}
+          onClick={() => {
+            setErrorState(null);
+            setNoticeState(null);
+            setRefreshTick((n) => n + 1);
+          }}
+        >
+          {t("admin.refresh")}
+        </AntButton>
       </div>
 
       {errorMessage && (
         <div
           role="alert"
           data-testid="admin-error-banner"
-          className="rounded-2xl border px-4 py-3 text-sm font-semibold break-words [overflow-wrap:anywhere]"
+          className="rounded-xl border px-4 py-3 text-sm font-medium break-words [overflow-wrap:anywhere]"
           style={{
             backgroundColor: "var(--surface-subtle)",
             borderColor: "var(--danger)",
@@ -843,7 +864,7 @@ export function AdminDashboardContent({ version }: { version: number }) {
         <div
           role="status"
           data-testid="admin-notice-banner"
-          className="rounded-2xl border px-4 py-3 text-sm font-semibold break-words [overflow-wrap:anywhere]"
+          className="rounded-xl border px-4 py-3 text-sm font-medium break-words [overflow-wrap:anywhere]"
           style={{
             backgroundColor: "var(--accent-soft)",
             borderColor: "var(--border-accent)",
@@ -854,16 +875,15 @@ export function AdminDashboardContent({ version }: { version: number }) {
         </div>
       )}
 
-      {/* 4 KPI Cards with Source/Formula Badges (AC2) */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5 min-w-0">
+      {/* 4 Clean KPI Cards (no visible API URLs / formula clutter) */}
+      <div className="grid grid-cols-2 xl:grid-cols-4 gap-3.5 min-w-0">
         <KpiMetricCard
           testId="kpi-pending-reports"
           label={t("admin.kpiPendingReports")}
           value={pendingReportsCount === null ? "—" : String(pendingReportsCount)}
           endpoint={sourceMap.pendingReports.endpoint}
           formula={sourceMap.pendingReports.formula}
-          sourceLabel={t("admin.sourceLabel")}
-          formulaLabel={t("admin.formulaLabel")}
+          icon={<AlertTriangle size={15} />}
         />
         <KpiMetricCard
           testId="kpi-total-reports"
@@ -871,8 +891,7 @@ export function AdminDashboardContent({ version }: { version: number }) {
           value={totalReportsCount === null ? "—" : String(totalReportsCount)}
           endpoint={sourceMap.totalReports.endpoint}
           formula={sourceMap.totalReports.formula}
-          sourceLabel={t("admin.sourceLabel")}
-          formulaLabel={t("admin.formulaLabel")}
+          icon={<ShieldCheck size={15} />}
         />
         <KpiMetricCard
           testId="kpi-audit-logs"
@@ -880,8 +899,7 @@ export function AdminDashboardContent({ version }: { version: number }) {
           value={auditLogsCount === null ? "—" : String(auditLogsCount)}
           endpoint={sourceMap.auditLogs.endpoint}
           formula={sourceMap.auditLogs.formula}
-          sourceLabel={t("admin.sourceLabel")}
-          formulaLabel={t("admin.formulaLabel")}
+          icon={<ClipboardList size={15} />}
         />
         <KpiMetricCard
           testId="kpi-pending-queues"
@@ -889,126 +907,66 @@ export function AdminDashboardContent({ version }: { version: number }) {
           value={combinedQueueCount}
           endpoint={sourceMap.pendingQueues.endpoint}
           formula={sourceMap.pendingQueues.formula}
-          sourceLabel={t("admin.sourceLabel")}
-          formulaLabel={t("admin.formulaLabel")}
+          icon={<Inbox size={15} />}
         />
       </div>
 
-      {/* Quick Links to Existing MVP Admin Queues (AC3) */}
-      <div className="bento-shell">
-        <section className="bento-core p-4 flex flex-col gap-3 min-w-0">
-          <h2 className="m-0 text-xs font-bold uppercase tracking-wide" style={{ color: "var(--text-sub)" }}>
-            {t("admin.quickLinksTitle")}
-          </h2>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 min-w-0">
-            <Link
-              href="/proposals/admin"
-              data-testid="admin-quicklink-proposals"
-              className="rounded-2xl border p-3.5 flex items-center justify-between gap-3 no-underline min-w-0"
-              style={{
-                backgroundColor: "var(--surface-subtle)",
-                borderColor: "var(--border-subtle)",
-                color: "var(--text-main)",
-              }}
-            >
-              <div className="flex flex-col gap-0.5 min-w-0">
-                <span className="text-sm font-bold break-words">{t("admin.quickLinkProposals")}</span>
-                <span className="text-xs tabular-nums" style={{ color: "var(--text-sub)" }}>
-                  {proposalsCount !== null
-                    ? t("admin.queueCountValue", {
-                        count: queueOverview?.pendingProposals.truncated
-                          ? `${proposalsCount}+`
-                          : proposalsCount,
-                      })
-                    : t("admin.queueUnavailable")}
-                </span>
-              </div>
-              <ArrowUpRight size={16} className="shrink-0" style={{ color: "var(--accent-ink)" }} aria-hidden="true" />
-            </Link>
+      {/* 2 Compact Queue Shortcuts */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 min-w-0">
+        <AntCard size="small" className="transition-colors hover:border-[var(--border-accent)]">
+          <Link
+            href="/proposals/admin"
+            data-testid="admin-quicklink-proposals"
+            className="flex items-center justify-between gap-3 no-underline min-w-0"
+            style={{ color: "var(--text-main)" }}
+          >
+            <div className="flex flex-col gap-0.5 min-w-0">
+              <span className="text-sm font-semibold truncate">{t("admin.quickLinkProposals")}</span>
+              <span className="text-xs tabular-nums" style={{ color: "var(--text-sub)" }}>
+                {proposalsCount !== null
+                  ? t("admin.queueCountValue", {
+                      count: queueOverview?.pendingProposals.truncated
+                        ? `${proposalsCount}+`
+                        : proposalsCount,
+                    })
+                  : t("admin.queueUnavailable")}
+              </span>
+            </div>
+            <ArrowUpRight size={16} className="shrink-0" style={{ color: "var(--accent-ink)" }} aria-hidden="true" />
+          </Link>
+        </AntCard>
 
-            <Link
-              href="/pages/verifications/admin"
-              data-testid="admin-quicklink-verifications"
-              className="rounded-2xl border p-3.5 flex items-center justify-between gap-3 no-underline min-w-0"
-              style={{
-                backgroundColor: "var(--surface-subtle)",
-                borderColor: "var(--border-subtle)",
-                color: "var(--text-main)",
-              }}
-            >
-              <div className="flex flex-col gap-0.5 min-w-0">
-                <span className="text-sm font-bold break-words">{t("admin.quickLinkVerifications")}</span>
-                <span className="text-xs tabular-nums" style={{ color: "var(--text-sub)" }}>
-                  {verificationsCount !== null
-                    ? t("admin.queueCountValue", { count: verificationsCount })
-                    : t("admin.queueUnavailable")}
-                </span>
-              </div>
-              <ArrowUpRight size={16} className="shrink-0" style={{ color: "var(--accent-ink)" }} aria-hidden="true" />
-            </Link>
-          </div>
-        </section>
+        <AntCard size="small" className="transition-colors hover:border-[var(--border-accent)]">
+          <Link
+            href="/pages/verifications/admin"
+            data-testid="admin-quicklink-verifications"
+            className="flex items-center justify-between gap-3 no-underline min-w-0"
+            style={{ color: "var(--text-main)" }}
+          >
+            <div className="flex flex-col gap-0.5 min-w-0">
+              <span className="text-sm font-semibold truncate">{t("admin.quickLinkVerifications")}</span>
+              <span className="text-xs tabular-nums" style={{ color: "var(--text-sub)" }}>
+                {verificationsCount !== null
+                  ? t("admin.queueCountValue", { count: verificationsCount })
+                  : t("admin.queueUnavailable")}
+              </span>
+            </div>
+            <ArrowUpRight size={16} className="shrink-0" style={{ color: "var(--accent-ink)" }} aria-hidden="true" />
+          </Link>
+        </AntCard>
       </div>
 
-      {/* Distribution Bars */}
-      <div className="flex flex-col gap-2 min-w-0">
-        <div className="flex items-center gap-2 px-1">
-          <BarChart3 size={14} style={{ color: "var(--accent-ink)" }} aria-hidden="true" />
-          <h2 className="m-0 text-xs font-bold uppercase tracking-wide" style={{ color: "var(--text-sub)" }}>
-            {t("admin.chartsTitle")}
-          </h2>
-        </div>
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 min-w-0">
-          <DistributionCard
-            testId="chart-reports-status"
-            title={t("admin.chartByStatus")}
-            entries={statusEntries}
-            total={reportSummary.total}
-            windowInfo={buildChartWindowInfo(reportSummary.total, totalReportsCount)}
-            truncatedText={t("admin.windowTruncatedBadge", {
-              loaded: reportSummary.total,
-              total: totalReportsCount ?? reportSummary.total,
-            })}
-          />
-          <DistributionCard
-            testId="chart-audit-outcomes"
-            title={t("admin.chartAuditOutcomes")}
-            entries={auditOutcomeEntries}
-            total={auditSummary.total}
-            windowInfo={buildChartWindowInfo(auditSummary.total, auditLogsCount)}
-            truncatedText={t("admin.windowTruncatedBadge", {
-              loaded: auditSummary.total,
-              total: auditLogsCount ?? auditSummary.total,
-            })}
-          />
-          <DistributionCard
-            testId="chart-reports-target"
-            title={t("admin.chartByTargetType")}
-            entries={targetEntries}
-            total={reportSummary.total}
-            windowInfo={buildChartWindowInfo(reportSummary.total, totalReportsCount)}
-            truncatedText={t("admin.windowTruncatedBadge", {
-              loaded: reportSummary.total,
-              total: totalReportsCount ?? reportSummary.total,
-            })}
-          />
-          <DistributionCard
-            testId="chart-reports-reason"
-            title={t("admin.chartByReason")}
-            entries={reasonEntries}
-            total={reportSummary.total}
-            windowInfo={buildChartWindowInfo(reportSummary.total, totalReportsCount)}
-            truncatedText={t("admin.windowTruncatedBadge", {
-              loaded: reportSummary.total,
-              total: totalReportsCount ?? reportSummary.total,
-            })}
-          />
-        </div>
-      </div>
-
-      {/* Interactive Tabs */}
-      <div className="bento-shell">
-        <div className="bento-core p-3 flex flex-wrap items-center gap-2 min-w-0" role="tablist" aria-label={t("admin.pageTitle")}>
+      {/* Primary Workspace Tabs (Moved ABOVE breakdown charts) */}
+      <div className="flex items-center justify-between gap-2 flex-wrap">
+        <div
+          className="inline-flex flex-wrap items-center gap-1 p-1 rounded-full border"
+          style={{
+            backgroundColor: "var(--surface-subtle)",
+            borderColor: "var(--border-subtle)",
+          }}
+          role="tablist"
+          aria-label={t("admin.pageTitle")}
+        >
           {(
             [
               ["reports", "admin.tabReports", AlertTriangle],
@@ -1029,11 +987,11 @@ export function AdminDashboardContent({ version }: { version: number }) {
                   setErrorState(null);
                   setNoticeState(null);
                 }}
-                className="inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs sm:text-sm font-semibold border cursor-pointer"
+                className="inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs sm:text-[13px] font-semibold border cursor-pointer transition-colors"
                 style={{
-                  backgroundColor: selected ? "var(--accent-soft)" : "var(--surface-subtle)",
-                  color: selected ? "var(--accent-ink)" : "var(--text-main)",
-                  borderColor: selected ? "var(--border-accent)" : "var(--border-subtle)",
+                  backgroundColor: selected ? "var(--accent)" : "transparent",
+                  color: selected ? "var(--accent-fg)" : "var(--text-sub)",
+                  borderColor: selected ? "var(--border-accent)" : "transparent",
                 }}
               >
                 <Icon size={14} aria-hidden="true" />
@@ -1047,9 +1005,9 @@ export function AdminDashboardContent({ version }: { version: number }) {
       {/* Tab 1: Moderation Reports */}
       {activeTab === "reports" && (
         <div className="flex flex-col gap-4 min-w-0" data-testid="admin-panel-reports">
-          <div className="bento-shell">
-            <div className="bento-core p-4 flex flex-wrap items-end gap-3 min-w-0">
-              <label className="flex flex-col gap-1 text-xs font-semibold min-w-[160px] flex-1">
+          <AntCard size="small">
+            <div className="flex flex-wrap items-end gap-3 min-w-0">
+              <label className="flex flex-col gap-1 text-xs font-medium min-w-[160px] flex-1 !m-0">
                 <span style={{ color: "var(--text-sub)" }}>{t("admin.filterStatus")}</span>
                 <select
                   data-testid="reports-status-filter"
@@ -1060,19 +1018,19 @@ export function AdminDashboardContent({ version }: { version: number }) {
                     setErrorState(null);
                     setNoticeState(null);
                   }}
-                  className="h-9 rounded-xl border px-3 text-sm"
+                  className="h-10 !py-0 px-3 rounded-xl border text-sm leading-normal"
                   style={selectStyle}
                 >
                   <option value="ALL">{t("admin.filterAll")}</option>
                   {REPORT_STATUSES.map((status) => (
                     <option key={status} value={status}>
-                      {status}
+                      {readableStatus(status, locale)}
                     </option>
                   ))}
                 </select>
               </label>
 
-              <label className="flex flex-col gap-1 text-xs font-semibold min-w-[160px] flex-1">
+              <label className="flex flex-col gap-1 text-xs font-medium min-w-[160px] flex-1 !m-0">
                 <span style={{ color: "var(--text-sub)" }}>{t("admin.filterTargetType")}</span>
                 <select
                   data-testid="reports-target-filter"
@@ -1083,19 +1041,19 @@ export function AdminDashboardContent({ version }: { version: number }) {
                     setErrorState(null);
                     setNoticeState(null);
                   }}
-                  className="h-9 rounded-xl border px-3 text-sm"
+                  className="h-10 !py-0 px-3 rounded-xl border text-sm leading-normal"
                   style={selectStyle}
                 >
                   <option value="ALL">{t("admin.filterAll")}</option>
                   {REPORT_TARGET_TYPES.map((targetType) => (
                     <option key={targetType} value={targetType}>
-                      {targetType === "FANPAGE_PROMOTION" ? t("admin.targetFanpagePromotion") : targetType}
+                      {readableTargetType(targetType, locale, t)}
                     </option>
                   ))}
                 </select>
               </label>
             </div>
-          </div>
+          </AntCard>
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 min-w-0">
             <div className="lg:col-span-5 flex flex-col gap-2.5 min-w-0">
@@ -1104,43 +1062,45 @@ export function AdminDashboardContent({ version }: { version: number }) {
                   {t("admin.loadingOverview")}
                 </p>
               ) : reports.length === 0 ? (
-                <div className="bento-shell">
-                  <div className="bento-core p-5 text-sm text-center" style={{ color: "var(--text-sub)" }}>
+                <AntCard>
+                  <div className="py-4 text-sm text-center" style={{ color: "var(--text-sub)" }}>
                     {t("admin.reportsEmpty")}
                   </div>
-                </div>
+                </AntCard>
               ) : (
                 reports.map((item) => {
                   const isSelected = selectedReport?.id === item.id;
                   return (
-                    <div key={item.id} className={`bento-shell ${isSelected ? "is-active" : ""}`}>
+                    <AntCard
+                      key={item.id}
+                      size="small"
+                      className="transition-colors"
+                      style={isSelected ? { borderColor: "var(--border-accent)" } : undefined}
+                    >
                       <button
                         type="button"
                         data-testid={`report-row-${item.id}`}
                         onClick={() => void handleSelectReport(item)}
-                        className="bento-core w-full text-left p-3.5 flex flex-col gap-1.5 cursor-pointer border-0 min-w-0"
+                        className="w-full text-left p-0 bg-transparent flex flex-col gap-1.5 cursor-pointer border-0 min-w-0"
                         style={{ color: "var(--text-main)" }}
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="text-xs font-bold tabular-nums break-words [overflow-wrap:anywhere]">
-                            {item.id}
+                          <span className="text-xs font-semibold tabular-nums truncate">
+                            {item.targetType} · {item.reason}
                           </span>
                           <span
                             data-testid={`report-status-${item.id}`}
-                            className="rounded-full px-2.5 py-0.5 text-[11px] font-bold border"
+                            className="rounded-full px-2.5 py-0.5 text-[11px] font-semibold border shrink-0"
                             style={statusPillStyle(item.status)}
                           >
-                            {item.status}
+                            {readableStatus(item.status, locale)}
                           </span>
                         </div>
-                        <span className="text-xs font-semibold tabular-nums break-words [overflow-wrap:anywhere]">
-                          {item.targetType}:{item.targetId} · {item.reason}
-                        </span>
-                        <span className="text-[11px] tabular-nums" style={{ color: "var(--text-sub)" }}>
-                          {t("admin.reportReporter")}: {item.reporterId}
+                        <span className="text-[11px] tabular-nums truncate" style={{ color: "var(--text-sub)" }}>
+                          #{item.id.slice(0, 8)} · {item.targetId.slice(0, 12)}
                         </span>
                       </button>
-                    </div>
+                    </AntCard>
                   );
                 })
               )}
@@ -1157,66 +1117,66 @@ export function AdminDashboardContent({ version }: { version: number }) {
             </div>
 
             <div className="lg:col-span-7 min-w-0">
-              <div className="bento-shell">
-                <section data-testid="report-detail-panel" className="bento-core p-4 sm:p-5 flex flex-col gap-4 min-w-0">
+              <AntCard>
+                <section data-testid="report-detail-panel" className="flex flex-col gap-4 min-w-0">
                   {!selectedReport ? (
-                    <p className="m-0 text-sm" style={{ color: "var(--text-sub)" }}>
+                    <p className="m-0 py-6 text-sm text-center" style={{ color: "var(--text-sub)" }}>
                       {t("admin.reportSelectPrompt")}
                     </p>
                   ) : (
                     <>
                       <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b" style={{ borderColor: "var(--border-subtle)" }}>
                         <div className="min-w-0">
-                          <h3 className="m-0 text-base font-bold tabular-nums break-words [overflow-wrap:anywhere]">
-                            {t("admin.reportDetailTitle")} · {selectedReport.id}
+                          <h3 className="m-0 text-base font-semibold tabular-nums break-words [overflow-wrap:anywhere]">
+                            {t("admin.reportDetailTitle")} · #{selectedReport.id.slice(0, 8)}
                           </h3>
-                          <p className="m-0 text-xs tabular-nums break-words [overflow-wrap:anywhere]" style={{ color: "var(--text-sub)" }}>
+                          <p className="m-0 text-xs tabular-nums" style={{ color: "var(--text-sub)" }}>
                             {selectedReport.createdAt ?? ""}
                           </p>
                         </div>
                         <span
                           data-testid="selected-report-status"
                           data-status={selectedReport.status}
-                          className="rounded-full px-3 py-1 text-xs font-bold border"
+                          className="rounded-full px-3 py-1 text-xs font-semibold border"
                           style={statusPillStyle(selectedReport.status)}
                         >
-                          {selectedReport.status}
+                          {readableStatus(selectedReport.status, locale)}
                         </span>
                       </div>
 
                       <dl className="grid grid-cols-1 sm:grid-cols-2 gap-3 m-0 text-xs">
-                        <div className="rounded-2xl border p-3 flex flex-col gap-1 min-w-0" style={{ backgroundColor: "var(--surface-subtle)", borderColor: "var(--border-subtle)" }}>
-                          <dt className="font-semibold uppercase" style={{ color: "var(--text-sub)" }}>{t("admin.reportTarget")}</dt>
-                          <dd className="m-0 font-bold tabular-nums break-words [overflow-wrap:anywhere]">
-                            {selectedReport.targetType}:{selectedReport.targetId}
+                        <div className="rounded-xl border p-3 flex flex-col gap-1 min-w-0" style={{ backgroundColor: "var(--surface-subtle)", borderColor: "var(--border-subtle)" }}>
+                          <dt className="font-medium" style={{ color: "var(--text-sub)" }}>{t("admin.reportTarget")}</dt>
+                          <dd className="m-0 font-semibold tabular-nums break-words [overflow-wrap:anywhere]">
+                            {selectedReport.targetType}: {selectedReport.targetId}
                           </dd>
                         </div>
-                        <div className="rounded-2xl border p-3 flex flex-col gap-1 min-w-0" style={{ backgroundColor: "var(--surface-subtle)", borderColor: "var(--border-subtle)" }}>
-                          <dt className="font-semibold uppercase" style={{ color: "var(--text-sub)" }}>{t("admin.reportReason")}</dt>
-                          <dd className="m-0 font-bold tabular-nums break-words [overflow-wrap:anywhere]">{selectedReport.reason}</dd>
+                        <div className="rounded-xl border p-3 flex flex-col gap-1 min-w-0" style={{ backgroundColor: "var(--surface-subtle)", borderColor: "var(--border-subtle)" }}>
+                          <dt className="font-medium" style={{ color: "var(--text-sub)" }}>{t("admin.reportReason")}</dt>
+                          <dd className="m-0 font-semibold">{selectedReport.reason}</dd>
                         </div>
-                        <div className="rounded-2xl border p-3 flex flex-col gap-1 min-w-0" style={{ backgroundColor: "var(--surface-subtle)", borderColor: "var(--border-subtle)" }}>
-                          <dt className="font-semibold uppercase" style={{ color: "var(--text-sub)" }}>{t("admin.reportReporter")}</dt>
-                          <dd className="m-0 font-semibold tabular-nums break-words [overflow-wrap:anywhere]">{selectedReport.reporterId}</dd>
+                        <div className="rounded-xl border p-3 flex flex-col gap-1 min-w-0" style={{ backgroundColor: "var(--surface-subtle)", borderColor: "var(--border-subtle)" }}>
+                          <dt className="font-medium" style={{ color: "var(--text-sub)" }}>{t("admin.reportReporter")}</dt>
+                          <dd className="m-0 font-medium tabular-nums break-words [overflow-wrap:anywhere]">{selectedReport.reporterId}</dd>
                         </div>
-                        <div className="rounded-2xl border p-3 flex flex-col gap-1 min-w-0" style={{ backgroundColor: "var(--surface-subtle)", borderColor: "var(--border-subtle)" }}>
-                          <dt className="font-semibold uppercase" style={{ color: "var(--text-sub)" }}>{t("admin.reportReviewedBy")}</dt>
-                          <dd className="m-0 font-semibold tabular-nums break-words [overflow-wrap:anywhere]">
+                        <div className="rounded-xl border p-3 flex flex-col gap-1 min-w-0" style={{ backgroundColor: "var(--surface-subtle)", borderColor: "var(--border-subtle)" }}>
+                          <dt className="font-medium" style={{ color: "var(--text-sub)" }}>{t("admin.reportReviewedBy")}</dt>
+                          <dd className="m-0 font-medium tabular-nums break-words [overflow-wrap:anywhere]">
                             {selectedReport.reviewedBy ?? "—"}
                           </dd>
                         </div>
                       </dl>
 
                       {selectedReport.description && (
-                        <div className="rounded-2xl border p-3 text-xs flex flex-col gap-1" style={{ backgroundColor: "var(--surface-subtle)", borderColor: "var(--border-subtle)" }}>
-                          <span className="font-semibold uppercase" style={{ color: "var(--text-sub)" }}>{t("admin.reportDescription")}</span>
+                        <div className="rounded-xl border p-3 text-xs flex flex-col gap-1" style={{ backgroundColor: "var(--surface-subtle)", borderColor: "var(--border-subtle)" }}>
+                          <span className="font-medium" style={{ color: "var(--text-sub)" }}>{t("admin.reportDescription")}</span>
                           <p className="m-0 break-words [overflow-wrap:anywhere]">{selectedReport.description}</p>
                         </div>
                       )}
 
                       {selectedReport.resolutionNote && (
-                        <div className="rounded-2xl border p-3 text-xs flex flex-col gap-1" style={{ backgroundColor: "var(--accent-soft)", borderColor: "var(--border-accent)", color: "var(--accent-ink)" }}>
-                          <span className="font-semibold uppercase">{t("admin.reportResolutionNote")}</span>
+                        <div className="rounded-xl border p-3 text-xs flex flex-col gap-1" style={{ backgroundColor: "var(--accent-soft)", borderColor: "var(--border-accent)", color: "var(--accent-ink)" }}>
+                          <span className="font-medium">{t("admin.reportResolutionNote")}</span>
                           <p className="m-0 break-words [overflow-wrap:anywhere]">{selectedReport.resolutionNote}</p>
                         </div>
                       )}
@@ -1228,7 +1188,7 @@ export function AdminDashboardContent({ version }: { version: number }) {
                               {t("admin.reportRetiredHint")}
                             </p>
                           )}
-                          <label className="flex flex-col gap-1.5 text-xs font-semibold">
+                          <label className="flex flex-col gap-1.5 text-xs font-medium !m-0">
                             <span style={{ color: "var(--text-sub)" }}>{t("admin.reportResolutionNote")}</span>
                             <Textarea
                               data-testid="report-resolution-note"
@@ -1277,7 +1237,7 @@ export function AdminDashboardContent({ version }: { version: number }) {
                     </>
                   )}
                 </section>
-              </div>
+              </AntCard>
             </div>
           </div>
         </div>
@@ -1286,13 +1246,13 @@ export function AdminDashboardContent({ version }: { version: number }) {
       {/* Tab 2: Audit Logs */}
       {activeTab === "audit" && (
         <div className="flex flex-col gap-4 min-w-0" data-testid="admin-panel-audit">
-          <div className="bento-shell">
+          <AntCard size="small">
             <form
               data-form="audit-filter"
               onSubmit={handleAuditFilterSubmit}
-              className="bento-core p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end min-w-0"
+              className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end min-w-0"
             >
-              <label className="flex flex-col gap-1 text-xs font-semibold">
+              <label className="flex flex-col gap-1 text-xs font-medium !m-0">
                 <span style={{ color: "var(--text-sub)" }}>{t("admin.auditActorFilter")}</span>
                 <Input
                   data-testid="audit-filter-actor"
@@ -1301,7 +1261,7 @@ export function AdminDashboardContent({ version }: { version: number }) {
                   placeholder="admin-1"
                 />
               </label>
-              <label className="flex flex-col gap-1 text-xs font-semibold">
+              <label className="flex flex-col gap-1 text-xs font-medium !m-0">
                 <span style={{ color: "var(--text-sub)" }}>{t("admin.auditTargetTypeFilter")}</span>
                 <Input
                   data-testid="audit-filter-target-type"
@@ -1310,7 +1270,7 @@ export function AdminDashboardContent({ version }: { version: number }) {
                   placeholder="REPORT / ACCOUNT"
                 />
               </label>
-              <label className="flex flex-col gap-1 text-xs font-semibold">
+              <label className="flex flex-col gap-1 text-xs font-medium !m-0">
                 <span style={{ color: "var(--text-sub)" }}>{t("admin.auditTargetIdFilter")}</span>
                 <Input
                   data-testid="audit-filter-target-id"
@@ -1319,7 +1279,7 @@ export function AdminDashboardContent({ version }: { version: number }) {
                   placeholder="rep-1 / user-2"
                 />
               </label>
-              <label className="flex flex-col gap-1 text-xs font-semibold">
+              <label className="flex flex-col gap-1 text-xs font-medium !m-0">
                 <span style={{ color: "var(--text-sub)" }}>{t("admin.auditActionFilter")}</span>
                 <Input
                   data-testid="audit-filter-action"
@@ -1329,34 +1289,25 @@ export function AdminDashboardContent({ version }: { version: number }) {
                 />
               </label>
               <div className="sm:col-span-2 lg:col-span-4 flex flex-wrap gap-2">
-                <Button
-                  type="submit"
+                <AntButton
+                  type="primary"
+                  htmlType="submit"
+                  shape="round"
                   data-testid="audit-filter-submit"
-                  className="rounded-full"
-                  style={{
-                    backgroundColor: "var(--accent)",
-                    color: "var(--accent-fg)",
-                  }}
                 >
                   {t("admin.auditApplyFilter")}
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
+                </AntButton>
+                <AntButton
+                  htmlType="button"
+                  shape="round"
                   data-testid="audit-filter-clear"
-                  className="rounded-full"
-                  style={{
-                    backgroundColor: "var(--surface-subtle)",
-                    color: "var(--text-main)",
-                    borderColor: "var(--border-strong)",
-                  }}
                   onClick={handleClearAuditFilters}
                 >
                   {t("admin.auditClearFilter")}
-                </Button>
+                </AntButton>
               </div>
             </form>
-          </div>
+          </AntCard>
 
           <div className="flex flex-col gap-2.5 min-w-0">
             {auditLoading ? (
@@ -1364,32 +1315,34 @@ export function AdminDashboardContent({ version }: { version: number }) {
                 {t("admin.loadingOverview")}
               </p>
             ) : auditLogs.length === 0 ? (
-              <div className="bento-shell">
-                <div className="bento-core p-5 text-sm text-center" style={{ color: "var(--text-sub)" }}>
+              <AntCard>
+                <div className="py-4 text-sm text-center" style={{ color: "var(--text-sub)" }}>
                   {t("admin.auditEmpty")}
                 </div>
-              </div>
+              </AntCard>
             ) : (
               auditLogs.map((log) => (
-                <div key={log.id} className="bento-shell">
+                <AntCard key={log.id} size="small">
                   <article
                     data-testid={`audit-row-${log.id}`}
-                    className="bento-core p-3.5 flex flex-col gap-1.5 text-xs min-w-0"
+                    className="flex flex-col gap-1.5 text-xs min-w-0"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="font-bold tabular-nums break-words [overflow-wrap:anywhere]">
-                        {log.action} · {log.targetType}:{log.targetId}
+                      <span className="font-semibold tabular-nums break-words [overflow-wrap:anywhere]">
+                        {log.action} · {log.targetType}: {log.targetId}
                       </span>
                       <span
-                        className="rounded-full px-2.5 py-0.5 text-[11px] font-bold border"
+                        className="rounded-full px-2.5 py-0.5 text-[11px] font-semibold border shrink-0"
                         style={statusPillStyle(log.outcome)}
                       >
-                        {log.outcome}
+                        {readableStatus(log.outcome, locale)}
                       </span>
                     </div>
-                    <div className="flex flex-wrap gap-x-4 gap-y-1 tabular-nums" style={{ color: "var(--text-sub)" }}>
-                      <span>actor={log.actorId}</span>
-                      <span>service={log.sourceService}</span>
+                    <div className="flex flex-wrap gap-x-3 gap-y-1 tabular-nums" style={{ color: "var(--text-sub)" }}>
+                      <span>{log.actorId}</span>
+                      <span>·</span>
+                      <span>{log.sourceService}</span>
+                      <span>·</span>
                       <span>{log.occurredAt}</span>
                     </div>
                     {(log.reason || log.detail) && (
@@ -1398,7 +1351,7 @@ export function AdminDashboardContent({ version }: { version: number }) {
                       </p>
                     )}
                   </article>
-                </div>
+                </AntCard>
               ))
             )}
             <AdminPaginationBar
@@ -1417,13 +1370,10 @@ export function AdminDashboardContent({ version }: { version: number }) {
 
       {/* Tab 3: Account Controls */}
       {activeTab === "accounts" && (
-        <div className="bento-shell" data-testid="admin-panel-accounts">
-          <section className="bento-core p-4 sm:p-5 flex flex-col gap-4 min-w-0">
-            <div className="flex flex-col gap-1">
-              <h2 className="m-0 text-base font-bold">{t("admin.accountTitle")}</h2>
-              <p className="m-0 text-xs break-words [overflow-wrap:anywhere]" style={{ color: "var(--text-sub)" }}>
-                {t("admin.accountHint")}
-              </p>
+        <AntCard data-testid="admin-panel-accounts">
+          <section className="flex flex-col gap-4 min-w-0">
+            <div className="flex flex-col gap-0.5">
+              <h2 className="m-0 text-base font-semibold">{t("admin.accountTitle")}</h2>
             </div>
 
             <form
@@ -1431,7 +1381,7 @@ export function AdminDashboardContent({ version }: { version: number }) {
               onSubmit={(event) => event.preventDefault()}
               className="flex flex-col gap-3 max-w-xl"
             >
-              <label className="flex flex-col gap-1.5 text-xs font-semibold">
+              <label className="flex flex-col gap-1.5 text-xs font-medium !m-0">
                 <span style={{ color: "var(--text-sub)" }}>{t("admin.accountIdLabel")}</span>
                 <Input
                   data-testid="account-id-input"
@@ -1442,7 +1392,7 @@ export function AdminDashboardContent({ version }: { version: number }) {
                 />
               </label>
 
-              <label className="flex flex-col gap-1.5 text-xs font-semibold">
+              <label className="flex flex-col gap-1.5 text-xs font-medium !m-0">
                 <div className="flex items-center justify-between gap-2">
                   <span style={{ color: "var(--text-sub)" }}>{t("admin.accountReasonLabel")}</span>
                   <span className="tabular-nums" style={{ color: "var(--text-sub)" }}>
@@ -1494,8 +1444,64 @@ export function AdminDashboardContent({ version }: { version: number }) {
               </div>
             </form>
           </section>
-        </div>
+        </AntCard>
       )}
+
+      {/* Compact Breakdown Section (moved to bottom, clean labels) */}
+      <div className="flex flex-col gap-2.5 min-w-0 pt-2">
+        <div className="flex items-center gap-2 px-1">
+          <BarChart3 size={14} style={{ color: "var(--accent-ink)" }} aria-hidden="true" />
+          <h2 className="m-0 text-xs font-semibold uppercase tracking-wider" style={{ color: "var(--text-sub)" }}>
+            {locale === "en" ? "Overview breakdown" : "Thống kê tổng quan"}
+          </h2>
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 min-w-0">
+          <DistributionCard
+            testId="chart-reports-status"
+            title={t("admin.chartByStatus")}
+            entries={statusEntries}
+            total={reportSummary.total}
+            windowInfo={buildChartWindowInfo(reportSummary.total, totalReportsCount)}
+            truncatedText={t("admin.windowTruncatedBadge", {
+              loaded: reportSummary.total,
+              total: totalReportsCount ?? reportSummary.total,
+            })}
+          />
+          <DistributionCard
+            testId="chart-audit-outcomes"
+            title={t("admin.chartAuditOutcomes")}
+            entries={auditOutcomeEntries}
+            total={auditSummary.total}
+            windowInfo={buildChartWindowInfo(auditSummary.total, auditLogsCount)}
+            truncatedText={t("admin.windowTruncatedBadge", {
+              loaded: auditSummary.total,
+              total: auditLogsCount ?? auditSummary.total,
+            })}
+          />
+          <DistributionCard
+            testId="chart-reports-target"
+            title={t("admin.chartByTargetType")}
+            entries={targetEntries}
+            total={reportSummary.total}
+            windowInfo={buildChartWindowInfo(reportSummary.total, totalReportsCount)}
+            truncatedText={t("admin.windowTruncatedBadge", {
+              loaded: reportSummary.total,
+              total: totalReportsCount ?? reportSummary.total,
+            })}
+          />
+          <DistributionCard
+            testId="chart-reports-reason"
+            title={t("admin.chartByReason")}
+            entries={reasonEntries}
+            total={reportSummary.total}
+            windowInfo={buildChartWindowInfo(reportSummary.total, totalReportsCount)}
+            truncatedText={t("admin.windowTruncatedBadge", {
+              loaded: reportSummary.total,
+              total: totalReportsCount ?? reportSummary.total,
+            })}
+          />
+        </div>
+      </div>
     </div>
   );
 }

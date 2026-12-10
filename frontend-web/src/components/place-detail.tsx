@@ -98,9 +98,7 @@ function ReviewAuthorAvatar({ label, anonymous }: { label: string; anonymous: bo
       aria-hidden="true"
       className="inline-flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden rounded-full border border-border text-[11px] font-bold text-white select-none"
       style={{
-        background: anonymous
-          ? "linear-gradient(135deg, #334155 0%, #475569 100%)"
-          : "linear-gradient(135deg, #0f2930 0%, #0d9488 100%)",
+        backgroundColor: anonymous ? "#26272e" : "#2e2b26",
       }}
     >
       {initials}
@@ -114,6 +112,7 @@ function renderPlacePostCard(
     authenticated: boolean;
     activeFanpageId?: string | null;
     currentAccountId?: string;
+    authorNames?: ReadonlyMap<string, string>;
     placeClosed: boolean;
     locale: Locale;
     t: (key: CopyKey, params?: Record<string, string | number>) => string;
@@ -135,6 +134,7 @@ function renderPlacePostCard(
     authenticated,
     activeFanpageId,
     currentAccountId,
+    authorNames,
     placeClosed,
     locale,
     t,
@@ -172,8 +172,12 @@ function renderPlacePostCard(
   }
 
   const canViewAuthor = post.permissions.canViewAuthor;
+  const resolvedAuthorName =
+    post.author.displayName?.trim() ||
+    authorNames?.get(post.author.id)?.trim() ||
+    post.author.id;
   const authorLabel = canViewAuthor
-    ? post.author.displayName || post.author.id
+    ? resolvedAuthorName
     : isEn ? "Anonymous user" : "Người dùng ẩn danh";
   const publishedLabel = formatPublishedAt(post.publishedAt, locale);
   const visibleMedia = (post.mediaUrls ?? []).filter(url =>
@@ -772,32 +776,36 @@ export function PlaceDetail({
   return (
     <div className="space-y-5 pb-8 min-w-0">
       <section className="bento-shell" aria-label={isEn ? "Place overview" : "Thông tin địa điểm"}>
-        <div className="bento-core space-y-3 p-5">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div className="space-y-2 min-w-0 flex-1">
-              <h2 className="text-2xl font-bold tracking-tight text-foreground break-words">{place.name}</h2>
+        <div className="bento-core relative overflow-hidden space-y-4 p-6">
+          <div className="relative flex flex-wrap items-start justify-between gap-4">
+            <div className="space-y-2.5 min-w-0 flex-1">
+              <h2 className="font-editorial text-3xl sm:text-[34px] font-semibold tracking-[-0.025em] leading-[1.15] text-foreground break-words m-0">{place.name}</h2>
               <div className="flex flex-wrap items-center gap-2">
                 <span
-                  className="rounded-full px-3 py-0.5 text-xs font-semibold"
-                  style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent-ink)" }}
+                  className="rounded-full border px-3 py-0.5 text-xs font-medium backdrop-blur-md"
+                  style={{
+                    backgroundColor: "var(--accent-soft)",
+                    borderColor: "var(--border-accent)",
+                    color: "var(--accent-ink)",
+                  }}
                 >
                   {categoryLabel(place.primaryCategoryId)}
                 </span>
                 {place.secondaryCategoryIds.map(categoryId => (
                   <span
                     key={categoryId}
-                    className="rounded-full bg-secondary px-3 py-0.5 text-xs text-muted-foreground"
+                    className="rounded-full border border-[var(--border-subtle)] bg-[var(--surface-translucent)] backdrop-blur-md px-3 py-0.5 text-xs text-muted-foreground"
                   >
                     {categoryLabel(categoryId)}
                   </span>
                 ))}
-                <span className="rounded-full border border-border px-3 py-0.5 text-xs font-semibold text-foreground">
+                <span className="rounded-full border border-[var(--border-subtle)] bg-[var(--surface-translucent)] backdrop-blur-md px-3 py-0.5 text-xs font-medium text-foreground whitespace-nowrap">
                   {businessStatusLabel(place.businessStatus, locale)}
                 </span>
                 {place.priceLevel && (
                   <span
                     data-testid="place-detail-price"
-                    className="rounded-full border border-border px-3 py-0.5 text-xs font-semibold text-foreground break-words"
+                    className="rounded-full border border-[var(--border-subtle)] bg-[var(--surface-translucent)] backdrop-blur-md px-3 py-0.5 text-xs font-medium text-foreground break-words"
                   >
                     {priceLevelLabel(place.priceLevel, locale)}
                   </span>
@@ -805,7 +813,7 @@ export function PlaceDetail({
                 {place.area && (
                   <span
                     data-testid="place-detail-area"
-                    className="rounded-full bg-secondary px-3 py-0.5 text-xs font-medium text-foreground break-words"
+                    className="rounded-full border border-[var(--border-subtle)] bg-[var(--surface-translucent)] backdrop-blur-md px-3 py-0.5 text-xs font-medium text-foreground break-words"
                   >
                     {areaDisplayName(place.area, locale)}
                   </span>
@@ -814,7 +822,7 @@ export function PlaceDetail({
                   <Link
                     href={`/pages/${encodeURIComponent(fanpageProfile.fanpageId)}`}
                     data-testid="place-official-fanpage-pill"
-                    className="inline-flex items-center gap-1 rounded-full border px-3 py-0.5 text-xs font-semibold no-underline hover:underline"
+                    className="inline-flex items-center gap-1 rounded-full border px-3 py-0.5 text-xs font-medium no-underline hover:underline backdrop-blur-md"
                     style={{
                       borderColor: "var(--border-accent)",
                       backgroundColor: "var(--accent-soft)",
@@ -829,17 +837,23 @@ export function PlaceDetail({
             </div>
 
             <div
-              className="rounded-2xl border px-3.5 py-2.5 text-sm shrink-0"
-              style={{ backgroundColor: "var(--surface-subtle)", borderColor: "var(--border-subtle)" }}
+              className="rounded-2xl border px-4 py-3 text-sm shrink-0 backdrop-blur-xl"
+              style={{
+                backgroundColor: "var(--surface-translucent)",
+                borderColor: "var(--border-subtle)",
+                boxShadow: "inset 0 1px 0 rgba(255, 255, 255, 0.06)",
+              }}
             >
               {ratingState.status === "ready" && (
-                <p className="inline-flex items-center gap-1.5 font-bold tabular-nums m-0" style={{ color: "var(--score-amber)" }}>
-                  <Star size={16} fill="currentColor" aria-hidden="true" />
-                  <span>
-                    {ratingState.data.rating !== null
-                      ? `${ratingState.data.rating.toFixed(1)} / 5 (${t("places.reviewsCount", { count: ratingState.data.nReview })})`
-                      : t("places.noReviews")}
-                  </span>
+                <p className="inline-flex items-baseline gap-1.5 font-semibold tabular-nums m-0" style={{ color: "var(--score-amber)" }}>
+                  <Star size={15} className="self-center" fill="currentColor" aria-hidden="true" />
+                  {ratingState.data.rating !== null ? (
+                    <span className="font-editorial text-sm sm:text-[15px] font-semibold">
+                      {`${ratingState.data.rating.toFixed(1)} / 5 (${t("places.reviewsCount", { count: ratingState.data.nReview })})`}
+                    </span>
+                  ) : (
+                    <span>{t("places.noReviews")}</span>
+                  )}
                 </p>
               )}
               {ratingState.status === "loading" && (
@@ -1045,8 +1059,9 @@ export function PlaceDetail({
                 <Button
                   type="button"
                   id="placeWritePostBtn"
-                  className="h-auto rounded-full px-4 py-2 text-xs font-semibold disabled:opacity-50"
-                  style={{ backgroundColor: "var(--accent)", color: "var(--accent-fg)" }}
+                  variant="default"
+                  size="sm"
+                  className="h-auto rounded-full px-4 py-2 text-xs font-semibold disabled:opacity-45"
                   onClick={() => openComposerForPlace(place)}
                 >
                   {isTempClosed
@@ -1062,8 +1077,7 @@ export function PlaceDetail({
                   target="_blank"
                   rel="noopener noreferrer"
                   data-testid="place-directions-link"
-                  className="inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold no-underline hover:opacity-90"
-                  style={{ backgroundColor: "var(--accent)", color: "var(--accent-fg)" }}
+                  className="inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold no-underline border border-[var(--border-strong)] bg-[var(--surface-translucent)] backdrop-blur-xl text-foreground shadow-[inset_0_1px_0_rgba(255,255,255,0.12)] hover:bg-[var(--surface-tray)] hover:border-white/25 hover:-translate-y-[0.5px] transition-[transform,background-color,border-color] duration-200"
                 >
                   <span>{t("places.directions")}</span>
                   <ExternalLink size={13} aria-hidden="true" />
@@ -1088,8 +1102,7 @@ export function PlaceDetail({
             style={
               hasCoords && mapPhase !== "ready"
                 ? {
-                    background:
-                      "radial-gradient(circle at 82% 24%, rgba(13, 148, 136, 0.14), transparent 56%), var(--surface-subtle)",
+                    backgroundColor: "var(--surface-subtle)",
                     borderColor: "var(--border-subtle)",
                   }
                 : undefined
@@ -1188,13 +1201,20 @@ export function PlaceDetail({
             {isEn ? "No posts at this place yet." : "Chưa có bài viết nào tại địa điểm này."}
           </p>
         )}
-        {postsState.status === "ready" && postsState.data.content.length > 0 && (
+        {postsState.status === "ready" && postsState.data.content.length > 0 && (() => {
+          const authorNames = new Map<string, string>();
+          if (social.self?.id && social.self?.name) authorNames.set(social.self.id, social.self.name);
+          for (const person of social.people ?? []) {
+            if (person?.id && person?.name) authorNames.set(person.id, person.name);
+          }
+          return (
           <div className="space-y-3">
             {postsState.data.content.map(post =>
               renderPlacePostCard(post, {
                 authenticated,
                 activeFanpageId,
                 currentAccountId: session?.accountId,
+                authorNames,
                 placeClosed,
                 locale,
                 t,
@@ -1260,7 +1280,8 @@ export function PlaceDetail({
               }),
             )}
           </div>
-        )}
+          );
+        })()}
       </section>
     </div>
   );
