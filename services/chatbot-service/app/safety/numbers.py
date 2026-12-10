@@ -7,8 +7,13 @@ from app.safety.links import BARE_URL, clean_label, place_name_pattern, place_re
 from app.safety.text import line_body_start, remove_empty_sections, sentences, visible_prose
 from app.tools.base import PlaceFacts
 
-# Matches "-4,5" and "+12", including a Unicode minus sign. Skips "many".
-_NUMBER = re.compile(r"[+\-\N{MINUS SIGN}]?\d+(?:[.,]\d+)?")
+# Match grouped thousands before ordinary decimals, with an optional decimal part in the other style.
+_NUMBER = re.compile(
+    r"[+\-\N{MINUS SIGN}]?(?:"
+    r"(?P<dot_grouped>\d{1,3}(?:\.\d{3})+(?:,\d+)?)(?!\d)|"
+    r"(?P<comma_grouped>\d{1,3}(?:,\d{3})+(?:\.\d+)?)(?!\d)|"
+    r"\d+(?:[.,]\d+)?)"
+)
 # Matches "sao" or "reviews". Skips "km".
 _SCORE_UNIT = r"(?:điểm|sao|lượt|rating|score|stars?|reviews?)"
 # Matches "24/7" and "rating 4/5". Skips "4/5 stars" so it stays a numeric claim.
@@ -19,7 +24,15 @@ _SLASH_NOTATION = re.compile(
 
 
 def _numbers(text: str) -> set[Decimal]:
-    return {Decimal(token.replace(",", ".").replace("\N{MINUS SIGN}", "-")) for token in _NUMBER.findall(text)}
+    numbers = set()
+    for match in _NUMBER.finditer(text):
+        token = match[0].replace("\N{MINUS SIGN}", "-")
+        if match["dot_grouped"]:
+            token = token.replace(".", "")
+        elif match["comma_grouped"]:
+            token = token.replace(",", "")
+        numbers.add(Decimal(token.replace(",", ".")))
+    return numbers
 
 
 def _filter_numbered_sentences(line: str, allowed: set[Decimal], place_names: re.Pattern[str]) -> str:
