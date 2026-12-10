@@ -107,12 +107,14 @@ def test_cafe_scores_use_seed_catalog_and_caller_identity(harness):
 
 def test_drops_other_categories_and_unquoted_evidence_and_averages_opinions(harness):
     harness.extractor.extract.return_value = json.dumps(
-        {"aspects": [
-            _opinion("food-quality", 1.0, "cà phê ngon"),
-            _opinion("drink-quality", 1.0, "chưa từng viết"),
-            _opinion("quiet-space", -1.0, "Quán ồn"),
-            _opinion("quiet-space", 1.0, "ồn"),
-        ]}
+        {
+            "aspects": [
+                _opinion("food-quality", 1.0, "cà phê ngon"),
+                _opinion("drink-quality", 1.0, "chưa từng viết"),
+                _opinion("quiet-space", -1.0, "Quán ồn"),
+                _opinion("quiet-space", 1.0, "ồn"),
+            ]
+        }
     )
 
     response = harness.scores()
