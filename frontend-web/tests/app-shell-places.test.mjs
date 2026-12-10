@@ -99,7 +99,7 @@ test('Guest /places/place-1 switches h1 to Place when locale is en and exposes l
   assert.ok(nodes.some(n => n.props?.['data-testid'] === 'locale-toggle'));
 });
 
-test('Authenticated AppShell renders Floating Pill Dock, #navMenu, messages share target, locale toggle, and no stacked name spans', () => {
+test('Authenticated AppShell renders Floating Pill Dock, #navMenu, messages share target, omits redundant sidebar locale toggle, and no stacked name spans', () => {
   const { nodes, exports } = renderShell({
     pathname: '/',
     session: { accountId: 'u1', accessToken: 'tok' },
@@ -110,8 +110,7 @@ test('Authenticated AppShell renders Floating Pill Dock, #navMenu, messages shar
   assert.equal(typeof exports.useSpatialFocus, 'function');
   assert.ok(nodes.some(n => n.props?.id === 'navMenu'), 'keeps #navMenu');
   assert.ok(nodes.some(n => n.props?.['data-share-target'] === 'messages'), 'keeps messages share flight target');
-  assert.ok(nodes.some(n => n.props?.['data-testid'] === 'locale-toggle'), 'renders bilingual VI/EN switch');
-  assert.ok(nodes.some(n => n.props?.['data-testid'] === 'locale-vi') && nodes.some(n => n.props?.['data-testid'] === 'locale-en'));
+  assert.equal(nodes.some(n => n.props?.['data-testid'] === 'locale-toggle'), false, 'language switch lives in /settings rather than duplicating in sidebar');
   assert.ok(nodes.some(n => n.type === 'spatial-map-rail'), 'mounts SpatialMapRail on feed route');
   assert.equal(nodes.some(n => typeof n.props?.className === 'string' && n.props.className.includes('name-line')), false);
 });
