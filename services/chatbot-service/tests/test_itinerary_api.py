@@ -98,6 +98,20 @@ def test_itinerary_uses_caller_rank_in_q1_and_keeps_maps_out_of_model_text(app_c
     assert final_text(events) == text
 
 
+def test_itinerary_uses_distinct_places_for_repeated_categories(app_client, catalog):
+    catalog["cafe"][0]["location"] = {"latitude": 10.0, "longitude": 106.02}
+    stops = [*ARGS["stops"], {"activity": "uống cà phê", "categoryId": "cafe"}]
+    model = FakeChat([tool("plan_itinerary", ARGS | {"stops": stops}), answer("Lịch đi chơi của bạn.")])
+
+    with app_client(model) as client:
+        events = turn(client, "Chiều nay ở Q1: học bài, ăn tối, mua áo, uống cà phê")
+
+    plan = dict(events)["itinerary"]
+    assert [stop["activity"] for stop in plan["stops"]] == [stop["activity"] for stop in stops]
+    assert {stop["place"]["placeId"] for stop in plan["stops"]} == {"other-cafe", "cafe", "dinner", "shop"}
+    assert len(plan["legKm"]) == 3
+
+
 def test_missing_stop_keeps_the_remaining_route(app_client, catalog):
     catalog["restaurant-food"] = []
     model = FakeChat([tool("plan_itinerary", ARGS), answer("[cafe](/places/cafe). Chưa tìm được chỗ ăn tối.")])
