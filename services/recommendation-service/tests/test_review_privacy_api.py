@@ -193,7 +193,7 @@ def test_friends_review_rejects_invalid_unicode_before_calling_ai(harness):
 
     response = client.post(
         URL,
-        content=br'{"content":"\ud800","visibility":"FRIENDS"}',
+        content=rb'{"content":"\ud800","visibility":"FRIENDS"}',
         headers={**HEADERS, "Content-Type": "application/json"},
     )
 
