@@ -374,16 +374,15 @@ async def run(browser):
         await check(stranger, bubble_count(offline_draft, False) + " === 1", "stranger receives retried draft once")
 
         # 6. Responsive & Light/Dark Theme Craft Floor checks
+        from connected_ui_helpers import set_theme
         for route in ("/messages", "/messages?tab=requests", "/messages/user-4"):
             await navigate(browser, route, ".messenger")
             for w, h in ((1440, 900), (375, 812)):
                 await viewport(browser, w, h)
                 await check(browser, "document.documentElement.scrollWidth <= window.innerWidth", f"light zero overflow on {route} at {w}x{h}")
-            await click(browser, ".pill-dock .theme-toggle")
-            await poll(browser, 'document.documentElement.dataset.theme === "dark"', "dark theme toggled")
+            await set_theme(browser, "dark")
             for w, h in ((1440, 900), (375, 812)):
                 await viewport(browser, w, h)
                 await check(browser, "document.documentElement.scrollWidth <= window.innerWidth", f"dark zero overflow on {route} at {w}x{h}")
-            await click(browser, ".pill-dock .theme-toggle")
-            await poll(browser, 'document.documentElement.dataset.theme === "light"', "restored light theme")
+            await set_theme(browser, "light")
         await viewport(browser, 1440, 900)

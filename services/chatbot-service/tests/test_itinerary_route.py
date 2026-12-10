@@ -15,6 +15,22 @@ def test_selection_balances_personal_rank_and_distance():
     assert best_choices([[start], [lesser_fit, better_fit]]) == (start, better_fit)
 
 
+def test_selection_prefers_distinct_places_for_repeated_categories():
+    first = Candidate((0, 0), 0, "first-cafe")
+    second = Candidate((0, 0.02), 1, "second-cafe")
+
+    choices = best_choices([[first, second], [first, second]])
+
+    assert {choice.place_id for choice in choices} == {"first-cafe", "second-cafe"}
+
+
+def test_selection_allows_repeated_places_when_options_are_limited():
+    only_cafe = Candidate((0, 0), 0, "only-cafe")
+
+    assert best_choices([[only_cafe], [only_cafe]]) == (only_cafe, only_cafe)
+    assert best_choices([[], []]) == ()
+
+
 @pytest.mark.parametrize(
     ("positions", "offered"),
     [

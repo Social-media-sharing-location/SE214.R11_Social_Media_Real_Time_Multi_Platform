@@ -35,12 +35,13 @@ def leg_distances(points: tuple[Coordinates, ...]) -> tuple[float, ...]:
 
 
 def best_choices(groups: list[list[Candidate]]) -> tuple[Candidate, ...]:
-    def objective(choices: tuple[Candidate, ...]) -> float:
+    def objective(choices: tuple[Candidate, ...]) -> tuple[int, float]:
         # Use the personalized ranking order, including its reranking. Rank 0 has fit 1.0,
         # rank 1 has fit 0.8. The 0.2 gain pays for 0.2 / 0.15 ≈ 1.33 extra km.
         fit = sum(1 - candidate.rank / 5 for candidate in choices)
         distance = sum(leg_distances(tuple(candidate.coordinates for candidate in choices)))
-        return fit - DISTANCE_WEIGHT * distance
+        distinct_places = len({candidate.place_id for candidate in choices})
+        return distinct_places, fit - DISTANCE_WEIGHT * distance
 
     # Empty stops stay in the itinerary but contribute neither fit nor distance.
     return max(product(*(group for group in groups if group)), key=objective)
@@ -59,6 +60,7 @@ def shortest_alternative(points: tuple[Coordinates, ...]) -> tuple[int, ...] | N
     from about 10.01 km to 9.51 km. The 0.50 km savings are below 1 km and 5% is
     below 20%, so keep the original order.
     """
+
     def distance(order: tuple[int, ...]) -> float:
         return sum(leg_distances(tuple(points[index] for index in order)))
 

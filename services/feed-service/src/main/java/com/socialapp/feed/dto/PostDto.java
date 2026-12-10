@@ -20,6 +20,27 @@ public record PostDto(
         long reactionCount,
         boolean pinned,
         long shareCount,
-        Instant createdAt
+        Instant createdAt,
+        String postType,
+        String placeId
 ) {
+    public PostDto(
+            String id,
+            String authorId,
+            String content,
+            List<String> mediaUrls,
+            String privacy,
+            List<String> taggedUserIds,
+            String groupId,
+            String pageId,
+            String sharedPostId,
+            long commentCount,
+            long reactionCount,
+            boolean pinned,
+            long shareCount,
+            Instant createdAt
+    ) {
+        this(id, authorId, content, mediaUrls, privacy, taggedUserIds, groupId, pageId, sharedPostId,
+                commentCount, reactionCount, pinned, shareCount, createdAt, null, null);
+    }
 }

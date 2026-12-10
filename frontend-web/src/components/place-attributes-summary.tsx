@@ -224,45 +224,52 @@ export function PlaceAttributesSummary({
         {!hasItems ? (
           <p className="text-sm text-muted-foreground m-0">{t("place.attributesEmpty")}</p>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 min-w-0">
+          <div
+            className={
+              data.advantages.length > 0 && data.disadvantages.length > 0
+                ? "grid grid-cols-1 md:grid-cols-2 gap-3.5 items-start min-w-0"
+                : "grid grid-cols-1 gap-3 items-start min-w-0"
+            }
+          >
             {groups.map(group => {
               const Icon = group.Icon;
+              const isEmptyGroup = group.items.length === 0;
               return (
                 <div
                   key={group.kind}
                   data-testid={group.testId}
-                  className="rounded-2xl border p-3.5 space-y-2.5 min-w-0"
+                  className={
+                    isEmptyGroup
+                      ? "rounded-2xl border px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 min-w-0"
+                      : "rounded-2xl border px-4 py-3.5 space-y-2 min-w-0"
+                  }
                   style={{
-                    backgroundColor: "var(--surface-subtle)",
+                    backgroundColor: "var(--surface-translucent)",
                     borderColor: "var(--border-subtle)",
                   }}
                 >
-                  <div className="flex items-center gap-1.5 text-xs font-bold" style={{ color: group.accentColor }}>
+                  <div className="flex items-center gap-1.5 text-xs font-semibold" style={{ color: group.accentColor }}>
                     <Icon size={14} aria-hidden="true" />
                     <span>{group.heading}</span>
                   </div>
-                  {group.items.length === 0 ? (
+                  {isEmptyGroup ? (
                     <p className="text-xs text-muted-foreground m-0">{group.emptyCopy}</p>
                   ) : (
-                    <ul className="space-y-2 m-0 p-0 list-none">
+                    <ul className="divide-y divide-[var(--border-subtle)] m-0 p-0 list-none">
                       {group.items.map(item => (
                         <li
                           key={item.attributeId}
                           data-testid="place-attribute-item"
                           data-attribute-id={item.attributeId}
                           data-attribute-group={group.kind}
-                          className="rounded-xl border px-3 py-2 space-y-1 min-w-0"
-                          style={{
-                            backgroundColor: "var(--surface-card)",
-                            borderColor: "var(--border-subtle)",
-                          }}
+                          className="py-2.5 first:pt-1 last:pb-1 space-y-1 min-w-0"
                         >
                           <div className="flex flex-wrap items-center justify-between gap-2">
-                            <span className="text-sm font-semibold text-foreground break-words min-w-0">
+                            <span className="text-sm font-medium text-foreground break-words min-w-0">
                               {attributeLabel(item.attributeId, item.name, locale)}
                             </span>
                             <span
-                              className="rounded-full px-2 py-0.5 text-[11px] font-bold tabular-nums shrink-0"
+                              className="rounded-full border border-[var(--border-subtle)] px-2.5 py-0.5 text-[11px] font-semibold tabular-nums shrink-0"
                               style={{ backgroundColor: group.pillBg, color: group.accentColor }}
                             >
                               {item.pctLabel}

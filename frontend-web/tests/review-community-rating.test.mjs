@@ -170,9 +170,7 @@ test('loads GET /api/reviews/{id}/rating-summary with anonymous flag and renders
   assert.equal(h.calls[0][1]?.anonymous, false);
   const text = h.allText();
   assert.match(text, /4\.25|4\.3/);
-  assert.match(text, /5/);
-  assert.match(text, /3\.5/);
-  assert.match(text, /3/);
+  assert.doesNotMatch(text, /Tác giả:|Author:|Cộng đồng|Community|n=\s*\d|Trọng số|Weight/i);
   const stars = h.starButtons();
   assert.equal(stars.length, 5);
   assert.equal(stars.find(s => Number(s.props['data-community-rate-score']) === 4)?.props['aria-pressed'], 'true');
@@ -428,7 +426,7 @@ test('PR108-2: unkeyed reviewId prop change resets stale summary/alert/key and i
   });
   assert.equal(h.alerts().length, 0, 'stale error alert from rev-1 must clear immediately on rev-2');
   assert.match(h.allText(), /2(?:\.0)?\s*\/5/);
-  assert.match(h.allText(), /n=\s*0/);
+  assert.doesNotMatch(h.allText(), /n=\s*\d|Trọng số|Weight/i);
   assert.doesNotMatch(h.allText(), /4\.5\s*\/5/);
   assert.equal(
     h.starButtons().find(s => Number(s.props['data-community-rate-score']) === 5)?.props['aria-pressed'],

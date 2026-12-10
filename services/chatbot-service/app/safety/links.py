@@ -5,7 +5,7 @@ import unicodedata
 from html import unescape
 
 # Matches HTML or Markdown definitions like "<b>" and "[ref]: /path". Skips "[ref]".
-_MARKUP = re.compile(r"<[^>\n]*>|(?m:^[ \t]*\[[^\]\n]+\]:[^\n]*$)")
+_MARKUP = re.compile(r"<[^>]*>|(?m:^[ \t]*\[[^\]\n]+\]:[^\n]*$)")
 # Matches "[Cafe](/places/cafe)" and reference links. Skips a bare "[Cafe]".
 MARKDOWN_LINK_PATTERN = (
     r"(?P<image>!)?\[(?P<label>[^\[\]\n]*)\]"
@@ -32,7 +32,6 @@ def clean_links(text: str, allowed: set[str]) -> str:
     # Decode HTML/compatibility forms before checking so output renderers cannot interpret them differently.
     text = unicodedata.normalize("NFKC", unescape(text))
     text = "".join(char for char in text if unicodedata.category(char) != "Cf").replace("\\", "/")
-    text = _MARKUP.sub("", text)
 
     def keep(match: re.Match[str]) -> str:
         if match["image"]:
@@ -44,7 +43,12 @@ def clean_links(text: str, allowed: set[str]) -> str:
             return f"[{label}]({destination})" if destination in allowed else label
         return match[0] if match[0].rstrip(_URL_END) in allowed else ""
 
-    return LINK_OR_URL.sub(keep, text).strip()
+    # Removing inner markup can expose another link. Each changing pass shortens the text.
+    while True:
+        updated = LINK_OR_URL.sub(keep, _MARKUP.sub("", text)).strip()
+        if updated == text:
+            return updated
+        text = updated
 
 
 def clean_label(value: str) -> str:
