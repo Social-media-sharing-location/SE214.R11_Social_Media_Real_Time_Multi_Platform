@@ -115,9 +115,6 @@ export function ReviewCommunityRating({
 
   const effectiveAuthorScore = summary?.authorScore ?? (typeof authorScore === "number" ? authorScore : null);
   const effectiveReviewScore = summary?.reviewScore ?? effectiveAuthorScore;
-  const communityCount = summary?.communityCount ?? 0;
-  const communityAverage = summary?.communityAverage ?? null;
-  const weight = summary?.weight ?? 1;
   const myScore = summary?.myScore ?? null;
   const interactive = authenticated && !own && canRate && !placeClosed && !normalizedFanpageId;
 
@@ -183,83 +180,78 @@ export function ReviewCommunityRating({
 
   return (
     <section
-      className="mt-3 rounded-[16px] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-3 text-xs text-[var(--text-main)]"
+      className="mt-2 border-t border-[var(--border-subtle)] pt-3 text-xs text-[var(--text-main)]"
       data-testid="review-community-rating"
       data-review-id={reviewId}
+      data-community-count={summary?.communityCount ?? 0}
     >
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 tabular-nums">
-        {effectiveReviewScore !== null && (
-          <span
-            className="inline-flex items-center gap-1 rounded-full bg-[var(--score-amber-soft)] px-2.5 py-0.5 font-semibold text-[var(--score-amber)]"
-            data-testid="rating-effective-score"
-          >
-            <Star className="size-3 fill-current" aria-hidden="true" />
-            {t("rating.effectiveLabel")}: {formatDecimal(effectiveReviewScore)}/5
-          </span>
-        )}
-        {effectiveAuthorScore !== null && (
-          <span className="text-[var(--text-sub)]" data-testid="rating-author-score">
-            {t("rating.authorLabel")}: <strong className="text-[var(--text-main)]">{effectiveAuthorScore}/5</strong>
-          </span>
-        )}
-        <span className="text-[var(--text-sub)]" data-testid="rating-community-average">
-          {communityCount > 0 && communityAverage !== null ? (
-            <>
-              {t("rating.communityLabel", { count: communityCount })}:{" "}
-              <strong className="text-[var(--text-main)]">{formatDecimal(communityAverage)}/5</strong>
-            </>
-          ) : (
-            t("rating.communityEmpty")
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5 tabular-nums">
+          {effectiveReviewScore !== null && (
+            <span
+              className="inline-flex items-center gap-1.5 rounded-full border border-[rgba(240,194,116,0.28)] bg-[var(--score-amber-soft)] px-2.5 py-1 font-semibold text-[var(--score-amber)] backdrop-blur-sm"
+              data-testid="rating-effective-score"
+            >
+              <Star className="size-3.5 fill-current" aria-hidden="true" />
+              <span>{formatDecimal(effectiveReviewScore)}/5</span>
+            </span>
           )}
-        </span>
-        <span className="text-[var(--text-sub)]" data-testid="rating-community-count">
-          n={communityCount}
-        </span>
-        <span className="text-[var(--text-sub)]" data-testid="rating-weight">
-          {t("rating.weightLabel")}: <strong className="text-[var(--text-main)]">{formatDecimal(weight)}</strong>
-        </span>
-      </div>
+          {interactive ? (
+            <span className="text-[11.5px] font-medium text-[var(--text-sub)]" data-testid="rating-my-status">
+              {myScore !== null ? t("rating.yourRating", { score: myScore }) : t("rating.ratePrompt")}
+            </span>
+          ) : statusHint ? (
+            <span className="text-[11.5px] text-[var(--text-sub)]" data-testid="rating-readonly-hint">
+              {statusHint}
+            </span>
+          ) : null}
+        </div>
 
-      {interactive ? (
-        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-2">
-          <span className="text-[11px] font-medium text-[var(--text-sub)]" data-testid="rating-my-status">
-            {myScore !== null ? t("rating.yourRating", { score: myScore }) : t("rating.ratePrompt")}
-          </span>
-          <div className="flex flex-wrap items-center gap-1" role="group" aria-label={t("rating.ratePrompt")}>
+        {interactive && (
+          <div
+            className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--surface-translucent)] px-1.5 py-1 backdrop-blur-md"
+            role="group"
+            aria-label={t("rating.ratePrompt")}
+          >
             {[1, 2, 3, 4, 5].map(score => {
               const active = myScore === score;
+              const filled = myScore !== null && score <= myScore;
               return (
                 <Button
                   key={score}
                   type="button"
-                  size="sm"
-                  variant={active ? "default" : "outline"}
+                  size="icon-xs"
+                  variant="ghost"
                   disabled={submitting}
                   data-community-rate-score={score}
                   aria-pressed={active ? "true" : "false"}
                   aria-label={t("composer.starAria", { score })}
-                  className="h-7 min-w-8 rounded-full px-2 text-xs tabular-nums"
+                  className={
+                    filled
+                      ? "h-7 w-7 rounded-full border border-[rgba(240,194,116,0.34)] bg-[var(--score-amber-soft)] text-[var(--score-amber)] hover:scale-110"
+                      : "h-7 w-7 rounded-full text-[var(--text-sub)] hover:bg-[var(--surface-tray)] hover:text-[var(--score-amber)] hover:scale-110"
+                  }
                   onClick={() => void handleRate(score)}
                 >
-                  {score}★
+                  <Star
+                    className="size-3.5"
+                    fill={filled ? "currentColor" : "none"}
+                    aria-hidden="true"
+                  />
                 </Button>
               );
             })}
           </div>
-        </div>
-      ) : statusHint ? (
-        <p className="mt-2 border-t border-[var(--border-subtle)] pt-2 text-[11px] text-[var(--text-sub)]" data-testid="rating-readonly-hint">
-          {statusHint}
-        </p>
-      ) : null}
+        )}
+      </div>
 
       {savedNotice && !error && (
-        <p className="mt-1.5 text-[11px] font-medium text-[var(--accent-ink)]" role="status">
+        <p className="mt-2 text-[11px] font-medium text-[var(--accent-ink)]" role="status">
           {savedNotice}
         </p>
       )}
       {error && (
-        <p className="mt-1.5 text-[11px] font-medium text-[var(--danger)]" role="alert">
+        <p className="mt-2 text-[11px] font-medium text-[var(--danger)]" role="alert">
           {error}
         </p>
       )}

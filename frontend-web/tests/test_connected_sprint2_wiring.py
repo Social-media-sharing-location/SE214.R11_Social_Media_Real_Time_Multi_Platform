@@ -169,14 +169,14 @@ async def run(browser):
     await click(browser, '[data-community-rate-score="3"]')
     await poll(
         browser,
-        "document.querySelector('[data-community-rate-score=\"3\"]')?.getAttribute('aria-pressed') === 'true' && document.querySelector('[data-testid=\"rating-community-count\"]')?.textContent.includes('n=1')",
+        "document.querySelector('[data-community-rate-score=\"3\"]')?.getAttribute('aria-pressed') === 'true' && document.querySelector('[data-testid=\"review-community-rating\"]')?.getAttribute('data-community-count') === '1'",
         "user-2 rates 3 stars and n=1",
         timeout=15,
     )
     await click(browser, '[data-community-rate-score="5"]')
     await poll(
         browser,
-        "document.querySelector('[data-community-rate-score=\"5\"]')?.getAttribute('aria-pressed') === 'true' && document.querySelector('[data-testid=\"rating-community-count\"]')?.textContent.includes('n=1') && document.querySelector('[data-testid=\"rating-effective-score\"]')?.textContent.includes('4.0')",
+        "document.querySelector('[data-community-rate-score=\"5\"]')?.getAttribute('aria-pressed') === 'true' && document.querySelector('[data-testid=\"review-community-rating\"]')?.getAttribute('data-community-count') === '1' && document.querySelector('[data-testid=\"rating-effective-score\"]')?.textContent.includes('4.0')",
         "user-2 updates to 5 stars, n stays 1, P = 0.5*3 + 0.5*5 = 4.0",
         timeout=15,
     )

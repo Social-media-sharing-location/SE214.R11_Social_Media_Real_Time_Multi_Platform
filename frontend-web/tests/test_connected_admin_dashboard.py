@@ -227,13 +227,12 @@ async def run(browser):
             "deviceScaleFactor": 1,
             "mobile": False,
         })
-        await poll(browser, 'document.documentElement.getAttribute("data-theme") !== "dark" && getComputedStyle(document.body).backgroundColor === "rgb(237, 242, 241)"', "light theme settled")
+        from connected_ui_helpers import set_theme
+        await set_theme(browser, "light")
         await browser.capture(out_dir / "admin-light-1440.png")
-        await click(browser, ".theme-toggle")
-        await poll(browser, 'document.documentElement.getAttribute("data-theme") === "dark" && getComputedStyle(document.body).backgroundColor === "rgb(9, 14, 18)"', "dark theme settled")
+        await set_theme(browser, "dark")
         await browser.capture(out_dir / "admin-dark-1440.png")
-        await click(browser, ".theme-toggle")
-        await poll(browser, 'document.documentElement.getAttribute("data-theme") !== "dark" && getComputedStyle(document.body).backgroundColor === "rgb(237, 242, 241)"', "restore light theme")
+        await set_theme(browser, "light")
 
     # Reports filtering + retired REEL guard + REMOVE_CONTENT + DISMISS
     await select_option(browser, '[data-testid="reports-target-filter"]', "REEL")

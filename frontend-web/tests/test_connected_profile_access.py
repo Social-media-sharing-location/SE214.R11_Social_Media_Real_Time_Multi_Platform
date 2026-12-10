@@ -147,13 +147,8 @@ async def login(browser, email):
 
 
 async def logout(browser):
-    await hit(browser, '[data-action="sign-out"], [aria-label="Đăng xuất"], [aria-label="Sign out"]')
-    await poll(
-        browser,
-        "!sessionStorage.getItem('vibesocial.session.v1') && (location.pathname === '/login' || document.querySelector('a[href=\"/login\"]') !== null)",
-        "signed out session cleared",
-        timeout=15,
-    )
+    from connected_ui_helpers import sign_out_via_settings
+    await sign_out_via_settings(browser)
 
 
 async def upload_profile_image(browser, input_selector, file_path, expected_status_text):
@@ -243,7 +238,7 @@ async def run(browser):
     await input_text(browser, '[name="location"]', UPDATED_LOCATION)
     await input_text(browser, '[name="dob"]', UPDATED_DOB)
     await input_text(browser, '[name="gender"]', UPDATED_GENDER)
-    await hit(browser, '[name="readReceiptsEnabled"]')
+    await hit(browser, '[data-testid="settings-read-receipts-switch"]')
     await check(browser, "!document.querySelector('[name=\"readReceiptsEnabled\"]').checked", "readReceiptsEnabled toggled off")
     await submit(browser, '[data-form="settings"]')
     await poll(
@@ -293,6 +288,7 @@ async def run(browser):
     )
 
     # Responsive & Theme Craft Floor on /settings and /profile (1440x900 & 375x812, light & dark)
+    from connected_ui_helpers import set_theme
     for width, height in ((1440, 900), (375, 812)):
         await viewport(browser, width, height)
         for route, selector in (("/settings", '[data-form="settings"]'), ("/profile", ".profile-heading")):
@@ -302,15 +298,13 @@ async def run(browser):
                 "document.documentElement.scrollWidth <= window.innerWidth",
                 f"no horizontal overflow {route} @{width}x{height} light",
             )
-            await browser.evaluate("document.querySelector('.quick-nav .theme-toggle').click()")
-            await poll(browser, "document.documentElement.classList.contains('dark')", f"dark theme applied {route} @{width}")
+            await set_theme(browser, "dark")
             await check(
                 browser,
                 "document.documentElement.scrollWidth <= window.innerWidth",
                 f"no horizontal overflow {route} @{width}x{height} dark",
             )
-            await browser.evaluate("document.querySelector('.quick-nav .theme-toggle').click()")
-            await poll(browser, "!document.documentElement.classList.contains('dark')", f"light theme restored {route} @{width}")
+            await set_theme(browser, "light")
     await viewport(browser, 1440, 900)
     await logout(browser)
 

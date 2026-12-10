@@ -62,20 +62,18 @@ function loadSpatialMapRail({ posts = [], placesById = {}, people = [], followin
   return { exports, nodes: flatten(tree), getGeoCalled: () => geoCalled, getOpenedPlace: () => openedPlace, getSelectedPlace: () => selectedPlace };
 }
 
-test('deriveSpatialSpots extracts place-linked posts and pads with Saigon landmarks without touching geolocation', () => {
+test('deriveSpatialSpots extracts real place-linked posts and hydrated places without fake landmarks or geolocation', () => {
   const { exports, getGeoCalled } = loadSpatialMapRail();
   const emptySpots = exports.deriveSpatialSpots([], 'vi');
-  assert.ok(emptySpots.length >= 3, 'returns deterministic Saigon fallback spots when feed is empty');
+  assert.equal(emptySpots.length, 0, 'never fabricates synthetic landmarks when no real backend places exist');
   assert.equal(getGeoCalled(), 0, 'never accesses navigator.geolocation');
-
-  const enSpots = exports.deriveSpatialSpots([], 'en');
-  assert.notEqual(emptySpots[0].statusLabel, enSpots[0].statusLabel);
 
   const posts = [
     { id: 'p1', placeId: 'place-cafe-1', location: 'Cà phê Góc Sân', authorScore: 5, postType: 'REVIEW', author: 'A', text: 'Ngon', theme: 'blue', time: 'now', likes: 2, comments: [] },
     { id: 'p2', placeId: 'place-cafe-1', location: 'Cà phê Góc Sân', authorScore: 4, postType: 'REVIEW', author: 'B', text: 'Ổn', theme: 'blue', time: 'now', likes: 1, comments: [] },
   ];
   const merged = exports.deriveSpatialSpots(posts, 'vi');
+  assert.equal(merged.length, 1);
   assert.equal(merged[0].id, 'place-cafe-1');
   assert.equal(merged[0].name, 'Cà phê Góc Sân');
   assert.equal(merged[0].reviewCount, 2);
@@ -83,23 +81,21 @@ test('deriveSpatialSpots extracts place-linked posts and pads with Saigon landma
   assert.equal(merged[0].isLandmark, false, 'feed-derived spot is a real backend place');
   assert.equal(merged[0].latitude, null, 'feed-derived spot never fabricates unrelated landmark coordinates');
   assert.equal(merged[0].longitude, null);
-  assert.equal(merged[1].isLandmark, true, 'fallback Saigon landmark is flagged synthetic');
-  assert.ok(merged.length >= 3);
 });
 
-test('SpatialMapRail omits 404 /places link for synthetic landmarks and links real backend places cleanly', () => {
-  const landmarkOnly = loadSpatialMapRail({
+test('SpatialMapRail renders honest empty state without synthetic landmarks and links real backend places cleanly', () => {
+  const emptyState = loadSpatialMapRail({
     people: [
       { id: 'u1', name: 'Nguyễn Minh Quân', avatar: 'a.png', bio: '', location: '' },
       { id: 'u2', name: 'Trần Nguyễn Phương Anh', avatar: 'b.png', bio: '', location: '' },
     ],
   });
-  assert.equal(landmarkOnly.getGeoCalled(), 0);
-  assert.ok(landmarkOnly.nodes.some(n => n.props?.['data-testid'] === 'spatial-directions-link'), 'renders Google Maps directions link for Saigon landmark');
-  assert.ok(!landmarkOnly.nodes.some(n => typeof n.props?.href === 'string' && n.props.href.startsWith('/places/saigon-')), 'never links synthetic landmark to 404 /places/saigon-*');
-  const stackedSpans = landmarkOnly.nodes.filter(n => typeof n.props?.className === 'string' && n.props.className.includes('name-line'));
+  assert.equal(emptyState.getGeoCalled(), 0);
+  assert.ok(emptyState.nodes.some(n => n.props?.['data-testid'] === 'spatial-map-empty'), 'renders honest empty state when DB has no places');
+  assert.ok(!emptyState.nodes.some(n => typeof n.props?.href === 'string' && n.props.href.startsWith('/places/saigon-')), 'never links synthetic landmark to 404 /places/saigon-*');
+  const stackedSpans = emptyState.nodes.filter(n => typeof n.props?.className === 'string' && n.props.className.includes('name-line'));
   assert.equal(stackedSpans.length, 0, 'never splits Vietnamese person names into vertical name-line spans');
-  const suggestionName = landmarkOnly.nodes.find(n => n.props?.children === 'Trần Nguyễn Phương Anh');
+  const suggestionName = emptyState.nodes.find(n => n.props?.children === 'Trần Nguyễn Phương Anh');
   assert.ok(suggestionName, 'renders full multi-word Vietnamese name on a single element');
 
   const withRealPlace = loadSpatialMapRail({
