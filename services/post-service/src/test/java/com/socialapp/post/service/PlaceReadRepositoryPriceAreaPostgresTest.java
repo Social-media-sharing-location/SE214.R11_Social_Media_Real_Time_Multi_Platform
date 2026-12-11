@@ -3,6 +3,8 @@ package com.socialapp.post.service;
 import com.socialapp.common.exception.BadRequestException;
 import com.socialapp.post.dto.AreaResponse;
 import com.socialapp.post.dto.PlacePatchRequest;
+import com.socialapp.post.dto.OutingVenueFacts;
+import com.socialapp.post.repository.PlaceRecommendationInputRepository;
 import com.socialapp.post.dto.PlaceResponse;
 import com.socialapp.post.repository.PlaceReadRepository;
 import org.flywaydb.core.Flyway;
@@ -57,6 +59,24 @@ class PlaceReadRepositoryPriceAreaPostgresTest {
                        ('p-merged', 'Merged Priced', 'cafe', 'BUDGET', 'hcm-quan-1', 'ACTIVE', 'MERGED'),
                        ('p-archived', 'Archived Priced', 'cafe', 'MODERATE', 'dl-da-lat', 'ACTIVE', 'ARCHIVED')
                 """);
+    }
+
+    @Test
+    void verifiedGroupVisitFactsReachRankingAndCanBeRevoked() {
+        var inputs = new PlaceRecommendationInputRepository(jdbc, schema);
+        String id = "p-priced";
+        repository.replaceOutingFacts(id, new OutingVenueFacts(30, true, 70000));
+        var place = inputs.page("", 20).places().stream().filter(p -> p.placeId().equals(id)).findFirst().orElseThrow();
+        assertThat(place.capacity()).isEqualTo(30);
+        assertThat(place.areaName()).isEqualTo("Quận 1");
+        assertThat(place.wheelchairAccessible()).isTrue();
+        assertThat(place.maxSpendPerPerson()).isEqualTo(70000);
+
+        repository.replaceOutingFacts(id, new OutingVenueFacts(null, null, null));
+        var revoked = inputs.page("", 20).places().stream().filter(p -> p.placeId().equals(id)).findFirst().orElseThrow();
+        assertThat(revoked.capacity()).isNull();
+        assertThat(revoked.wheelchairAccessible()).isNull();
+        assertThat(revoked.maxSpendPerPerson()).isNull();
     }
 
     @Test
