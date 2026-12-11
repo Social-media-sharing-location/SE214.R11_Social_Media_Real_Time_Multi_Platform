@@ -12,8 +12,9 @@ import httpx
 from fastapi import FastAPI
 
 from app import access_log, eureka, migrations
-from app.ai import build_providers
+from app.ai import build_identity_hint_detector, build_providers
 from app.ai.base import AspectExtractor, EmbeddingProvider
+from app.ai.http import make_client
 from app.analysis.canonicalizer import AspectCanonicalizer
 from app.analysis.claims import AnalysisClaims
 from app.analysis.service import ReviewAnalysisService
@@ -41,6 +42,9 @@ from app.recommendations.proactive_store import ProactiveStore
 from app.recommendations.router import router as recommendation_router
 from app.recommendations.service import RecommendationService
 from app.recommendations.store import RecommendationStore
+from app.review_assist.privacy import ReviewPrivacyService
+from app.review_assist.router import router as review_assist_router
+from app.review_assist.service import ReviewAssistService
 from app.taste.router import router as taste_router
 from app.taste.service import TasteProfileService
 from app.training.logistic import fit_weights
@@ -71,15 +75,19 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        # Luồng: 1. Chuẩn bị DB và client. 2. Khởi tạo dịch vụ. 3. Chạy và dọn tài nguyên khi dừng.
+        # Bước 1: Dùng cùng HTTP client cho các adapter AI trong vòng đời ứng dụng.
         migrations.upgrade_to_head(settings.database_url())  # like Flyway: schema is current before serving
         engine = make_engine(settings.database_url())
         sessions = make_session_factory(engine)
-        extractor, embeddings = ai or build_providers(settings)
+        ai_http = make_client(settings)
+        extractor, embeddings = ai or build_providers(settings, ai_http)
         post_http = httpx.Client(
             timeout=httpx.Timeout(settings.post_service_read_timeout, connect=settings.post_service_connect_timeout)
         )
         directory = eureka.ServiceDirectory(settings, post_http)
 
+        # Bước 2: Gắn dịch vụ vào app, trong đó cảnh báo nhận dạng chỉ cần adapter AI.
         canonicalizer = AspectCanonicalizer(sessions, embeddings)
         claims = AnalysisClaims(sessions, timedelta(seconds=settings.taste_analysis_claim_timeout_seconds))
         analysis = ReviewAnalysisService(
@@ -87,6 +95,8 @@ def create_app(
         )
         taste_input = post_service or PostTasteClient(post_http, directory.post_service_url)
         post_catalog = PostRecommendationClient(post_http, directory.post_service_url)
+        app.state.review_assist_service = ReviewAssistService(extractor, post_catalog, taste_input)
+        app.state.review_privacy_service = ReviewPrivacyService(build_identity_hint_detector(settings, ai_http))
         catalog = place_input or post_catalog
         relationship_input = relationships or UserRecommendationClient(
             post_http, lambda: directory.resolve("USER-SERVICE")
@@ -124,6 +134,7 @@ def create_app(
             active_model.get,
         )
         app.state.proactive_service = proactive
+        # Bước 3: Đăng ký dịch vụ, chạy worker và đóng client khi ứng dụng dừng.
         registration = await eureka.register(settings) if settings.eureka_enabled else None
         stop = Event()
         workers = []
@@ -148,6 +159,7 @@ def create_app(
             if registration is not None:
                 await registration.stop()
             post_http.close()
+            ai_http.close()
             engine.dispose()
 
     app = FastAPI(title="recommendation-service", lifespan=lifespan)
@@ -156,6 +168,7 @@ def create_app(
     app.include_router(outing_router)
     app.include_router(recommendation_router)
     app.include_router(recommendation_internal_router)
+    app.include_router(review_assist_router)
     app.include_router(training_router)
 
     @app.get("/actuator/health")

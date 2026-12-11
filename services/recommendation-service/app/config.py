@@ -46,7 +46,7 @@ class Settings(BaseSettings):
     # AI provider (Strategy: gemini | openai). Without a key nothing new is analysed (aiConfigured=false).
     ai_provider: Literal["gemini", "openai"] = "gemini"
     ai_connect_timeout: float = 5.0
-    ai_read_timeout: float = 30.0
+    ai_read_timeout: float = 8.0
     gemini_api_key: str = ""
     gemini_chat_model: str = "gemini-3.5-flash-lite"
     gemini_embedding_model: str = "gemini-embedding-001"

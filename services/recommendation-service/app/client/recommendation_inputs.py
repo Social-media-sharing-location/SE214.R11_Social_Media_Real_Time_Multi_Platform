@@ -10,6 +10,7 @@ import httpx
 from pydantic import Field
 
 from app.client.post_service import AttributeAnswer, TasteReview, _Dto
+from app.errors import ApiError
 
 
 class PlaceReview(_Dto):
@@ -92,6 +93,14 @@ class PublishedPostReply(_Dto):
     data: PublishedPost
 
 
+class PlaceCategory(_Dto):
+    primary_category_id: str = Field(min_length=1)
+
+
+class PlaceCategoryReply(_Dto):
+    data: PlaceCategory
+
+
 class RecommendationInputUnavailableError(Exception):
     """A dependency could not provide a valid snapshot."""
 
@@ -110,6 +119,22 @@ class PostRecommendationClient:
     def __init__(self, http: httpx.Client, base_url: Callable[[], str]) -> None:
         self._http = http
         self._base_url = base_url
+
+    def place_category(self, place_id: str, viewer_id: str) -> str:
+        # Place detail enforces the same visibility check as /attributes and includes the primary category id.
+        try:
+            response = self._http.get(
+                f"{self._base_url()}/api/places/{quote(place_id, safe='')}", headers={"X-User-Id": viewer_id}
+            )
+            response.raise_for_status()
+            return PlaceCategoryReply.model_validate(response.json()).data.primary_category_id
+        except httpx.HTTPStatusError as failure:
+            status = failure.response.status_code
+            if status in {401, 403, 404}:
+                raise ApiError(status, "Không thể truy cập địa điểm") from failure
+            raise RecommendationInputUnavailableError(type(failure).__name__) from failure
+        except Exception as failure:
+            raise RecommendationInputUnavailableError(type(failure).__name__) from failure
 
     def places(self) -> Iterator[PlaceInput]:
         try:

@@ -38,6 +38,7 @@ import { useSocial } from "@/components/social-provider";
 import type { ApiError } from "@/lib/api-client";
 import { PlaceTargetPicker } from "@/components/place-target-picker";
 import { DeepReviewSection } from "@/components/deep-review-section";
+import { ReviewAiAssist } from "@/components/review-ai-assist";
 import { emojiGroups, normalize } from "@/lib/data";
 import { DEFAULT_LOCALE, resolveLocaleTools, translate, type CopyKey, type Locale } from "@/lib/i18n";
 import type { Attachment } from "@/lib/types";
@@ -309,6 +310,8 @@ export function Composer({
   } = social;
   const [expanded, setExpanded] = useState(initialExpanded);
   const [publishing, setPublishing] = useState(false);
+  const [deepReviewExpanded, setDeepReviewExpanded] = useState(false);
+  const [reviewAiUnavailable, setReviewAiUnavailable] = useState(false);
   const publishingRef = useRef(false);
   const { text, attachments, audience: selectedAudience } = composerDraft;
   const postType: PostType = composerDraft.postType ?? "SHARE";
@@ -342,6 +345,11 @@ export function Composer({
       };
     });
   const targetPlace = target?.kind === "place" ? target.place : null;
+  const reviewCategoryId = targetCategoryId(target);
+  // The section used to reset when it unmounted, including when the draft is cleared.
+  if (deepReviewExpanded && (!visible || !expanded || postType !== "REVIEW" || !reviewCategoryId)) {
+    setDeepReviewExpanded(false);
+  }
   const targetClosedHard = isPlaceInteractionClosed(targetPlace);
   const targetTempClosed = Boolean(targetPlace && !targetClosedHard && targetPlace.businessStatus === "TEMPORARILY_CLOSED");
   const reviewTabBlocked = targetTempClosed || targetClosedHard;
@@ -470,6 +478,7 @@ export function Composer({
     setPostType("SHARE");
     setAuthorScore(null);
     setAttributes([]);
+    setReviewAiUnavailable(false);
     setComposerDraft((draft) => ({ ...draft, target: null }));
     selection.current = { start: 0, end: 0 };
   }
@@ -923,11 +932,13 @@ export function Composer({
                 )}
 
                 {postType === "REVIEW" ? (
-                  targetCategoryId(target) ? (
+                  reviewCategoryId ? (
                     <DeepReviewSection
-                      categoryId={targetCategoryId(target)}
+                      categoryId={reviewCategoryId}
                       rows={attributes}
                       onChange={setAttributes}
+                      expanded={deepReviewExpanded}
+                      onExpandedChange={setDeepReviewExpanded}
                       disabled={publishing}
                       locale={locale}
                     />
@@ -942,6 +953,23 @@ export function Composer({
                   <p className="text-xs m-0" style={{ color: "var(--text-sub)" }}>
                     {t("composer.shareModeNote")}
                   </p>
+                )}
+
+                {postType === "REVIEW" && (
+                  <ReviewAiAssist
+                    key={JSON.stringify([targetPlace?.id, reviewCategoryId, text, audience])}
+                    placeId={targetPlace?.id ?? null}
+                    categoryId={reviewCategoryId}
+                    content={text}
+                    friends={audience === "Friends"}
+                    rows={attributes}
+                    onChange={setAttributes}
+                    onApplied={() => setDeepReviewExpanded(true)}
+                    unavailable={reviewAiUnavailable}
+                    onUnavailable={() => setReviewAiUnavailable(true)}
+                    disabled={publishing || reviewTabBlocked}
+                    locale={locale}
+                  />
                 )}
 
                 {targetTempClosed && (
