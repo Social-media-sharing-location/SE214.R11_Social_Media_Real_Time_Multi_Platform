@@ -589,6 +589,7 @@ const VI_DICTIONARY = {
   // SE214-59 Advanced Admin Dashboard
   "nav.adminDashboard": "Quản trị",
   "nav.forYou": "Khám phá cho bạn",
+  "nav.outings": "Chọn quán cùng bạn",
   "forYou.title": "Khám phá cho bạn",
   "forYou.intent": "Hôm nay bạn muốn…",
   "forYou.intent.study": "Học bài",
@@ -1401,6 +1402,7 @@ const EN_DICTIONARY: Record<CopyKey, string> = {
   // SE214-59 Advanced Admin Dashboard
   "nav.adminDashboard": "Admin Hub",
   "nav.forYou": "Explore for you",
+  "nav.outings": "Choose a place together",
   "forYou.title": "Explore for you",
   "forYou.intent": "What are you in the mood for?",
   "forYou.intent.study": "Study",
