@@ -1,6 +1,6 @@
 """Clients · downstream data models · validate place and post responses before tools consume them."""
 
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 from pydantic.alias_generators import to_camel
@@ -12,6 +12,7 @@ _IDENTIFIER_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9_-]{0,254}$"
 Identifier = Annotated[str, Field(pattern=_IDENTIFIER_PATTERN)]
 Rating = Annotated[float, Field(ge=0, le=5)]
 Count = Annotated[int, Field(ge=0)]
+CategoryId = Literal["cafe", "restaurant-food", "fashion-store"]
 
 
 class ServiceData(BaseModel):
@@ -40,6 +41,8 @@ class Place(ServiceData):
 
 class Location(BaseModel):
     address: str | None = Field(default=None, max_length=400)
+    latitude: float | None = Field(default=None, ge=-90, le=90)
+    longitude: float | None = Field(default=None, ge=-180, le=180)
 
 
 class CatalogPlace(Place):

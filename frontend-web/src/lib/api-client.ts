@@ -88,6 +88,12 @@ export class ApiClient {
       }
     } catch { this.setSession(null); }
   }
+  async refreshAfterUnauthorized(accessToken: string | undefined, epoch: number) {
+    if (epoch !== this.epoch) throw new SessionChangedError();
+    // Another request may have refreshed this token while the 401 was in flight.
+    if (this.session && accessToken === this.session.accessToken) await this.refresh();
+    if (epoch !== this.epoch) throw new SessionChangedError();
+  }
   async requestBlob(path: string, options: { signal?: AbortSignal } = {}): Promise<Blob> {
     if (!/^\/api\/media\/[a-zA-Z0-9-]+\/content\/[a-zA-Z0-9_-][a-zA-Z0-9._-]*$/.test(path)) throw new ApiError("Đường dẫn media không hợp lệ.", 0);
     const epoch = this.epoch;
@@ -103,8 +109,7 @@ export class ApiClient {
       if (epoch !== this.epoch) { await response.body?.cancel(); throw new SessionChangedError(); }
       if (response.status === 401) {
         await response.body?.cancel();
-        if (accessToken === this.session?.accessToken) await this.refresh();
-        if (epoch !== this.epoch) throw new SessionChangedError();
+        await this.refreshAfterUnauthorized(accessToken, epoch);
         signal.throwIfAborted();
         response = await fetchMedia();
       }
@@ -207,8 +212,7 @@ export class ApiClient {
     }
     if (epoch !== this.epoch) throw new SessionChangedError();
     if (response.status === 401 && !anonymous && retryAuth && this.session) {
-      if (accessToken === this.session.accessToken) await this.refresh();
-      if (epoch !== this.epoch) throw new SessionChangedError();
+      await this.refreshAfterUnauthorized(accessToken, epoch);
       return this.request<T>(path, { ...options, retryAuth: false });
     }
     if (response.status === 204) return undefined as T;

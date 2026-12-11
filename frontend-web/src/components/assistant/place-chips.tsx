@@ -1,0 +1,37 @@
+/* Presentation · place results · link structured discovery results to place pages. */
+
+import Link from "next/link";
+import { ArrowUpRight } from "lucide-react";
+import type { ChatbotPlace } from "@/lib/chatbot-contract";
+import type { resolveLocaleTools } from "@/lib/i18n";
+import { categoryDisplayName } from "@/lib/place-contract";
+import styles from "./assistant.module.css";
+
+type LocaleTools = ReturnType<typeof resolveLocaleTools>;
+
+export function PlaceChips({ places, locale, t, numbers }: Pick<LocaleTools, "locale" | "t"> & {
+  places: ChatbotPlace[];
+  numbers: Intl.NumberFormat;
+}) {
+  if (!places.length) return null;
+  return <ul className={styles.places} aria-label={t("assistant.places")}>
+    {places.map(place => {
+      const category = place.categoryId ? categoryDisplayName(place.categoryId, locale) : null;
+      // Prefer the catalog area for a short label and use the address when it is missing.
+      const location = [category, place.area?.name || place.address].filter(Boolean).join(" · ");
+      return <li key={place.placeId}>
+        <Link className={styles.place} href={place.link}>
+          <strong>{place.name}<ArrowUpRight size={15} aria-hidden="true" /></strong>
+          {location && <span className={styles.meta}>{location}</span>}
+          <span className={styles.meta}>
+            {place.rating === null ? t("assistant.noRating") : `${numbers.format(place.rating)} ★`}
+            {" · "}{t("assistant.reviews", { count: numbers.format(place.reviewCount) })}
+          </span>
+          {place.aspects.length > 0 && <span className={styles.aspects}>
+            {place.aspects.slice(0, 3).map(({ label }, index) => <span key={index}>{label}</span>)}
+          </span>}
+        </Link>
+      </li>;
+    })}
+  </ul>;
+}

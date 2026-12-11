@@ -29,6 +29,8 @@ Runner reset fixture và mở Chrome profile mới cho từng module. Mỗi modu
 
 Default suite gồm posts, screens, chat, password reset, private media và proposals. Chạy riêng proposals bằng `rtk proxy python tests/run_connected.py test_connected_proposals`. Xem [hợp đồng mock](../PROPOSALS_MOCK_CONTRACT.md) để biết payload, lỗi và các ca nghiệm thu.
 
+`test_connected_assistant` mở `/assistant` từ thanh điều hướng và dùng `POST /api/chatbot/messages` của fixture để kiểm tra HTTP 429, streaming SSE, Dừng, tải lại hội thoại và bảng so sánh ở 375px và 1280px. Chạy riêng bằng `python tests/run_connected.py test_connected_assistant`.
+
 Trên Windows runner dừng đúng cây tiến trình Chrome do nó tạo trước khi xóa profile. Sau khi process đã thoát, cleanup chỉ retry lỗi khóa file Windows 5/32, tối đa 20 lần (100ms giữa các lần); hết giới hạn hoặc lỗi khác vẫn fail. Không kill Chrome hay process không thuộc runner.
 Chrome có tối đa 45 giây để ghi `DevToolsActivePort` và cung cấp page có WebSocket qua endpoint DevTools. Runner thăm dò tín hiệu sẵn sàng, không khởi động lại browser hoặc chạy lại tour để che lỗi. Profile mới bỏ qua first-run/default-browser prompts; Chrome thoát sớm sẽ fail ngay kèm exit code. Khi thất bại, stderr (tối đa 8000 byte cuối) được in vào log CI trước khi dọn process/profile.
 

@@ -28,10 +28,13 @@ class PlaceFacts(Place):
 
 @dataclass
 class ToolResult:
-    kind: Literal["places", "comparison"] = "places"
+    kind: Literal["places", "comparison", "itinerary"] = "places"
     places: list[PlaceFacts] = field(default_factory=list)
     reviews: list[Review] = field(default_factory=list)
     error: str | None = None
+
+    def event_payload(self) -> dict[str, Any]:
+        return {"places": [place.payload() for place in self.places]}
 
     def model_text(self) -> str:
         if self.error:

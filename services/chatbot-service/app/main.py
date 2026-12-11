@@ -1,0 +1,118 @@
+"""Composition · app wiring · connect adapters, policies, agent and routes at startup."""
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from functools import partial
+
+import httpx
+from fastapi import FastAPI
+from redis.asyncio import Redis
+
+from app import eureka
+from app.agent.loop import Agent
+from app.chat.router import router
+from app.clients.http import ServiceReader
+from app.clients.post_service import PostService
+from app.clients.recommendation_service import RecommendationService
+from app.config import Settings
+from app.llm.base import ChatModel
+from app.llm.decorators import CostTracking, Fallback, Retry
+from app.llm.gemini import GeminiChat
+from app.llm.openai import OpenAIChat
+from app.quota.budget import TokenBudget
+from app.safety.chain import Chain
+from app.safety.input_filters import DailyBudget, HistorySanitizer, MessageLength
+from app.safety.output_filters import GroundedNumbers, PlaceLinks, PlaceMentions, ReviewAttribution
+from app.tools.base import ToolRegistry
+from app.tools.compare_places import ComparePlaces
+from app.tools.my_recommendations import MyRecommendations
+from app.tools.place_details import PlaceDetails
+from app.tools.plan_itinerary import PlanItinerary
+from app.tools.search_places import SearchPlaces
+
+
+def _model(settings: Settings, http: httpx.AsyncClient) -> ChatModel | None:
+    gemini_key = settings.gemini_api_key.get_secret_value().strip()
+    if not gemini_key:
+        return None
+    model: ChatModel = Retry(GeminiChat(http, gemini_key, settings.gemini_chat_model))
+    if key := settings.openai_api_key.get_secret_value().strip():
+        model = Fallback(model, Retry(OpenAIChat(http, key, settings.openai_chat_model)))
+    return CostTracking(model, settings.chatbot_model_prices)
+
+
+def create_app(
+    settings: Settings | None = None,
+    *,
+    chat_model: ChatModel | None = None,
+    redis_client: Redis | None = None,
+    service_transport: httpx.AsyncBaseTransport | None = None,
+) -> FastAPI:
+    settings = settings or Settings()
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        async with (
+            httpx.AsyncClient(timeout=httpx.Timeout(5, connect=3), transport=service_transport) as downstream,
+            httpx.AsyncClient(timeout=httpx.Timeout(20, connect=5)) as providers,
+            Redis(
+                host=settings.redis_host,
+                port=settings.redis_port,
+                password=settings.redis_password.get_secret_value() or None,
+                socket_timeout=2,
+                socket_connect_timeout=2,
+            ) as redis,
+        ):
+            directory = eureka.ServiceDirectory(settings, downstream)
+            post = PostService(
+                ServiceReader(downstream, partial(directory.resolve, "POST-SERVICE", settings.post_service_url)),
+                ServiceReader(downstream, partial(directory.resolve, "USER-SERVICE", settings.user_service_url)),
+            )
+            recommendations = RecommendationService(
+                ServiceReader(
+                    downstream,
+                    partial(directory.resolve, "RECOMMENDATION-SERVICE", settings.recommendation_service_url),
+                )
+            )
+            model = chat_model or _model(settings, providers)
+            details = PlaceDetails(post, recommendations)
+            tools = ToolRegistry(
+                SearchPlaces(post),
+                details,
+                MyRecommendations(recommendations),
+                ComparePlaces(details),
+                PlanItinerary(post, recommendations),
+            )
+            app.state.chat_inputs = Chain(
+                MessageLength(settings.chatbot_message_limit),
+                DailyBudget(
+                    TokenBudget(
+                        redis_client if redis_client is not None else redis, settings.chatbot_daily_token_budget
+                    )
+                ),
+                HistorySanitizer(settings.chatbot_history_turns, settings.chatbot_history_text_limit),
+            )
+            app.state.chat_agent = (
+                Agent(model, tools, Chain(PlaceLinks(), GroundedNumbers(), PlaceMentions(), ReviewAttribution()))
+                if model
+                else None
+            )
+            registration = await eureka.register(settings) if settings.eureka_enabled else None
+            try:
+                yield
+            finally:
+                if registration is not None:
+                    await registration.stop()
+
+    app = FastAPI(title="chatbot-service", lifespan=lifespan, openapi_url="/v3/api-docs")
+    app.include_router(router)
+
+    @app.get("/actuator/health")
+    def health() -> dict[str, str]:
+        return {"status": "UP"}
+
+    @app.get("/actuator/info")
+    def info() -> dict[str, str]:
+        return {}
+
+    return app

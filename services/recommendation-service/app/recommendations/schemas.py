@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from pydantic.alias_generators import to_camel
 
 from app.recommendations.intents import Intent
@@ -16,12 +16,24 @@ class _Dto(BaseModel):
     model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
 
 
-class RecommendQuery(BaseModel):
+class RecommendQuery(_Dto):
     lat: float | None = Field(default=None, ge=-90, le=90)
     lng: float | None = Field(default=None, ge=-180, le=180)
     limit: int = Field(default=10, ge=1, le=30)
     intent: Intent | None = None
     locale: Locale = "vi"
+    category_id: str | None = Field(default=None, min_length=1, max_length=255)
+    place_ids: str | None = Field(default=None, min_length=1, max_length=50 * 256 - 1)
+
+    @field_validator("place_ids")
+    @classmethod
+    def _candidate_ids(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        ids = [item.strip() for item in value.split(",")]
+        if len(ids) > 50 or any(not item or len(item) > 255 for item in ids):
+            raise ValueError("placeIds must contain 1 to 50 comma-separated IDs")
+        return ",".join(ids)
 
     @model_validator(mode="after")
     def _paired_coordinates(self) -> "RecommendQuery":

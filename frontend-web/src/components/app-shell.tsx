@@ -22,6 +22,7 @@ import {
   Plus,
   ShieldCheck,
   Sparkles,
+  Bot,
   Store,
   X,
 } from "lucide-react";
@@ -116,6 +117,7 @@ const destinations: readonly (readonly [string, CopyKey, typeof Compass])[] = [
   ["", "nav.feed", Compass],
   ["places", "nav.places", MapPin],
   ["for-you", "nav.forYou", Sparkles],
+  ["assistant", "nav.assistant", Bot],
   ["outings", "nav.outings", Users],
   ["pages", "nav.pages", Store],
   ["messages", "nav.messages", Mail],
@@ -939,7 +941,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             </div>
           )}
 
-          {!isFeedRoute && section !== "for-you" && section !== "outings" && (
+          {!isFeedRoute && section !== "for-you" && section !== "assistant" && section !== "outings" && (
             <div className="flex items-center justify-between gap-3 flex-wrap">
               <div className="flex items-center gap-3 min-w-0">
                 {backHref && (

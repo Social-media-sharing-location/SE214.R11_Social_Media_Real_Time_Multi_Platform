@@ -221,6 +221,17 @@ spring:
                 redis-rate-limiter.replenishRate: ${RATE_LIMIT_RECOMMENDATION_REPLENISH:100}
                 redis-rate-limiter.burstCapacity: ${RATE_LIMIT_RECOMMENDATION_BURST:200}
                 key-resolver: "#{@userOrIpKeyResolver}"
+        - id: chatbot-service
+          uri: lb://CHATBOT-SERVICE
+          predicates:
+            - Path=/api/chatbot/**
+          filters:
+            # Keep the SSE response body on the gateway's streaming path.
+            - name: RequestRateLimiter
+              args:
+                redis-rate-limiter.replenishRate: ${RATE_LIMIT_CHATBOT_REPLENISH:2}
+                redis-rate-limiter.burstCapacity: ${RATE_LIMIT_CHATBOT_BURST:5}
+                key-resolver: "#{@userOrIpKeyResolver}"
 
         # ---------- Aggregated Swagger docs (one UI at /swagger-ui.html instead
         # of separate per-service ports) — each route proxies a single
@@ -300,6 +311,12 @@ spring:
             - Path=/docs/recommendation-service/v3/api-docs
           filters:
             - RewritePath=/docs/recommendation-service/v3/api-docs, /v3/api-docs
+        - id: chatbot-service-docs
+          uri: lb://CHATBOT-SERVICE
+          predicates:
+            - Path=/docs/chatbot-service/v3/api-docs
+          filters:
+            - RewritePath=/docs/chatbot-service/v3/api-docs, /v3/api-docs
 
 springdoc:
   swagger-ui:
@@ -329,6 +346,8 @@ springdoc:
         url: /docs/moderation-service/v3/api-docs
       - name: recommendation-service
         url: /docs/recommendation-service/v3/api-docs
+      - name: chatbot-service
+        url: /docs/chatbot-service/v3/api-docs
 
 jwt:
   secret: ${JWT_SECRET:change-this-social-app-jwt-secret-key-must-be-at-least-256-bits}
