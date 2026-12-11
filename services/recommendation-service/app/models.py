@@ -17,6 +17,7 @@ from sqlalchemy import (
     Index,
     Integer,
     String,
+    UniqueConstraint,
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
@@ -25,6 +26,90 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 class Base(DeclarativeBase):
     pass
+
+
+class GroupOuting(Base):
+    __tablename__ = "group_outing"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    creator_id: Mapped[str] = mapped_column(String(255))
+    criteria: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    revision: Mapped[int]
+    round_number: Mapped[int]
+    shortage: Mapped[str | None] = mapped_column(String(600))
+
+
+class OutingMember(Base):
+    __tablename__ = "outing_member"
+    __table_args__ = (
+        CheckConstraint("status in ('invited', 'joined', 'declined', 'withdrawn')", name="outing_member_status"),
+        Index("ix_outing_member_user", "user_id", "outing_id"),
+    )
+
+    outing_id: Mapped[UUID] = mapped_column(ForeignKey("group_outing.id", ondelete="CASCADE"), primary_key=True)
+    user_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    status: Mapped[str] = mapped_column(String(16))
+    use_taste_profile: Mapped[bool]
+    preferences: Mapped[list[str]] = mapped_column(JSONB)
+
+
+class OutingRound(Base):
+    __tablename__ = "outing_round"
+    __table_args__ = (
+        CheckConstraint("rule in ('consensus', 'majority')", name="outing_round_rule"),
+        CheckConstraint("status in ('open', 'needs_new_round', 'finalized')", name="outing_round_status"),
+        CheckConstraint("(status = 'finalized') = (result_place_id is not null)", name="outing_round_result"),
+    )
+
+    outing_id: Mapped[UUID] = mapped_column(ForeignKey("group_outing.id", ondelete="CASCADE"), primary_key=True)
+    number: Mapped[int] = mapped_column(primary_key=True)
+    status: Mapped[str] = mapped_column(String(24))
+    criteria: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    participant_ids: Mapped[list[str]] = mapped_column(JSONB)
+    options: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
+    rule: Mapped[str] = mapped_column(String(16))
+    min_responses: Mapped[int | None]
+    deadline: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    result_place_id: Mapped[str | None] = mapped_column(String(255))
+
+
+class OutingBallot(Base):
+    __tablename__ = "outing_ballot"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["outing_id", "round_number"], ["outing_round.outing_id", "outing_round.number"], ondelete="CASCADE"
+        ),
+        ForeignKeyConstraint(
+            ["outing_id", "user_id"], ["outing_member.outing_id", "outing_member.user_id"], ondelete="CASCADE"
+        ),
+    )
+
+    outing_id: Mapped[UUID] = mapped_column(primary_key=True)
+    round_number: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    option_ids: Mapped[list[str]] = mapped_column(JSONB)
+    any_option: Mapped[bool]
+
+
+class OutingNotification(Base):
+    __tablename__ = "outing_notification"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["outing_id", "recipient_id"], ["outing_member.outing_id", "outing_member.user_id"], ondelete="CASCADE"
+        ),
+        UniqueConstraint("outing_id", "round_number", "recipient_id", "kind", name="uq_outing_notification_event"),
+        Index("ix_outing_notification_pending", "occurred_at", postgresql_where=text("sent_at is null")),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    outing_id: Mapped[UUID]
+    round_number: Mapped[int]
+    recipient_id: Mapped[str] = mapped_column(String(255))
+    kind: Mapped[str] = mapped_column(String(16))
+    payload: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class CanonicalAspect(Base):

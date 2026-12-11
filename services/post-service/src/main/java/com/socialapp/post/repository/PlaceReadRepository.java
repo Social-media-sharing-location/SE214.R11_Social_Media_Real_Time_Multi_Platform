@@ -1,6 +1,7 @@
 package com.socialapp.post.repository;
 
 import com.socialapp.post.dto.AreaResponse;
+import com.socialapp.post.dto.OutingVenueFacts;
 import com.socialapp.post.dto.PlaceAttributesResponse;
 import com.socialapp.post.dto.PlaceResponse;
 import org.springframework.beans.factory.annotation.Value;
@@ -455,6 +456,14 @@ public class PlaceReadRepository {
         }
         ACCENTED = accented.toString();
         UNACCENTED = plain.toString();
+    }
+
+    public void replaceOutingFacts(String id, OutingVenueFacts facts) {
+        int changed = jdbc.update("update " + placesTable
+                + " set capacity = ?, wheelchair_accessible = ?, max_spend_per_person = ?, updated_at = current_timestamp"
+                + " where id = ? and record_status = 'ACTIVE' and merged_into_place_id is null",
+                facts.capacity(), facts.wheelchairAccessible(), facts.maxSpendPerPerson(), id);
+        if (changed == 0) throw new ResourceNotFoundException("Place not found");
     }
 
     public PlaceResponse update(String id, PlacePatchRequest patch) {

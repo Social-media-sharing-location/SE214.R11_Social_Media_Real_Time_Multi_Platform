@@ -148,3 +148,12 @@ test('collapsed category switch drops incompatible rows without suggesting until
   h.toggle();
   assert.deepEqual(copy(h.rows), [{ attributeId: 'style-variety', score: null }]);
 });
+
+test('a parent can open an empty deep review without adding a suggestion', () => {
+  const h = deepReviewHarness();
+  h.render({ expanded: false });
+  const nodes = h.render({ expanded: true });
+  assert.equal(nodes.find(node => node.props?.id === 'deepReviewToggle').props['aria-expanded'], true);
+  assert.equal(h.attributeRows().length, 0);
+  assert.deepEqual(h.changes, []);
+});

@@ -42,6 +42,7 @@ export function notificationHref(
     if (fanpageHref) return fanpageHref;
     return conversationPeer ? `/messages/${encodeURIComponent(conversationPeer)}` : "/messages";
   }
+  if (item.targetType === "OUTING") return id ? `/outings/${id}` : "/outings";
   if (item.targetType === "POST") return id ? `/post/${id}` : "/notifications";
   if (item.targetType === "PLACE") return id ? `/places/${id}` : "/notifications";
   if (item.targetType === "PROPOSAL") return "/proposals";

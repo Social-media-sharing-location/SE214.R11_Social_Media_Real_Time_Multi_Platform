@@ -107,6 +107,7 @@ function detailRoute(path: string) {
     section === "post" ||
     section === "profile" ||
     (section === "places" && !!segment) ||
+    (section === "outings" && !!segment) ||
     (section === "pages" && !!segment) ||
     (section === "messages" && !!segment)
   );
@@ -117,6 +118,7 @@ const destinations: readonly (readonly [string, CopyKey, typeof Compass])[] = [
   ["places", "nav.places", MapPin],
   ["for-you", "nav.forYou", Sparkles],
   ["assistant", "nav.assistant", Bot],
+  ["outings", "nav.outings", Users],
   ["pages", "nav.pages", Store],
   ["messages", "nav.messages", Mail],
   ["friends", "nav.friends", Users],
@@ -383,6 +385,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       return returnSource && !returnSource.startsWith("/pages/")
         ? returnSource
         : "/pages";
+    if (section === "outings" && pathname !== "/outings") return "/outings";
     if (section === "messages" && pathname !== "/messages") return "/messages";
     return null;
   })();
@@ -404,6 +407,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       {
         messages: t("messages.title"),
         friends: t("friends.title"),
+        outings: t("nav.outings"),
         notifications: t("notifications.title"),
         settings: t("settings.title"),
         profile: isSelf ? (locale === "en" ? "My profile" : "Trang cá nhân") : (locale === "en" ? "Profile" : "Hồ sơ"),
@@ -937,7 +941,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             </div>
           )}
 
-          {!isFeedRoute && section !== "for-you" && section !== "assistant" && (
+          {!isFeedRoute && section !== "for-you" && section !== "assistant" && section !== "outings" && (
             <div className="flex items-center justify-between gap-3 flex-wrap">
               <div className="flex items-center gap-3 min-w-0">
                 {backHref && (
@@ -1097,6 +1101,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 
             {(
               [
+                ["outings", "nav.outings", Users, 0],
                 ["friends", "nav.friends", Users, requests.length],
                 ["notifications", "nav.notifications", Bell, unreadNotifications],
                 ["proposals", "nav.proposals", MapPin, 0],

@@ -13,34 +13,40 @@ function firstUnselected(categoryId: string | null, rows: readonly DeepReviewDra
 
 /**
  * Progressive deep review (FR-14 / BR-31 / BR-41).
- * Collapsed by default; opening suggests exactly one attribute for the target's
- * `primaryCategoryId` with an unset score — never a default 3 stars.
+ * Collapsed by default. Toggling an empty section open suggests one attribute
+ * for the target's `primaryCategoryId` with an unset score.
  */
 export function DeepReviewSection({
   categoryId,
   rows,
   onChange,
+  expanded: controlledExpanded,
+  onExpandedChange,
   disabled,
   locale,
 }: {
   categoryId: string | null;
   rows: readonly DeepReviewDraftRow[];
   onChange: (next: DeepReviewDraftRow[]) => void;
+  expanded?: boolean;
+  onExpandedChange?: (expanded: boolean) => void;
   disabled?: boolean;
   locale?: Locale;
 }) {
   const safeLoc: Locale = typeof normalizeLocale === "function" ? normalizeLocale(locale) : DEFAULT_LOCALE;
   const isEn = safeLoc === "en";
-  const [expanded, setExpanded] = useState(false);
-  const previousCategory = useRef(categoryId);
+  const [internalExpanded, setInternalExpanded] = useState(false);
+  const expanded = controlledExpanded ?? internalExpanded;
+  const previousSection = useRef({ categoryId, expanded });
 
   useEffect(() => {
-    if (previousCategory.current === categoryId) return;
-    previousCategory.current = categoryId;
+    const previous = previousSection.current;
+    previousSection.current = { categoryId, expanded };
+    if (previous.categoryId === categoryId) return;
     const allowed = new Set(attributesForCategory(categoryId).map(attribute => attribute.id));
     const kept = rows.filter(row => allowed.has(row.attributeId));
     const dropped = kept.length !== rows.length;
-    const suggestion = expanded ? firstUnselected(categoryId, kept) : null;
+    const suggestion = expanded && previous.expanded ? firstUnselected(categoryId, kept) : null;
     const next = suggestion ? [...kept, { attributeId: suggestion, score: null }] : kept;
     if (dropped || next.length !== rows.length) onChange(next);
   }, [categoryId, expanded, rows, onChange]);
@@ -56,7 +62,8 @@ export function DeepReviewSection({
 
   function toggle() {
     const opening = !expanded;
-    setExpanded(opening);
+    if (controlledExpanded === undefined) setInternalExpanded(opening);
+    onExpandedChange?.(opening);
     if (opening && rows.length === 0) {
       const suggestion = firstUnselected(categoryId, rows);
       if (suggestion) update([{ attributeId: suggestion, score: null }]);

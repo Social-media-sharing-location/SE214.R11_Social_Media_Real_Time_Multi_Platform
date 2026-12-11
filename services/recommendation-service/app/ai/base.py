@@ -47,6 +47,17 @@ class AspectExtractor(Protocol):
         ...
 
 
+class IdentityHintDetector(Protocol):
+    """Asks an LLM for raw JSON describing potentially identifying details in a review."""
+
+    @property
+    def configured(self) -> bool: ...
+
+    def detect(self, review_content: str) -> str:
+        """Send only the review content as caller data (NFR-10). Raise AiProviderError on vendor failure."""
+        ...
+
+
 class EmbeddingProvider(Protocol):
     """Text embeddings, for the same reason as ``AspectExtractor``."""
 

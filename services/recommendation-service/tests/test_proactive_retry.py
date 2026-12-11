@@ -231,13 +231,13 @@ def test_migration_0006_applies_on_top_of_0005(engine, settings):
             connection.execute(
                 text("insert into proactive_place_approval (place_id, approved_at) values ('migration-test', now())")
             )
+        command.upgrade(config, "0006")
+        assert inspect(engine).get_pk_constraint("proactive_place_retry")["constrained_columns"] == ["place_id"]
+        with engine.begin() as connection:
+            assert connection.scalar(text("select version_num from alembic_version")) == "0006"
+            approval = connection.scalar(
+                text("delete from proactive_place_approval where place_id = 'migration-test' returning place_id")
+            )
+            assert approval == "migration-test"
     finally:
         upgrade_to_head(url)
-
-    assert inspect(engine).get_pk_constraint("proactive_place_retry")["constrained_columns"] == ["place_id"]
-    with engine.begin() as connection:
-        assert connection.scalar(text("select version_num from alembic_version")) == "0006"
-        approval = connection.scalar(
-            text("delete from proactive_place_approval where place_id = 'migration-test' returning place_id")
-        )
-        assert approval == "migration-test"

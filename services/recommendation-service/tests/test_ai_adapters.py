@@ -7,7 +7,7 @@ import httpx
 import pytest
 import respx
 
-from app.ai import build_providers, prompt
+from app.ai import build_providers, http, prompt
 from app.ai.base import AiProviderError, AttributeOption
 from app.ai.gemini import BASE_URL as GEMINI_URL
 from app.ai.gemini import GeminiAspectExtractor, GeminiEmbeddingProvider
@@ -81,7 +81,8 @@ def test_openai_embedding_reads_the_vector() -> None:
 
 
 @respx.mock
-def test_vendor_failure_becomes_an_ai_provider_error_without_leaking_content_or_key() -> None:
+def test_vendor_failure_becomes_an_ai_provider_error_without_leaking_content_or_key(monkeypatch) -> None:
+    monkeypatch.setattr(http, "sleep", lambda _: None)
     respx.post(f"{GEMINI_URL}/models/{SETTINGS.gemini_chat_model}:generateContent").respond(500, text=REVIEW)
 
     with pytest.raises(AiProviderError) as failure:

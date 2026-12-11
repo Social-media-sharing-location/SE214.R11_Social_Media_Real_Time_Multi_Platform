@@ -794,6 +794,29 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
       }
     }
     const pair = item => item.targetType === (body.targetType || query.get('targetType')) && item.targetId === (body.targetId || query.get('targetId')) && item.userId === actor;
+    if (path === '/api/recommendations/review-assist/scores' && method === 'POST') {
+      valid(typeof body.placeId === 'string' && body.placeId.trim(), 'placeId is required');
+      valid(typeof body.content === 'string' && body.content.trim(), 'content is required');
+      const place = state.places.find(item => item.id === body.placeId && (item.recordStatus || 'ACTIVE') === 'ACTIVE');
+      valid(place, 'Không tìm thấy địa điểm', 404);
+      if (place.primaryCategoryId !== 'cafe') return [];
+
+      const examples = [
+        { attributeId: 'quiet-space', suggestedScore: 1, phrase: /quán ồn/iu },
+        { attributeId: 'drink-quality', suggestedScore: 5, phrase: /cà phê ngon/iu },
+      ];
+      return examples.flatMap(({ attributeId, suggestedScore, phrase }) => {
+        const evidence = body.content.match(phrase)?.[0];
+        return evidence ? [{ attributeId, attributeName: ATTRIBUTE_LABELS[attributeId], suggestedScore, evidence }] : [];
+      });
+    }
+    if (path === '/api/recommendations/review-assist/privacy' && method === 'POST') {
+      valid(typeof body.content === 'string', 'content must be a string');
+      valid(['PUBLIC', 'FRIENDS'].includes(body.visibility), 'visibility must be PUBLIC or FRIENDS');
+      if (body.visibility === 'PUBLIC') return [];
+      const evidence = body.content.match(/mình là nhân viên ca tối ở đây/iu)?.[0];
+      return evidence ? [{ kind: 'WORKPLACE', evidence }] : [];
+    }
     if (path === '/api/auth/me' && method === 'GET') { const account = accounts.find(item => item.id === actor); return { id: actor, email: account.email, roles: [account.role], status: state.accountStatuses[actor] || 'ACTIVE' }; }
     if ((match = path.match(/^\/api\/auth\/admin\/accounts\/([^/]+)\/(ban|unban)$/)) && method === 'PUT') {
       const targetAccountId = decodeURIComponent(match[1]);

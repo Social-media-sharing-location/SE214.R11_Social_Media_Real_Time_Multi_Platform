@@ -2,6 +2,12 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { notificationHref } from '../src/lib/notification-link.ts';
 
+test('outing notifications open the member view and respect an access restriction', () => {
+  const item = { type: 'OUTING', targetType: 'OUTING', targetId: 'group 1' };
+  assert.equal(notificationHref(item), '/outings/group%201');
+  assert.equal(notificationHref({ ...item, restricted: true }), '/notifications');
+});
+
 test('restricted notifications never link to the withheld content', () => {
   assert.equal(notificationHref({ type: 'TAG', targetType: null, targetId: null, restricted: true }), '/notifications');
   // Even if a stale client still had the ids, the restricted flag wins.
