@@ -29,6 +29,10 @@ from app.client.recommendation_inputs import (
 from app.config import Settings, get_settings
 from app.db import SessionFactory, make_engine, make_session_factory
 from app.errors import install_error_handlers
+from app.outings.notifications import OutingNotificationWorker, OutingOutbox
+from app.outings.ranking import OutingRanker
+from app.outings.router import router as outing_router
+from app.outings.service import OutingService
 from app.recommendations.candidates import Composite, Friends, Nearby, NewPlaces, Quality, TasteMatch
 from app.recommendations.internal_router import router as recommendation_internal_router
 from app.recommendations.place_profiles import PlaceProfiles
@@ -105,6 +109,9 @@ def create_app(
             store,
             active_model.get,
         )
+        app.state.outing_service = OutingService(
+            sessions, relationship_input, OutingRanker(catalog, taste, profiles, store, active_model.get)
+        )
         proactive_store = ProactiveStore(sessions)
         proactive = ProactiveRecommendations(
             proactive_store,
@@ -119,7 +126,7 @@ def create_app(
         app.state.proactive_service = proactive
         registration = await eureka.register(settings) if settings.eureka_enabled else None
         stop = Event()
-        worker = None
+        workers = []
         if settings.kafka_enabled:
             dispatcher = TopicDispatcher()
             dispatcher.subscribe(PLACE_MODERATION, proactive.moderation)
@@ -127,13 +134,17 @@ def create_app(
             kafka = ProactiveKafka(
                 settings.kafka_bootstrap_servers, dispatcher, proactive.deliver_next, proactive.retry_next
             )
-            worker = asyncio.create_task(asyncio.to_thread(kafka.run, stop))
+            outing_worker = OutingNotificationWorker(settings.kafka_bootstrap_servers, OutingOutbox(sessions))
+            workers = [
+                asyncio.create_task(asyncio.to_thread(kafka.run, stop)),
+                asyncio.create_task(asyncio.to_thread(outing_worker.run, stop)),
+            ]
         try:
             yield
         finally:
-            if worker is not None:
+            if workers:
                 stop.set()
-                await worker
+                await asyncio.gather(*workers)
             if registration is not None:
                 await registration.stop()
             post_http.close()
@@ -142,6 +153,7 @@ def create_app(
     app = FastAPI(title="recommendation-service", lifespan=lifespan)
     install_error_handlers(app)
     app.include_router(taste_router)
+    app.include_router(outing_router)
     app.include_router(recommendation_router)
     app.include_router(recommendation_internal_router)
     app.include_router(training_router)

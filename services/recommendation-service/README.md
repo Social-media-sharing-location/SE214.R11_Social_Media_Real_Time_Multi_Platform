@@ -192,3 +192,39 @@ Keys come only from the environment and are never logged.
   Với `PostCreatedEvent`, ID bài viết định danh lượt đăng. Offset chỉ commit sau giao dịch PostgreSQL.
   Outbox giữ nguyên `eventId` khi gửi lại và đặt `sent_at` sau khi nhận ACK. notification-service dùng
   `eventId` chống trùng và hiển thị thông báo trên trang quán.
+
+## SE214-99 · Chọn quán theo nhóm
+
+Các API thêm dưới `/api/recommendations/outings` dùng danh tính từ gateway và trả dữ liệu trong trường `data`.
+
+| Thao tác | API |
+|---|---|
+| Tạo và mời bạn đã kết bạn | `POST /` với `{inviteeIds, criteria}` |
+| Xem danh sách và chi tiết | `GET /` với `limit`, `offset` hoặc `GET /{id}` |
+| Phản hồi lời mời và sở thích cho buổi này | `POST /{id}/membership` với `{status, useTasteProfile?, preferences?}` |
+| Mở lượt bình chọn | `POST /{id}/rounds` với `{criteria?, rule?, minResponses?, deadline?}` |
+| Gửi hoặc sửa phiếu | `PUT /{id}/rounds/{number}/ballot` với `{optionIds, anyOption}` |
+| Gia hạn hoặc chốt | `PATCH /{id}/rounds/{number}/deadline` với `{deadline}` hoặc `POST /{id}/rounds/{number}/finalize` |
+
+`criteria` gồm `purpose`, `area`, `scheduledAt`, `expectedSize`, `budgetPerPerson`,
+`requireCapacity` và `requireWheelchair`. Post-service cung cấp trạng thái, khu vực và các dữ kiện đã xác minh.
+Admin cập nhật `capacity`, `wheelchairAccessible` và `maxSpendPerPerson` tại `PUT /api/places/{id}/outing-facts`.
+Yêu cầu bắt buộc cần dữ liệu xác nhận. Ngân sách dùng mức trần đã xác minh hoặc giới hạn trên của hạng giá đã công bố.
+Giờ mở cửa chưa có dữ liệu xác minh nên thẻ nhắc nhóm xác nhận với quán vào giờ hẹn.
+
+- `app/outings/ranking.py` lọc trước, sau đó xếp hạng bằng mục đích, chất lượng địa điểm và các tín hiệu gu đã đồng ý.
+  Các khía cạnh có đánh giá công khai và phân tích đã lưu được dùng để tính điểm mà không cần gọi AI khi mở lượt.
+  Điểm ước tính kết hợp mức trung bình và mức của người ít phù hợp nhất. `coverageCount / participantCount` cho biết
+  bao nhiêu người có tín hiệu gu từ hồ sơ hoặc sở thích nhập riêng. `responseCount` đếm số người đã gửi phiếu.
+  Danh sách có tối đa ba quán. Khi chỉ có một quán hoặc không có quán đủ điều kiện, `shortage` giải thích tiêu chí cần xem lại.
+- `app/outings/service.py`, `views.py` và `voting.py` lưu tiêu chí, người tham gia và lựa chọn theo từng lượt.
+  Đồng thuận cần tất cả người tham gia chấp nhận cùng một quán. Đa số cần đủ `minResponses` và trên một nửa số người
+  đã phản hồi duyệt quán. Phiếu `anyOption` duyệt toàn bộ danh sách. Phiếu rỗng vẫn tính là một phản hồi.
+  Người vào muộn bình chọn từ lượt sau. Khi hòa, hệ thống bốc thăm giữa những quán đồng hạng dẫn đầu.
+- Alembic `0007` lưu cuộc hẹn, thành viên, lượt, phiếu và outbox PostgreSQL. Một giao dịch chốt kết quả và ghi thông báo.
+  `app/outings/notifications.py` gửi `invited`, `voting_opened` và `finalized` qua `outing-events`.
+  ID ổn định giúp notification-service chống trùng khi Kafka gửi lại. Thông báo dẫn đến trang cuộc hẹn, nơi thành viên
+  xem kết quả cùng đường dẫn địa điểm và bản đồ.
+
+Chạy `python -m pytest tests/test_outing_rules.py tests/test_outing_api.py --durations=0` để kiểm tra xếp hạng, quyền,
+thời hạn, luồng 2/3/8/30 thành viên và giao dịch chốt đồng thời trên PostgreSQL.
