@@ -106,6 +106,15 @@ class PlaceProfiles:
         labels = self._store.canonical_labels(set(keys))
         return [PublicAspectSummary(labels[key], praise[key], complaints[key]) for key in keys if key in labels]
 
+    def group_profiles(self, places: list[PlaceInput], blocked_ids: set[str]) -> dict[str, PlaceProfile]:
+        # A shared outing can only use attributable public reviews visible to everyone in the group.
+        # Reuse current analysis and structured answers so opening a round cannot start a catalog-wide AI refresh.
+        reviews = {place.place_id: public_reviews(place, blocked_ids) for place in places}
+        analyses = self._analysis.stored_analyses(
+            [place.taste_review(review) for place in places for review in reviews[place.place_id]]
+        )
+        return {place_id: _aggregate(rows, analyses) for place_id, rows in reviews.items()}
+
     def card_reviews(
         self, places: list[PlaceInput], blocked_ids: set[str], allowed_friends_reviews: set[str]
     ) -> dict[str, list[CardReview]]:

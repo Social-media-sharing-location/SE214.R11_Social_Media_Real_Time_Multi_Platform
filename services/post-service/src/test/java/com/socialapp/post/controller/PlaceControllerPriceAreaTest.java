@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.socialapp.common.dto.PageResponse;
 import com.socialapp.common.exception.GlobalExceptionHandler;
 import com.socialapp.post.dto.AreaResponse;
+import com.socialapp.post.dto.OutingVenueFacts;
 import com.socialapp.post.dto.PlacePatchRequest;
 import com.socialapp.post.dto.PlaceResponse;
 import com.socialapp.post.service.PlaceQueryService;
@@ -24,6 +25,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -39,6 +41,17 @@ class PlaceControllerPriceAreaTest {
                         new AreaController(placeQueryService))
                 .setControllerAdvice(new GlobalExceptionHandler())
                 .build();
+    }
+
+    @Test
+    void acceptsVerifiedVenueFactsAndRejectsInvalidCapacity() throws Exception {
+        var facts = new OutingVenueFacts(30, true, 70000);
+        when(placeQueryService.replaceOutingFacts("p1", facts)).thenReturn(facts);
+        mvc.perform(put("/api/places/p1/outing-facts").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"capacity\":30,\"wheelchairAccessible\":true,\"maxSpendPerPerson\":70000}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.capacity").value(30));
+        mvc.perform(put("/api/places/p1/outing-facts").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"capacity\":-1}")).andExpect(status().isBadRequest());
     }
 
     @Test
