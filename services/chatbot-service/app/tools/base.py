@@ -1,6 +1,7 @@
 """Tools · Command contract and registry · validate arguments and serialize facts for each model step."""
 
 import json
+import logging
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -12,6 +13,7 @@ from app.errors import DataUnavailableError
 from app.llm.base import ToolCall, ToolSpec
 
 _MODEL_TEXT_LIMIT = 12_000
+log = logging.getLogger(__name__)
 
 
 class Arguments(BaseModel):
@@ -98,3 +100,8 @@ class ToolRegistry:
             return await command.run(caller, args)
         except DataUnavailableError:
             return ToolResult(error="TOOL_DATA_UNAVAILABLE")
+        except Exception as failure:
+            # An unexpected bug (not a known downstream outage) is not something the model can recover from.
+            # Name the tool for diagnosis, log only the exception type (NFR-06), and let the chat route end the turn.
+            log.error("Tool %s crashed (%s)", call.name, type(failure).__name__)
+            raise

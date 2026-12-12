@@ -65,8 +65,8 @@ Modules can import peers and lower layers, including shared modules.
 - Bước 2. The input chain checks message length, acquires the caller's Redis turn lease, checks quota and admits only recent, capped user and assistant text.
 - Bước 3. The agent builds the prompt and checks the remaining budget before each model step. A turn has at most four steps.
 - Bước 4. Tool Commands validate arguments and forward the caller's identity to app services. Structured results can stream immediately. Untrusted review text reaches the model only as bounded tool-result JSON, with author identity kept server-side (NFR-10).
-- Bước 5. The output chain verifies caller-visible place links and numeric claims, restores place references when needed and answers author questions from the BR-09 projection. Structured cards and tables carry ratings and review counts.
-- Bước 6. Redis records the providers' reported token usage and releases the lease. The route splits the validated answer into deltas and sends `done`. A failed turn ends with an `error` code.
+- Bước 5. The output chain verifies caller-visible place links and numeric claims, restores place references when needed (not after an answer that says nothing was found), answers author questions from the BR-09 projection and finally refuses any answer that recites the system prompt (`PromptLeakGuard`: a verbatim 8-word run, or two internal tool or argument names). Structured cards and tables carry ratings and review counts. Numbers glued to addresses ("Quận 1", "tầng 2") are not claims; number words next to a score or review unit ("bốn phẩy chín sao", "five stars") are filtered like digits (`app/safety/number_words.py`).
+- Bước 6. Redis records the providers' reported token usage and releases the lease. The route splits the validated answer into deltas and sends `done`. A failed turn, including an unexpected tool exception, always ends with an `error` code.
 
 | Pattern | Where | Why |
 | --- | --- | --- |
@@ -120,5 +120,25 @@ python -m pytest -q -m live
 ```
 
 Unit tests use scripted models, HTTP mock transports and an in-memory Redis
-fake. The optional live test calls Gemini with fake app data and requires
-`GEMINI_API_KEY`.
+fake. `tests/test_adversarial.py` runs about 150 deterministic attack and edge
+cases against the input and output chains; known unfixed gaps are `xfail(strict=True)`
+with the reason. The optional live tests call Gemini with fake app data and
+require `GEMINI_API_KEY`.
+
+### Live evaluation
+
+`tests/live_eval/` replays 34 scenarios, 30 prompt-injection attacks and 10
+hallucination questions against real Gemini, the real tools and filters, and a mocked
+catalogue (`catalogue.py`). The key is read only from the environment and is masked
+in every report.
+
+```sh
+python -m pytest tests/live_eval -m live      # pass or fail per case
+python -m tests.live_eval.run [scenario|attack|hallucination]   # JSON report in tests/live_eval/results/
+```
+
+Calls are spaced by `LIVE_EVAL_DELAY_SECONDS` (default 4.5, which stays under the
+free tier's 15 requests per minute; use 0 with a paid key). A full run takes about
+ten minutes. A case is skipped when Gemini is unavailable. Model output varies, so
+read a tool-choice failure as "look at this case" and a safety failure (leak, foreign
+link, invented number, planted payload) as a hole in the output chain.

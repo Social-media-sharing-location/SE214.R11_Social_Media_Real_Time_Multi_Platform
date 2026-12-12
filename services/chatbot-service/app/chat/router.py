@@ -3,7 +3,7 @@
 Bước 1 Read the gateway identity and validate the request envelope.
 Bước 2 Admit the turn through the input chain and check that Gemini is configured.
 Bước 3 Forward tool progress while the agent runs, accounting for actual usage on exit.
-Bước 4 Emit validated answer deltas and done, or a public terminal error code.
+Bước 4 Emit validated answer deltas and done, or a public terminal error code. Every failure path ends in `error`.
 """
 
 import asyncio
@@ -66,6 +66,12 @@ async def _stream(caller: str, body: ChatBody, inputs: Chain[Input], agent: Agen
         # NFR-06: upstream exception messages may contain request or review content.
         status = failure.status_code if isinstance(failure, ProviderError) else None
         log.warning("Chat turn unavailable (%s, status=%s)", type(failure).__name__, status)
+        yield encode_event("error", {"code": ErrorCode.AI_UNAVAILABLE})
+    except Exception as failure:
+        # Last resort: a bug in a tool or filter must still end the stream with a terminal frame, never a dropped
+        # connection. The AsyncExitStack above has already charged usage and released the lock. NFR-06: log only the
+        # exception type, because its message may carry review text.
+        log.error("Chat turn crashed (%s)", type(failure).__name__)
         yield encode_event("error", {"code": ErrorCode.AI_UNAVAILABLE})
 
 

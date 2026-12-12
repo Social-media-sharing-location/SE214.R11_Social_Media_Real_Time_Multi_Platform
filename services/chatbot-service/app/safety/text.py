@@ -19,6 +19,12 @@ _INLINE_END = re.compile(rf"{_SENTENCE_END}$")
 _SENTENCE = re.compile(rf"\s*\S.*?(?:{_SENTENCE_END}[*_`]*(?=\s|$)|$)")
 # Matches folded "ban co muon". Skips "quan rat yen tinh".
 _FOLLOW_UP = re.compile(r"\b(?:neu ban|ban (?:co )?muon|cho minh biet|minh co the tim them)\b")
+# Matches folded "khong tim thay" and "couldn't find". Skips a plain recommendation like "ban co the thu quan nay".
+_NOTHING_FOUND = re.compile(
+    r"\b(?:(?:khong|chua) (?:tim (?:thay|duoc)|co (?:du lieu|thong tin|ket qua|quan|dia diem)|ton tai)|"
+    r"(?:could|can|did|do|does) ?(?:not|n['\u2019]?t) (?:find|have (?:any )?(?:data|information|results?))|"
+    r"unable to find|no (?:results?|such place|matching)|not found)\b"
+)
 # Matches "**" in "**Cafe**". Skips the single "*" in "*Cafe*".
 _INLINE_FORMAT_MARKER = re.compile(r"\*\*|__|`+")
 
@@ -92,3 +98,12 @@ def remaining_follow_up(answer: str) -> str:
         for sentence in sentences(line[line_body_start(line) :])
         if sentence.rstrip(" \t\"'”\u2019)*_`").endswith("?") or _FOLLOW_UP.search(fold(sentence))
     )
+
+
+def says_nothing_found(answer: str) -> bool:
+    """True for an answer such as "Mình không tìm thấy quán Highlands" that reports an empty or unrelated search.
+
+    A deliberately small phrase list (Vietnamese and English), matched on diacritic-free text. It is a heuristic:
+    an answer that names no place and does not use one of these phrases is still treated as having forgotten them.
+    """
+    return bool(_NOTHING_FOUND.search(fold(answer)))

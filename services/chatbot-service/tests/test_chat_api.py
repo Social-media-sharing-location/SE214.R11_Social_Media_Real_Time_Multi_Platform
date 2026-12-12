@@ -4,9 +4,12 @@ import re
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 
+import pytest
+
 from app.config import Settings
 from app.llm.base import ProviderError
 from app.llm.fake import FakeChat
+from app.tools.search_places import SearchPlaces
 from tests.helpers import answer, final_text, tool, turn
 
 
@@ -94,3 +97,30 @@ def test_personal_recommendations_forward_intent_without_review_preview(app_clie
     assert request.headers["X-User-Id"] == "friend"
     assert final_text(events) == prose
     assert "Excluded private preview" not in model.requests[1][0][-1].text
+
+
+@pytest.mark.parametrize("failure", [RuntimeError("secret review text"), ValueError("secret review text")])
+def test_unexpected_tool_exception_still_ends_with_error_frame(app_client, redis, monkeypatch, failure):
+    # C1: a bug inside a tool must not drop the stream, leak details, or skip charging and lock release.
+    async def crash(self, caller, arguments):
+        raise failure
+
+    monkeypatch.setattr(SearchPlaces, "run", crash)
+    model = FakeChat([tool("search_places", {}), answer("never reached")])
+    with app_client(model) as client:
+        events = turn(client, "Có quán nào gần đây?")
+    assert events[-1] == ("error", {"code": "AI_UNAVAILABLE"})
+    assert "secret" not in str(events)
+    assert list(redis.values.values()) == [20]  # the tool-call step was already paid for
+    assert not redis.active
+
+
+def test_model_exception_outside_known_errors_still_ends_with_error_frame(app_client, redis):
+    class Exploding:
+        async def chat(self, messages, tools):
+            raise KeyError("secret")
+
+    with app_client(Exploding()) as client:
+        events = turn(client, "Có quán nào gần đây?")
+    assert events == [("error", {"code": "AI_UNAVAILABLE"})]
+    assert not redis.active

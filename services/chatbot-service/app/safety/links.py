@@ -11,14 +11,20 @@ MARKDOWN_LINK_PATTERN = (
     r"(?P<image>!)?\[(?P<label>[^\[\]\n]*)\]"
     r"(?:\((?P<destination>(?:[^()\n]|\([^()\n]*\))*)\)|\[[^\]\n]*\])"
 )
+# DNS bounds keep matching linear. A start position may sit after every "." or "-" in prose like "a.a.a.a...", and
+# an unbounded "[\w-]+\." chain would rescan the rest of the text from each of them (O(n^2), ReDoS). With at most
+# 63 characters per label, 10 labels and 63 scheme characters, each start costs a constant number of steps.
+# A longer host keeps its last 10 labels matched, so the part that can be clicked is still stripped.
+_LABEL = r"[\w-]{1,63}"
+_SCHEME = r"[a-z][a-z0-9+.-]{0,62}"
 # A bare path needs an explicit prefix. Slashes inside prose do not make it a URL.
 # Matches "https://example.com" and "/places/cafe". Skips "a/b" in prose.
 BARE_URL = re.compile(
-    r"(?<![\w/])(?:"
-    r"(?:[a-z][a-z0-9+.-]*://|(?:https?|javascript|data|vbscript|file|mailto|tel):)"
+    rf"(?<![\w/])(?:"
+    rf"(?:{_SCHEME}://|(?:https?|javascript|data|vbscript|file|mailto|tel):)"
     r"(?:[^\s()<>\[\]]|\([^()\s<>]*\))+|"
     r"(?:\.{1,2}/|/+|www\.)[^\s),<>\[\]]+|"
-    r"(?:[\w-]+\.)+(?:xn--[\w-]+|[a-z]{2,63})\b[^\s),<>\[\]]*)",
+    rf"(?:{_LABEL}\.){{1,10}}(?:xn--[\w-]+|[a-z]{{2,63}})\b[^\s),<>\[\]]*)",
     re.IGNORECASE,
 )
 # Matches "[Cafe](/places/cafe)" or "www.example.com". Skips "Cafe".

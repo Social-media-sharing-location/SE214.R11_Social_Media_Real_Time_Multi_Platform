@@ -10,6 +10,7 @@ from redis.asyncio import Redis
 
 from app import eureka
 from app.agent.loop import Agent
+from app.agent.prompts import SYSTEM_PROMPT
 from app.chat.router import router
 from app.clients.http import ServiceReader
 from app.clients.post_service import PostService
@@ -22,7 +23,7 @@ from app.llm.openai import OpenAIChat
 from app.quota.budget import TokenBudget
 from app.safety.chain import Chain
 from app.safety.input_filters import DailyBudget, HistorySanitizer, MessageLength
-from app.safety.output_filters import GroundedNumbers, PlaceLinks, PlaceMentions, ReviewAttribution
+from app.safety.output_filters import output_chain
 from app.tools.base import ToolRegistry
 from app.tools.compare_places import ComparePlaces
 from app.tools.my_recommendations import MyRecommendations
@@ -92,11 +93,7 @@ def create_app(
                 ),
                 HistorySanitizer(settings.chatbot_history_turns, settings.chatbot_history_text_limit),
             )
-            app.state.chat_agent = (
-                Agent(model, tools, Chain(PlaceLinks(), GroundedNumbers(), PlaceMentions(), ReviewAttribution()))
-                if model
-                else None
-            )
+            app.state.chat_agent = Agent(model, tools, output_chain(SYSTEM_PROMPT)) if model else None
             registration = await eureka.register(settings) if settings.eureka_enabled else None
             try:
                 yield

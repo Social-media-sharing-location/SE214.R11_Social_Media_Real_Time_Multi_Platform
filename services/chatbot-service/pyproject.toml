@@ -11,6 +11,12 @@ target-version = "py312"
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM", "N", "RUF"]
 
+[tool.ruff.lint.per-file-ignores]
+# The adversarial cases deliberately contain look-alike (homoglyph, full-width) characters.
+"tests/test_adversarial.py" = ["RUF001", "RUF003"]
+# One case per line keeps the 74 live cases scannable, so long lines are allowed in the data tables.
+"tests/live_eval/cases.py" = ["E501"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 markers = ["live: calls a real AI provider; skipped unless the API key is set"]

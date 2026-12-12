@@ -4,6 +4,7 @@ import re
 from decimal import Decimal
 
 from app.safety.links import BARE_URL, clean_label, place_name_pattern, place_reference
+from app.safety.number_words import spoken_numbers
 from app.safety.text import line_body_start, remove_empty_sections, sentences, visible_prose
 from app.tools.base import PlaceFacts
 
@@ -19,6 +20,12 @@ _SCORE_UNIT = r"(?:điểm|sao|lượt|rating|score|stars?|reviews?)"
 # Matches "24/7" and "rating 4/5". Skips "4/5 stars" so it stays a numeric claim.
 _SLASH_NOTATION = re.compile(
     rf"(?P<score>\b{_SCORE_UNIT}\b[: \t]+)?\b\d+/\d+\b(?![ \t]*{_SCORE_UNIT}\b)",
+    re.IGNORECASE,
+)
+# Matches "Quận 1", "tầng 2" and "đường số 5". Skips "4,3 sao" and "Quận 1,5" (a decimal is still a claim).
+# An identifier such as a district or floor number is an address label, not a rating or review count (BR-09).
+_LOCATION_NUMBER = re.compile(
+    r"\b(?:quận|district|phường|ward|tầng|floor|lầu|tòa|block|hẻm|alley|đường số)[ \t]*\d+\b(?![.,]\d)",
     re.IGNORECASE,
 )
 
@@ -39,10 +46,14 @@ def _filter_numbered_sentences(line: str, allowed: set[Decimal], place_names: re
     body_start = line_body_start(line)
     kept = []
     for sentence in sentences(line[body_start:]):
-        # Navigation, returned names and ordinary slash notation do not make numeric claims.
+        # Navigation, returned names (a cafe may be called "Năm Sao" or "Cafe 22") and ordinary slash notation
+        # do not make numeric claims.
         prose = place_names.sub(" ", " ".join(BARE_URL.sub(" ", sentence).split()))
         prose = _SLASH_NOTATION.sub(lambda token: token[0] if token["score"] else " ", prose)
-        if _numbers(prose) <= allowed:
+        prose = _LOCATION_NUMBER.sub(" ", prose)
+        # "bốn phẩy chín sao" claims 4,9 exactly like the digits would.
+        claimed = _numbers(prose) | spoken_numbers(prose)
+        if claimed <= allowed:
             kept.append(sentence)
     content = "".join(kept).strip()
     if not content.strip(" \t*_~`#:"):
@@ -81,7 +92,8 @@ def grounded_answer(places: list[PlaceFacts]) -> str:
 
 
 def _allowed_numbers(question: str, places: list[PlaceFacts]) -> set[Decimal]:
-    allowed = _numbers(question)
+    # A number the user wrote, in digits or words ("quán năm sao"), may be echoed back.
+    allowed = _numbers(question) | spoken_numbers(question)
     for place in places:
         allowed.add(Decimal(place.review_count))
         if place.rating is not None:
@@ -99,13 +111,11 @@ def _allowed_numbers(question: str, places: list[PlaceFacts]) -> set[Decimal]:
 
 def verify_numbers(question: str, original_answer: str, places: list[PlaceFacts]) -> tuple[str, bool]:
     allowed = _allowed_numbers(question, places)
-    numbered_names = [clean_label(place.name) for place in places if _NUMBER.search(place.name)]
-    place_names = place_name_pattern(numbered_names)
-    lines = [_filter_numbered_sentences(line, allowed, place_names) for line in original_answer.splitlines()]
+    names = place_name_pattern([clean_label(place.name) for place in places])
+    lines = [_filter_numbered_sentences(line, allowed, names) for line in original_answer.splitlines()]
     answer = remove_empty_sections(lines)
     original_prose = visible_prose(original_answer)
     kept_prose = visible_prose(answer)
-    names = place_name_pattern([clean_label(place.name) for place in places])
     # A surviving invitation cannot stand in for the place facts removed by numeric filtering.
     lost_context = len(kept_prose) < len(original_prose) and (
         len(kept_prose) * 2 < len(original_prose) or (bool(places) and not names.search(kept_prose))
