@@ -138,6 +138,48 @@ thư mục service. Báo cáo và biểu đồ xuất ở `evaluation/`. Dữ li
 Script chạy pipeline huấn luyện trên log **MÔ PHỎNG (SIMULATED)** trong bộ nhớ và xuất
 `evaluation/LEARNING_TO_RANK.md` cùng `evaluation/learning-to-rank.png`.
 
+### Nhiều seed và bỏ từng tín hiệu (SE214-101)
+
+Một seed chỉ là một lần rút ngẫu nhiên, nên cả hai script có thêm chế độ nhiều seed (mặc định 20, chạy dưới hai phút):
+
+```bash
+python -m evaluation.run --seeds 50                  # NDCG@10 / Recall@10: trung bình, std, min, max mỗi ranker
+python -m evaluation.learning_to_rank --seeds 50     # tỷ lệ kích hoạt và mức tăng NDCG@10 mỗi kịch bản
+```
+
+Seed thứ i là `21481 + 1000 * i`, nên seed đầu vẫn là seed của phần một seed và kết quả không đổi giữa các lần chạy.
+`evaluation.run` còn chạy ablation: đặt trọng số của từng tín hiệu trong sáu tín hiệu về 0 và báo NDCG@10 trung bình ± std.
+Kết quả gần nhất (20 seed, dữ liệu mô phỏng): AI hơn Statistics-only ở 20/20 seed nhưng Statistics-only chỉ hơn Popular
+ở 11/20 seed, và ở kịch bản phản hồi ngẫu nhiên, quy tắc kích hoạt vẫn kích hoạt nhầm 1/20 seed. Xem hai file báo cáo.
+
+### Benchmark đường xếp hạng (SE214-101)
+
+```bash
+python -m evaluation.bench_ranking             # 100 / 500 / 2000 ứng viên, trung vị 20 lần chạy, embedding 768 chiều
+python -m evaluation.bench_ranking --pairwise  # cùng đường chạy nhưng với phép tính cosine từng cặp ban đầu
+```
+
+Đường đo gồm trích xuất tín hiệu cho mọi quán, các nguồn ứng viên, điểm có phạt dismissal và MMR chọn 10.
+`app/vectors.py::VectorIndex` chuẩn hóa mọi vector một lần để cosine với một vector bất kỳ là một phép nhân ma trận,
+thay cho việc đổi hai list 768 phần tử sang numpy ở mỗi lần gọi `cosine`. Kết quả xếp hạng không đổi:
+`tests/test_ranking_golden.py` so với bản sao nguyên văn thuật toán cũ (cùng thứ tự, lệch điểm tối đa 1e-9).
+
+### Đánh giá ABSA với mô hình thật (SE214-101)
+
+`evaluation/absa_gold.py` chứa 68 review tiếng Việt gán nhãn tay (khía cạnh và dấu cảm xúc). `evaluation/absa_eval.py`
+gọi đúng adapter, parser và bước kiểm tra evidence của service rồi in precision/recall/F1 (mọi khía cạnh và chỉ
+khía cạnh thuộc danh mục chính thức), độ chính xác dấu cảm xúc, tỷ lệ evidence là chuỗi con của review, và độ trễ p50/p95.
+
+```bash
+GEMINI_API_KEY=... python -m evaluation.absa_eval                # khoảng 5 phút, 4,5 giây giữa hai lệnh gọi
+GEMINI_API_KEY=... python -m evaluation.absa_eval --limit 10 --mistakes
+GEMINI_API_KEY=... python -m pytest -m live tests/test_absa_gold.py   # yêu cầu F1 >= 0,80
+```
+
+Khóa chỉ đọc từ biến môi trường, không in và không ghi ra file. Gói miễn phí của Gemini cho khoảng 15 request mỗi phút,
+nên `--delay` (mặc định 4,5 giây) giãn các lệnh gọi. Không có khóa thì script thoát với mã 2 và test live bị bỏ qua.
+Test cấu trúc của file gold và logic chấm điểm (extractor giả) luôn chạy trong `python -m pytest`.
+
 ## Run
 ```bash
 python -m venv .venv && . .venv/bin/activate        # Windows: .runtime\venvs\recommendation-service via Build.ps1
@@ -163,9 +205,21 @@ GEMINI_API_KEY=... python -m pytest tests/test_live_gemini.py   # real Gemini ca
 | `AI_PROVIDER` | `gemini` (or `openai`) |
 | `GEMINI_API_KEY` `GEMINI_CHAT_MODEL` `GEMINI_EMBEDDING_MODEL` | -, gemini-3.5-flash-lite, gemini-embedding-001 (768 dims) |
 | `OPENAI_API_KEY` `OPENAI_CHAT_MODEL` `OPENAI_EMBEDDING_MODEL` | -, gpt-4o-mini, text-embedding-3-small |
+| `AI_MAX_CONCURRENT_CALLS` | 4: most vendor calls in flight per process, others wait for a slot (see below) |
 | `TASTE_MAX_NEW_ANALYSES` | 15 new LLM analyses per request |
 | `TASTE_ANALYSIS_CLAIM_TIMEOUT_SECONDS` | 300 |
 | `RECOMMENDATION_RETRAIN_TOKEN` | trống, endpoint huấn luyện nội bộ tắt |
+
+### AI HTTP client: Retry-After and concurrency (SE214-101)
+
+`app/ai/http.py::post_json` makes up to 3 attempts inside a 17.5 s budget. A 429 or 5xx reply is retried after
+`Retry-After` (seconds or an HTTP date) when the header is longer than the jittered exponential backoff
+(0.5 s, 1 s, plus up to 0.25 s). If the wait does not fit in the remaining budget, the call fails at once with
+`AiProviderError` instead of sleeping past the caller's own timeout. For example a 429 with `Retry-After: 10` is
+retried after 10 s and leaves 7.5 s for the next attempt. `AI_MAX_CONCURRENT_CALLS` (default 4) caps simultaneous
+vendor calls in the process with a semaphore on the shared client: the adapters are synchronous and run on
+threadpool workers, so a burst queues here instead of triggering more 429s. A slot is held only while a request is in
+flight, not during backoff. A caller that cannot get a slot before its budget ends gets the same `AiProviderError`.
 
 Without an API key the service still serves stored analyses and reports `aiConfigured=false`; it never invents AI output.
 Keys come only from the environment and are never logged.

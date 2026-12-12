@@ -47,7 +47,15 @@ from app.recommendations.schemas import (
     SavedPlace,
     SuggestedPlace,
 )
-from app.recommendations.scoring import RankInput, aspect_matches, distance_meters, extract_features, rerank, score
+from app.recommendations.scoring import (
+    RankInput,
+    aspect_matches,
+    distance_meters,
+    extract_features_batch,
+    rerank,
+    score,
+    score_batch,
+)
 from app.recommendations.store import Interaction, RecommendationStore
 from app.taste.service import TasteProfileService
 from app.training.domain import ActiveModel, snapshots
@@ -196,14 +204,14 @@ class RecommendationService:
         # Bước 3: sources use individual feature values to retrieve candidates, with headroom for diversity.
         friend_ids = relationships.friend_ids - relationships.blocked_ids - {user_id}
         boosts = intent_weights(intent, self._store.canonical_keys(intent_labels(intent))) if intent else {}
-        pool = [
-            extract_features(
-                _ranking_input(place, profiles[place.place_id], friend_ids, relationships.blocked_ids, origin),
-                taste,
-                boosts=boosts,
-            )
-            for place in places
-        ]
+        pool = extract_features_batch(
+            [
+                _ranking_input(place, profiles[place.place_id], friend_ids, relationships.blocked_ids, origin)
+                for place in places
+            ],
+            taste,
+            boosts=boosts,
+        )
         candidates = self._candidates.candidates(
             [row for row in pool if row.place.place_id not in dismissed_ids], 2 * limit
         )
@@ -211,7 +219,7 @@ class RecommendationService:
         # Bước 4: keep one model snapshot for scoring, presentation and impression attribution.
         model = self._active_model()
         config = model.config
-        scored = [score(row, dismissed_vectors, config) for row in candidates]
+        scored = score_batch(list(candidates), dismissed_vectors, config)
 
         # Bước 5: re-read dismissals after AI work so a concurrently completed dismissal is also excluded.
         dismissed_ids |= self._store.dismissed(user_id)

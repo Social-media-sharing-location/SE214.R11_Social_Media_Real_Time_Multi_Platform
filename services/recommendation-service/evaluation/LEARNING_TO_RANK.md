@@ -42,7 +42,27 @@ Với 500 mẫu train và quality học được bằng 0, quality của ứng v
 | novelty | 0.0300 | 0.0119 |
 
 Các chỉ số đo lại thứ tự trong từng danh sách đã hiển thị. Kết quả phản ánh quy tắc sinh dữ liệu
-và seed trên, chưa đo chất lượng với người dùng thật. Kịch bản ngẫu nhiên có thể dao động theo seed.
+và seed trên, chưa đo chất lượng với người dùng thật. Một seed chỉ là một lần rút ngẫu nhiên.
+
+## Nhiều seed (SIMULATED)
+
+20 seed, từ `21481` cách nhau 1000. Mỗi seed sinh lại toàn bộ log phản hồi rồi chạy lại
+đúng quy trình huấn luyện và quy tắc kích hoạt. Mức tăng là NDCG@10 holdout của ứng viên
+trừ NDCG@10 holdout của trọng số mặc định.
+
+| Kịch bản | Kích hoạt | Tăng TB | Std | Nhỏ nhất | Lớn nhất | Cận dưới 95% TB | Lý do từ chối |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Taste-driven | 9/20 (45%) | +0.0181 | 0.0217 | -0.0187 | +0.0578 | -0.0144 | `uncertain_ndcg_improvement` 6, `no_ndcg_improvement` 5 |
+| Random feedback | 1/20 (5%) | +0.0080 | 0.0211 | -0.0392 | +0.0381 | -0.0332 | `uncertain_ndcg_improvement` 10, `no_ndcg_improvement` 9 |
+
+Ở kịch bản Random feedback, phản hồi không liên quan đến tín hiệu xếp hạng, nên mỗi lần kích hoạt là
+một kích hoạt sai. Tỷ lệ kích hoạt sai đo được là 5% số seed. Quy tắc kích hoạt (cận dưới
+bootstrap dương) giảm nhưng không loại bỏ hoàn toàn khả năng này, vì holdout chỉ có tối đa 24 người dùng.
+Mức tăng trung bình ở Random feedback là +0.0080: đó là dao động nền của
+phép đo, không phải tín hiệu học được. Ở Taste-driven, tỷ lệ kích hoạt dưới 100% cho thấy quy tắc
+cũng bỏ lỡ một phần cải thiện thật.
+
+Tỷ lệ và mức tăng ở trên mô tả dao động của phép mô phỏng, không phải xác suất trên người dùng thật.
 
 ![Trọng số và NDCG@10 trên dữ liệu mô phỏng](learning-to-rank.png)
 
@@ -50,5 +70,6 @@ Chạy lại từ thư mục `services/recommendation-service`.
 
 ```bash
 python -m pip install -r evaluation/requirements.txt
-python -m evaluation.learning_to_rank
+python -m evaluation.learning_to_rank              # 20 seed mặc định, dưới hai phút
+python -m evaluation.learning_to_rank --seeds 50
 ```

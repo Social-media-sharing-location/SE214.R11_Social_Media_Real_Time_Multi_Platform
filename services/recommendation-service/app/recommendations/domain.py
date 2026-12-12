@@ -1,6 +1,9 @@
 """Value objects shared by the recommendation ranking functions."""
 
 from dataclasses import dataclass, field
+from functools import cached_property
+
+import numpy as np
 
 
 @dataclass(frozen=True)
@@ -29,6 +32,15 @@ class Aspect:
 class PlaceProfile:
     aspects: dict[str, Aspect] = field(default_factory=dict)
     vector: list[float] | None = None
+
+    @cached_property
+    def vector_array(self) -> np.ndarray | None:
+        """The embedding as a numpy array, converted once and reused by every batch cosine of this request.
+
+        Converting a 768-float list costs about as much as the arithmetic on it, and one ranking request needs the
+        same place vector for the taste match, the dismissal check and every MMR step.
+        """
+        return None if self.vector is None else np.asarray(self.vector, dtype=float)
 
 
 @dataclass(frozen=True)

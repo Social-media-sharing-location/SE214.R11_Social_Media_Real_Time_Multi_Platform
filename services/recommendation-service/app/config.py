@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import parse_qsl, unquote, urlsplit
 
-from pydantic import SecretStr
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import URL
 
@@ -47,6 +47,9 @@ class Settings(BaseSettings):
     ai_provider: Literal["gemini", "openai"] = "gemini"
     ai_connect_timeout: float = 5.0
     ai_read_timeout: float = 8.0
+    # Most vendor calls running at once in this process; further callers wait for a slot. Keeps bursts below the
+    # free-tier rate limit instead of answering them with 429s.
+    ai_max_concurrent_calls: int = Field(default=4, ge=1)
     gemini_api_key: str = ""
     gemini_chat_model: str = "gemini-3.5-flash-lite"
     gemini_embedding_model: str = "gemini-embedding-001"
