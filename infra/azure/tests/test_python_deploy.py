@@ -35,6 +35,10 @@ class PythonDeploymentTests(unittest.TestCase):
             self.assertEqual(service['requirements_sha256'], hashlib.sha256(requirements.read_bytes()).hexdigest())
         self.assertNotIn('CLOUD_POSTGRES_PASSWORD', chatbot['env'])
         self.assertTrue(all('GEMINI_API_KEY' not in s['env'] for s in services if s.get('runtime') != 'python'))
+        for service in services:
+            if service.get('runtime') != 'python':
+                self.assertEqual(service['env']['EUREKA_INSTANCE_HOSTNAME'], '127.0.0.1')
+                self.assertEqual(service['env']['EUREKA_INSTANCE_IP_ADDRESS'], '127.0.0.1')
 
     def test_python_packages_do_not_need_a_java_jar(self):
         python = [s for s in self.services() if s.get('runtime') == 'python']

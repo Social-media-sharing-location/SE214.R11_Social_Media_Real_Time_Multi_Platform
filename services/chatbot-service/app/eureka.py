@@ -31,7 +31,7 @@ class ServiceDirectory:
         if not available:
             raise LookupError("No active service instance")
         entry = random.choice(available)
-        host = entry["ipAddr"]
+        host = entry.get("hostName") or entry["ipAddr"]
         host = f"[{host}]" if ":" in host else host
         url = f"http://{host}:{entry['port']['$']}"
         self._cache[name] = (time.monotonic(), url)

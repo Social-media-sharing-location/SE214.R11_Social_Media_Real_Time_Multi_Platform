@@ -40,7 +40,9 @@ class ServiceDirectory:
         if not up:
             raise LookupError(f"no UP instance of {app_name}")
         chosen = random.choice(up)
-        url = f"http://{chosen['ipAddr']}:{chosen['port']['$']}"
+        host = chosen.get("hostName") or chosen["ipAddr"]
+        host = f"[{host}]" if ":" in host else host
+        url = f"http://{host}:{chosen['port']['$']}"
         self._cache[app_name] = (time.monotonic(), url)
         return url
 
