@@ -78,6 +78,22 @@ def test_post_service_is_discovered_through_eureka_and_cached() -> None:
     assert route.call_count == 1
 
 
+@respx.mock
+def test_eureka_discovery_prefers_hostname_over_private_ip() -> None:
+    respx.get("http://eureka:8761/eureka/apps/POST-SERVICE").respond(
+        json={
+            "application": {
+                "instance": [
+                    {"status": "UP", "hostName": "127.0.0.1", "ipAddr": "10.0.0.4", "port": {"$": 8084}},
+                ]
+            }
+        }
+    )
+    directory = ServiceDirectory(Settings(eureka_uri="http://eureka:8761/eureka/"), httpx.Client())
+
+    assert directory.post_service_url() == "http://127.0.0.1:8084"
+
+
 def test_a_fixed_post_service_url_bypasses_eureka() -> None:
     directory = ServiceDirectory(Settings(post_service_url="http://fixed:1/"), httpx.Client())
 

@@ -75,6 +75,7 @@ def discover(root, cloud, pages_origin):
         "ZIPKIN_ENDPOINT": "http://127.0.0.1:9411/api/v2/spans", "TRACING_SAMPLING_PROBABILITY": "0.1",
         "CORS_ALLOWED_ORIGINS": pages_origin, "TRUSTED_PROXY_IPS": "127.0.0.1,::1",
         "SERVER_ADDRESS": "127.0.0.1", "EUREKA_INSTANCE_HOSTNAME": "127.0.0.1",
+        "EUREKA_INSTANCE_IP_ADDRESS": "127.0.0.1",
         "EUREKA_INSTANCE_PREFER_IP_ADDRESS": "false", "JAVA_OPTS": required(cloud, "JAVA_OPTS"),
         "JWT_SECRET": required(cloud, "JWT_SECRET"),
     }
