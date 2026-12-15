@@ -45,7 +45,10 @@ def _check_prose(text: str, allowed: set[Decimal], place_names: re.Pattern[str])
 def _segments(sentence: str, mentions: list[re.Pattern[str]]) -> list[tuple[int | None, str]]:
     """Split a sentence at place mentions; each piece belongs to the place mentioned at its start.
 
-    Text before the first mention has no owner (None). Positions refer to the original sentence.
+    Text before the first mention belongs to that first place, because Vietnamese often puts the facts first:
+    "Với 4,6 sao và 24 review, quán Mây..." states Mây's rating. A sentence with no mention has no owner (None).
+    The rule errs on the safe side: a correct sentence that names its facts before a second place
+    ("Mây yên tĩnh, còn với 4,6 sao Lá...") is dropped and the grounded answer takes over.
     """
     found: list[tuple[int, int, int]] = []  # (start, end, place index)
     for index, pattern in enumerate(mentions):
@@ -63,7 +66,7 @@ def _segments(sentence: str, mentions: list[re.Pattern[str]]) -> list[tuple[int 
 
     if not owners:
         return [(None, sentence)]
-    segments = [(None, sentence[: owners[0][0]])]
+    segments: list[tuple[int | None, str]] = [(owners[0][1], sentence[: owners[0][0]])]
     for position, (start, index) in enumerate(owners):
         stop = owners[position + 1][0] if position + 1 < len(owners) else len(sentence)
         segments.append((index, sentence[start:stop]))
