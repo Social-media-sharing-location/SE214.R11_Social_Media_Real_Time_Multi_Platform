@@ -7,6 +7,7 @@ import unicodedata
 import pytest
 
 from app.llm.fake import FakeChat
+from app.safety.numbers import verify_numbers
 from app.safety.output_filters import GroundedNumbers, Output, PlaceMentions
 from app.tools.base import PlaceFacts, ToolResult
 from tests import conftest
@@ -401,3 +402,85 @@ def test_link_guard_accepts_only_current_result_paths(app_client):
     output = final_text(events)
     assert output.count("/places/cafe-a") == 1
     assert "evil" not in output and "?next" not in output
+
+
+# Reviewer case (PR #176): the numbers exist in the data, but are attributed to the wrong place.
+SWAP_A = PlaceFacts(place_id="a", name="Mây", rating=4.5, review_count=10)
+SWAP_B = PlaceFacts(place_id="b", name="Lá", rating=4.0, review_count=20)
+LINKED_A, LINKED_B = "[Mây](/places/a)", "[Lá](/places/b)"
+SWAP_CASES = {
+    "linked-two-sentences": (
+        f"{LINKED_A} có 4 sao và 20 lượt đánh giá. {LINKED_B} có 4,5 sao và 10 lượt đánh giá.",
+        f"{LINKED_A} có 4,5 sao và 10 lượt đánh giá. {LINKED_B} có 4 sao và 20 lượt đánh giá.",
+    ),
+    "one-sentence": (
+        "Mây được 4 sao còn Lá được 4,5 sao.",
+        "Mây được 4,5 sao còn Lá được 4 sao.",
+    ),
+    "plain-names": (
+        "Mây có 4 sao và 20 lượt đánh giá. Lá có 4,5 sao và 10 lượt đánh giá.",
+        "Mây có 4,5 sao và 10 lượt đánh giá. Lá có 4 sao và 20 lượt đánh giá.",
+    ),
+}
+
+
+@pytest.mark.parametrize(("swapped", "correct"), SWAP_CASES.values(), ids=SWAP_CASES.keys())
+def test_verify_numbers_attributes_numbers_to_the_place_mentioned_before_them(swapped, correct):
+    places = [SWAP_A, SWAP_B]
+    assert verify_numbers("So sánh Mây và Lá", swapped, places)[0] == ""
+    assert verify_numbers("So sánh Mây và Lá", correct, places) == (correct, False)
+
+
+# Reviewer case (PR #176, round 2): the numbers come BEFORE the place name. Mây = 4,3/12, Lá = 4,6/24.
+NUMBERS_FIRST_MAY = PlaceFacts(place_id="may", name="Mây", rating=4.3, review_count=12)
+NUMBERS_FIRST_LA = PlaceFacts(place_id="la", name="Lá", rating=4.6, review_count=24)
+NUMBERS_FIRST_CASES = {
+    "plain-name": (
+        "Với 4,6 sao và 24 review, quán Mây rất yên tĩnh.",
+        "Với 4,3 sao và 12 review, quán Mây rất yên tĩnh.",
+    ),
+    "linked-name": (
+        "Được 4,6 sao từ 24 lượt đánh giá, [Mây](/places/may) hợp để học bài.",
+        "Được 4,3 sao từ 12 lượt đánh giá, [Mây](/places/may) hợp để học bài.",
+    ),
+    "then-second-place": (
+        "Với 4,6 sao và 24 review, Mây đông khách hơn Lá.",
+        "Với 4,3 sao và 12 review, Mây đông khách hơn Lá.",
+    ),
+}
+
+
+@pytest.mark.parametrize(("swapped", "correct"), NUMBERS_FIRST_CASES.values(), ids=NUMBERS_FIRST_CASES.keys())
+def test_verify_numbers_attributes_leading_numbers_to_the_first_place_mentioned(swapped, correct):
+    places = [NUMBERS_FIRST_MAY, NUMBERS_FIRST_LA]
+    assert verify_numbers("Quán Mây thế nào?", swapped, places)[0] == ""
+    assert verify_numbers("Quán Mây thế nào?", correct, places) == (correct, False)
+
+
+def test_verify_numbers_keeps_numbers_in_a_sentence_without_place_mentions():
+    # Without a mention the sentence has no owner, so any verified number of the turn may appear.
+    prose = "Cả hai quán đều trên 4 sao."
+    places = [NUMBERS_FIRST_MAY, NUMBERS_FIRST_LA]
+    assert verify_numbers("Quán nào trên 4 sao?", prose, places) == (prose, False)
+
+
+def test_verify_numbers_keeps_one_correct_sentence_and_drops_the_swapped_one():
+    prose = "Mây có 4,5 sao. Lá có 4,5 sao. Cả hai đều yên tĩnh."
+    answer_text, _ = verify_numbers("So sánh", prose, [SWAP_A, SWAP_B])
+    assert answer_text == "Mây có 4,5 sao. Cả hai đều yên tĩnh."
+
+
+@pytest.mark.parametrize("swapped", [case[0] for case in SWAP_CASES.values()], ids=SWAP_CASES.keys())
+def test_swapped_place_numbers_fall_back_to_grounded_answer_through_sse(app_client, monkeypatch, swapped):
+    monkeypatch.setattr(
+        conftest, "PLACE", {**conftest.PLACE, "id": "a", "name": "Mây", "rating": 4.5, "reviewCount": 10}
+    )
+    monkeypatch.setattr(
+        conftest, "OTHER", {**conftest.OTHER, "id": "b", "name": "Lá", "rating": 4.0, "reviewCount": 20}
+    )
+    model = FakeChat([tool("compare_places", {"placeIds": ["a", "b"]}), answer(swapped)])
+    with app_client(model) as client:
+        output = final_text(turn(client, "So sánh Mây và Lá"))
+    assert "[Mây](/places/a) · 4,5 sao, 10 lượt đánh giá" in output
+    assert "[Lá](/places/b) · 4 sao, 20 lượt đánh giá" in output
+    assert "được" not in output and " có " not in output

@@ -8,12 +8,15 @@ from typing import Any
 
 import httpx
 
+from app.ai import deadline
 from app.ai.base import AiProviderError
 from app.config import Settings
 
 logger = logging.getLogger(__name__)
 RETRYABLE_STATUSES = {429, 500, 502, 503, 504}
 RETRY_BUDGET_SECONDS = 17.5
+MIN_ATTEMPT_SECONDS = 0.5
+"""Below this much request budget an attempt cannot finish, so none is made."""
 
 
 def make_client(settings: Settings) -> httpx.Client:
@@ -29,8 +32,16 @@ def post_json(client: httpx.Client, vendor: str, url: str, headers: dict[str, st
     # 3. Log and back off only when another attempt fits. Otherwise wrap the last failure.
     # Three typical 5 s attempts plus backoff and jitter fit in 17 s. The 17.5 s budget
     # tightens later connect/read limits and leaves headroom before the frontend's 20 s abort.
-    deadline = monotonic() + RETRY_BUDGET_SECONDS
-    remaining = RETRY_BUDGET_SECONDS
+    # Inside a request scope (app.ai.deadline) the budget is also capped by what is left of the whole request,
+    # because many calls share it. A spent budget fails at once, without any HTTP request.
+    budget = RETRY_BUDGET_SECONDS
+    request_remaining = deadline.remaining_seconds()
+    if request_remaining is not None:
+        budget = min(budget, request_remaining)
+    if budget < MIN_ATTEMPT_SECONDS:
+        raise AiProviderError(f"{vendor} request failed: request time budget spent")
+    deadline_at = monotonic() + budget
+    remaining = budget
     for attempt in range(1, 4):
         try:
             timeout = _attempt_timeout(client.timeout, remaining)
@@ -53,11 +64,11 @@ def post_json(client: httpx.Client, vendor: str, url: str, headers: dict[str, st
                 break
 
             delay = _retry_delay(attempt, retry_after)
-            if delay >= deadline - monotonic():
+            if delay >= deadline_at - monotonic():
                 break
             logger.warning("%s retry attempt %d after %s", vendor, attempt + 1, reason)
             sleep(delay)
-            remaining = deadline - monotonic()
+            remaining = deadline_at - monotonic()
             if remaining <= 0:
                 break
 

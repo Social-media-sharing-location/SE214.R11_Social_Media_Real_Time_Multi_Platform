@@ -102,7 +102,9 @@ def create_app(
             post_http, lambda: directory.resolve("USER-SERVICE")
         )
         app.state.sessions = sessions
-        taste = TasteProfileService(taste_input, analysis, canonicalizer, sessions)
+        taste = TasteProfileService(
+            taste_input, analysis, canonicalizer, sessions, ai_budget_seconds=settings.ai_request_budget_seconds
+        )
         app.state.taste_service = taste
         store = RecommendationStore(sessions)
         profiles = PlaceProfiles(analysis, store)
@@ -118,6 +120,7 @@ def create_app(
             Composite(TasteMatch(), Quality(), Nearby(), Friends(), NewPlaces()),
             store,
             active_model.get,
+            ai_budget_seconds=settings.ai_request_budget_seconds,
         )
         app.state.outing_service = OutingService(
             sessions, relationship_input, OutingRanker(catalog, taste, profiles, store, active_model.get)

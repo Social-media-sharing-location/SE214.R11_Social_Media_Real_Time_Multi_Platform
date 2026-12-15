@@ -23,6 +23,7 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 
 from app.ai.base import AttributeOption
+from app.ai.deadline import ai_deadline
 from app.analysis.canonicalizer import AspectCanonicalizer
 from app.analysis.claims import Clock, utc_now
 from app.analysis.service import AnalyzedReview, ReviewAnalysisService
@@ -76,7 +77,9 @@ class TasteProfileService:
         canonicalizer: AspectCanonicalizer,
         sessions: SessionFactory,
         clock: Clock = utc_now,
+        ai_budget_seconds: float = 15.0,
     ) -> None:
+        self._ai_budget_seconds = ai_budget_seconds
         self._post_service = post_service
         self._analysis = analysis
         self._canonicalizer = canonicalizer
@@ -84,7 +87,9 @@ class TasteProfileService:
         self._clock = clock
 
     def my_taste(self, user_id: str) -> TasteResponse:
-        return self.snapshot(user_id).response
+        # Own scope: the profile page must answer within the frontend's 20 s even on a first visit.
+        with ai_deadline(self._ai_budget_seconds):
+            return self.snapshot(user_id).response
 
     def snapshot(self, user_id: str, *, refresh_analysis: bool = True) -> TasteSnapshot:
         # Bước 1: reviews and platform statistics from post-service.
