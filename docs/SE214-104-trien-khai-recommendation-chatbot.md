@@ -36,7 +36,7 @@ Tài liệu dành cho DevOps (Minh, Tiến Sơn). Mục tiêu: đưa hai service
 - Unit dùng thư mục mã của chính bản phát hành, nghe `127.0.0.1`, nạp `native-redis.env`, chờ health `UP`. Hai service được ghi vào inventory khởi động và kiểm tra health/rollback cùng các service Java.
 - Kafka trên VM: đảm bảo có topic `place-recommendation-events` và `outing-events` (danh sách đầy đủ ở `infra/no-docker/config/kafka/topics.txt`).
 
-**Nâng agent trên VM trước khi phát hành gói v2.** Từ Azure RunShellScript/SSH quản trị, chạy `infra/azure/apply-startup-fix.sh <SHA-đã-review>` của bản chứa hỗ trợ Python. Script lấy đúng SHA từ repo SE214, cài `python3.12-venv` và cập nhật agent. Agent cũ sẽ từ chối gói v2 trước khi dừng các service đang chạy.
+**Nâng agent trên VM trước khi phát hành gói v2.** Với repo private, xuất bốn file `infra/azure/install-auto-update.sh`, `infra/azure/deploy_agent.py`, `infra/no-docker/linux/start.sh`, `infra/no-docker/linux/wait-health.sh` từ đúng SHA đã review bằng `git archive`. Chuyển gói qua Azure RunShellScript/SSH quản trị, đối chiếu SHA-256 rồi giải nén giữ nguyên cấu trúc thư mục và chạy `bash infra/azure/install-auto-update.sh <storage-account-hiện-có>`. Script cài `python3.12-venv` và cập nhật agent; không cần chuyển token GitHub vào VM. Helper `apply-startup-fix.sh` tải URL raw chỉ dùng được khi VM truy cập được nguồn mã. Agent cũ sẽ từ chối gói v2 trước khi dừng các service đang chạy.
 
 Giữ nguyên điều kiện phát hành: CI thành công cho đúng `main`, PR đã merge có approval hợp lệ và hai cờ CD đã được bật theo quy trình. Publish gói chưa đồng nghĩa VM đã triển khai thành công. Sau đó phải kiểm health hai cổng, Eureka và API như mục 5.
 
