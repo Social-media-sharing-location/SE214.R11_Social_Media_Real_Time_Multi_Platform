@@ -15,6 +15,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import replace
 from uuid import UUID, uuid4
 
+from app.ai.deadline import ai_deadline
 from app.analysis.claims import Clock, utc_now
 from app.client.recommendation_inputs import (
     PlaceInput,
@@ -147,7 +148,9 @@ class RecommendationService:
         store: RecommendationStore,
         active_model: Callable[[], ActiveModel],
         clock: Clock = utc_now,
+        ai_budget_seconds: float = 15.0,
     ) -> None:
+        self._ai_budget_seconds = ai_budget_seconds
         self._taste = taste
         self._places = places
         self._relationships = relationships
@@ -167,6 +170,22 @@ class RecommendationService:
         *,
         category_id: str | None = None,
         place_ids: set[str] | None = None,
+    ) -> RecommendationResponse:
+        # One AI time budget for the whole request: the taste snapshot and the place-profile refresh both analyse
+        # reviews, and together they must still answer within the frontend's 20 s.
+        with ai_deadline(self._ai_budget_seconds):
+            return self._recommend(user_id, origin, limit, intent, locale, category_id=category_id, place_ids=place_ids)
+
+    def _recommend(
+        self,
+        user_id: str,
+        origin: tuple[float, float] | None,
+        limit: int,
+        intent: Intent | None,
+        locale: Locale,
+        *,
+        category_id: str | None,
+        place_ids: set[str] | None,
     ) -> RecommendationResponse:
         # Bước 1: reuse the taste calculator and the user's corrections. No reviews yields empty signals.
         snapshot = self._taste.snapshot(user_id)

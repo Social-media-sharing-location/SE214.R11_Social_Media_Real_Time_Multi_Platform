@@ -58,6 +58,9 @@ class Settings(BaseSettings):
     # Upper bound of new LLM analyses per request so a first visit with many reviews cannot time out;
     # the rest is analysed on later visits (the response shows analyzedReviews < totalReviews).
     taste_max_new_analyses: int = 15
+    # Total time one request may spend on AI calls (shared by every analysis in it). The frontend aborts at 20 s,
+    # so 15 s leaves about 5 s for the database, post-service and building the response.
+    ai_request_budget_seconds: float = 15.0
     # A claim older than this is considered abandoned (crashed request) and may be taken over.
     taste_analysis_claim_timeout_seconds: int = 300
     # Empty disables the direct-service retrain endpoint. The CLI uses local database access.

@@ -26,6 +26,7 @@ import logging
 import uuid
 from dataclasses import dataclass
 
+from app.ai import deadline
 from app.ai.base import AiProviderError, AspectExtractor, AttributeOption, EmbeddingProvider
 from app.analysis import parser
 from app.analysis.canonicalizer import AspectCanonicalizer
@@ -36,6 +37,9 @@ from app.client.post_service import TasteReview
 from app.models import ReviewAnalysis, ReviewAspect
 
 log = logging.getLogger(__name__)
+
+MIN_SECONDS_PER_ANALYSIS = 2.0
+"""A review needs an extract plus an embed call; with less request budget left than this it would only time out."""
 
 
 @dataclass(frozen=True)
@@ -102,6 +106,11 @@ class ReviewAnalysisService:
         # Bước 2: analyse the missing ones (bounded per request, only when AI is configured).
         if attributes_by_category is not None and self.ai_configured:
             for review in pending[: self._max_new]:
+                # Stop when the request's AI budget (app.ai.deadline) is nearly spent: the rest stays pending for
+                # a later visit. No scope (background jobs) means no limit besides ``max_new_per_request``.
+                left = deadline.remaining_seconds()
+                if left is not None and left < MIN_SECONDS_PER_ANALYSIS:
+                    break
                 analysis = self._analyze_one(review, attributes_by_category.get(review.primary_category_id, []))
                 if analysis is not None:
                     current[review.review_id] = analysis
