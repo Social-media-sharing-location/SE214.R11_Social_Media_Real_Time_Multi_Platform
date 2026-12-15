@@ -28,6 +28,8 @@ jobs:
     timeout-minutes: 30
     # TL must configure this environment and its Azure OIDC subject before enabling CD.
     environment: staging
+    env:
+      AZURE_BACKEND_REVIEW_WAIVER_SHA: ${{ vars.AZURE_BACKEND_REVIEW_WAIVER_SHA }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -38,7 +40,7 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Require successful main CI and a merged approved PR for this exact SHA
+      - name: Require successful main CI and merged PR review policy for this exact SHA
         id: revision
         env:
           GH_TOKEN: ${{ github.token }}

@@ -40,6 +40,8 @@ Tài liệu dành cho DevOps (Minh, Tiến Sơn). Mục tiêu: đưa hai service
 
 Giữ nguyên điều kiện phát hành: CI thành công cho đúng `main`, PR đã merge có approval hợp lệ và hai cờ CD đã được bật theo quy trình. Publish gói chưa đồng nghĩa VM đã triển khai thành công. Sau đó phải kiểm health hai cổng, Eureka và API như mục 5.
 
+Owner-authorized exception for one synchronization release: set repository variable `AZURE_BACKEND_REVIEW_WAIVER_SHA` to the exact merged commit SHA. Only approval is waived for that SHA; successful CI, latest main, a merged PR and no outstanding `CHANGES_REQUESTED` remain mandatory. Gate evidence records the waiver without fabricating approval. Delete the variable after publication and VM verification to restore the default policy.
+
 ## 4. Biến môi trường
 
 Tên biến là tên field viết hoa, không có prefix. Bí mật cấp qua `BACKEND_ENV_PS1` hoặc GitHub Environment secret, không ghi vào repo.
