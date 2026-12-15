@@ -23,6 +23,11 @@ _AUTHOR_QUESTION = re.compile(rf"\b(?:{_AUTHOR_PHRASE}|{_VI_REVIEW_SUBJECT} noi 
 _GENERIC_AUTHOR_QUESTION = re.compile(
     rf"(?:(?:cho minh hoi|cho minh biet|ban co biet) )?{_AUTHOR_PHRASE}(?: (?:vay|the))?"
 )
+# One template and one pattern, so the answer and its redaction from LLM history cannot drift apart.
+_ATTRIBUTION_TEMPLATE = "Review này do {name} viết."
+# Matches "Review này do Minh An viết." Skips text without that exact sentence shape.
+ATTRIBUTION_SENTENCE = re.compile(r"Review này do [^\n]*? viết\.")
+NAMELESS_ATTRIBUTION = "Mình đã trả lời người viết review này."
 # Matches "quan" and "1" separately in "quan_1". Skips "_".
 _REVIEW_WORD = re.compile(r"[^\W_]+")
 
@@ -57,7 +62,7 @@ def review_attribution(raw_question: str, results: list[ToolResult]) -> str | No
         matches = list(reviews.values())
     name = clean_label(matches[0].author_name or "") if len(matches) == 1 else ""
     return (
-        f"Review này do {name} viết."
+        _ATTRIBUTION_TEMPLATE.format(name=name)
         if name
         else "Mình không thể xác định ai viết review này từ thông tin bạn được phép xem."
     )

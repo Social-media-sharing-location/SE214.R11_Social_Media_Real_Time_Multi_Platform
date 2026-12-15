@@ -7,6 +7,7 @@ from typing import Any
 from app.errors import ChatError, ErrorCode
 from app.llm.base import Message
 from app.quota.budget import TokenBudget, TurnBudget
+from app.safety.attribution import ATTRIBUTION_SENTENCE, NAMELESS_ATTRIBUTION
 from app.safety.chain import Handler
 
 
@@ -54,6 +55,10 @@ class HistorySanitizer(Handler[Input]):
             role, text = item["role"], item["text"]
             if role not in ("user", "assistant") or not isinstance(text, str) or not text.strip():
                 continue
+            if role == "assistant":
+                # NFR-10: a reviewer name the server answered must not return to the LLM through client history.
+                # Redact before truncation so a cut-off cannot leave part of the name behind.
+                text = ATTRIBUTION_SENTENCE.sub(NAMELESS_ATTRIBUTION, text)
             history.append(Message(role, text[: self._text_limit]))
             if len(history) == self._turns:
                 break

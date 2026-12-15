@@ -35,14 +35,56 @@ def _numbers(text: str) -> set[Decimal]:
     return numbers
 
 
-def _filter_numbered_sentences(line: str, allowed: set[Decimal], place_names: re.Pattern[str]) -> str:
+def _check_prose(text: str, allowed: set[Decimal], place_names: re.Pattern[str]) -> bool:
+    # Navigation, returned names and ordinary slash notation do not make numeric claims.
+    prose = place_names.sub(" ", " ".join(BARE_URL.sub(" ", text).split()))
+    prose = _SLASH_NOTATION.sub(lambda token: token[0] if token["score"] else " ", prose)
+    return _numbers(prose) <= allowed
+
+
+def _segments(sentence: str, mentions: list[re.Pattern[str]]) -> list[tuple[int | None, str]]:
+    """Split a sentence at place mentions; each piece belongs to the place mentioned at its start.
+
+    Text before the first mention has no owner (None). Positions refer to the original sentence.
+    """
+    found: list[tuple[int, int, int]] = []  # (start, end, place index)
+    for index, pattern in enumerate(mentions):
+        found.extend((match.start(), match.end(), index) for match in pattern.finditer(sentence))
+    # Earlier and longer matches win, so "Cafe" inside "Cafe Xanh" does not open a second segment.
+    found.sort(key=lambda item: (item[0], -(item[1] - item[0])))
+    owners: list[tuple[int, int]] = []  # (start, place index), same-place neighbours merged
+    last_end = 0
+    for start, end, index in found:
+        if start < last_end:
+            continue
+        last_end = end
+        if not owners or owners[-1][1] != index:
+            owners.append((start, index))
+
+    if not owners:
+        return [(None, sentence)]
+    segments = [(None, sentence[: owners[0][0]])]
+    for position, (start, index) in enumerate(owners):
+        stop = owners[position + 1][0] if position + 1 < len(owners) else len(sentence)
+        segments.append((index, sentence[start:stop]))
+    return segments
+
+
+def _filter_numbered_sentences(
+    line: str,
+    allowed: set[Decimal],
+    place_names: re.Pattern[str],
+    mentions: list[re.Pattern[str]],
+    allowed_for_place: list[set[Decimal]],
+) -> str:
     body_start = line_body_start(line)
     kept = []
     for sentence in sentences(line[body_start:]):
-        # Navigation, returned names and ordinary slash notation do not make numeric claims.
-        prose = place_names.sub(" ", " ".join(BARE_URL.sub(" ", sentence).split()))
-        prose = _SLASH_NOTATION.sub(lambda token: token[0] if token["score"] else " ", prose)
-        if _numbers(prose) <= allowed:
+        # Every segment must pass; one swapped fact drops the whole sentence, like any unverified number.
+        if all(
+            _check_prose(text, allowed if index is None else allowed_for_place[index], place_names)
+            for index, text in _segments(sentence, mentions)
+        ):
             kept.append(sentence)
     content = "".join(kept).strip()
     if not content.strip(" \t*_~`#:"):
@@ -80,28 +122,53 @@ def grounded_answer(places: list[PlaceFacts]) -> str:
     return "\n".join(rows)
 
 
-def _allowed_numbers(question: str, places: list[PlaceFacts]) -> set[Decimal]:
+def _place_facts(place: PlaceFacts) -> set[Decimal]:
+    """Numbers that identify one place: rating, review count and attribute averages."""
+    facts = {Decimal(place.review_count)}
+    if place.rating is not None:
+        facts.add(Decimal(str(place.rating)))
+    for attribute in place.attributes:
+        facts.update(_numbers(_format_average(attribute.average_score)))
+    return facts
+
+
+def _shared_numbers(question: str, places: list[PlaceFacts]) -> set[Decimal]:
+    """Numbers any place may be next to: the question, prices, house numbers and districts."""
     allowed = _numbers(question)
     for place in places:
-        allowed.add(Decimal(place.review_count))
-        if place.rating is not None:
-            allowed.add(Decimal(str(place.rating)))
         allowed.update(_numbers(place.price_level or ""))
         # Catalog house numbers and districts are verified facts too.
         allowed.update(_numbers(place.name))
         allowed.update(_numbers(place.address or ""))
         if place.area is not None:
             allowed.update(_numbers(place.area.name or ""))
-        for attribute in place.attributes:
-            allowed.update(_numbers(_format_average(attribute.average_score)))
     return allowed
 
 
+def _mention_pattern(place: PlaceFacts) -> re.Pattern[str]:
+    # A place is mentioned by its name (word-boundary rule shared with place_name_pattern) or by its link.
+    name = place_name_pattern([clean_label(place.name)]).pattern
+    link = rf"(?<![\w/-]){re.escape(place.link)}(?![\w-])"
+    return re.compile(f"{name}|{link}", re.IGNORECASE)
+
+
 def verify_numbers(question: str, original_answer: str, places: list[PlaceFacts]) -> tuple[str, bool]:
-    allowed = _allowed_numbers(question, places)
+    shared = _shared_numbers(question, places)
+    facts = [_place_facts(place) for place in places]
+    allowed = shared.union(*facts)
+    # Reviewer case: "A 4 sao, 20 lượt" with A=4,5/10 and B=4/20 uses only numbers that exist, but B's. Inside the
+    # text that follows a mention of place X, another place's facts are not allowed unless X has them too or they
+    # are shared numbers (question numbers stay allowed on purpose: the user said them).
+    allowed_for_place = [
+        allowed - (set().union(*facts[:i], *facts[i + 1 :]) - own - shared) for i, own in enumerate(facts)
+    ]
+    mentions = [_mention_pattern(place) for place in places]
     numbered_names = [clean_label(place.name) for place in places if _NUMBER.search(place.name)]
     place_names = place_name_pattern(numbered_names)
-    lines = [_filter_numbered_sentences(line, allowed, place_names) for line in original_answer.splitlines()]
+    lines = [
+        _filter_numbered_sentences(line, allowed, place_names, mentions, allowed_for_place)
+        for line in original_answer.splitlines()
+    ]
     answer = remove_empty_sections(lines)
     original_prose = visible_prose(original_answer)
     kept_prose = visible_prose(answer)

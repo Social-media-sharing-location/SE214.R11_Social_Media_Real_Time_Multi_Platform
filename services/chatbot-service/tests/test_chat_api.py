@@ -84,6 +84,20 @@ def test_history_sanitizer_and_message_length(app_client):
     assert [message.text for message in model.requests[0][0][1:]] == ["valid", "Hỏi tiếp"]
 
 
+def test_history_hides_review_author_name_from_the_model(app_client):
+    # NFR-10: the server's attribution answer comes back in client history and must not reach the LLM.
+    model = FakeChat([answer("Bạn cần gì nữa?")])
+    history = [
+        {"role": "user", "text": "Minh An là bạn mình"},
+        {"role": "assistant", "text": "Review này do Minh An viết. Bạn muốn xem thêm không?"},
+    ]
+    with app_client(model, chatbot_history_text_limit=200) as client:
+        assert turn(client, "Hỏi tiếp", history=history)[-1][0] == "done"
+    texts = [message.text for message in model.requests[0][0][1:]]
+    assert texts[0] == "Minh An là bạn mình"
+    assert "Minh An" not in texts[1] and "Bạn muốn xem thêm không?" in texts[1]
+
+
 def test_personal_recommendations_forward_intent_without_review_preview(app_client, services):
     prose = "Thử [Lá](/places/cafe-b)."
     model = FakeChat([tool("my_recommendations", {"intent": "study"}), answer(prose)])
