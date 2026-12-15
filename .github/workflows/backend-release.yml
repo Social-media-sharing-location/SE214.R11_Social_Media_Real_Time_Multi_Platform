@@ -105,7 +105,7 @@ jobs:
           elif [ "${exists,,}" = "false" ]; then
             az storage blob upload --account-name "$AZURE_STORAGE_ACCOUNT" --container-name releases \
               --name "packages/$REVISION.tar.gz" --file "$RUNNER_TEMP/backend.tar.gz" \
-              --auth-mode login --overwrite false --only-show-errors --output none
+              --auth-mode login --overwrite false --max-connections 8 --only-show-errors --output none
           else
             echo "Cannot determine whether the immutable package exists."
             exit 1
