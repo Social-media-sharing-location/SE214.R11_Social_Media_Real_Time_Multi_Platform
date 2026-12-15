@@ -10,6 +10,7 @@ Tài liệu dành cho DevOps (Minh, Tiến Sơn). Mục tiêu: đưa hai service
    - Hai PR không đổi hành vi runtime hiện có, merge trước không ảnh hưởng production.
 2. **Nâng agent trên VM để nhận runtime Python** theo mục 3, trước khi publisher tạo gói mixed-runtime. Bộ đóng gói nhận hai service Python cùng các module Spring Boot.
 3. **Deploy** bản `main` mới: các service Java (gồm `api-gateway`, `post-service` migration `V10`, `notification-service` listener `OutingNotificationListener`) và hai service Python.
+   - Nếu VM còn bản cũ dùng cổng `8096` cho `search-service`, cần phát hành đồng bộ backend mới để giải phóng cổng trước khi khởi động recommendation-service.
 4. **Smoke** theo mục 5.
 5. **Seed** theo mục 6. Seed cần backend đã chạy đủ, vì AI phân tích review trong lúc service hoạt động.
 
