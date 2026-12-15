@@ -8,7 +8,7 @@ Tài liệu dành cho DevOps (Minh, Tiến Sơn). Mục tiêu: đưa hai service
    - PR SE214-105: route gateway `PUT /api/places/{id}/outing-facts`.
    - PR SE214-104: script seed và tài liệu này.
    - Hai PR không đổi hành vi runtime hiện có, merge trước không ảnh hưởng production.
-2. **Mở rộng pipeline cho Python** (PR riêng của DevOps, mục 3). Hiện `infra/azure/package_backend.py` chỉ nhận module có `spring-boot-maven-plugin`, nên hai service Python bị bỏ qua khi đóng gói.
+2. **Nâng agent trên VM để nhận runtime Python** theo mục 3, trước khi publisher tạo gói mixed-runtime. Bộ đóng gói nhận hai service Python cùng các module Spring Boot.
 3. **Deploy** bản `main` mới: các service Java (gồm `api-gateway`, `post-service` migration `V10`, `notification-service` listener `OutingNotificationListener`) và hai service Python.
 4. **Smoke** theo mục 5.
 5. **Seed** theo mục 6. Seed cần backend đã chạy đủ, vì AI phân tích review trong lúc service hoạt động.
@@ -28,10 +28,16 @@ Tài liệu dành cho DevOps (Minh, Tiến Sơn). Mục tiêu: đưa hai service
 
 ## 3. Việc cần thêm vào pipeline
 
-- `package_backend.py`: thêm hai thư mục `services/recommendation-service` và `services/chatbot-service` vào gói phát hành (mã nguồn và `requirements.txt`; không đưa `.venv`, `tests`, `__pycache__`).
-- `deploy_agent.py` trên VM: tạo hoặc cập nhật venv khi `requirements.txt` đổi, cài unit systemd, chờ health `UP` trước khi đánh dấu bản phát hành `healthy`, rollback như service Java.
-- `release_package_check.py` và test trong `infra/azure/tests`: cập nhật số service mong đợi.
+`package_backend.py` và `deploy_agent.py` hiện hỗ trợ hai service Python cùng 14 ứng dụng Java:
+
+- Manifest `prebuilt-services-v2` khai báo runtime Python, cổng, môi trường và checksum `requirements.txt`; mã nguồn nằm trong `source.tar` từ Git. Python không cần JAR. Agent mới vẫn đọc được gói Java `prebuilt-jars-v1`.
+- Venv Python 3.12 được tạo tại `/opt/doan/python-venvs/<service>/<checksum>`; chỉ tái sử dụng sau khi cài dependency thành công. Đổi requirements tạo môi trường mới, giữ môi trường cũ cho rollback.
+- Unit dùng thư mục mã của chính bản phát hành, nghe `127.0.0.1`, nạp `native-redis.env`, chờ health `UP`. Hai service được ghi vào inventory khởi động và kiểm tra health/rollback cùng các service Java.
 - Kafka trên VM: đảm bảo có topic `place-recommendation-events` và `outing-events` (danh sách đầy đủ ở `infra/no-docker/config/kafka/topics.txt`).
+
+**Nâng agent trên VM trước khi phát hành gói v2.** Từ Azure RunShellScript/SSH quản trị, chạy `infra/azure/apply-startup-fix.sh <SHA-đã-review>` của bản chứa hỗ trợ Python. Script lấy đúng SHA từ repo SE214, cài `python3.12-venv` và cập nhật agent. Agent cũ sẽ từ chối gói v2 trước khi dừng các service đang chạy.
+
+Giữ nguyên điều kiện phát hành: CI thành công cho đúng `main`, PR đã merge có approval hợp lệ và hai cờ CD đã được bật theo quy trình. Publish gói chưa đồng nghĩa VM đã triển khai thành công. Sau đó phải kiểm health hai cổng, Eureka và API như mục 5.
 
 ## 4. Biến môi trường
 

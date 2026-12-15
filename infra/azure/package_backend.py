@@ -1,4 +1,4 @@
-"""Package CI-built Java services and private runtime settings."""
+"""Package CI-built Java services, Python sources and private runtime settings."""
 import argparse
 import io
 import gzip
@@ -31,6 +31,38 @@ def jdbc_schema(base, schema):
     query = dict(parse_qsl(parts.query))
     query["currentSchema"] = schema
     return "jdbc:" + urlunsplit(parts._replace(query=urlencode(query)))
+
+
+def python_services(root, cloud):
+    services = []
+    for name, port, stage in [('recommendation-service', 8096, 40), ('chatbot-service', 8097, 41)]:
+        module = 'services/' + name
+        source = root / module
+        if not source.is_dir():
+            continue
+        requirements = source / 'requirements.txt'
+        if not requirements.is_file() or not (source / 'app/asgi.py').is_file():
+            raise ValueError('Incomplete Python service: ' + name)
+        env = {'SERVER_PORT': str(port), 'EUREKA_URI': 'http://127.0.0.1:8761/eureka/',
+               'EUREKA_INSTANCE_HOST': '127.0.0.1', 'PYTHONDONTWRITEBYTECODE': '1', 'PYTHONUNBUFFERED': '1',
+               'GEMINI_API_KEY': str(cloud.get('GEMINI_API_KEY', '')),
+               'OPENAI_API_KEY': str(cloud.get('OPENAI_API_KEY', ''))}
+        schema = None
+        if name == 'recommendation-service':
+            schema = 'sma_recommendation'
+            dedicated_user = cloud.get('SUPABASE_RECOMMENDATION_USER')
+            env.update(CLOUD_POSTGRES_JDBC_URL=jdbc_schema(required(cloud, 'SUPABASE_JDBC_BASE'), schema),
+                       CLOUD_POSTGRES_USERNAME=dedicated_user or required(cloud, 'SUPABASE_DB_USER'),
+                       CLOUD_POSTGRES_PASSWORD=required(cloud, 'SUPABASE_RECOMMENDATION_PASSWORD') if dedicated_user
+                       else required(cloud, 'SUPABASE_DB_PASSWORD'),
+                       KAFKA_BOOTSTRAP_SERVERS='127.0.0.1:9092')
+        else:
+            # The unit loads the VM's existing native-redis.env last (including its private password).
+            env.update(REDIS_HOST='127.0.0.1', REDIS_PORT='6379')
+        services.append({'name': name, 'module': module, 'runtime': 'python', 'port': port, 'stage': stage,
+                         'schema': schema, 'env': env,
+                         'requirements_sha256': hashlib.sha256(requirements.read_bytes()).hexdigest()})
+    return services
 
 
 def discover(root, cloud, pages_origin):
@@ -117,6 +149,7 @@ def discover(root, cloud, pages_origin):
         if not isinstance(stage, int):
             raise ValueError(f"Invalid startup stage: {name}")
         services.append({"name": name, "module": module, "port": port, "stage": stage, "schema": schema, "env": env})
+    services.extend(python_services(root, cloud))
     if len({item["name"] for item in services}) != len(services) or len({item["port"] for item in services}) != len(services):
         raise ValueError("Duplicate service name or port")
     if not {"eureka-server", "config-server", "api-gateway"}.issubset({item["name"] for item in services}):
@@ -138,6 +171,8 @@ def backend_digest(source, manifest):
 
 def add_prebuilt(archive, root, services):
     for service in services:
+        if service.get('runtime') == 'python':
+            continue
         name = service['name']
         jar = root / service['module'] / '.runtime/build' / (name + '.jar')
         if not jar.is_file() or not zipfile.is_zipfile(jar):
@@ -168,7 +203,7 @@ def main():
     root = Path.cwd()
     cloud = json.loads(Path(args.cloud_settings).read_text(encoding="utf-8-sig"))
     manifest = {
-        "format": "prebuilt-jars-v1", "revision": args.revision, "backend_host": args.backend_host,
+        "format": "prebuilt-services-v2", "revision": args.revision, "backend_host": args.backend_host,
         "services": discover(root, cloud, args.pages_origin),
         "database_admin": {"url": required(cloud, "SUPABASE_JDBC_BASE"), "user": required(cloud, "SUPABASE_DB_USER"), "password": required(cloud, "SUPABASE_DB_PASSWORD")},
         "alloy_env": {key: str(value) for key, value in cloud.items() if key.startswith("GRAFANA_")},

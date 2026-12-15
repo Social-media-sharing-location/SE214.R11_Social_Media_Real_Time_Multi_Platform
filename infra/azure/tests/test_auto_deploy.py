@@ -91,9 +91,9 @@ class DiscoveryTests(unittest.TestCase):
             child=package.ET.parse(REPO/module.text/'pom.xml').getroot()
             if any(node.text=='spring-boot-maven-plugin' for node in child.findall('m:build/m:plugins/m:plugin/m:artifactId',package.NS)):
                 expected.add(module.text)
-        self.assertEqual(expected,{service['module'] for service in services})
+        self.assertEqual(expected,{service['module'] for service in services if service.get('runtime') != 'python'})
         # SE214 P0: 3 infra apps (Eureka, Config Server, Gateway) + 11 business services.
-        self.assertEqual(14,len(services))
+        self.assertEqual(16,len(services))
         self.assertEqual(len(services),len({service['port'] for service in services}))
 
     def test_new_module_is_discovered_and_duplicate_port_is_rejected(self):
