@@ -32,6 +32,8 @@ class FakeBackend:
         self.places = {}
         self.reviews = {}
         self.friendships = {}
+        self.outing_facts = {}
+        self.fail_accepts = 0
         self.fail_proposals_for = None
         self.flaky_logins = 0
 
@@ -116,6 +118,7 @@ class FakeBackend:
         assert set(payload) == {"capacity", "wheelchairAccessible", "maxSpendPerPerson"}
         assert payload["capacity"] > 0 and payload["maxSpendPerPerson"] >= 0
         assert isinstance(payload["wheelchairAccessible"], bool)
+        self.outing_facts[parts.path.split("/")[3]] = payload
         return self._ok(payload)
 
     def _patch_places_id(self, parts, headers, payload, body, actor):
@@ -146,7 +149,21 @@ class FakeBackend:
         self.friendships[pair] = {"id": f"fr-{len(self.friendships) + 1}", "accepted": False, "to": target}
         return self._ok({"id": self.friendships[pair]["id"]})
 
+    def _get_users_id_friendshipstatus(self, parts, headers, payload, body, actor):
+        pair = frozenset((actor["id"], parts.path.split("/")[3]))
+        friendship = self.friendships.get(pair)
+        if friendship is None:
+            return self._ok({"status": "NONE", "friendshipId": None})
+        if friendship["accepted"]:
+            status = "FRIENDS"
+        else:
+            status = "PENDING_RECEIVED" if friendship["to"] == actor["id"] else "PENDING_SENT"
+        return self._ok({"status": status, "friendshipId": friendship["id"]})
+
     def _put_users_friendrequests_id_accept(self, parts, headers, payload, body, actor):
+        if self.fail_accepts:
+            self.fail_accepts -= 1
+            return 403, None  # not retryable, so the request stays PENDING
         friendship = next(f for f in self.friendships.values() if f["id"] == parts.path.split("/")[4])
         assert friendship["to"] == actor["id"], "only the receiver can accept"
         friendship["accepted"] = True
@@ -217,6 +234,34 @@ class SeedDemoTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(backend.places["place-900"]["priceLevel"], "BUDGET")
         self.assertEqual(len([p for p in backend.places.values() if p["name"] == "Phở Gia Truyền (demo)"]), 1)
+
+    def test_pending_friend_request_is_accepted_on_rerun(self):
+        backend = FakeBackend()
+        backend.fail_accepts = 1  # first accept of the first run fails, leaving that request PENDING
+        code, out, _, _ = run_main(["--base-url", BASE], backend=backend)
+        self.assertEqual(code, 1)
+        self.assertEqual([f["accepted"] for f in backend.friendships.values()].count(False), 1)
+        code, out, _, _ = run_main(["--base-url", BASE], backend=backend)
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("[failed]", out)
+        self.assertTrue(all(f["accepted"] for f in backend.friendships.values()))
+
+    def test_existing_friends_are_not_accepted_again(self):
+        _, _, _, backend = run_main(["--base-url", BASE])
+        backend.requests.clear()
+        code, out, _, _ = run_main(["--base-url", BASE], backend=backend)
+        self.assertEqual(code, 0, out)
+        self.assertFalse([r for r in backend.requests if r[1].endswith("/accept")])
+        self.assertIn("[existed] friendships", out)
+
+    def test_existing_place_with_price_but_no_outing_facts_gets_facts_without_patch(self):
+        backend = FakeBackend()
+        backend.places["place-900"] = {"id": "place-900", "name": "Phở Gia Truyền (demo)",
+                                       "priceLevel": "BUDGET", "area": {"id": "hcm-quan-1"}}
+        code, _, _, _ = run_main(["--base-url", BASE], backend=backend)
+        self.assertEqual(code, 0)
+        self.assertEqual(backend.outing_facts["place-900"]["capacity"], 30)
+        self.assertFalse([r for r in backend.requests if r[0] == "PATCH" and r[1] == "/api/places/place-900"])
 
     def test_output_never_contains_passwords_or_tokens(self):
         _, out, err, backend = run_main(["--base-url", BASE])

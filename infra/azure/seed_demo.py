@@ -309,12 +309,15 @@ def find_place(api, name):
     return next((item for item in items if item.get("name") == name), None)
 
 
-def finish_place_setup(api, admin_token, place, place_id):
-    """Facts first, price/area last: price/area is the marker find_place uses to see a place as complete."""
+def put_outing_facts(api, admin_token, place, place_id):
+    """Full-replace PUT, so repeating it is harmless."""
     capacity, wheelchair, max_spend = OUTING_FACTS[place.price_level]
     path = f"/api/places/{place_id}/outing-facts"
     api.expect(api.call("PUT", path, admin_token, {
         "capacity": capacity, "wheelchairAccessible": wheelchair, "maxSpendPerPerson": max_spend}), path)
+
+
+def patch_price_area(api, admin_token, place, place_id):
     path = f"/api/places/{place_id}"
     api.expect(api.call("PATCH", path, admin_token, {
         "priceLevel": place.price_level, "areaId": area_for(place.address)}), path)
@@ -323,8 +326,11 @@ def finish_place_setup(api, admin_token, place, place_id):
 def ensure_place(api, admin_token, proposer_token, place):
     existing = find_place(api, place.name)
     if existing:
+        # Outing facts cannot be read back from the public API, so a place with price/area may still lack
+        # them (an earlier run died between the two calls). The PUT is an idempotent full replace: always re-send.
+        put_outing_facts(api, admin_token, place, existing["id"])
         if existing.get("priceLevel") is None or existing.get("area") is None:
-            finish_place_setup(api, admin_token, place, existing["id"])
+            patch_price_area(api, admin_token, place, existing["id"])
         return EXISTED, existing["id"]
 
     body, content_type = multipart_body("POST", "demo.png", tiny_png())
@@ -342,7 +348,9 @@ def ensure_place(api, admin_token, proposer_token, place):
         "decision": "APPROVE",
         "location": {"address": address, "latitude": place.latitude, "longitude": place.longitude},
     }, idempotency_header()), path).data["placeId"]
-    finish_place_setup(api, admin_token, place, place_id)
+    # Facts first, price/area last: if this run dies in between, the next run still sees price/area missing.
+    put_outing_facts(api, admin_token, place, place_id)
+    patch_price_area(api, admin_token, place, place_id)
     return CREATED, place_id
 
 
@@ -363,12 +371,31 @@ def post_review(api, token, place_id, review):
 def befriend(api, sender, receiver):
     path = f"/api/users/{receiver[0]}/friend-request"
     sent = api.call("POST", path, sender[1])
-    if sent.status == 409:  # already friends or a request is pending
-        return EXISTED, None
+    if sent.status == 409:
+        # 409 only says "a relationship exists": it may be a request an earlier run sent but failed to accept.
+        # Ask the receiver for the real status and finish the accept instead of reporting it done.
+        return settle_existing_friendship(api, sender, receiver)
     api.expect(sent, path)
-    path = f"/api/users/friend-requests/{sent.data['id']}/accept"
-    api.expect(api.call("PUT", path, receiver[1]), path)
+    accept_request(api, receiver[1], sent.data["id"])
     return CREATED, None
+
+
+def accept_request(api, addressee_token, friendship_id):
+    path = f"/api/users/friend-requests/{friendship_id}/accept"
+    api.expect(api.call("PUT", path, addressee_token), path)
+
+
+def settle_existing_friendship(api, sender, receiver):
+    path = f"/api/users/{sender[0]}/friendship-status"
+    data = api.expect(api.call("GET", path, receiver[1]), path).data or {}
+    status, friendship_id = data.get("status"), data.get("friendshipId")
+    if status == "FRIENDS":
+        return EXISTED, None
+    if status in ("PENDING_RECEIVED", "PENDING_SENT") and friendship_id:
+        # Only the addressee may accept: the receiver, unless the receiver had sent the request to the sender.
+        accept_request(api, (receiver if status == "PENDING_RECEIVED" else sender)[1], friendship_id)
+        return CREATED, None
+    raise SeedError(f"{path} -> unexpected friendship status {status!r}")
 
 
 def print_plan():
