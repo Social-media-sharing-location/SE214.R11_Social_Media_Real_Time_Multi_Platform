@@ -59,13 +59,13 @@ export function AntdProvider({ children }: { children: ReactNode }) {
               borderRadiusSM: 999,
             },
             Card: {
-              colorBgContainer: isDark ? "rgba(20, 21, 26, 0.78)" : "rgba(255, 255, 255, 0.84)",
+              colorBgContainer: isDark ? "#14151a" : "#ffffff",
               headerBg: "transparent",
               headerFontSize: 14,
               headerFontSizeSM: 14,
               headerHeight: 48,
               headerHeightSM: 44,
-              borderRadiusLG: 18,
+              borderRadiusLG: 14,
             },
             Tag: {
               borderRadiusSM: 999,

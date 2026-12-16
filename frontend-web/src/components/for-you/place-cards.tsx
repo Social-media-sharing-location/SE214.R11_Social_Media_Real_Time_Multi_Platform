@@ -1,7 +1,7 @@
 import Link from "next/link";
 import {
   Armchair, ArrowRight, BookOpen, Bookmark, ChevronDown, Coffee, Coins, Gift, HandHeart,
-  MapPin, Music, Plug, Shirt, Sparkles, Utensils, VolumeX, Wifi, X,
+  MapPin, Music, Plug, Shirt, Tag, Utensils, VolumeX, Wifi, X,
 } from "lucide-react";
 import { motion, useReducedMotion } from "motion/react";
 import { useId, useRef, useState } from "react";
@@ -12,13 +12,13 @@ import styles from "./for-you.module.css";
 type Translate = (key: CopyKey, params?: Record<string, string | number>) => string;
 type BookmarkProps = { saved: boolean; disabled: boolean; toggle: () => void };
 
-const aspectIcons: Partial<Record<string, typeof Sparkles>> = {
+const aspectIcons: Partial<Record<string, typeof Tag>> = {
   quiet: VolumeX, plug: Plug, wifi: Wifi, coffee: Coffee, food: Utensils, coins: Coins,
-  seat: Armchair, study: BookOpen, service: HandHeart, music: Music, sparkle: Sparkles,
+  seat: Armchair, study: BookOpen, service: HandHeart, music: Music, sparkle: Tag,
 };
 
 function AspectPill({ aspect }: { aspect: AspectChip }) {
-  const Icon = Object.hasOwn(aspectIcons, aspect.icon) ? aspectIcons[aspect.icon] ?? Sparkles : Sparkles;
+  const Icon = Object.hasOwn(aspectIcons, aspect.icon) ? aspectIcons[aspect.icon] ?? Tag : Tag;
   return <span className={styles.aspectPill}><Icon size={14} aria-hidden="true" />{aspect.label}</span>;
 }
 

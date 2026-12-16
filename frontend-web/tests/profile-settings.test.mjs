@@ -18,10 +18,10 @@ const SELF = {
 };
 
 /**
- * Renders the real SettingsScreen against a controlled `useSocial`. The synthetic `FormData` is
+ * Renders EditProfileScreen or SettingsScreen against a controlled `useSocial`. The synthetic `FormData` is
  * built from the rendered fields, so a broken hydration default fails the submit assertions too.
  */
-function settingsHarness({ self = SELF, updateProfile, updateAvatar, updateCover, locale = 'vi' } = {}) {
+function settingsHarness({ self = SELF, updateProfile, updateAvatar, updateCover, locale = 'vi', screen = 'SettingsScreen' } = {}) {
   const slots = [], effects = [], calls = [], localeCalls = [];
   let cursor = 0, nodes = [], values = null, saved = { ...self }, currentLocale = locale;
   const hook = {
@@ -111,7 +111,7 @@ function settingsHarness({ self = SELF, updateProfile, updateAvatar, updateCover
     get self() { return saved; },
     render() {
       cursor = 0;
-      nodes = flatten(exports.SettingsScreen({}));
+      nodes = flatten(exports[screen]({}));
       for (const run of effects.splice(0)) run();
       return nodes;
     },
@@ -134,8 +134,9 @@ function settingsHarness({ self = SELF, updateProfile, updateAvatar, updateCover
       return values;
     },
     async submit(overrides = {}) {
-      const form = h.byData('data-form', 'settings');
-      assert.ok(form, 'the settings form must keep data-form="settings"');
+      const formKey = screen === 'EditProfileScreen' ? 'profile-edit' : 'settings';
+      const form = h.byData('data-form', formKey);
+      assert.ok(form, `the form must keep data-form="${formKey}"`);
       h.formValues();
       Object.assign(values, overrides);
       form.props.onSubmit({ preventDefault() {} });
@@ -156,9 +157,9 @@ function settingsHarness({ self = SELF, updateProfile, updateAvatar, updateCover
 
 const png = size => ({ type: 'image/png', size, name: 'avatar.png' });
 
-// AC1: every field the Backend returns must be hydrated, or a partial edit inherits stale defaults.
-test('AC1: SettingsScreen hydrates name, bio, location, workplace, dob, gender and read receipts', () => {
-  const h = settingsHarness();
+// AC1: EditProfileScreen hydrates profile fields separately from SettingsScreen.
+test('AC1: EditProfileScreen hydrates name, bio, location, workplace, dob, gender and keeps settings separate', () => {
+  const h = settingsHarness({ screen: 'EditProfileScreen' });
   const values = h.formValues();
   assert.equal(values.name, 'Thiên Sơn');
   assert.equal(values.bio, 'Hồ sơ từ backend');
@@ -166,7 +167,8 @@ test('AC1: SettingsScreen hydrates name, bio, location, workplace, dob, gender a
   assert.equal(values.workplace, 'UIT');
   assert.equal(values.dob, '2000-01-01');
   assert.equal(values.gender, 'OTHER');
-  assert.equal(values.readReceiptsEnabled, 'on', 'the read-receipt switch reflects the Backend flag');
+  assert.equal(h.byName('theme'), undefined, 'EditProfileScreen omits theme preference');
+  assert.equal(h.byName('locale'), undefined, 'EditProfileScreen omits locale preference');
   assert.equal(h.byName('dob').props.type, 'date', 'dob uses a native date input so YYYY-MM-DD is guaranteed');
   const options = [];
   const walk = value => {
@@ -175,11 +177,17 @@ test('AC1: SettingsScreen hydrates name, bio, location, workplace, dob, gender a
   };
   walk(h.byName('gender').props.children);
   assert.deepEqual(options.filter(value => value !== undefined), ['', 'MALE', 'FEMALE', 'OTHER'], 'gender offers the exact user-service enum plus an empty choice');
+
+  const s = settingsHarness({ screen: 'SettingsScreen' });
+  assert.equal(s.formValues().readReceiptsEnabled, 'on', 'SettingsScreen keeps read-receipt toggle');
+  assert.equal(s.byName('name'), undefined, 'SettingsScreen omits profile name field');
+  assert.equal(s.byName('bio'), undefined, 'SettingsScreen omits profile bio field');
+  assert.equal(s.byData('data-input', 'avatar'), undefined, 'SettingsScreen omits avatar upload');
 });
 
-test('AC1: the preserved E2E hooks are still on the form', () => {
-  const h = settingsHarness();
-  assert.equal(h.byData('data-form', 'settings').type, 'form');
+test('AC1: EditProfileScreen preserves upload controls and profile hooks', () => {
+  const h = settingsHarness({ screen: 'EditProfileScreen' });
+  assert.equal(h.byData('data-form', 'profile-edit').type, 'form');
   for (const name of ['name', 'bio', 'location']) assert.ok(h.byName(name), `[name="${name}"] must survive`);
   const avatar = h.byData('data-input', 'avatar'), cover = h.byData('data-input', 'cover');
   for (const input of [avatar, cover]) {
@@ -191,13 +199,13 @@ test('AC1: the preserved E2E hooks are still on the form', () => {
 
 // Review Focus #1: a blank LocalDate/Gender is omitted, never serialized as "".
 test('AC1 / Review Focus #1: submit sends every field and omits a blank dob and gender', async () => {
-  const h = settingsHarness();
+  const h = settingsHarness({ screen: 'EditProfileScreen' });
   await h.submit({ workplace: 'Đại học UIT', dob: '2002-05-14', gender: 'FEMALE' });
   assert.deepEqual(h.calls[0], ['updateProfile', {
     name: 'Thiên Sơn', bio: 'Hồ sơ từ backend', location: 'TP. Hồ Chí Minh',
     workplace: 'Đại học UIT', dob: '2002-05-14', gender: 'FEMALE', readReceiptsEnabled: true,
   }]);
-  assert.ok(h.statuses().some(text => /Đã lưu cài đặt|Changes saved|Settings saved/.test(text)), 'a saved profile is announced with role="status"');
+  assert.ok(h.statuses().some(text => /Đã lưu hồ sơ|Profile saved/.test(text)), 'a saved profile is announced with role="status"');
 
   await h.submit({ dob: '', gender: '', workplace: '' });
   assert.deepEqual(h.calls[1], ['updateProfile', {
@@ -208,7 +216,7 @@ test('AC1 / Review Focus #1: submit sends every field and omits a blank dob and 
 });
 
 test('AC1: an invalid or future dob is refused in the form and never saved', async () => {
-  const h = settingsHarness();
+  const h = settingsHarness({ screen: 'EditProfileScreen' });
   await h.submit({ dob: '2999-01-01' });
   assert.deepEqual(h.calls, [], 'no request is attempted for an invalid date');
   assert.ok(h.alerts().some(text => text.includes('tương lai')), 'the rejection is announced with role="alert"');
@@ -216,7 +224,7 @@ test('AC1: an invalid or future dob is refused in the form and never saved', asy
 
 // Review Focus #2: reject before the upload, not after the servlet 413/415.
 test('AC1 / Review Focus #2: avatar and cover reject a non-image or >10 MB file with role="alert"', async () => {
-  const h = settingsHarness();
+  const h = settingsHarness({ screen: 'EditProfileScreen' });
   await h.pickFile('avatar', { type: 'video/mp4', size: 2048, name: 'clip.mp4' });
   assert.ok(h.alerts().some(text => text.includes('JPG, PNG, GIF')), 'the avatar alert names the accepted formats');
   await h.pickFile('cover', { type: 'image/png', size: 10 * 1024 * 1024 + 1, name: 'huge.png' });
@@ -226,7 +234,7 @@ test('AC1 / Review Focus #2: avatar and cover reject a non-image or >10 MB file 
 });
 
 test('AC1: a valid image uploads immediately, stops form bubbling, and is announced', async () => {
-  const h = settingsHarness();
+  const h = settingsHarness({ screen: 'EditProfileScreen' });
   for (const kind of ['avatar', 'cover']) {
     let stopped = 0;
     const input = h.byData('data-input', kind);
@@ -236,7 +244,7 @@ test('AC1: a valid image uploads immediately, stops form bubbling, and is announ
     });
     await settle();
     h.render();
-    assert.equal(stopped, 1, `${kind} change must stop bubbling to the settings form`);
+    assert.equal(stopped, 1, `${kind} change must stop bubbling to the profile form`);
   }
   await h.pickFile('avatar', png(4096));
   assert.equal(h.calls[2][0], 'updateAvatar');
@@ -249,6 +257,7 @@ test('AC1: a valid image uploads immediately, stops form bubbling, and is announ
 
 test('AC1: an upload failure surfaces the mapped message, never the raw Backend text', async () => {
   const h = settingsHarness({
+    screen: 'EditProfileScreen',
     updateAvatar: () => { throw Object.assign(new Error('Maximum upload size exceeded'), { status: 413 }); },
   });
   await h.pickFile('avatar', png(4096));
@@ -259,7 +268,7 @@ test('AC1: an upload failure surfaces the mapped message, never the raw Backend 
 
 // Review Focus #3: a failed save keeps the user's draft exactly as typed.
 test('AC1 / Review Focus #3: a failed save shows role="alert" and leaves the draft untouched', async () => {
-  const h = settingsHarness({ updateProfile: () => { throw new Error('Profile save failed'); } });
+  const h = settingsHarness({ screen: 'EditProfileScreen', updateProfile: () => { throw new Error('Profile save failed'); } });
   await h.submit({ name: 'Thiên Sơn đã cập nhật' });
   assert.ok(h.alerts().some(text => text.includes('Profile save failed')), 'the failure is announced');
   assert.equal(h.byName('name').props.defaultValue, 'Thiên Sơn', 'the uncontrolled field keeps its DOM value, so the draft survives');

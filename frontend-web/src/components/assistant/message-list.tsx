@@ -1,6 +1,6 @@
 /* Presentation · transcript · render streamed answer text, results and turn state. */
 
-import { Bot } from "lucide-react";
+import { MessageSquareText } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { chatbotError } from "@/lib/chatbot-api";
 import type { resolveLocaleTools } from "@/lib/i18n";
@@ -37,7 +37,7 @@ export function MessageList({ turns, locale, t, onRetry }: Pick<LocaleTools, "lo
         return <li className={styles.turn} key={turn.id}>
           <p className={styles.userBubble}><span className="sr-only">{t("assistant.you")}{" "}</span>{turn.question}</p>
           <article className={styles.response} aria-label={t("nav.assistant")}>
-            <Bot className={styles.avatar} size={30} aria-hidden="true" />
+            <MessageSquareText className={styles.avatar} size={26} strokeWidth={1.75} aria-hidden="true" />
             <div className={styles.responseBody}>
               {turn.phase === "streaming" && !turn.text && <p className={styles.progress} role="status">
                 <span aria-hidden="true" />{turn.status || t("assistant.waiting")}
