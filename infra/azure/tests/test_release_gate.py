@@ -25,9 +25,10 @@ class ReleaseGateTests(unittest.TestCase):
         self.reviews = [{'id': 1, 'state': 'APPROVED', 'commit_id': self.head,
                          'user': {'login': 'reviewer'}, 'submitted_at': '2026-11-01T00:00:00Z'}]
 
-    def check(self, run=None, pr=None, reviews=None, latest=None):
+    def check(self, run=None, pr=None, reviews=None, latest=None, waiver=""):
         return self.gate.validate(run or self.run, 'team/repo', latest or self.sha,
-                                  self.sha, [pr or self.pr], {4: self.reviews if reviews is None else reviews})
+                                  self.sha, [pr or self.pr], {4: self.reviews if reviews is None else reviews},
+                                  review_waiver_sha=waiver)
 
     def test_accepts_merged_reviewed_exact_main_revision(self):
         self.assertEqual(self.check()['pull_request'], 4)
@@ -75,6 +76,37 @@ class ReleaseGateTests(unittest.TestCase):
         blocker = dict(changes, user={'login': 'another-reviewer'})
         with self.assertRaises(ValueError):
             self.check(reviews=[approval, blocker])
+
+
+    def test_exact_sha_waiver_is_explicit_without_fabricating_approval(self):
+        result = self.check(reviews=[], waiver=self.sha)
+        self.assertEqual(result['review_waiver_sha'], self.sha)
+        self.assertEqual(result['pull_request_head_sha'], self.head)
+        self.assertEqual(result['approved_by'], [])
+        self.assertNotIn('reviewed_head_sha', result)
+        for waiver in ['', 'c' * 40, '*']:
+            with self.subTest(waiver=waiver), self.assertRaises(ValueError):
+                self.check(reviews=[], waiver=waiver)
+
+    def test_waiver_preserves_ci_main_merged_pr_and_changes_requested_guards(self):
+        for key, value in [('conclusion', 'failure'), ('event', 'pull_request'),
+                           ('head_sha', 'c' * 40), ('head_repository', {'full_name': 'fork/repo'})]:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                self.check(run=dict(self.run, **{key: value}), reviews=[], waiver=self.sha)
+        with self.assertRaises(ValueError):
+            self.check(latest='c' * 40, reviews=[], waiver=self.sha)
+        with self.assertRaises(ValueError):
+            self.gate.validate(self.run, 'team/repo', self.sha, 'c' * 40,
+                               [self.pr], {}, review_waiver_sha=self.sha)
+        with self.assertRaises(ValueError):
+            self.gate.validate(self.run, 'team/repo', self.sha, self.sha,
+                               [], {}, review_waiver_sha=self.sha)
+        for change in [{'merged': False}, {'state': 'open'}, {'user': {}}, {'head': {}},
+                       {'base': {'ref': 'topic', 'repo': {'full_name': 'team/repo'}}}]:
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.check(pr=dict(self.pr, **change), reviews=[], waiver=self.sha)
+        with self.assertRaises(ValueError):
+            self.check(reviews=[dict(self.reviews[0], state='CHANGES_REQUESTED')], waiver=self.sha)
 
 
 if __name__ == '__main__':

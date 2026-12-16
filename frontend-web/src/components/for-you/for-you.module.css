@@ -74,9 +74,9 @@
 }
 
 .card {
-  background: var(--surface-card);
+  background: var(--surface-solid, var(--surface-card));
   border: 1px solid var(--border-subtle);
-  border-radius: 1rem;
+  border-radius: 14px;
   box-shadow: var(--shadow-bento);
   min-width: 0;
 }
@@ -191,10 +191,14 @@
 }
 
 .quote {
-  margin-block: 0.9rem 0;
-  padding-inline-start: 0.65rem;
+  margin-block: 0.85rem 0;
+  padding-inline-start: 0.75rem;
   border-inline-start: 2px solid var(--border-accent);
-  font: italic 1.1rem/1.45 Georgia, serif;
+  font-family: var(--font-bento-sans);
+  font-style: italic;
+  font-size: 0.96rem;
+  line-height: 1.55;
+  color: var(--text-main);
   overflow-wrap: anywhere;
 }
 
@@ -349,12 +353,12 @@
   min-height: 102px;
   height: 100%;
   padding: 0.75rem;
-  border: 1px dashed var(--border-accent);
-  border-radius: 1rem;
-  background: var(--accent-soft);
-  color: var(--accent-ink);
-  font-size: 0.86rem;
-  font-weight: 700;
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  background: var(--surface-subtle);
+  color: var(--text-main);
+  font-size: 0.85rem;
+  font-weight: 600;
   cursor: pointer;
 }
 

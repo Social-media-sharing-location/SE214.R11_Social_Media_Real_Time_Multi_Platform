@@ -76,6 +76,13 @@ def environment_file(path, values):
 
 def unit(service, release):
     name, port = service['name'], service['port']
+    python = service.get('runtime') == 'python'
+    directory = (release / 'source' / service['module'] if python else ROOT).as_posix()
+    executable = ((python_environment(service) / 'bin/python').as_posix()
+                  + f' -m uvicorn app.asgi:app --host 127.0.0.1 --port {port}') if python else (
+                      f'/usr/bin/java $JAVA_OPTS -jar {release}/apps/{name}.jar')
+    redis = 'EnvironmentFile=/opt/doan/env/native-redis.env' if python else (
+        'EnvironmentFile=-/opt/doan/env/native-redis.env')
     return f'''[Unit]
 Description=DoAn {name}
 After=network-online.target doan-kafka.service
@@ -85,10 +92,10 @@ StartLimitBurst=3
 [Service]
 User=doan
 Group=doan
-WorkingDirectory=/opt/doan
+WorkingDirectory={directory}
 EnvironmentFile={release}/env/{name}.env
-EnvironmentFile=-/opt/doan/env/native-redis.env
-ExecStart=/usr/bin/java $JAVA_OPTS -jar {release}/apps/{name}.jar
+{redis}
+ExecStart={executable}
 ExecStartPost=/opt/doan/deploy-agent/wait-health.sh {port} 300
 Restart=on-failure
 RestartSec=60
@@ -98,6 +105,33 @@ StandardError=append:/opt/doan/logs/{name}.err.log
 NoNewPrivileges=true
 PrivateTmp=true
 '''
+
+
+def python_environment(service):
+    name, digest = service['name'], service['requirements_sha256']
+    if not re.fullmatch(r'[a-z][a-z0-9-]{1,63}', name) or not re.fullmatch(r'[0-9a-f]{64}', digest):
+        raise ValueError('Invalid Python environment name or requirements hash')
+    return ROOT / 'python-venvs' / name / digest
+
+
+def prepare_python(release, service, log):
+    requirements = release / 'source' / service['module'] / 'requirements.txt'
+    if hashlib.sha256(requirements.read_bytes()).hexdigest() != service['requirements_sha256']:
+        raise ValueError('Python requirements checksum mismatch')
+    environment = python_environment(service)
+    ready = environment / '.ready'
+    if ready.is_file():
+        return
+    # An interrupted install is never reused. This path is confined to our managed venv cache.
+    if not environment.resolve().is_relative_to((ROOT / 'python-venvs').resolve()):
+        raise ValueError('Python environment outside managed cache')
+    if environment.exists():
+        shutil.rmtree(environment)
+    environment.parent.mkdir(parents=True, exist_ok=True)
+    command(['/usr/bin/python3.12', '-m', 'venv', str(environment)], log)
+    command([str(environment / 'bin/python'), '-m', 'pip', 'install', '--disable-pip-version-check',
+             '--no-cache-dir', '--only-binary=:all:', '-r', str(requirements)], log)
+    atomic(ready, service['requirements_sha256'].encode())
 
 
 def active_names():
@@ -125,6 +159,10 @@ def validate_manifest(manifest):
         ports.add(port)
         if not re.fullmatch(r'(services|infra)/[a-z0-9-]+', service['module']):
             raise ValueError('Invalid service module')
+        if service.get('runtime', 'java') not in {'java', 'python'}:
+            raise ValueError('Unsupported service runtime')
+        if service.get('runtime') == 'python':
+            python_environment(service)
     if not {'eureka-server','config-server','api-gateway'}.issubset(names):
         raise ValueError('Missing infrastructure')
     if not re.fullmatch(r'[a-z0-9.-]+', manifest['backend_host']):
@@ -132,7 +170,7 @@ def validate_manifest(manifest):
 
 
 def prepare(release, manifest, log):
-    if manifest.get('format') != 'prebuilt-jars-v1':
+    if manifest.get('format') not in {'prebuilt-jars-v1', 'prebuilt-services-v2'}:
         raise ValueError('CI-built prebuilt JAR release required; upgrade the publisher')
     source = release / 'source'
     extract(release / 'source.tar', source)
@@ -141,8 +179,9 @@ def prepare(release, manifest, log):
     ports = {s['name']: s['port'] for s in manifest['services']}
     for service in manifest['services']:
         name = service['name']
-        jar = release / 'apps' / (name + '.jar')
-        if not jar.is_file():
+        if service.get('runtime') == 'python':
+            prepare_python(release, service, log)
+        elif not (release / 'apps' / (name + '.jar')).is_file():
             raise RuntimeError('Missing executable JAR: ' + name)
         values = dict(service['env'])
         values['EUREKA_URI'] = f"http://127.0.0.1:{ports['eureka-server']}/eureka/"

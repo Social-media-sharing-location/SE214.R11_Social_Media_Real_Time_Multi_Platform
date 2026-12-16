@@ -10,7 +10,7 @@ account="$(python3 -c 'import json; print(json.load(open("/opt/doan/deploy-agent
 [[ "$account" =~ ^[a-z0-9]{3,24}$ ]] || { echo 'Invalid existing storage account.' >&2; exit 1; }
 temporary="$(mktemp -d /tmp/se214-startup.XXXXXXXX)"
 trap 'rm -rf -- "$temporary"' EXIT
-base="https://raw.githubusercontent.com/robinson1712/SE214.R11_Social_Media_Real_Time_Multi_Platform/$revision"
+base="https://raw.githubusercontent.com/Social-media-sharing-location/SE214.R11_Social_Media_Real_Time_Multi_Platform/$revision"
 files=(infra/azure/install-auto-update.sh infra/azure/deploy_agent.py infra/no-docker/linux/start.sh infra/no-docker/linux/wait-health.sh)
 if [[ "$mode" == --native-redis ]]; then
   files+=(infra/azure/install-native-redis.sh infra/azure/configure_native_redis.py)

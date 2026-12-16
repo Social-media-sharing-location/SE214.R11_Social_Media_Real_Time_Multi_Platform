@@ -216,7 +216,7 @@ async def run(browser):
     # ROLE 1 — Owner (son@example.test / user-1)
     # =========================================================================
     await login(browser, "son@example.test")
-    await navigate(browser, "/settings", '[data-form="settings"]')
+    await navigate(browser, "/profile/edit", '[data-form="profile-edit"]')
 
     with tempfile.TemporaryDirectory(prefix="se214-73-media-") as media_dir:
         avatar_file = Path(media_dir) / "owner-avatar.png"
@@ -238,17 +238,15 @@ async def run(browser):
     await input_text(browser, '[name="location"]', UPDATED_LOCATION)
     await input_text(browser, '[name="dob"]', UPDATED_DOB)
     await input_text(browser, '[name="gender"]', UPDATED_GENDER)
-    await hit(browser, '[data-testid="settings-read-receipts-switch"]')
-    await check(browser, "!document.querySelector('[name=\"readReceiptsEnabled\"]').checked", "readReceiptsEnabled toggled off")
-    await submit(browser, '[data-form="settings"]')
+    await submit(browser, '[data-form="profile-edit"]')
     await poll(
         browser,
-        "/(?:Đã lưu cài đặt|Changes saved\\.)/.test(document.querySelector('[data-settings-status]')?.textContent || '')",
+        "/(?:Đã lưu hồ sơ|Profile saved)/.test(document.querySelector('[data-profile-edit-status]')?.textContent || '')",
         "Owner profile save confirmed",
         timeout=15,
     )
 
-    # Full reload on /settings must hydrate every updated field and uploaded avatar/cover
+    # Full reload on /profile/edit must hydrate every updated field and uploaded avatar/cover
     previous_document = await browser.evaluate("performance.timeOrigin")
     await browser.send("Page.reload")
     await poll(
@@ -259,16 +257,36 @@ async def run(browser):
             && document.querySelector('[name="bio"]')?.value === {json.dumps(UPDATED_BIO)}
             && document.querySelector('[name="location"]')?.value === {json.dumps(UPDATED_LOCATION)}
             && document.querySelector('[name="dob"]')?.value === {json.dumps(UPDATED_DOB)}
-            && document.querySelector('[name="gender"]')?.value === {json.dumps(UPDATED_GENDER)}
-            && document.querySelector('[name="readReceiptsEnabled"]')?.checked === false""",
-        "Owner /settings hydrates every updated field after full reload",
+            && document.querySelector('[name="gender"]')?.value === {json.dumps(UPDATED_GENDER)}""",
+        "Owner /profile/edit hydrates every updated field after full reload",
         timeout=30,
     )
     await check(
         browser,
         """document.querySelector('.profile-media-frame[data-kind="avatar"] img')?.getAttribute('src')?.includes('owner-avatar.png')
            && document.querySelector('.profile-media-frame[data-kind="cover"] img')?.getAttribute('src')?.includes('owner-cover.png')""",
-        "Owner /settings persists uploaded avatar and cover URLs after full reload",
+        "Owner /profile/edit persists uploaded avatar and cover URLs after full reload",
+    )
+
+    # Toggle readReceiptsEnabled on /settings and verify persistence across reload
+    await navigate(browser, "/settings", '[data-form="settings"]')
+    await hit(browser, '[data-testid="settings-read-receipts-switch"]')
+    await check(browser, "!document.querySelector('[name=\"readReceiptsEnabled\"]').checked", "readReceiptsEnabled toggled off")
+    await submit(browser, '[data-form="settings"]')
+    await poll(
+        browser,
+        "/(?:Đã lưu cài đặt|Changes saved\\.)/.test(document.querySelector('[data-settings-status]')?.textContent || '')",
+        "Owner settings save confirmed",
+        timeout=15,
+    )
+    previous_document = await browser.evaluate("performance.timeOrigin")
+    await browser.send("Page.reload")
+    await poll(
+        browser,
+        f"""performance.timeOrigin !== {json.dumps(previous_document)}
+            && document.querySelector('[name="readReceiptsEnabled"]')?.checked === false""",
+        "Owner /settings hydrates readReceiptsEnabled after full reload",
+        timeout=30,
     )
 
     # Owner /profile shows metadata + all own PUBLIC + FRIENDS SHARE + FRIENDS REVIEW
@@ -287,11 +305,11 @@ async def run(browser):
         timeout=15,
     )
 
-    # Responsive & Theme Craft Floor on /settings and /profile (1440x900 & 375x812, light & dark)
+    # Responsive & Theme Craft Floor on /profile/edit, /settings and /profile (1440x900 & 375x812, light & dark)
     from connected_ui_helpers import set_theme
     for width, height in ((1440, 900), (375, 812)):
         await viewport(browser, width, height)
-        for route, selector in (("/settings", '[data-form="settings"]'), ("/profile", ".profile-heading")):
+        for route, selector in (("/profile/edit", '[data-form="profile-edit"]'), ("/settings", '[data-form="settings"]'), ("/profile", ".profile-heading")):
             await navigate(browser, route, selector)
             await check(
                 browser,

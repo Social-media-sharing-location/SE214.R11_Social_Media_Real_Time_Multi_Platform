@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { Bookmark, ChevronDown, Sparkles } from "lucide-react";
+import { Bookmark, ChevronDown, SlidersHorizontal } from "lucide-react";
 import { useEffect, useState } from "react";
 import { TasteProfile } from "@/components/taste-profile";
 import type { CopyKey, Locale } from "@/lib/i18n";
@@ -116,7 +116,7 @@ export function TasteDrawer({ confidence, model, receivedAt, locale, saved, pend
       if (event.currentTarget.open) setOpened(true);
     }}>
       <summary>
-        <Sparkles className={styles.drawerIcon} size={22} aria-hidden="true" />
+        <SlidersHorizontal className={styles.drawerIcon} size={18} strokeWidth={1.85} aria-hidden="true" />
         <span className={styles.drawerName}>{t("taste.title")}</span>
         <ChevronDown className={styles.drawerChevron} size={18} aria-hidden="true" />
         <span className={styles.confidence} title={t("forYou.confidenceHint")}>

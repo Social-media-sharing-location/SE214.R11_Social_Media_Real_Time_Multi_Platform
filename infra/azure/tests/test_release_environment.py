@@ -40,6 +40,16 @@ class ReleaseEnvironmentTests(unittest.TestCase):
             with self.subTest(legacy=legacy, staging=staging, conclusion=conclusion):
                 self.assertEqual(bool(eval(expression.replace('&&', ' and '), {'__builtins__': {}}, {})), expected)
 
+    def test_exact_sha_waiver_reaches_both_release_gate_checks(self):
+        workflow = yaml.safe_load((REPO / '.github/workflows/backend-release.yml').read_text(encoding='utf-8'))
+        job = workflow['jobs']['publish']
+        self.assertEqual(job['env']['AZURE_BACKEND_REVIEW_WAIVER_SHA'],
+                         '${{ vars.AZURE_BACKEND_REVIEW_WAIVER_SHA }}')
+        checks = [step for step in job['steps'] if 'python infra/azure/release_gate.py' in step.get('run', '')]
+        self.assertEqual(len(checks), 2)
+        for step in checks:
+            self.assertNotIn('AZURE_BACKEND_REVIEW_WAIVER_SHA', step.get('env', {}))
+
     def load_step(self):
         workflow = yaml.safe_load((REPO / '.github/workflows/backend-release.yml').read_text(encoding='utf-8'))
         steps = workflow['jobs']['publish']['steps']

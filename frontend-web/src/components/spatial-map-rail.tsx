@@ -307,27 +307,9 @@ export function SpatialMapRail({
   return (
     <aside
       data-testid="spatial-map-rail"
-      className="flex flex-col gap-4 min-w-0 lg:sticky lg:top-6"
+      className="flex flex-col gap-4 min-w-0 lg:sticky lg:top-[76px]"
       aria-label={t("map.ariaLabel")}
     >
-      {/* Quick Place Search Entry */}
-      <Link
-        href="/places"
-        data-testid="spatial-explore-places-link"
-        className="flex items-center gap-2.5 rounded-2xl px-4 h-11 border no-underline transition-colors hover:border-[var(--border-strong)]"
-        style={{
-          backgroundColor: "var(--surface-card)",
-          borderColor: "var(--border-subtle)",
-          color: "var(--text-sub)",
-          boxShadow: "var(--shadow-bento)",
-        }}
-      >
-        <Search size={16} aria-hidden="true" style={{ color: "var(--accent)" }} />
-        <span className="text-xs font-medium truncate flex-1">
-          {t("places.discoverCta")} — {locale === "en" ? "search cafés, food, fashion…" : "tìm quán cà phê, ăn uống, thời trang…"}
-        </span>
-      </Link>
-
       {/* Places Spotlight Card (Ant Design Card) */}
       <AntCard
         size="small"
@@ -371,10 +353,32 @@ export function SpatialMapRail({
                   <PenSquare size={12} aria-hidden="true" />
                   <span>{locale === "en" ? "Propose a place" : "Đề xuất địa điểm"}</span>
                 </Link>
+                <Link
+                  href="/places"
+                  data-testid="spatial-explore-places-link"
+                  className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium border no-underline"
+                  style={{
+                    backgroundColor: "var(--surface-solid)",
+                    borderColor: "var(--border-strong)",
+                    color: "var(--text-main)",
+                  }}
+                >
+                  <Search size={12} aria-hidden="true" style={{ color: "var(--accent-ink)" }} />
+                  <span>{t("places.discoverCta")}</span>
+                </Link>
               </div>
             </div>
           ) : (
             <>
+              <Link
+                href="/places"
+                data-testid="spatial-explore-places-link"
+                className="inline-flex items-center gap-1.5 text-xs font-medium no-underline self-start"
+                style={{ color: "var(--accent-ink)" }}
+              >
+                <Search size={12} aria-hidden="true" />
+                <span>{t("places.discoverCta")}</span>
+              </Link>
               {(() => {
                 const mappedSpots = spots
                   .filter(

@@ -76,7 +76,7 @@ async def run(browser):
                 await browser.send("Emulation.setDeviceMetricsOverride", {
                     "width": width, "height": height, "deviceScaleFactor": 1, "mobile": mobile,
                 })
-                profile_sel = '.pill-dock a[href="/profile"]' if mobile else '.social-left-rail a[href="/profile"]'
+                profile_sel = '.pill-dock [data-testid="account-menu-trigger"]'
                 await check(
                     browser,
                     f"window.innerWidth === {width} && document.documentElement.scrollWidth <= window.innerWidth && (document.querySelector({json.dumps(profile_sel)})?.getBoundingClientRect().width || 0) > 0",
@@ -88,17 +88,17 @@ async def run(browser):
             "width": 1440, "height": 900, "deviceScaleFactor": 1, "mobile": False,
         })
 
-    await navigate(browser, "/settings", '[data-form="settings"]')
+    await navigate(browser, "/profile/edit", '[data-form="profile-edit"]')
     previous_document = await browser.evaluate("performance.timeOrigin")
     await browser.send("Page.reload")
-    await check(browser, f"performance.timeOrigin !== {json.dumps(previous_document)} && " + "document.querySelector('[name=\"name\"]')?.value === 'Thiên Sơn' && document.querySelector('[name=\"bio\"]')?.value === 'Hồ sơ từ backend' && document.querySelector('[name=\"location\"]')?.value === 'TP. Hồ Chí Minh'", "direct settings reload hydrates existing profile fields", timeout=30)
+    await check(browser, f"performance.timeOrigin !== {json.dumps(previous_document)} && " + "document.querySelector('[name=\"name\"]')?.value === 'Thiên Sơn' && document.querySelector('[name=\"bio\"]')?.value === 'Hồ sơ từ backend' && document.querySelector('[name=\"location\"]')?.value === 'TP. Hồ Chí Minh'", "direct profile edit reload hydrates existing profile fields", timeout=30)
     await input_text(browser, '[name="name"]', "Thiên Sơn đã cập nhật")
     control("/__test/fail-next", {"path": "/api/users/me", "method": "PUT", "message": "Profile save failed"})
-    await submit(browser, '[data-form="settings"]')
-    await check(browser, "document.querySelector('[data-form=\"settings\"] [role=\"alert\"]')?.textContent.includes('Profile save failed')", "profile API failure is visible")
+    await submit(browser, '[data-form="profile-edit"]')
+    await check(browser, "document.querySelector('[data-form=\"profile-edit\"] [role=\"alert\"]')?.textContent.includes('Profile save failed')", "profile API failure is visible")
     await check(browser, "document.querySelector('[name=\"name\"]').value === 'Thiên Sơn đã cập nhật'", "profile draft survives failed save")
     assert next(p for p in control("/__test/state")["profiles"] if p["id"] == "user-1")["fullName"] == "Thiên Sơn"
-    await submit(browser, '[data-form="settings"]')
+    await submit(browser, '[data-form="profile-edit"]')
     await server_check(lambda state: next(p for p in state["profiles"] if p["id"] == "user-1")["fullName"] == "Thiên Sơn đã cập nhật", "profile saved to backend")
     await server_check(lambda state: next(p for p in state["profiles"] if p["id"] == "user-1")["bio"] == "Hồ sơ từ backend" and next(p for p in state["profiles"] if p["id"] == "user-1")["location"] == "TP. Hồ Chí Minh", "editing name preserves existing bio and location")
 

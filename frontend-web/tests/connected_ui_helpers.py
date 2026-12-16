@@ -13,12 +13,21 @@ async def _goto_settings_spa(browser):
     if on_settings:
         return
     clicked_spa = await browser.evaluate("""(() => {
-      const link = document.querySelector('#navMenu a[href="/settings"]');
+      const link = document.querySelector('#navMenu a[href="/settings"], [data-testid="account-menu"] a[href="/settings"]');
       if (link) { link.click(); return true; }
       return false;
     })()""")
     if not clicked_spa:
-        await browser.send("Page.navigate", {"url": BASE_URL + "/settings"})
+        opened_menu = await browser.evaluate("""(() => {
+          const trigger = document.querySelector('[data-testid="account-menu-trigger"]');
+          if (trigger) { trigger.click(); return true; }
+          return false;
+        })()""")
+        if opened_menu:
+            await poll(browser, 'Boolean(document.querySelector(\'[data-testid="account-menu"] a[href="/settings"]\'))', "open account menu for /settings", timeout=5)
+            await click(browser, '[data-testid="account-menu"] a[href="/settings"]')
+        else:
+            await browser.send("Page.navigate", {"url": BASE_URL + "/settings"})
     await poll(browser, 'document.querySelector(\'[data-form="settings"]\') !== null', "open /settings", timeout=15)
 
 
