@@ -193,10 +193,11 @@ class PostMigrationPostgresTest {
 
             // V11: the Hibernate-made legacy table has comment_count/reaction_count NOT NULL without a default.
             // A place-linked REVIEW insert (same column list as PlaceLinkedPostRepository.insert) omits the
-            // counters, so it only succeeds once V11 has restored the defaults.
+            // counters, so it only succeeds once V11 has restored the defaults. A REVIEW keeps edit_count null
+            // (ck_posts_typed); its edits are counted in review_data.
             execute(schema, "insert into places(id, name, primary_category_id) values ('legacy-place', 'Legacy Cafe', 'cafe')");
             execute(schema, "insert into posts(id,author_id,content,privacy,post_type,place_id,place_proposal_id,publish_status,published_at,edit_count,version,created_at,updated_at) "
-                    + "values ('legacy-review','author','Quiet place','PUBLIC','REVIEW','legacy-place',null,'PUBLISHED',now(),0,1,now(),now())");
+                    + "values ('legacy-review','author','Quiet place','PUBLIC','REVIEW','legacy-place',null,'PUBLISHED',now(),null,1,now(),now())");
             var counters = new JdbcTemplate(new DriverManagerDataSource(url, user, password)).queryForMap(
                     "select comment_count, reaction_count, share_count, pinned from " + schema + ".posts where id='legacy-review'");
             assertThat(counters).containsEntry("comment_count", 0).containsEntry("reaction_count", 0)
