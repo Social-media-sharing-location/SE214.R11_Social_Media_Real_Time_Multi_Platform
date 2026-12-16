@@ -72,6 +72,7 @@ def create_app(
                 ServiceReader(
                     downstream,
                     partial(directory.resolve, "RECOMMENDATION-SERVICE", settings.recommendation_service_url),
+                    httpx.Timeout(settings.recommendation_read_timeout, connect=3),
                 )
             )
             model = chat_model or _model(settings, providers)
