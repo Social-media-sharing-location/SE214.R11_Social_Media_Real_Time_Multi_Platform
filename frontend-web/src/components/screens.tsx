@@ -1686,7 +1686,7 @@ export function ProfileScreen({ name = "" }: { name?: string }) {
                   <div className="row-actions">
                     {isSelf ? (
                       <Button asChild className="secondary-btn h-auto rounded-full">
-                        <Link href="/settings">{t("profile.editProfile")}</Link>
+                        <Link href="/profile/edit">{t("profile.editProfile")}</Link>
                       </Button>
                     ) : (
                       <RelationshipActions person={person} />
@@ -1891,35 +1891,25 @@ export function ProfileScreen({ name = "" }: { name?: string }) {
   );
 }
 
-export function SettingsScreen() {
+export function EditProfileScreen() {
   const social = useSocial();
-  const { locale, setLocale, t } = safeLocale(social);
+  const { locale, t } = safeLocale(social);
   const isEn = locale === "en";
-  const {
-    self, updateProfile, updateAvatar, updateCover, preferences, setPreferences, theme, setTheme,
-    storageStatus, storageError, logout,
-  } = social;
+  const { self, updateProfile, updateAvatar, updateCover } = social;
   const action = useAsyncAction();
   const { run } = action;
   const [status, setStatus] = useState<"idle" | "dirty" | "saved">("idle");
   const displayStatus =
     status === "saved"
-      ? t("settings.saved")
+      ? (isEn ? "Profile saved." : "Đã lưu hồ sơ.")
       : status === "dirty"
         ? (isEn ? "Unsaved changes." : "Có thay đổi chưa lưu.")
         : (isEn
-            ? "Profile is saved to your account; preferences stay on this browser."
-            : "Hồ sơ lưu trên tài khoản; tùy chọn giao diện lưu trên trình duyệt này.");
+            ? "Changes here update what others see on your public profile."
+            : "Thông tin tại đây hiển thị trên trang cá nhân của bạn.");
   const [formError, setFormError] = useState("");
   const [media, setMedia] = useState<{ tone: "status" | "alert"; text: string } | null>(null);
   const [uploading, setUploading] = useState<"AVATAR" | "COVER" | "">("");
-  const [draftAudienceOverride, setDraftAudienceOverride] = useState<string | null>(null);
-  const [readReceiptsOverride, setReadReceiptsOverride] = useState<boolean | null>(null);
-  const [notificationsOverride, setNotificationsOverride] = useState<boolean | null>(null);
-
-  const draftAudience = draftAudienceOverride ?? preferences.audience;
-  const readReceipts = readReceiptsOverride ?? (self.readReceiptsEnabled ?? true);
-  const notificationsOn = notificationsOverride ?? preferences.notifications;
 
   // Review Focus #2: validate here so a video or a >10 MB frame never reaches `/api/media/upload`.
   async function upload(kind: "AVATAR" | "COVER", file: File | undefined, apply: (file: File) => Promise<void>) {
@@ -1950,10 +1940,6 @@ export function SettingsScreen() {
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
-    const nextTheme = String(data.get("theme"));
-    const audience = String(data.get("audience"));
-    const nextLocaleRaw = data.get("locale");
-    if (!["light", "dark"].includes(nextTheme) || !["Public", "Friends"].includes(audience)) return;
     // Review Focus #1: a blank `dob` / `gender` is omitted, never sent as "" to Spring's
     // `LocalDate` / `Gender` binding, which answers HTTP 400 for an empty string.
     const built = buildProfileUpdatePayload({
@@ -1963,20 +1949,13 @@ export function SettingsScreen() {
       workplace: String(data.get("workplace") || ""),
       dob: String(data.get("dob") || ""),
       gender: String(data.get("gender") || ""),
-      readReceiptsEnabled: data.has("readReceiptsEnabled"),
+      readReceiptsEnabled: self.readReceiptsEnabled ?? true,
     });
     if (!built.ok) { setFormError(built.error); return; }
     setFormError("");
-    // Only the validated payload reaches the provider, so no blank `dob`/`gender` key exists at all.
     const { fullName, ...profileFields } = built.payload;
     void run("save", async () => {
       await updateProfile({ name: fullName, ...profileFields });
-      setTheme(nextTheme);
-      if (typeof nextLocaleRaw === "string" && (nextLocaleRaw === "vi" || nextLocaleRaw === "en")) {
-        const normalized = typeof normalizeLocale === "function" ? normalizeLocale(nextLocaleRaw) : nextLocaleRaw;
-        if (normalized !== locale) setLocale(normalized);
-      }
-      setPreferences({ audience, notifications: data.has("notifications") });
       setStatus("saved");
     });
   }
@@ -1987,18 +1966,30 @@ export function SettingsScreen() {
 
   return (
     <Screen>
-      <div className="max-w-[820px] mx-auto w-full flex flex-col gap-5 pb-8">
-        <p className="page-intro m-0 text-sm" style={{ color: "var(--text-sub)" }}>
-          {t("settings.subtitle")}
-        </p>
+      <div className="max-w-[780px] mx-auto w-full flex flex-col gap-5 pb-8">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="page-intro m-0 text-sm" style={{ color: "var(--text-sub)" }}>
+            {isEn
+              ? "Update your cover photo, avatar, bio, and personal details."
+              : "Cập nhật ảnh đại diện, ảnh bìa, tiểu sử và thông tin giới thiệu cá nhân."}
+          </p>
+          <Link
+            href="/settings"
+            className="text-xs font-semibold no-underline"
+            style={{ color: "var(--accent-ink)" }}
+          >
+            {isEn ? "Account settings →" : "Cài đặt tài khoản →"}
+          </Link>
+        </div>
+
         <form
           key={self.id}
-          data-form="settings"
+          data-form="profile-edit"
           className="flex flex-col gap-5"
           onSubmit={submit}
           onChange={() => setStatus("dirty")}
         >
-          {/* Card 1: Live Profile Hero & Media */}
+          {/* Card 1: Profile Cover & Avatar */}
           <AntCard styles={{ body: { padding: 0 } }} className="overflow-hidden">
             <div
               className="profile-media-frame relative h-36 sm:h-44 w-full overflow-hidden border-b"
@@ -2034,10 +2025,10 @@ export function SettingsScreen() {
               <label
                 htmlFor="profile-cover-input"
                 data-action="upload-cover"
-                className="absolute bottom-3 right-3 z-20 inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold border cursor-pointer backdrop-blur-md transition-colors hover:border-[var(--border-accent)]"
+                className="absolute bottom-3 right-3 z-20 inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold border cursor-pointer transition-colors hover:border-[var(--border-accent)]"
                 style={{
-                  backgroundColor: "var(--surface-glass-strong)",
-                  borderColor: "var(--border-subtle)",
+                  backgroundColor: "var(--surface-solid)",
+                  borderColor: "var(--border-strong)",
                   color: "var(--text-main)",
                 }}
               >
@@ -2068,7 +2059,7 @@ export function SettingsScreen() {
                     data-kind="avatar"
                     style={{
                       backgroundColor: "#181920",
-                      borderColor: "var(--surface-canvas)",
+                      borderColor: "var(--surface-solid)",
                     }}
                   >
                     <span
@@ -2103,7 +2094,7 @@ export function SettingsScreen() {
                     className="absolute -bottom-0.5 -right-0.5 z-20 w-7 h-7 rounded-full flex items-center justify-center border cursor-pointer transition-transform hover:scale-105"
                     style={{
                       backgroundColor: "var(--accent)",
-                      borderColor: "var(--surface-canvas)",
+                      borderColor: "var(--surface-solid)",
                       color: "var(--accent-fg)",
                     }}
                   >
@@ -2258,7 +2249,136 @@ export function SettingsScreen() {
             </div>
           </AntCard>
 
-          {/* Card 3: Appearance & Language */}
+          {/* Footer Action Bar */}
+          <AntCard size="small">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0 flex-1 flex flex-col gap-1">
+                <p data-profile-edit-status role="status" className="m-0 text-xs" style={{ color: "var(--text-sub)" }}>
+                  {displayStatus}
+                </p>
+                {formError && <p role="alert" className="m-0 text-xs" style={{ color: "var(--danger)" }}>{formError}</p>}
+                <ActionFeedback {...action} isEn={isEn} />
+              </div>
+              <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                <Link
+                  href="/profile"
+                  className="inline-flex items-center justify-center h-9 px-4 rounded-full text-xs font-semibold border no-underline"
+                  style={{
+                    backgroundColor: "var(--surface-subtle)",
+                    borderColor: "var(--border-subtle)",
+                    color: "var(--text-main)",
+                  }}
+                >
+                  {isEn ? "View profile" : "Xem trang cá nhân"}
+                </Link>
+                <AntButton
+                  type="primary"
+                  htmlType="submit"
+                  shape="round"
+                  size="large"
+                  disabled={!!action.pending}
+                >
+                  {isEn ? "Save profile" : "Lưu hồ sơ"}
+                </AntButton>
+              </div>
+            </div>
+          </AntCard>
+        </form>
+      </div>
+    </Screen>
+  );
+}
+
+export function SettingsScreen() {
+  const social = useSocial();
+  const { locale, setLocale, t } = safeLocale(social);
+  const isEn = locale === "en";
+  const {
+    self, updateProfile, preferences, setPreferences, theme, setTheme,
+    storageStatus, storageError, logout,
+  } = social;
+  const action = useAsyncAction();
+  const { run } = action;
+  const [status, setStatus] = useState<"idle" | "dirty" | "saved">("idle");
+  const displayStatus =
+    status === "saved"
+      ? t("settings.saved")
+      : status === "dirty"
+        ? (isEn ? "Unsaved changes." : "Có thay đổi chưa lưu.")
+        : (isEn
+            ? "Privacy syncs with your account; display preferences stay on this browser."
+            : "Quyền riêng tư đồng bộ theo tài khoản; tùy chọn giao diện lưu trên trình duyệt này.");
+  const [formError, setFormError] = useState("");
+  const [draftAudienceOverride, setDraftAudienceOverride] = useState<string | null>(null);
+  const [readReceiptsOverride, setReadReceiptsOverride] = useState<boolean | null>(null);
+  const [notificationsOverride, setNotificationsOverride] = useState<boolean | null>(null);
+
+  const draftAudience = draftAudienceOverride ?? preferences.audience;
+  const readReceipts = readReceiptsOverride ?? (self.readReceiptsEnabled ?? true);
+  const notificationsOn = notificationsOverride ?? preferences.notifications;
+
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    const nextTheme = String(data.get("theme"));
+    const audience = String(data.get("audience"));
+    const nextLocaleRaw = data.get("locale");
+    if (!["light", "dark"].includes(nextTheme) || !["Public", "Friends"].includes(audience)) return;
+
+    const nextReadReceipts = data.has("readReceiptsEnabled");
+    const built = buildProfileUpdatePayload({
+      name: self.name || "",
+      bio: self.bio || "",
+      location: self.location || "",
+      workplace: self.workplace || "",
+      dob: self.dob || "",
+      gender: self.gender || "",
+      readReceiptsEnabled: nextReadReceipts,
+    });
+    if (!built.ok) { setFormError(built.error); return; }
+    setFormError("");
+    const { fullName, ...profileFields } = built.payload;
+
+    void run("save", async () => {
+      if (nextReadReceipts !== (self.readReceiptsEnabled ?? true)) {
+        await updateProfile({ name: fullName, ...profileFields });
+      }
+      setTheme(nextTheme);
+      if (typeof nextLocaleRaw === "string" && (nextLocaleRaw === "vi" || nextLocaleRaw === "en")) {
+        const normalized = typeof normalizeLocale === "function" ? normalizeLocale(nextLocaleRaw) : nextLocaleRaw;
+        if (normalized !== locale) setLocale(normalized);
+      }
+      setPreferences({ audience, notifications: data.has("notifications") });
+      setStatus("saved");
+    });
+  }
+
+  return (
+    <Screen>
+      <div className="max-w-[780px] mx-auto w-full flex flex-col gap-5 pb-8">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="page-intro m-0 text-sm" style={{ color: "var(--text-sub)" }}>
+            {isEn
+              ? "Manage appearance, language, default privacy, notifications, and your session."
+              : "Quản lý giao diện, ngôn ngữ, quyền riêng tư mặc định, thông báo và phiên đăng nhập."}
+          </p>
+          <Link
+            href="/profile/edit"
+            className="text-xs font-semibold no-underline"
+            style={{ color: "var(--accent-ink)" }}
+          >
+            {isEn ? "Edit profile →" : "Chỉnh sửa trang cá nhân →"}
+          </Link>
+        </div>
+
+        <form
+          key={self.id}
+          data-form="settings"
+          className="flex flex-col gap-5"
+          onSubmit={submit}
+          onChange={() => setStatus("dirty")}
+        >
+          {/* Card 1: Appearance & Language */}
           <AntCard>
             <div className="flex items-start gap-3 mb-4">
               <span
@@ -2291,7 +2411,7 @@ export function SettingsScreen() {
                     {t("settings.themeLabel")}
                   </p>
                   <p className="m-0 text-xs mt-0.5" style={{ color: "var(--text-sub)" }}>
-                    {isEn ? "Switch between Noir dark and light paper." : "Chọn nền tối Noir hoặc nền sáng thanh lịch."}
+                    {isEn ? "Switch between Noir dark and warm light surfaces." : "Chọn giao diện nền tối hoặc nền sáng."}
                   </p>
                 </div>
                 <AntSegmented
@@ -2375,7 +2495,7 @@ export function SettingsScreen() {
             </div>
           </AntCard>
 
-          {/* Card 4: Privacy & Notifications */}
+          {/* Card 2: Privacy & Notifications */}
           <AntCard>
             <div className="flex items-start gap-3 mb-4">
               <span

@@ -2,7 +2,7 @@
 
 "use client";
 
-import { ArrowUpRight, Bot, Plus } from "lucide-react";
+import { ArrowUpRight, MessageSquareText, Plus } from "lucide-react";
 import { useRef, useState } from "react";
 import { useSocial } from "@/components/social-provider";
 import { resolveLocaleTools } from "@/lib/i18n";
@@ -49,7 +49,7 @@ function Conversation({ accountId, locale, t }: { accountId: string; locale: Loc
           }} />
         ) : (
           <div className={styles.empty}>
-            <span className={styles.emptyIcon}><Bot aria-hidden="true" size={27} /></span>
+            <span className={styles.emptyIcon}><MessageSquareText aria-hidden="true" size={20} strokeWidth={1.75} /></span>
             <h2>{t("assistant.emptyTitle")}</h2>
             <ul className={styles.suggestions}>
               {suggestions.map(key => <li key={key}>

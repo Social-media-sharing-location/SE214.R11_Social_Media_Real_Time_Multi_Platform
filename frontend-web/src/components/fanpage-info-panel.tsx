@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState, type ChangeEvent, type FormEvent } from "react";
 import {
+  BadgeCheck,
   Building2,
   Clock,
   ImagePlus,
@@ -11,7 +12,6 @@ import {
   Pencil,
   Plus,
   ShieldAlert,
-  Sparkles,
   Trash2,
   X,
 } from "lucide-react";
@@ -569,7 +569,7 @@ export function FanpageInfoPanel({
               className="m-0 text-base font-bold flex items-center gap-2"
               style={{ color: "var(--text-main)" }}
             >
-              <Sparkles size={16} aria-hidden="true" />
+              <BadgeCheck size={16} aria-hidden="true" />
               <span>{t("fanpage.infoSelfDeclaredHeading")}</span>
             </h2>
             <span className="fanpage-status-pill" data-status="APPROVED">

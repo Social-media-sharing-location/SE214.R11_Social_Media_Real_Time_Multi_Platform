@@ -204,7 +204,7 @@ test("chatbot retries one 401 through the shared session refresh flow", async t 
 test("the app shell links to the assistant route in Vietnamese and English", () => {
   const shell = readFileSync(new URL("../src/components/app-shell.tsx", import.meta.url), "utf8");
   const route = readFileSync(new URL("../src/app/assistant/page.tsx", import.meta.url), "utf8");
-  assert.match(shell, /\["assistant", "nav.assistant", Bot\]/);
+  assert.match(shell, /\["assistant", "nav.assistant", MessageSquareText\]/);
   assert.match(route, /title: "Trợ lý AI · VibeSocial"/);
   assert.equal(translate("vi", "nav.assistant"), "Trợ lý AI");
   assert.equal(translate("en", "nav.assistant"), "AI Assistant");
