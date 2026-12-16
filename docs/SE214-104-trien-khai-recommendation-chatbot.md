@@ -95,8 +95,15 @@ python infra/azure/seed_demo.py --base-url https://<backend-host>
 ## 7. Gemini API key
 
 - Tạo key riêng cho production trong Google AI Studio, tách khỏi key phát triển, và đặt giới hạn quota/ngân sách.
-- Tech Lead nhập key trực tiếp vào chỗ chứa secret của pipeline. Không gửi key qua chat.
+- Key nằm trong secret `BACKEND_ENV_PS1` của environment `staging`: thêm dòng `GEMINI_API_KEY = '<key>'` vào hashtable `$CloudEnvironment`. GitHub không cho đọc lại secret, nên người giữ bản đầy đủ của file sửa và lưu lại. `package_backend.py` nạp key này vào cả recommendation-service và chatbot-service.
+- Gửi key cho người cập nhật secret qua link xem một lần (ví dụ onetimesecret.com) hoặc trình quản lý mật khẩu của nhóm. Không gửi key qua group chat, comment GitHub hay Jira.
 - Key gói miễn phí cho phép Google dùng nội dung gửi lên để cải thiện sản phẩm. Review người dùng thật đi qua đó, nên production nên dùng key có bật billing (liên quan NFR-10).
+
+### Đổi secret cần một commit mới
+
+Mỗi commit trên `main` chỉ có **một gói phát hành bất biến** (`packages/<sha>.tar.gz`). Bí mật được đóng vào gói lúc publish, nên sau khi sửa `BACKEND_ENV_PS1`, chạy lại publish cho commit cũ sẽ dừng với `Immutable package checksum differs`. Đây là cơ chế chống thay nội dung một bản đã phát hành, không phải lỗi.
+
+Để VM nhận secret mới, merge một PR có approval vào `main`. Publish chạy cho commit mới và đóng gói với secret hiện tại. Không dùng waiver cho trường hợp này, vì waiver không vượt được kiểm tra gói bất biến.
 
 ## 8. Kết quả kiểm thử trên stack local (15/12/2026)
 
