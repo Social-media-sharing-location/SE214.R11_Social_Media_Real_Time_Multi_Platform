@@ -34,7 +34,7 @@ class ChatResilienceConfigTest {
         var defaultFeign = feignProps.getConfig().get("default");
         assertThat(defaultFeign).isNotNull();
         assertThat(defaultFeign.getConnectTimeout()).isEqualTo(3000);
-        assertThat(defaultFeign.getReadTimeout()).isEqualTo(6000);
+        assertThat(defaultFeign.getReadTimeout()).isEqualTo(10000);
 
         TimeLimiterProperties tlProps = binder.bind("resilience4j.timelimiter", TimeLimiterProperties.class)
                 .orElseGet(TimeLimiterProperties::new);
@@ -45,7 +45,7 @@ class ChatResilienceConfigTest {
         TimeLimiterRegistry tlRegistry = TimeLimiterRegistry.of(tlConfigs);
 
         assertThat(tlRegistry.getDefaultConfig().getTimeoutDuration())
-                .isEqualTo(Duration.ofSeconds(7))
+                .isEqualTo(Duration.ofSeconds(11))
                 .isGreaterThan(Duration.ofMillis(defaultFeign.getReadTimeout()));
     }
 }
