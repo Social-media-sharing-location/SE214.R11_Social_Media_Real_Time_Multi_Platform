@@ -34,6 +34,8 @@ export type LeafletMouseEventLike = {
 
 export type LeafletTileLayerLike = {
   addTo(map: LeafletMapLike): LeafletTileLayerLike;
+  on?(type: string, fn: () => void): LeafletTileLayerLike;
+  off?(type: string, fn?: () => void): LeafletTileLayerLike;
 };
 
 export type LeafletMarkerLike = {
@@ -375,6 +377,39 @@ export function createVoyagerTileLayer(L: LeafletModuleLike): LeafletTileLayerLi
   });
 }
 
+export function watchTileLayerAvailability(
+  layer: LeafletTileLayerLike,
+  onUnavailable: () => void,
+): () => void {
+  if (typeof layer.on !== "function") return () => {};
+  let loadedTiles = 0;
+  let failedTiles = 0;
+  let reported = false;
+
+  const onTileLoad = () => {
+    loadedTiles += 1;
+  };
+  const onTileError = () => {
+    failedTiles += 1;
+  };
+  const onLoad = () => {
+    if (!reported && loadedTiles === 0 && failedTiles > 0) {
+      reported = true;
+      onUnavailable();
+    }
+  };
+
+  layer.on("tileload", onTileLoad);
+  layer.on("tileerror", onTileError);
+  layer.on("load", onLoad);
+
+  return () => {
+    layer.off?.("tileload", onTileLoad);
+    layer.off?.("tileerror", onTileError);
+    layer.off?.("load", onLoad);
+  };
+}
+
 export function moveMapView(
   map: LeafletMapLike,
   point: GeoPoint,
@@ -641,6 +676,7 @@ export function createLeafletLocationPicker({
   let map: LeafletMapLike | null = null;
   let marker: LeafletMarkerLike | null = null;
   let cancelResize: (() => void) | null = null;
+  let unwatchTiles: (() => void) | null = null;
 
   const syncDraggableState = () => {
     if (!marker?.dragging) return;
@@ -715,6 +751,8 @@ export function createLeafletLocationPicker({
   const cleanup = () => {
     cancelResize?.();
     cancelResize = null;
+    unwatchTiles?.();
+    unwatchTiles = null;
     if (marker) {
       marker.off("dragend", onDragEnd);
       marker.remove();
@@ -727,6 +765,19 @@ export function createLeafletLocationPicker({
     }
     leafletRef = null;
     element.replaceChildren?.();
+  };
+
+  const fail = () => {
+    if (!active || failed) return;
+    failed = true;
+    cleanup();
+    onStatus({
+      phase: "error",
+      message: isVi
+        ? "Không thể tải bản đồ tương tác. Bạn vẫn có thể nhập địa chỉ đường hoặc thử tải lại."
+        : "Unable to load the interactive map. You can still enter a street address or retry.",
+      retryable: true,
+    });
   };
 
   onStatus({
@@ -753,7 +804,8 @@ export function createLeafletLocationPicker({
       });
       map = mapInstance;
 
-      createVoyagerTileLayer(L).addTo(mapInstance);
+      const tileLayer = createVoyagerTileLayer(L).addTo(mapInstance);
+      unwatchTiles = watchTileLayerAvailability(tileLayer, fail);
       mapInstance.on("click", onMapClick);
       syncMarker(false);
       cancelResize = scheduleMapResize(mapInstance);
@@ -765,16 +817,7 @@ export function createLeafletLocationPicker({
           : "Click the map or drag the pin to adjust the location.",
       });
     } catch {
-      if (!active) return;
-      failed = true;
-      cleanup();
-      onStatus({
-        phase: "error",
-        message: isVi
-          ? "Không thể tải bản đồ tương tác. Bạn vẫn có thể nhập địa chỉ đường hoặc thử tải lại."
-          : "Unable to load the interactive map. You can still enter a street address or retry.",
-        retryable: true,
-      });
+      fail();
     }
   })();
 
