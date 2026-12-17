@@ -6,10 +6,12 @@ from unittest.mock import Mock
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 from app import main
 from app.ai.base import AspectExtractor, AttributeOption
 from app.config import Settings
+from app.review_assist.router import MAX_REVIEW_CONTENT_LENGTH, ReviewDraft
 from tests.support.fakes import FakeEmbeddingProvider
 
 SCORES_URL = "/api/recommendations/review-assist/scores"
@@ -34,8 +36,8 @@ class Harness:
     extractor: Mock
     post_service: Mock
 
-    def scores(self, place_id: str = "cafe-one", headers: dict[str, str] = HEADERS):
-        return self.client.post(SCORES_URL, json={"placeId": place_id, "content": CONTENT}, headers=headers)
+    def scores(self, place_id: str = "cafe-one", headers: dict[str, str] = HEADERS, content: str = CONTENT):
+        return self.client.post(SCORES_URL, json={"placeId": place_id, "content": content}, headers=headers)
 
 
 @pytest.fixture
@@ -197,3 +199,28 @@ def test_place_access_is_required_even_if_draft_is_cached(harness, status):
     assert response.status_code == status
     assert "data" not in response.json()
     harness.extractor.extract.assert_not_called()
+
+
+def test_rejects_content_over_4000_chars_before_calling_upstream_or_ai(harness):
+    oversized = "a" * (MAX_REVIEW_CONTENT_LENGTH + 1)
+    with pytest.raises(ValidationError) as exc_info:
+        ReviewDraft.model_validate({"placeId": "cafe-one", "content": oversized})
+    assert any(err["type"] == "string_too_long" for err in exc_info.value.errors())
+
+    response = harness.scores(content=oversized)
+
+    assert response.status_code == 400
+    assert response.json()["success"] is False
+    assert "4000" in response.json()["message"]
+    harness.post_service.assert_not_called()
+    harness.extractor.extract.assert_not_called()
+
+
+def test_accepts_content_at_4000_char_limit(harness):
+    at_limit = "a" * MAX_REVIEW_CONTENT_LENGTH
+    harness.extractor.extract.return_value = json.dumps({"aspects": []})
+
+    response = harness.scores(content=at_limit)
+
+    assert response.status_code == 200
+    harness.extractor.extract.assert_called_once_with(at_limit, CAFE_ATTRIBUTES)
