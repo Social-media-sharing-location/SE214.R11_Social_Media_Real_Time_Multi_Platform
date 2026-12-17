@@ -7,6 +7,7 @@ import {
   moveMapView,
   normalizeCoordinate,
   scheduleMapResize,
+  watchTileLayerAvailability,
   type GeoPoint,
   type LeafletLoader,
   type LeafletMapLike,
@@ -69,14 +70,29 @@ export function createPlaceMap({
   let map: LeafletMapLike | undefined;
   let marker: LeafletMarkerLike | undefined;
   let cancelResize: (() => void) | undefined;
+  let unwatchTiles: (() => void) | undefined;
+
+  const syncMarkerAttributes = () => {
+    if (!marker) {
+      element.removeAttribute?.("data-marker-lat");
+      element.removeAttribute?.("data-marker-lng");
+      return;
+    }
+    const pos = marker.getLatLng();
+    element.setAttribute?.("data-marker-lat", String(pos.lat));
+    element.setAttribute?.("data-marker-lng", String(pos.lng));
+  };
 
   const clearMap = () => {
     cancelResize?.();
     cancelResize = undefined;
+    unwatchTiles?.();
+    unwatchTiles = undefined;
     marker?.remove();
     marker = undefined;
     map?.remove();
     map = undefined;
+    syncMarkerAttributes();
     element.replaceChildren?.();
   };
 
@@ -112,7 +128,8 @@ export function createPlaceMap({
         return;
       }
 
-      createVoyagerTileLayer(L).addTo(map);
+      const tileLayer = createVoyagerTileLayer(L).addTo(map);
+      unwatchTiles = watchTileLayerAvailability(tileLayer, fail);
       marker = L.marker(latlng, {
         icon: createEditorialPinIcon(L, "primary"),
         draggable: false,
@@ -121,6 +138,7 @@ export function createPlaceMap({
         keyboard: true,
         zIndexOffset: 400,
       }).addTo(map);
+      syncMarkerAttributes();
 
       marker.bindTooltip?.(escapeMapHtml(currentTitle), {
         direction: "top",
@@ -165,6 +183,7 @@ export function createPlaceMap({
       if (!samePosition) {
         moveMapView(map, currentPoint);
         marker.setLatLng([currentPoint.latitude, currentPoint.longitude]);
+        syncMarkerAttributes();
       }
       if (!sameTitle) {
         marker.setTooltipContent?.(escapeMapHtml(currentTitle));
