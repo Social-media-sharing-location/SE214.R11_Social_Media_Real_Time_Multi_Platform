@@ -78,7 +78,11 @@ def create_app(
         # Luồng: 1. Chuẩn bị DB và client. 2. Khởi tạo dịch vụ. 3. Chạy và dọn tài nguyên khi dừng.
         # Bước 1: Dùng cùng HTTP client cho các adapter AI trong vòng đời ứng dụng.
         migrations.upgrade_to_head(settings.database_url())  # like Flyway: schema is current before serving
-        engine = make_engine(settings.database_url())
+        engine = make_engine(
+            settings.database_url(),
+            pool_size=settings.db_pool_size,
+            max_overflow=settings.db_max_overflow,
+        )
         sessions = make_session_factory(engine)
         ai_http = make_client(settings)
         extractor, embeddings = ai or build_providers(settings, ai_http)
