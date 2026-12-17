@@ -102,6 +102,11 @@ export function ProposalLocationPicker({
       >
         <div
           ref={mapElement}
+          data-testid="proposal-map-canvas"
+          data-map-ready={status.phase === "ready" ? "true" : "false"}
+          data-map-lat={value ? String(value.latitude) : undefined}
+          data-map-lng={value ? String(value.longitude) : undefined}
+          data-map-draggable={disabled ? "false" : "true"}
           className={
             disabled
               ? "vs-leaflet-map h-80 w-full pointer-events-none opacity-60"
