@@ -340,8 +340,20 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [openTopMenu, setOpenTopMenu] = useState<null | "messages" | "notifications" | "account">(null);
   const [manualComposerOpen, setManualComposerOpen] = useState(false);
   const [dismissedComposerSignal, setDismissedComposerSignal] = useState(composerSignal ?? 0);
+  const [failedAvatarUrls, setFailedAvatarUrls] = useState<Record<string, true>>({});
   const topMenusRef = useRef<HTMLDivElement>(null);
   const pendingRef = useRef(false);
+
+  const resolveAvatar = (rawAvatar?: string, name?: string) => {
+    const primary = safeAvatarSrc(rawAvatar, name);
+    const failed = Boolean(primary && failedAvatarUrls[primary]);
+    const src = failed ? safeMonogramFallback(name) : primary;
+    const onError = () => {
+      if (!primary || failedAvatarUrls[primary]) return;
+      setFailedAvatarUrls((current) => (current[primary] ? current : { ...current, [primary]: true }));
+    };
+    return { src, onError };
+  };
 
   const spatialFocus: SpatialFocusValue = { activePlaceId, setActivePlaceId };
 
@@ -813,30 +825,31 @@ export function AppShell({ children }: { children: ReactNode }) {
               </button>
 
               {/* Profile Avatar Trigger: 1st click opens Account Menu, 2nd click hides */}
-              <button
-                type="button"
-                data-testid="account-menu-trigger"
-                aria-haspopup="menu"
-                aria-expanded={openTopMenu === "account"}
-                aria-label={self.name || t("shell.viewProfile")}
-                onClick={() => setOpenTopMenu(cur => (cur === "account" ? null : "account"))}
-                className={`account-avatar-btn ${openTopMenu === "account" || isSelf || isEditProfile || active === "settings" ? "active" : ""}`}
-              >
-                <img
-                  className="w-9 h-9 rounded-full object-cover block"
-                  width={36}
-                  height={36}
-                  src={safeAvatarSrc(self.avatar, self.name)}
-                  alt={self.name}
-                  onError={e => {
-                    e.currentTarget.onerror = null;
-                    e.currentTarget.src = safeMonogramFallback(self.name);
-                  }}
-                />
-                <span className="account-avatar-caret" aria-hidden="true">
-                  <ChevronDown size={10} strokeWidth={2.5} />
-                </span>
-              </button>
+              {(() => {
+                const selfAvatar = resolveAvatar(self.avatar, self.name);
+                return (
+                  <button
+                    type="button"
+                    data-testid="account-menu-trigger"
+                    aria-haspopup="menu"
+                    aria-expanded={openTopMenu === "account"}
+                    aria-label={self.name || t("shell.viewProfile")}
+                    onClick={() => setOpenTopMenu(cur => (cur === "account" ? null : "account"))}
+                    className={`account-avatar-btn ${openTopMenu === "account" || isSelf || isEditProfile || active === "settings" ? "active" : ""}`}
+                  >
+                    <img
+                      key={selfAvatar.src}
+                      className="w-full h-full rounded-full object-cover block"
+                      src={selfAvatar.src}
+                      alt={self.name}
+                      onError={selfAvatar.onError}
+                    />
+                    <span className="account-avatar-caret" aria-hidden="true">
+                      <ChevronDown size={10} strokeWidth={2.5} />
+                    </span>
+                  </button>
+                );
+              })()}
 
               {/* Messages Popover */}
               {openTopMenu === "messages" && (
@@ -876,7 +889,9 @@ export function AppShell({ children }: { children: ReactNode }) {
 
                   <div className="top-popover-list">
                     {recentConversations.length > 0 ? (
-                      recentConversations.map(item => (
+                      recentConversations.map(item => {
+                        const convAvatar = resolveAvatar(item.avatar, item.name);
+                        return (
                         <Link
                           key={item.key}
                           href={`/messages/${encodeURIComponent(item.key)}`}
@@ -884,16 +899,14 @@ export function AppShell({ children }: { children: ReactNode }) {
                           className={`top-popover-row ${item.unread > 0 ? "is-unread" : ""}`}
                         >
                           <img
+                            key={convAvatar.src}
                             className="w-9 h-9 rounded-full object-cover block shrink-0 border"
                             style={{ borderColor: "var(--border-subtle)" }}
                             width={36}
                             height={36}
-                            src={safeAvatarSrc(item.avatar, item.name)}
+                            src={convAvatar.src}
                             alt={item.name}
-                            onError={e => {
-                              e.currentTarget.onerror = null;
-                              e.currentTarget.src = safeMonogramFallback(item.name);
-                            }}
+                            onError={convAvatar.onError}
                           />
                           <div className="min-w-0 flex-1">
                             <div className="text-[13.5px] font-semibold truncate" style={{ color: "var(--text-main)" }}>
@@ -913,7 +926,8 @@ export function AppShell({ children }: { children: ReactNode }) {
                             </span>
                           )}
                         </Link>
-                      ))
+                        );
+                      })
                     ) : (
                       <div className="top-popover-empty">
                         {locale === "en" ? "No conversations yet." : "Chưa có cuộc trò chuyện nào."}
@@ -981,18 +995,21 @@ export function AppShell({ children }: { children: ReactNode }) {
                                 <MapPin size={16} aria-hidden="true" />
                               </span>
                             ) : (
-                              <img
-                                className="w-9 h-9 rounded-full object-cover block shrink-0 border"
-                                style={{ borderColor: "var(--border-subtle)" }}
-                                width={36}
-                                height={36}
-                                src={safeAvatarSrc(actor?.avatar, item.name)}
-                                alt={item.name}
-                                onError={e => {
-                                  e.currentTarget.onerror = null;
-                                  e.currentTarget.src = safeMonogramFallback(item.name);
-                                }}
-                              />
+                              (() => {
+                                const actorAvatar = resolveAvatar(actor?.avatar, item.name);
+                                return (
+                                  <img
+                                    key={actorAvatar.src}
+                                    className="w-9 h-9 rounded-full object-cover block shrink-0 border"
+                                    style={{ borderColor: "var(--border-subtle)" }}
+                                    width={36}
+                                    height={36}
+                                    src={actorAvatar.src}
+                                    alt={item.name}
+                                    onError={actorAvatar.onError}
+                                  />
+                                );
+                              })()
                             )}
                             <div className="min-w-0 flex-1">
                               <div className="text-[13px] leading-snug line-clamp-2" style={{ color: "var(--text-main)" }}>
@@ -1042,18 +1059,21 @@ export function AppShell({ children }: { children: ReactNode }) {
                     onClick={() => setOpenTopMenu(null)}
                     className="account-dropdown-profile"
                   >
-                    <img
-                      className="w-10 h-10 rounded-full object-cover block shrink-0 border"
-                      style={{ borderColor: "var(--border-strong)" }}
-                      width={40}
-                      height={40}
-                      src={safeAvatarSrc(self.avatar, self.name)}
-                      alt={self.name}
-                      onError={e => {
-                        e.currentTarget.onerror = null;
-                        e.currentTarget.src = safeMonogramFallback(self.name);
-                      }}
-                    />
+                    {(() => {
+                      const menuAvatar = resolveAvatar(self.avatar, self.name);
+                      return (
+                        <img
+                          key={menuAvatar.src}
+                          className="w-10 h-10 rounded-full object-cover block shrink-0 border"
+                          style={{ borderColor: "var(--border-strong)" }}
+                          width={40}
+                          height={40}
+                          src={menuAvatar.src}
+                          alt={self.name}
+                          onError={menuAvatar.onError}
+                        />
+                      );
+                    })()}
                     <div className="min-w-0 flex-1">
                       <div className="text-[14px] font-semibold truncate" style={{ color: "var(--text-main)" }}>
                         {self.name || t("shell.viewProfile")}
