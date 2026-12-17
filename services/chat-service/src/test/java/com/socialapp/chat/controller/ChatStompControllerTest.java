@@ -13,7 +13,6 @@ import com.socialapp.chat.service.DirectChatAccess;
 import com.socialapp.common.event.KafkaTopics;
 import com.socialapp.common.event.MessageEvent;
 import com.socialapp.common.exception.ForbiddenException;
-import com.socialapp.common.exception.ResourceNotFoundException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -30,7 +29,7 @@ import java.util.List;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -96,10 +95,14 @@ class ChatStompControllerTest {
         doThrow(new ForbiddenException(DirectChatAccess.BLOCKED, "blocked"))
                 .when(access).requireCanSend(conv, "bob");
 
-        assertThatThrownBy(() -> controller.sendMessage(
+        assertThatCode(() -> controller.sendMessage(
                 new ChatSendRequest("conv-1", "still there?", null), new StompPrincipal("bob")))
-                .isInstanceOf(ForbiddenException.class);
+                .doesNotThrowAnyException();
 
+        ArgumentCaptor<Object> error = ArgumentCaptor.forClass(Object.class);
+        verify(messagingTemplate).convertAndSendToUser(
+                eq("bob"), eq(ChatStompController.ERRORS_DESTINATION), error.capture());
+        assertThat(error.getValue()).isEqualTo(new ChatSendError("conv-1", null, 403, DirectChatAccess.BLOCKED, "blocked"));
         verify(messageRepository, never()).save(any());
         verify(conversationRepository, never()).save(any());
         verify(kafkaTemplate, never()).send(anyString(), anyString(), any());
@@ -114,9 +117,9 @@ class ChatStompControllerTest {
         doThrow(new ForbiddenException(DirectChatAccess.CHAT_REQUEST_REQUIRED, "A chat request must be accepted before messaging this user"))
                 .when(access).requireCanSend(conv, "stranger");
 
-        assertThatThrownBy(() -> controller.sendMessage(
+        assertThatCode(() -> controller.sendMessage(
                 new ChatSendRequest("conv-legacy", "hi", null, "draft-7"), new StompPrincipal("stranger")))
-                .isInstanceOf(ForbiddenException.class);
+                .doesNotThrowAnyException();
 
         ArgumentCaptor<Object> error = ArgumentCaptor.forClass(Object.class);
         verify(messagingTemplate).convertAndSendToUser(
@@ -133,26 +136,35 @@ class ChatStompControllerTest {
     }
 
     @Test
-    void sendMessage_notAParticipant_throwsForbiddenAndNeverPersistsOrBroadcasts() {
+    void sendMessage_notAParticipant_sendsForbiddenErrorWithoutClosingSessionOrPersisting() {
         Conversation conv = conversation("conv-1", ConversationType.PRIVATE, List.of("alice", "bob"));
         when(conversationRepository.findById("conv-1")).thenReturn(Optional.of(conv));
         ChatSendRequest request = new ChatSendRequest("conv-1", "hi", null);
 
-        assertThatThrownBy(() -> controller.sendMessage(request, new StompPrincipal("eve")))
-                .isInstanceOf(ForbiddenException.class);
+        assertThatCode(() -> controller.sendMessage(request, new StompPrincipal("eve")))
+                .doesNotThrowAnyException();
 
+        ArgumentCaptor<Object> error = ArgumentCaptor.forClass(Object.class);
+        verify(messagingTemplate).convertAndSendToUser(
+                eq("eve"), eq(ChatStompController.ERRORS_DESTINATION), error.capture());
+        assertThat(((ChatSendError) error.getValue()).status()).isEqualTo(403);
         verify(messageRepository, never()).save(any());
         verify(kafkaTemplate, never()).send(anyString(), anyString(), any());
         verify(messagingTemplate, never()).convertAndSendToUser(anyString(), eq("/queue/messages"), any());
     }
 
     @Test
-    void sendMessage_conversationNotFound_throwsResourceNotFound() {
+    void sendMessage_conversationNotFound_sendsNotFoundErrorWithoutClosingSession() {
         when(conversationRepository.findById("missing")).thenReturn(Optional.empty());
         ChatSendRequest request = new ChatSendRequest("missing", "hi", null);
 
-        assertThatThrownBy(() -> controller.sendMessage(request, new StompPrincipal("alice")))
-                .isInstanceOf(ResourceNotFoundException.class);
+        assertThatCode(() -> controller.sendMessage(request, new StompPrincipal("alice")))
+                .doesNotThrowAnyException();
+
+        ArgumentCaptor<Object> error = ArgumentCaptor.forClass(Object.class);
+        verify(messagingTemplate).convertAndSendToUser(
+                eq("alice"), eq(ChatStompController.ERRORS_DESTINATION), error.capture());
+        assertThat(((ChatSendError) error.getValue()).status()).isEqualTo(404);
     }
 
     @Test
