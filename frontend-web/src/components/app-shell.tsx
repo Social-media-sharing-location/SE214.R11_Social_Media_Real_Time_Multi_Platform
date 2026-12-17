@@ -97,9 +97,10 @@ function internalPath(path: string | null | undefined) {
 
 export function isPublicPlacePath(pathname: string): boolean {
   const segments = pathname.split("/").filter(Boolean);
+  if (segments[0] !== "places") return false;
+  if (segments.length === 1) return true;
   return (
     segments.length === 2 &&
-    segments[0] === "places" &&
     decodeRoute(segments[1]).trim().length > 0
   );
 }
@@ -604,7 +605,8 @@ export function AppShell({ children }: { children: ReactNode }) {
         <div className="mx-auto flex min-h-screen w-full max-w-5xl flex-col px-3 sm:px-5 py-3">
           <header className="pill-dock sticky top-3 z-40 mb-5 flex flex-wrap items-center justify-between gap-2 rounded-2xl px-4 py-2.5">
             <Link
-              href="/login"
+              href="/places"
+              data-testid="guest-brand-link"
               className="flex items-baseline gap-2.5 no-underline shrink-0"
               style={{ color: "var(--text-main)" }}
             >

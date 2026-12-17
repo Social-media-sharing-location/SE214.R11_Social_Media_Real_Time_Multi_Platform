@@ -61,31 +61,35 @@ function renderShell({ pathname, session = null, ready = true, selfId = '', loca
   return { exports, nodes: flatten(tree), redirects };
 }
 
-test('isPublicPlacePath allows only single-segment /places/:id routes', () => {
+test('isPublicPlacePath allows /places and single-segment /places/:id routes', () => {
   const { exports } = renderShell({ pathname: '/places/place-1' });
+  assert.equal(exports.isPublicPlacePath('/places'), true);
+  assert.equal(exports.isPublicPlacePath('/places/'), true);
   assert.equal(exports.isPublicPlacePath('/places/place-1'), true);
   assert.equal(exports.isPublicPlacePath('/places/place%201'), true);
-  assert.equal(exports.isPublicPlacePath('/places'), false);
-  assert.equal(exports.isPublicPlacePath('/places/'), false);
+  assert.equal(exports.isPublicPlacePath('/places/%20%20'), false);
   assert.equal(exports.isPublicPlacePath('/places/place-1/extra'), false);
   assert.equal(exports.isPublicPlacePath('/profile/user-2'), false);
 });
 
-test('Guest on /places/place-1 renders place content with login link, accessible h1, word-wrap main, and zero redirect', () => {
-  const { nodes, redirects } = renderShell({ pathname: '/places/place-1', session: null, ready: true });
-  assert.deepEqual(redirects, []);
-  assert.ok(nodes.some(n => n.props?.['data-testid'] === 'place-child'));
-  assert.ok(nodes.some(n => n.props?.href === '/login'));
-  const main = nodes.find(n => n.type === 'main');
-  assert.ok(main);
-  assert.match(String(main.props?.className ?? ''), /\bbreak-words\b/);
-  assert.match(String(main.props?.className ?? ''), /\[overflow-wrap:anywhere\]/);
-  const h1 = nodes.find(n => n.type === 'h1');
-  assert.equal(h1?.props?.children, 'Địa điểm');
+test('Guest on /places and /places/place-1 renders place content with /places logo link, /login CTA, accessible h1, word-wrap main, and zero redirect', () => {
+  for (const pathname of ['/places', '/places/place-1']) {
+    const { nodes, redirects } = renderShell({ pathname, session: null, ready: true });
+    assert.deepEqual(redirects, []);
+    assert.ok(nodes.some(n => n.props?.['data-testid'] === 'place-child'));
+    assert.ok(nodes.some(n => n.props?.['data-testid'] === 'guest-brand-link' && n.props?.href === '/places'));
+    assert.ok(nodes.some(n => n.props?.href === '/login'));
+    const main = nodes.find(n => n.type === 'main');
+    assert.ok(main);
+    assert.match(String(main.props?.className ?? ''), /\bbreak-words\b/);
+    assert.match(String(main.props?.className ?? ''), /\[overflow-wrap:anywhere\]/);
+    const h1 = nodes.find(n => n.type === 'h1');
+    assert.equal(h1?.props?.children, 'Địa điểm');
+  }
 });
 
-test('Guest on /places or /profile/user-2 still redirects to /login', () => {
-  for (const pathname of ['/places', '/places/a/b', '/profile/user-2']) {
+test('Guest on nested /places/a/b or /profile/user-2 still redirects to /login', () => {
+  for (const pathname of ['/places/a/b', '/profile/user-2']) {
     const { nodes, redirects } = renderShell({ pathname, session: null, ready: true });
     assert.deepEqual(redirects, ['/login']);
     assert.equal(nodes.some(n => n.props?.['data-testid'] === 'place-child'), false);
