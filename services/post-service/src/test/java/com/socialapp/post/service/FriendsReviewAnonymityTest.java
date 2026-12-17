@@ -422,4 +422,28 @@ class FriendsReviewAnonymityTest {
         CurrentUserContext.setForTests("friend", List.of("USER"));
         assertThat(legacy.getPostsByAuthor("author", page).getContent()).containsExactly(review);
     }
+
+    @Test
+    void listPlacePostsHoldsNoTransactionAndMemoizesRelationshipAndFanpageLookupsAcrossVisiblePage() throws Exception {
+        var method = PostAudienceService.class.getMethod("listPlacePosts",
+                String.class, String.class, String.class, int.class, int.class);
+        assertThat(method.isAnnotationPresent(org.springframework.transaction.annotation.Transactional.class)).isFalse();
+
+        var rows = new java.util.ArrayList<Map<String, Object>>();
+        for (int i = 0; i < 5; i++) {
+            var pub = PlaceLinkedPostReadTest.row("PUBLIC");
+            pub.put("id", "pub-" + i);
+            rows.add(pub);
+            when(posts.find("pub-" + i)).thenReturn(Optional.of(pub));
+            when(posts.mediaUrls("pub-" + i)).thenReturn(List.of());
+            when(posts.attributes("pub-" + i)).thenReturn(List.of());
+            when(posts.fanpageReplies("pub-" + i)).thenReturn(List.of());
+        }
+        when(audience.published("place")).thenReturn(rows);
+
+        var result = audienceService.listPlacePosts("place", "page-admin", "page", 0, 20);
+        assertThat(result.content()).hasSize(5);
+        verify(relationships, times(1)).get("author", "page-admin");
+        verify(fanpages, times(1)).isOfficialFanpageManager("page", "place", "page-admin");
+    }
 }
