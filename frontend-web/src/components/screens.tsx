@@ -21,6 +21,7 @@ import { ChatRequestGate } from "@/components/chat-request-gate";
 import { ChatRequestInbox } from "@/components/chat-request-inbox";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { PostCardSkeleton, ProfileHeaderSkeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
 import {
   Dialog,
@@ -1774,9 +1775,9 @@ export function ProfileScreen({ name = "" }: { name?: string }) {
               </nav>
               <motion.div id="profilePosts" className="space-y-4" animate={contentMotion}>
                 {!isSelf && action.pending === "profile" ? (
-                  <Empty title={isEn ? "Loading posts…" : "Đang tải bài viết…"}>
-                    {isEn ? "Verifying view permissions from server…" : "Đang xác minh quyền xem từ máy chủ…"}
-                  </Empty>
+                  <div role="status" aria-label={isEn ? "Loading posts…" : "Đang tải bài viết…"}>
+                    <PostCardSkeleton count={2} />
+                  </div>
                 ) : !isSelf && action.error ? (
                   <div className="bento-shell">
                     <div className="bento-core empty-state p-6">
@@ -1831,9 +1832,9 @@ export function ProfileScreen({ name = "" }: { name?: string }) {
                       </div>
                     </div>
                   ) : savedAction.pending === "saved" && !savedPosts.length && savedSynced === false ? (
-                    <Empty title={t("saved.loading")}>
-                      {isEn ? "Checking current access permissions…" : "Đang kiểm tra quyền xem hiện tại từ máy chủ…"}
-                    </Empty>
+                    <div role="status" aria-label={t("saved.loading")}>
+                      <PostCardSkeleton count={2} />
+                    </div>
                   ) : savedPosts.length ? (
                     <div data-testid="saved-posts-list" className="space-y-4">
                       {savedPosts.map((post) => (
@@ -1860,16 +1861,19 @@ export function ProfileScreen({ name = "" }: { name?: string }) {
             </>
           )}
         </div>
+      ) : action.pending ? (
+        <div
+          role="status"
+          aria-label={isEn ? "Loading profile…" : "Đang tải hồ sơ…"}
+          className="space-y-4"
+        >
+          <ProfileHeaderSkeleton />
+          <PostCardSkeleton count={2} />
+        </div>
       ) : (
         <>
           <ActionFeedback {...action} isEn={isEn} />
-          <Empty
-            title={
-              action.pending
-                ? (isEn ? "Loading profile…" : "Đang tải hồ sơ…")
-                : (isEn ? "Profile not found" : "Không tìm thấy hồ sơ")
-            }
-          >
+          <Empty title={isEn ? "Profile not found" : "Không tìm thấy hồ sơ"}>
             {isEn ? "Find more people in Friends." : "Khám phá thêm mọi người trong mục Bạn bè."}
           </Empty>
           {action.error && profileId && (
