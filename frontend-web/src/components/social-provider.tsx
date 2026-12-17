@@ -1749,9 +1749,102 @@ export type SocialContextValue = Omit<
   reconnectChat?: RawSocialState["reconnectChat"];
   ensureFanpageProfile?: RawSocialState["ensureFanpageProfile"];
 };
+function SessionRestoreSkeleton() {
+  return (
+    <main
+      className="min-h-[100dvh] w-full"
+      role="status"
+      aria-busy="true"
+      aria-label="Đang khôi phục phiên…"
+      data-testid="session-restore-skeleton"
+      style={{ backgroundColor: "var(--surface-canvas)" }}
+    >
+      <span className="sr-only">Đang khôi phục phiên…</span>
+      <div
+        className="sticky top-0 z-40 w-full border-b"
+        style={{ backgroundColor: "var(--surface-glass)", borderColor: "var(--border-subtle)" }}
+        aria-hidden="true"
+      >
+        <div className="max-w-[1440px] mx-auto px-3 sm:px-5 h-14 flex items-center justify-between gap-3">
+          <div className="h-5 w-28 rounded-full animate-pulse motion-reduce:animate-none" style={{ backgroundColor: "var(--surface-tray)" }} />
+          <div className="hidden lg:block h-9 w-full max-w-[420px] rounded-full animate-pulse motion-reduce:animate-none" style={{ backgroundColor: "var(--surface-subtle)" }} />
+          <div className="flex items-center gap-2 shrink-0">
+            <div className="h-9 w-20 rounded-full animate-pulse motion-reduce:animate-none" style={{ backgroundColor: "var(--accent-soft)" }} />
+            <div className="h-9 w-9 rounded-full animate-pulse motion-reduce:animate-none" style={{ backgroundColor: "var(--surface-subtle)" }} />
+            <div className="h-10 w-10 rounded-full border animate-pulse motion-reduce:animate-none" style={{ backgroundColor: "var(--surface-tray)", borderColor: "var(--border-subtle)" }} />
+          </div>
+        </div>
+      </div>
+
+      <div
+        className="max-w-[1440px] mx-auto px-3 sm:px-5 py-5 grid grid-cols-1 lg:grid-cols-[220px_minmax(0,1fr)_320px] gap-6"
+        aria-hidden="true"
+      >
+        <div className="hidden lg:flex flex-col gap-2.5 pt-1">
+          <div className="h-3.5 w-28 rounded-full mb-1 animate-pulse motion-reduce:animate-none" style={{ backgroundColor: "var(--surface-subtle)" }} />
+          {[0, 1, 2, 3, 4].map(item => (
+            <div
+              key={item}
+              className="h-10 rounded-xl border animate-pulse motion-reduce:animate-none"
+              style={{
+                backgroundColor: item === 0 ? "var(--accent-soft)" : "var(--surface-card)",
+                borderColor: "var(--border-subtle)",
+              }}
+            />
+          ))}
+        </div>
+
+        <div className="flex flex-col gap-4 min-w-0">
+          <div className="flex items-center justify-between gap-3">
+            <div className="h-7 w-36 rounded-lg animate-pulse motion-reduce:animate-none" style={{ backgroundColor: "var(--surface-tray)" }} />
+            <div className="h-8 w-48 rounded-full animate-pulse motion-reduce:animate-none" style={{ backgroundColor: "var(--surface-subtle)" }} />
+          </div>
+          {[0, 1].map(card => (
+            <div
+              key={card}
+              className="rounded-2xl border p-5 flex flex-col gap-4"
+              style={{ backgroundColor: "var(--surface-card)", borderColor: "var(--border-subtle)" }}
+            >
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-full shrink-0 animate-pulse motion-reduce:animate-none" style={{ backgroundColor: "var(--surface-tray)" }} />
+                <div className="flex-1 flex flex-col gap-2 min-w-0">
+                  <div className="h-3.5 w-40 rounded-full animate-pulse motion-reduce:animate-none" style={{ backgroundColor: "var(--surface-tray)" }} />
+                  <div className="h-3 w-24 rounded-full animate-pulse motion-reduce:animate-none" style={{ backgroundColor: "var(--surface-subtle)" }} />
+                </div>
+              </div>
+              <div className="flex flex-col gap-2">
+                <div className="h-3.5 w-11/12 rounded-full animate-pulse motion-reduce:animate-none" style={{ backgroundColor: "var(--surface-subtle)" }} />
+                <div className="h-3.5 w-3/4 rounded-full animate-pulse motion-reduce:animate-none" style={{ backgroundColor: "var(--surface-subtle)" }} />
+              </div>
+              <div className="h-44 w-full rounded-xl animate-pulse motion-reduce:animate-none" style={{ backgroundColor: "var(--surface-subtle)" }} />
+              <div className="flex items-center gap-3 pt-1">
+                <div className="h-7 w-16 rounded-full animate-pulse motion-reduce:animate-none" style={{ backgroundColor: "var(--surface-subtle)" }} />
+                <div className="h-7 w-16 rounded-full animate-pulse motion-reduce:animate-none" style={{ backgroundColor: "var(--surface-subtle)" }} />
+                <div className="h-7 w-16 rounded-full animate-pulse motion-reduce:animate-none" style={{ backgroundColor: "var(--surface-subtle)" }} />
+              </div>
+            </div>
+          ))}
+        </div>
+
+        <div className="hidden lg:flex flex-col gap-4">
+          <div
+            className="rounded-2xl border p-4 flex flex-col gap-3"
+            style={{ backgroundColor: "var(--surface-card)", borderColor: "var(--border-subtle)" }}
+          >
+            <div className="h-4 w-32 rounded-full animate-pulse motion-reduce:animate-none" style={{ backgroundColor: "var(--surface-tray)" }} />
+            <div className="h-52 w-full rounded-xl animate-pulse motion-reduce:animate-none" style={{ backgroundColor: "var(--surface-subtle)" }} />
+            <div className="h-12 w-full rounded-xl animate-pulse motion-reduce:animate-none" style={{ backgroundColor: "var(--surface-subtle)" }} />
+            <div className="h-12 w-full rounded-xl animate-pulse motion-reduce:animate-none" style={{ backgroundColor: "var(--surface-subtle)" }} />
+          </div>
+        </div>
+      </div>
+    </main>
+  );
+}
+
 const SocialContext = createContext<SocialContextValue | null>(null);
 export function SocialProvider({ children }: { children: ReactNode }) {
   const state = useSocialState();
-  return <SocialContext.Provider value={state}><MotionConfig reducedMotion="user">{state.ready ? children : <main className="empty-state" role="status" aria-busy="true">Đang khôi phục phiên…</main>}</MotionConfig></SocialContext.Provider>;
+  return <SocialContext.Provider value={state}><MotionConfig reducedMotion="user">{state.ready ? children : <SessionRestoreSkeleton />}</MotionConfig></SocialContext.Provider>;
 }
 export function useSocial() { const state = useContext(SocialContext); if (!state) throw new Error("SocialProvider missing"); return state; }
