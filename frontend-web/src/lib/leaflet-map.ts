@@ -436,3 +436,173 @@ export async function loadLeafletClient(): Promise<LeafletModuleLike> {
   cachedLeafletPromise = pending;
   return pending;
 }
+
+export interface MultiSpotEntry {
+  id: string;
+  name: string;
+  latitude: number;
+  longitude: number;
+  category?: string;
+  score?: number | null;
+}
+
+function buildSpotTooltipHtml(spot: MultiSpotEntry): string {
+  const safeName = escapeMapHtml(spot.name.trim() || spot.id);
+  if (typeof spot.score === "number" && Number.isFinite(spot.score)) {
+    return `<span>${safeName}</span> <span style="margin-left:6px;opacity:0.75;font-variant-numeric:tabular-nums">${spot.score.toFixed(1)}/5</span>`;
+  }
+  return safeName;
+}
+
+export function createMultiSpotsMap({
+  element,
+  spots,
+  activePlaceId,
+  onSelectSpot,
+  onStatus,
+  loadLeaflet = loadLeafletClient,
+}: {
+  element: HTMLElement;
+  spots: readonly MultiSpotEntry[];
+  activePlaceId: string | null;
+  onSelectSpot: (id: string) => void;
+  onStatus?: (status: MapStatus) => void;
+  loadLeaflet?: LeafletLoader;
+}) {
+  const validSpots = spots.filter(spot =>
+    isValidGeoPoint({ latitude: spot.latitude, longitude: spot.longitude }),
+  );
+  let active = true;
+  let leafletRef: LeafletModuleLike | null = null;
+  let map: LeafletMapLike | null = null;
+  let cancelResize: (() => void) | null = null;
+  let currentActiveId: string | null =
+    validSpots.find(s => s.id === activePlaceId)?.id ?? validSpots[0]?.id ?? null;
+  const markerEntries: Array<{
+    spot: MultiSpotEntry;
+    marker: LeafletMarkerLike;
+    onClick: () => void;
+  }> = [];
+
+  const cleanup = () => {
+    cancelResize?.();
+    cancelResize = null;
+    for (const entry of markerEntries.splice(0)) {
+      entry.marker.off("click", entry.onClick);
+      entry.marker.remove();
+    }
+    map?.remove();
+    map = null;
+    leafletRef = null;
+    element.replaceChildren?.();
+  };
+
+  if (validSpots.length === 0) {
+    return {
+      ready: Promise.resolve(),
+      setActive() {},
+      dispose() {
+        active = false;
+        cleanup();
+      },
+    };
+  }
+
+  onStatus?.({ phase: "loading", message: "Loading map…" });
+
+  const ready = (async () => {
+    try {
+      const L = await loadLeaflet();
+      if (!active) return;
+      leafletRef = L;
+      element.replaceChildren?.();
+
+      const initialSpot =
+        validSpots.find(s => s.id === currentActiveId) ?? validSpots[0];
+      const mapInstance = L.map(element, {
+        center: [initialSpot.latitude, initialSpot.longitude],
+        zoom: 14,
+        zoomControl: true,
+        attributionControl: true,
+        scrollWheelZoom: false,
+        keyboard: true,
+      });
+      map = mapInstance;
+
+      createVoyagerTileLayer(L).addTo(mapInstance);
+
+      const activeIcon = createEditorialPinIcon(L, "active");
+      const mutedIcon = createEditorialPinIcon(L, "muted");
+
+      for (const spot of validSpots) {
+        const isSelected = spot.id === currentActiveId;
+        const marker = L.marker([spot.latitude, spot.longitude], {
+          icon: isSelected ? activeIcon : mutedIcon,
+          draggable: false,
+          title: spot.name,
+          alt: spot.name,
+          keyboard: true,
+          zIndexOffset: isSelected ? 500 : 100,
+        }).addTo(mapInstance);
+
+        marker.bindTooltip?.(buildSpotTooltipHtml(spot), {
+          direction: "top",
+          offset: [0, -6],
+          className: "vs-leaflet-tooltip",
+          opacity: 0.98,
+        });
+
+        const onClick = () => {
+          if (!active) return;
+          onSelectSpot(spot.id);
+        };
+        marker.on("click", onClick);
+        markerEntries.push({ spot, marker, onClick });
+      }
+
+      if (validSpots.length > 1 && typeof mapInstance.fitBounds === "function") {
+        mapInstance.fitBounds(
+          validSpots.map(spot => [spot.latitude, spot.longitude] as [number, number]),
+          { padding: [28, 28], maxZoom: 15, animate: false },
+        );
+      }
+
+      cancelResize = scheduleMapResize(mapInstance);
+      onStatus?.({ phase: "ready", message: "Interactive map ready." });
+    } catch {
+      if (!active) return;
+      cleanup();
+      onStatus?.({
+        phase: "error",
+        message: "Unable to load interactive map.",
+        retryable: true,
+      });
+    }
+  })();
+
+  return {
+    ready,
+    setActive(nextActiveId: string | null) {
+      const target =
+        validSpots.find(s => s.id === nextActiveId) ?? validSpots[0] ?? null;
+      const resolvedId = target?.id ?? null;
+      if (resolvedId === currentActiveId) return;
+      currentActiveId = resolvedId;
+      if (!active || !map || !leafletRef || !target) return;
+
+      const activeIcon = createEditorialPinIcon(leafletRef, "active");
+      const mutedIcon = createEditorialPinIcon(leafletRef, "muted");
+      for (const entry of markerEntries) {
+        const isSelected = entry.spot.id === currentActiveId;
+        entry.marker.setIcon?.(isSelected ? activeIcon : mutedIcon);
+        entry.marker.setZIndexOffset?.(isSelected ? 500 : 100);
+      }
+      moveMapView(map, { latitude: target.latitude, longitude: target.longitude });
+    },
+    dispose() {
+      active = false;
+      cleanup();
+    },
+  };
+}
+
