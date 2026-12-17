@@ -51,7 +51,7 @@ import {
   type CopyKey,
   type Locale,
 } from "@/lib/i18n";
-import { categoryLabel, type PlaceDetail } from "@/lib/place-contract";
+import { categoryDisplayName, type PlaceDetail } from "@/lib/place-contract";
 import { FanpageAdminsPanel } from "./fanpage-admins-panel";
 import { FanpageInfoPanel } from "./fanpage-info-panel";
 import { FanpagePromotionsPanel } from "./fanpage-promotions-panel";
@@ -402,7 +402,7 @@ export function FanpageDetail({ id }: { id: string }) {
                 <div className="flex flex-wrap items-center gap-3 text-xs" style={{ color: "var(--text-sub)" }}>
                   {page.category && (
                     <span className="font-semibold">
-                      {categoryLabel(page.category)}
+                      {categoryDisplayName(page.category, locale)}
                     </span>
                   )}
                   <span
