@@ -2,6 +2,8 @@ package com.socialapp.common.exception;
 
 import com.socialapp.common.dto.ApiResponse;
 import jakarta.validation.ConstraintViolationException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
@@ -13,10 +15,19 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 @RestControllerAdvice
 public class GlobalExceptionHandler {
+
+    private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
+    private static final Set<String> CIRCUIT_BREAKER_UNAVAILABLE_TYPES = Set.of(
+            "org.springframework.cloud.client.circuitbreaker.NoFallbackAvailableException",
+            "io.github.resilience4j.circuitbreaker.CallNotPermittedException"
+    );
 
     @ExceptionHandler(ApiException.class)
     public ResponseEntity<?> handleApiException(ApiException ex) {
@@ -72,7 +83,23 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ApiResponse<Void>> handleGeneric(Exception ex) {
+        if (isCircuitBreakerUnavailable(ex)) {
+            log.error("Downstream circuit breaker or fallback unavailable", ex);
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                    .body(ApiResponse.error("Service temporarily unavailable"));
+        }
+        log.error("Unhandled server exception", ex);
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
-                .body(ApiResponse.error("Internal error: " + ex.getMessage()));
+                .body(ApiResponse.error("Internal server error"));
+    }
+
+    private static boolean isCircuitBreakerUnavailable(Throwable ex) {
+        Set<Throwable> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (Throwable current = ex; current != null && seen.add(current); current = current.getCause()) {
+            if (CIRCUIT_BREAKER_UNAVAILABLE_TYPES.contains(current.getClass().getName())) {
+                return true;
+            }
+        }
+        return false;
     }
 }
