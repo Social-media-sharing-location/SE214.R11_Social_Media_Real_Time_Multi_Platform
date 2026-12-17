@@ -97,6 +97,11 @@ export function PlaceMap({
       >
         <div
           ref={mapElement}
+          data-testid="place-map-canvas"
+          data-map-ready={status.phase === "ready" ? "true" : "false"}
+          data-map-lat={status.phase === "ready" ? String(point.latitude) : undefined}
+          data-map-lng={status.phase === "ready" ? String(point.longitude) : undefined}
+          data-map-draggable="false"
           className="vs-leaflet-map h-72 w-full"
           role="region"
           aria-label={
