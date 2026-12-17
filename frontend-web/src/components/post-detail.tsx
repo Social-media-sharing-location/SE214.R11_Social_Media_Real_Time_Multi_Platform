@@ -2,6 +2,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { Button } from "./ui/button";
+import { PostCardSkeleton } from "./ui/skeleton";
 import { PostCard } from "./post-card";
 import { useSocial } from "./social-provider";
 import { DEFAULT_LOCALE, resolveLocaleTools, translate, type CopyKey, type Locale } from "@/lib/i18n";
@@ -65,7 +66,11 @@ export function PostDetail({ id }: { id: string }) {
   }, [id, loadPost, retry]);
 
   if (state.id !== id || state.attempt !== retry) {
-    return <p role="status">{t("feed.loading")}</p>;
+    return (
+      <div role="status" aria-label={t("feed.loading")}>
+        <PostCardSkeleton count={1} />
+      </div>
+    );
   }
 
   const deniedView = (
