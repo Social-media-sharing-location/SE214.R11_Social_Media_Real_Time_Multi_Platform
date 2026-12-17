@@ -3,6 +3,25 @@ type SessionStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 export type RequestOptions = Omit<RequestInit, "body"> & { body?: unknown; anonymous?: boolean; retryAuth?: boolean };
 const SESSION_KEY = "vibesocial.session.v1";
 
+function decodeJwtExpMs(token: string): number | null {
+  const parts = token.split(".");
+  if (parts.length !== 3 || !parts[1]) return null;
+  try {
+    const base64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    const padded = base64 + "=".repeat((4 - (base64.length % 4)) % 4);
+    const decoded =
+      typeof atob === "function"
+        ? atob(padded)
+        : Buffer.from(padded, "base64").toString("utf8");
+    const payload = JSON.parse(decoded) as { exp?: unknown };
+    return typeof payload.exp === "number" && Number.isFinite(payload.exp)
+      ? payload.exp * 1000
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 export class ApiError extends Error {
   status: number;
   code?: string;
@@ -93,6 +112,19 @@ export class ApiClient {
     // Another request may have refreshed this token while the 401 was in flight.
     if (this.session && accessToken === this.session.accessToken) await this.refresh();
     if (epoch !== this.epoch) throw new SessionChangedError();
+  }
+  async ensureFreshAccessToken(options: { minTtlMs?: number; force?: boolean } = {}): Promise<string | null> {
+    const epoch = this.epoch;
+    const current = this.session;
+    if (!current) return null;
+    const minTtlMs = Math.max(0, options.minTtlMs ?? 60_000);
+    const expMs = decodeJwtExpMs(current.accessToken);
+    const expiring = expMs !== null && expMs - this.now() <= minTtlMs;
+    if (options.force || expiring) {
+      await this.refreshAfterUnauthorized(current.accessToken, epoch);
+    }
+    if (epoch !== this.epoch) throw new SessionChangedError();
+    return this.session?.accessToken ?? null;
   }
   async requestBlob(path: string, options: { signal?: AbortSignal } = {}): Promise<Blob> {
     if (!/^\/api\/media\/[a-zA-Z0-9-]+\/content\/[a-zA-Z0-9_-][a-zA-Z0-9._-]*$/.test(path)) throw new ApiError("Đường dẫn media không hợp lệ.", 0);

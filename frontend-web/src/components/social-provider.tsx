@@ -191,6 +191,7 @@ function useSocialState() {
   const conversationIndex = useRef(new Map<string, string>());
   const knownMessageIds = useRef(new Set<string>());
   const chatSocket = useRef<StompConnection | null>(null), notificationSocket = useRef<StompConnection | null>(null);
+  const bootRealtimeRef = useRef<(() => Promise<void>) | null>(null);
   const pendingSends = useRef(new Map<string, PendingSend>()), objectURLs = useRef(new Map<string, Blob>());
   const uploadedFiles = useRef(new WeakMap<File, Map<string, Attachment>>());
   const refreshPending = useRef<{ version: number; promise: Promise<void> } | null>(null);
@@ -1383,7 +1384,12 @@ function useSocialState() {
     }
   }, [chatRequestApi]);
   const reconnectChat = useCallback(async () => {
-    await chatSocket.current?.reconnect();
+    if (chatSocket.current) {
+      void notificationSocket.current?.reconnect().catch(() => {});
+      await chatSocket.current.reconnect();
+      return;
+    }
+    await bootRealtimeRef.current?.();
   }, []);
   const sendMessage = useCallback((targetKey: string, text: string, metadata: { mediaUrl?: string } = {}) => perform(async () => {
     const selfId = api.getSession()?.accountId || "";
@@ -1472,54 +1478,97 @@ function useSocialState() {
     if (!ready || !session?.accountId) return;
     let active = true;
     let bootRetry: ReturnType<typeof setTimeout> | undefined;
+    let booting: Promise<void> | null = null;
+    let bootFailedOnce = false;
+    let lastForcedRefreshAt = 0;
     const endpoint = (path: string) => {
       const base = process.env.NEXT_PUBLIC_WS_BASE_URL || api.baseUrl || window.location.origin, url = new URL(`${base.replace(/\/$/, "")}${path}/websocket`);
       url.protocol = url.protocol === "https:" || url.protocol === "wss:" ? "wss:" : "ws:"; url.searchParams.set("token", api.getSession()?.accessToken || ""); return url.toString();
     };
-    const boot = () => { void api.request("/api/auth/me").then(() => {
-      if (!active) return;
-      const chat = new StompConnection({
-        url: () => endpoint("/ws"),
-        destination: "/user/queue/messages",
-        subscriptions: [
-          { id: "user-messages", destination: "/user/queue/messages", onMessage: data => { void receiveMessage(data as MessageDto).catch(() => {}); } },
-          { id: "user-errors", destination: "/user/queue/errors", onMessage: data => { receiveChatError(data); } },
-          { id: "user-chat-requests", destination: "/user/queue/chat-requests", onMessage: data => { receiveChatRequest(data); } },
-        ],
-        onStateChange: state => setChatConnectionState(state),
-        onStatus: connected => {
-          setChatConnected(connected);
-          if (connected) {
-            void loadConversations().catch(failure => { if (!(failure instanceof SessionChangedError)) writeToast("Đã nối lại chat. Chưa tải bù được lịch sử; hãy mở lại cuộc trò chuyện để thử lại."); });
-            void refreshChatRequests().catch(() => {});
-            for (const fpId of loadedFanpageIdsRef.current) {
-              void loadFanpageInbox(fpId).catch(() => {});
+    const prepareRealtimeAuth = async ({ attempt }: { attempt: number; hadConnected: boolean }) => {
+      if (!active || !api.getSession()) throw new SessionChangedError();
+      const shouldForce = attempt >= 2 && Date.now() - lastForcedRefreshAt >= 30_000;
+      if (shouldForce) lastForcedRefreshAt = Date.now();
+      await api.ensureFreshAccessToken({ minTtlMs: 60_000, force: shouldForce });
+    };
+    const boot = (): Promise<void> => {
+      if (!active || chatSocket.current) return Promise.resolve();
+      if (booting) return booting;
+      clearTimeout(bootRetry);
+      bootRetry = undefined;
+      booting = api.request("/api/auth/me").then(() => {
+        if (!active) return;
+        bootFailedOnce = false;
+        const chat = new StompConnection({
+          url: () => endpoint("/ws"),
+          beforeConnect: prepareRealtimeAuth,
+          destination: "/user/queue/messages",
+          subscriptions: [
+            { id: "user-messages", destination: "/user/queue/messages", onMessage: data => { void receiveMessage(data as MessageDto).catch(() => {}); } },
+            { id: "user-errors", destination: "/user/queue/errors", onMessage: data => { receiveChatError(data); } },
+            { id: "user-chat-requests", destination: "/user/queue/chat-requests", onMessage: data => { receiveChatRequest(data); } },
+          ],
+          onStateChange: state => setChatConnectionState(state),
+          onStatus: connected => {
+            setChatConnected(connected);
+            if (connected) {
+              void loadConversations().catch(failure => { if (!(failure instanceof SessionChangedError)) writeToast("Đã nối lại chat. Chưa tải bù được lịch sử; hãy mở lại cuộc trò chuyện để thử lại."); });
+              void refreshChatRequests().catch(() => {});
+              for (const fpId of loadedFanpageIdsRef.current) {
+                void loadFanpageInbox(fpId).catch(() => {});
+              }
             }
-          }
-          if (!connected) {
-            pendingSends.current.forEach(pending => { clearTimeout(pending.timeout); pending.reject(new ApiError("Kết nối chat bị ngắt trước khi xác nhận. Nội dung vẫn được giữ lại.", 0)); });
+            if (!connected) {
+              pendingSends.current.forEach(pending => { clearTimeout(pending.timeout); pending.reject(new ApiError("Kết nối chat bị ngắt trước khi xác nhận. Nội dung vẫn được giữ lại.", 0)); });
+              pendingSends.current.clear();
+            }
+          },
+          onMessage: data => { void receiveMessage(data as MessageDto).catch(() => {}); },
+          // AT-37: a remote block arrives as a STOMP ERROR frame and the socket closes immediately after,
+          // so the reason has to be attached to every in-flight send before onStatus(false) overwrites it
+          // with the generic disconnect copy. A real network drop never carries a reason.
+          onError: message => {
+            const translated = mapRelationshipError(message, "message");
+            writeToast(translated);
+            const status = /block|blocked|chặn/i.test(message) ? 403 : 0;
+            pendingSends.current.forEach(pending => { clearTimeout(pending.timeout); pending.reject(new ApiError(translated, status)); });
             pendingSends.current.clear();
-          }
-        },
-        onMessage: data => { void receiveMessage(data as MessageDto).catch(() => {}); },
-        // AT-37: a remote block arrives as a STOMP ERROR frame and the socket closes immediately after,
-        // so the reason has to be attached to every in-flight send before onStatus(false) overwrites it
-        // with the generic disconnect copy. A real network drop never carries a reason.
-        onError: message => {
-          const translated = mapRelationshipError(message, "message");
-          writeToast(translated);
-          const status = /block|blocked|chặn/i.test(message) ? 403 : 0;
-          pendingSends.current.forEach(pending => { clearTimeout(pending.timeout); pending.reject(new ApiError(translated, status)); });
-          pendingSends.current.clear();
-        },
+          },
+        });
+        const notify = new StompConnection({
+          url: () => endpoint("/ws-notifications"),
+          beforeConnect: prepareRealtimeAuth,
+          destination: "/user/queue/notifications",
+          onMessage: () => { void refreshNotifications().catch(() => {}); },
+        });
+        chatSocket.current = chat; notificationSocket.current = notify; void chat.connect().catch(() => {}); void notify.connect().catch(() => {});
+      }).catch(failure => {
+        if (!active || !api.getSession()) return;
+        if (!(failure instanceof SessionChangedError) && !bootFailedOnce) {
+          bootFailedOnce = true;
+          const statusNote = failure instanceof ApiError && failure.status > 0 ? ` (HTTP ${failure.status})` : "";
+          writeToast(`Chưa kết nối được realtime${statusNote}. Đang thử lại; bản nháp vẫn được giữ.`);
+        }
+        bootRetry = setTimeout(() => { void boot(); }, 5000);
+      }).finally(() => {
+        booting = null;
       });
-      const notify = new StompConnection({ url: () => endpoint("/ws-notifications"), destination: "/user/queue/notifications", onMessage: () => { void refreshNotifications().catch(() => {}); } });
-      chatSocket.current = chat; notificationSocket.current = notify; void chat.connect().catch(() => {}); void notify.connect().catch(() => {});
-    }).catch(failure => {
+      return booting;
+    };
+    bootRealtimeRef.current = boot;
+    void boot();
+    const onOnline = () => {
       if (!active || !api.getSession()) return;
-      if (!(failure instanceof SessionChangedError)) writeToast("Chưa kết nối được realtime. Đang thử lại; bản nháp vẫn được giữ.");
-      bootRetry = setTimeout(boot, 5000);
-    }); }; boot();
+      if (chatSocket.current) {
+        void chatSocket.current.reconnect().catch(() => {});
+        void notificationSocket.current?.reconnect().catch(() => {});
+      } else {
+        void boot();
+      }
+    };
+    if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+      window.addEventListener("online", onOnline);
+    }
     const polling = setInterval(() => {
       if (!active || !api.getSession()) return;
       void refreshNotifications().catch(() => {});
@@ -1530,7 +1579,11 @@ function useSocialState() {
     }, 15_000);
     const sends = pendingSends.current;
     return () => {
-      active = false; clearTimeout(bootRetry); clearInterval(polling); chatSocket.current?.disconnect(); notificationSocket.current?.disconnect(); chatSocket.current = null; notificationSocket.current = null;
+      active = false; bootRealtimeRef.current = null;
+      if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
+        window.removeEventListener("online", onOnline);
+      }
+      clearTimeout(bootRetry); clearInterval(polling); chatSocket.current?.disconnect(); notificationSocket.current?.disconnect(); chatSocket.current = null; notificationSocket.current = null;
       sends.forEach(pending => { clearTimeout(pending.timeout); pending.reject(new SessionChangedError()); }); sends.clear();
     };
     // Reconnect reads the latest token; do not restart sockets on token refresh.
