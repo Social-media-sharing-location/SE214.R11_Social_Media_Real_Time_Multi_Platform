@@ -179,6 +179,7 @@ def test_requires_gateway_identity(harness):
         {"visibility": "FRIENDS"},
         {"content": 123, "visibility": "FRIENDS"},
         {"content": CONTENT, "visibility": "FRIENDS", "userId": "caller-id"},
+        {"content": "a" * 4001, "visibility": "FRIENDS"},
     ],
 )
 def test_rejects_invalid_request_body(harness, body):
