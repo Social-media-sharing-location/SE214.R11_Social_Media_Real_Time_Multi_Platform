@@ -223,6 +223,16 @@ spring:
                 redis-rate-limiter.replenishRate: ${RATE_LIMIT_MODERATION_REPLENISH:20}
                 redis-rate-limiter.burstCapacity: ${RATE_LIMIT_MODERATION_BURST:40}
                 key-resolver: "#{@userOrIpKeyResolver}"
+        - id: recommendation-review-assist
+          uri: lb://RECOMMENDATION-SERVICE
+          predicates:
+            - Path=/api/recommendations/review-assist/**
+          filters:
+            - name: RequestRateLimiter
+              args:
+                redis-rate-limiter.replenishRate: ${RATE_LIMIT_REVIEW_ASSIST_REPLENISH:1}
+                redis-rate-limiter.burstCapacity: ${RATE_LIMIT_REVIEW_ASSIST_BURST:3}
+                key-resolver: "#{@userOrIpKeyResolver}"
         - id: recommendation-service
           uri: lb://RECOMMENDATION-SERVICE
           predicates:
