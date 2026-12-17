@@ -11,6 +11,7 @@ import {
   Compass,
   Flag,
   Globe,
+  Loader2,
   Mail,
   Users,
   Bell,
@@ -656,11 +657,32 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   if (!ready || !session) {
     return (
-      <main id="mainContent" className="empty-state" role="status">
-        {t("shell.sessionLoading")}
+      <main
+        id="mainContent"
+        className="min-h-[100dvh] w-full flex flex-col items-center justify-center px-4 py-12"
+        role="status"
+        aria-busy="true"
+        data-testid="shell-session-skeleton"
+        style={{ backgroundColor: "var(--surface-canvas)" }}
+      >
+        <span className="sr-only">{t("shell.sessionLoading")}</span>
+        <div
+          className="w-full max-w-md rounded-2xl border p-6 flex flex-col gap-4"
+          style={{ backgroundColor: "var(--surface-card)", borderColor: "var(--border-subtle)" }}
+          aria-hidden="true"
+        >
+          <div className="h-5 w-28 rounded-full animate-pulse motion-reduce:animate-none" style={{ backgroundColor: "var(--surface-tray)" }} />
+          <div className="h-3.5 w-3/4 rounded-full animate-pulse motion-reduce:animate-none" style={{ backgroundColor: "var(--surface-subtle)" }} />
+          <div className="h-24 w-full rounded-xl animate-pulse motion-reduce:animate-none" style={{ backgroundColor: "var(--surface-subtle)" }} />
+        </div>
       </main>
     );
   }
+
+  const isRetryingBoot = pending === "refresh" || pending === "retry" || loading;
+  const retryLabel = isRetryingBoot
+    ? (locale === "en" ? "Retrying…" : "Đang thử lại…")
+    : t("shell.retry");
 
   if (!self.id) {
     return (
@@ -668,12 +690,22 @@ export function AppShell({ children }: { children: ReactNode }) {
         {error ? (
           <>
             <p role="alert">{error}</p>
-            <Button onClick={() => void runAction("retry", refreshData)} disabled={!!pending}>
-              {t("shell.retry")}
+            <Button
+              data-testid="shell-retry-btn"
+              aria-busy={isRetryingBoot}
+              onClick={() => void runAction("retry", refreshData)}
+              disabled={isRetryingBoot}
+            >
+              {isRetryingBoot && <Loader2 size={14} className="animate-spin" aria-hidden="true" />}
+              <span>{retryLabel}</span>
             </Button>
           </>
         ) : (
-          <p>{t("shell.sessionLoading")}</p>
+          <div className="w-full max-w-md flex flex-col gap-3" aria-busy="true">
+            <span className="sr-only">{t("shell.sessionLoading")}</span>
+            <div className="h-4 w-40 mx-auto rounded-full animate-pulse motion-reduce:animate-none" style={{ backgroundColor: "var(--surface-tray)" }} aria-hidden="true" />
+            <div className="h-20 w-full rounded-xl animate-pulse motion-reduce:animate-none" style={{ backgroundColor: "var(--surface-subtle)" }} aria-hidden="true" />
+          </div>
         )}
         <Button variant="ghost" onClick={() => void runAction("logout", logout)} disabled={!!pending}>
           {t("shell.signOut")}
@@ -683,6 +715,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   }
 
   const isFeedRoute = pathname === "/";
+  const isPagesRoute = section === "pages";
 
   return (
     <SpatialFocusContext.Provider value={spatialFocus}>
@@ -1270,19 +1303,27 @@ export function AppShell({ children }: { children: ReactNode }) {
               isFeedRoute && mobileShowMap ? "hidden lg:flex" : "flex"
             } ${pathname.startsWith("/post/") ? "max-w-[680px] mx-auto" : !isFeedRoute ? "max-w-5xl mx-auto" : ""}`}
           >
-          {loading && (
+          {!isPagesRoute && loading && !isFeedRoute && (
             <p role="status" className="text-xs px-3 py-2 rounded-full inline-flex self-start" style={{ backgroundColor: "var(--surface-subtle)", color: "var(--text-sub)" }}>
               {t("feed.loading")}
             </p>
           )}
-          {error && (
+          {!isPagesRoute && error && (
             <div
               role="alert"
-              className="bento-core p-4 flex flex-wrap items-center justify-between gap-3"
+              data-testid="shell-boot-error-banner"
+              className="bento-core p-4 flex flex-wrap items-center justify-between gap-3 border"
+              style={{ borderColor: "var(--border-strong)" }}
             >
               <p className="m-0 text-sm">{error}</p>
-              <Button disabled={loading || !!pending} onClick={() => void runAction("refresh", refreshData)}>
-                {t("shell.retry")}
+              <Button
+                data-testid="shell-retry-btn"
+                aria-busy={isRetryingBoot}
+                disabled={isRetryingBoot}
+                onClick={() => void runAction("refresh", refreshData)}
+              >
+                {isRetryingBoot && <Loader2 size={14} className="animate-spin" aria-hidden="true" />}
+                <span>{retryLabel}</span>
               </Button>
             </div>
           )}
