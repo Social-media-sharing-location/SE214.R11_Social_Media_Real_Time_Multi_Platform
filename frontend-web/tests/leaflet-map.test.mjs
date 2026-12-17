@@ -16,6 +16,7 @@ import {
   geoPointFromLatLng,
   isValidGeoPoint,
   loadLeafletClient,
+  watchTileLayerAvailability,
 } from '../src/lib/leaflet-map.ts';
 
 const test = (name, run) => nodeTest(name, { timeout: 1500 }, run);
@@ -398,4 +399,52 @@ test('MiniSpotsMap component mounts interactive Leaflet map without API key, sho
   assert.ok(JSON.stringify(errNodes).includes('Cà phê Góc Sân'));
   assert.ok(JSON.stringify(errNodes).includes('10.7735'));
   cErr.close();
+});
+
+test('watchTileLayerAvailability reports error only when all visible tiles fail and detaches listeners on cleanup', () => {
+  const makeLayer = () => {
+    const listeners = new Map();
+    return {
+      addTo() { return this; },
+      on(type, fn) {
+        const set = listeners.get(type) ?? new Set();
+        listeners.set(type, set);
+        set.add(fn);
+        return this;
+      },
+      off(type, fn) {
+        listeners.get(type)?.delete(fn);
+        return this;
+      },
+      emit(type) {
+        for (const fn of [...(listeners.get(type) ?? [])]) fn();
+      },
+      listenerCount() {
+        return [...listeners.values()].reduce((acc, set) => acc + set.size, 0);
+      },
+    };
+  };
+
+  // All tiles fail -> triggers once
+  const failedLayer = makeLayer();
+  let unavailableCalls = 0;
+  const unwatchFailed = watchTileLayerAvailability(failedLayer, () => { unavailableCalls += 1; });
+  failedLayer.emit('tileerror');
+  failedLayer.emit('tileerror');
+  failedLayer.emit('load');
+  failedLayer.emit('load');
+  assert.equal(unavailableCalls, 1);
+  unwatchFailed();
+  assert.equal(failedLayer.listenerCount(), 0);
+
+  // Partial tile error with at least one loaded tile -> stays healthy
+  const partialLayer = makeLayer();
+  let partialUnavailable = 0;
+  const unwatchPartial = watchTileLayerAvailability(partialLayer, () => { partialUnavailable += 1; });
+  partialLayer.emit('tileerror');
+  partialLayer.emit('tileload');
+  partialLayer.emit('load');
+  assert.equal(partialUnavailable, 0);
+  unwatchPartial();
+  assert.equal(partialLayer.listenerCount(), 0);
 });
