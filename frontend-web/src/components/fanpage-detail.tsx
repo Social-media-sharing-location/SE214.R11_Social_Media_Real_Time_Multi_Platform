@@ -21,6 +21,7 @@ import {
 import "@/app/pages/fanpage.css";
 import { Button as AntButton, Card as AntCard } from "antd";
 import { Button } from "@/components/ui/button";
+import { PostCardSkeleton, ProfileHeaderSkeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
 import type { PostDto } from "@/lib/backend";
 import {
@@ -158,16 +159,14 @@ export function FanpageDetail({ id }: { id: string }) {
 
   if (loading) {
     return (
-      <p
+      <div
         role="status"
-        className="text-xs px-3 py-2 rounded-full inline-flex"
-        style={{
-          backgroundColor: "var(--surface-subtle)",
-          color: "var(--text-sub)",
-        }}
+        aria-label={t("fanpage.loading")}
+        className="flex flex-col gap-5 min-w-0 pb-8"
       >
-        {t("fanpage.loading")}
-      </p>
+        <ProfileHeaderSkeleton />
+        <PostCardSkeleton count={2} />
+      </div>
     );
   }
 
