@@ -606,3 +606,213 @@ export function createMultiSpotsMap({
   };
 }
 
+export type MapLocale = "en" | "vi";
+
+export function createLeafletLocationPicker({
+  element,
+  value,
+  onChange,
+  onStatus,
+  disabled = false,
+  locale = "en",
+  loadLeaflet = loadLeafletClient,
+}: {
+  element: HTMLElement;
+  value: GeoPoint | null;
+  onChange: (point: GeoPoint) => void;
+  onStatus: (status: MapStatus) => void;
+  disabled?: boolean;
+  locale?: MapLocale;
+  loadLeaflet?: LeafletLoader;
+}) {
+  const isVi = locale === "vi";
+  let active = true;
+  let failed = false;
+  let isDisabled = disabled;
+  let selected: GeoPoint | null =
+    value && isValidGeoPoint(value)
+      ? {
+          latitude: normalizeCoordinate(value.latitude),
+          longitude: normalizeCoordinate(value.longitude),
+        }
+      : null;
+  let lastEmittedKey: string | null = null;
+  let leafletRef: LeafletModuleLike | null = null;
+  let map: LeafletMapLike | null = null;
+  let marker: LeafletMarkerLike | null = null;
+  let cancelResize: (() => void) | null = null;
+
+  const syncDraggableState = () => {
+    if (!marker?.dragging) return;
+    if (isDisabled) {
+      marker.dragging.disable();
+    } else {
+      marker.dragging.enable();
+    }
+  };
+
+  const onDragEnd = () => {
+    if (!marker) return;
+    choose(geoPointFromLatLng(marker.getLatLng()));
+  };
+
+  const onMapClick = (event: LeafletMouseEventLike) => {
+    choose(geoPointFromLatLng(event?.latlng));
+  };
+
+  const syncMarker = (panIfExternal: boolean) => {
+    if (!map || !leafletRef || !active || failed) return;
+    if (!selected) {
+      if (marker) {
+        marker.off("dragend", onDragEnd);
+        marker.remove();
+        marker = null;
+      }
+      return;
+    }
+
+    const latlng: [number, number] = [selected.latitude, selected.longitude];
+    if (!marker) {
+      marker = leafletRef
+        .marker(latlng, {
+          icon: createEditorialPinIcon(leafletRef, "draggable"),
+          draggable: true,
+          title: isVi ? "Vị trí đề xuất" : "Proposed location",
+          alt: isVi ? "Vị trí đề xuất" : "Proposed location",
+          keyboard: true,
+          zIndexOffset: 500,
+        })
+        .addTo(map);
+      marker.on("dragend", onDragEnd);
+    } else {
+      marker.setLatLng(latlng);
+    }
+    syncDraggableState();
+
+    const nextKey = `${selected.latitude},${selected.longitude}`;
+    if (panIfExternal && nextKey !== lastEmittedKey) {
+      moveMapView(map, selected);
+    }
+    lastEmittedKey = null;
+  };
+
+  const choose = (point: GeoPoint | null) => {
+    if (!active || failed) return;
+    if (isDisabled) {
+      syncMarker(false);
+      return;
+    }
+    try {
+      if (point) {
+        lastEmittedKey = `${point.latitude},${point.longitude}`;
+        onChange(point);
+      }
+    } finally {
+      syncMarker(false);
+    }
+  };
+
+  const cleanup = () => {
+    cancelResize?.();
+    cancelResize = null;
+    if (marker) {
+      marker.off("dragend", onDragEnd);
+      marker.remove();
+      marker = null;
+    }
+    if (map) {
+      map.off("click", onMapClick);
+      map.remove();
+      map = null;
+    }
+    leafletRef = null;
+    element.replaceChildren?.();
+  };
+
+  onStatus({
+    phase: "loading",
+    message: isVi ? "Đang tải bản đồ…" : "Loading map…",
+  });
+
+  const ready = (async () => {
+    try {
+      const L = await loadLeaflet();
+      if (!active) return;
+      leafletRef = L;
+      element.replaceChildren?.();
+
+      const centerPoint = selected ?? HCMC_DEFAULT_CENTER;
+      const initialZoom = selected ? 15 : 13;
+      const mapInstance = L.map(element, {
+        center: [centerPoint.latitude, centerPoint.longitude],
+        zoom: initialZoom,
+        zoomControl: true,
+        attributionControl: true,
+        scrollWheelZoom: true,
+        keyboard: true,
+      });
+      map = mapInstance;
+
+      createVoyagerTileLayer(L).addTo(mapInstance);
+      mapInstance.on("click", onMapClick);
+      syncMarker(false);
+      cancelResize = scheduleMapResize(mapInstance);
+
+      onStatus({
+        phase: "ready",
+        message: isVi
+          ? "Nhấp vào bản đồ hoặc kéo ghim để chọn vị trí chính xác."
+          : "Click the map or drag the pin to adjust the location.",
+      });
+    } catch {
+      if (!active) return;
+      failed = true;
+      cleanup();
+      onStatus({
+        phase: "error",
+        message: isVi
+          ? "Không thể tải bản đồ tương tác. Bạn vẫn có thể nhập địa chỉ đường hoặc thử tải lại."
+          : "Unable to load the interactive map. You can still enter a street address or retry.",
+        retryable: true,
+      });
+    }
+  })();
+
+  return {
+    ready,
+    setValue(point: GeoPoint | null) {
+      const normalized =
+        point && isValidGeoPoint(point)
+          ? {
+              latitude: normalizeCoordinate(point.latitude),
+              longitude: normalizeCoordinate(point.longitude),
+            }
+          : null;
+      const unchanged =
+        selected === null && normalized === null
+          ? true
+          : selected !== null &&
+            normalized !== null &&
+            selected.latitude === normalized.latitude &&
+            selected.longitude === normalized.longitude;
+      selected = normalized;
+      if (!active || failed) return;
+      syncMarker(!unchanged);
+    },
+    setDisabled(nextDisabled: boolean) {
+      isDisabled = nextDisabled;
+      if (!active || failed) return;
+      syncDraggableState();
+    },
+    placeAtCenter() {
+      if (!map || !active || failed || isDisabled) return;
+      choose(geoPointFromLatLng(map.getCenter()));
+    },
+    dispose() {
+      active = false;
+      cleanup();
+    },
+  };
+}
+
+
