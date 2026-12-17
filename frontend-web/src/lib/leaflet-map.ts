@@ -385,6 +385,7 @@ export function watchTileLayerAvailability(
   let loadedTiles = 0;
   let failedTiles = 0;
   let reported = false;
+  let disposed = false;
 
   const onTileLoad = () => {
     loadedTiles += 1;
@@ -393,9 +394,11 @@ export function watchTileLayerAvailability(
     failedTiles += 1;
   };
   const onLoad = () => {
-    if (!reported && loadedTiles === 0 && failedTiles > 0) {
+    if (!reported && !disposed && loadedTiles === 0 && failedTiles > 0) {
       reported = true;
-      onUnavailable();
+      queueMicrotask(() => {
+        if (!disposed) onUnavailable();
+      });
     }
   };
 
@@ -404,6 +407,7 @@ export function watchTileLayerAvailability(
   layer.on("load", onLoad);
 
   return () => {
+    disposed = true;
     layer.off?.("tileload", onTileLoad);
     layer.off?.("tileerror", onTileError);
     layer.off?.("load", onLoad);
