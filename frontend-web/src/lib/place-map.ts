@@ -1,145 +1,180 @@
 import {
-  MAPS_MISSING_KEY_MESSAGE,
-  isGoogleMapsAuthFailed,
-  loadGoogleMaps,
-  resolveMapConstructors,
-  watchGoogleMapsAuth,
-  type AdvancedMarker,
+  createEditorialPinIcon,
+  createVoyagerTileLayer,
+  escapeMapHtml,
+  isValidGeoPoint,
+  loadLeafletClient,
+  moveMapView,
+  normalizeCoordinate,
+  scheduleMapResize,
   type GeoPoint,
-  type GoogleMap,
+  type LeafletLoader,
+  type LeafletMapLike,
+  type LeafletMarkerLike,
+  type MapLocale,
   type MapStatus,
-  type MapsWindow,
-} from "./google-maps-loader.ts";
+} from "./leaflet-map.ts";
 
-export type { GeoPoint, MapStatus } from "./google-maps-loader.ts";
+export type { GeoPoint, MapStatus } from "./leaflet-map.ts";
 
-const PLACE_MAPS_AUTH_MESSAGE =
-  "Không thể xác thực Google Maps. Bạn vẫn có thể xem địa chỉ và dùng nút Chỉ đường.";
-const PLACE_MAPS_LOAD_MESSAGE =
-  "Không thể tải Google Maps. Bạn vẫn có thể xem địa chỉ, dùng nút Chỉ đường hoặc thử tải lại bản đồ.";
-const PLACE_MAPS_MISSING_KEY_MESSAGE =
-  "Google Maps chưa được cấu hình. Bạn vẫn có thể xem địa chỉ và dùng nút Chỉ đường.";
+const PLACE_MAP_MESSAGES = {
+  vi: {
+    loading: "Đang tải bản đồ…",
+    ready: "Đã hiển thị ghim vị trí địa điểm.",
+    error:
+      "Không thể tải bản đồ tương tác. Bạn vẫn có thể xem địa chỉ, dùng nút Chỉ đường hoặc thử tải lại bản đồ.",
+  },
+  en: {
+    loading: "Loading map…",
+    ready: "Place location pin displayed.",
+    error:
+      "Unable to load the interactive map. You can still view the address, use Directions, or retry.",
+  },
+} as const;
+
+function buildPlacePopupHtml(title: string, point: GeoPoint): string {
+  const safeTitle = escapeMapHtml(title.trim() || "Place");
+  const coords = `${point.latitude.toFixed(5)}, ${point.longitude.toFixed(5)}`;
+  return [
+    '<div style="display:flex;flex-direction:column;gap:2px;min-width:120px">',
+    `<strong style="font-weight:600;color:var(--text-main,#1c1917)">${safeTitle}</strong>`,
+    `<span style="font-size:11px;color:var(--text-sub,#5c5852);font-variant-numeric:tabular-nums">${coords}</span>`,
+    "</div>",
+  ].join("");
+}
 
 export function createPlaceMap({
   element,
   point,
   title,
+  locale = "vi",
   onStatus,
-  apiKey,
-  mapId,
-  host = window as MapsWindow,
+  loadLeaflet = loadLeafletClient,
 }: {
   element: HTMLElement;
   point: GeoPoint;
   title: string;
+  locale?: MapLocale;
   onStatus: (status: MapStatus) => void;
-  apiKey: string;
-  mapId: string;
-  host?: MapsWindow;
+  loadLeaflet?: LeafletLoader;
 }) {
+  const copy = locale === "en" ? PLACE_MAP_MESSAGES.en : PLACE_MAP_MESSAGES.vi;
   let active = true;
-  let failure: "none" | "transient" | "auth" = "none";
-  let currentPoint = point;
+  let failed = false;
+  let currentPoint: GeoPoint = {
+    latitude: normalizeCoordinate(point.latitude),
+    longitude: normalizeCoordinate(point.longitude),
+  };
   let currentTitle = title;
-  let map: GoogleMap | undefined;
-  let marker: AdvancedMarker | undefined;
-  let cancelInitialization: (() => void) | undefined;
+  let map: LeafletMapLike | undefined;
+  let marker: LeafletMarkerLike | undefined;
+  let cancelResize: (() => void) | undefined;
 
   const clearMap = () => {
-    if (marker) marker.map = null;
+    cancelResize?.();
+    cancelResize = undefined;
+    marker?.remove();
     marker = undefined;
+    map?.remove();
     map = undefined;
-    element.replaceChildren();
+    element.replaceChildren?.();
   };
 
-  const fail = (message: string, retryable = true) => {
-    const next = retryable ? "transient" : "auth";
-    if (!active || failure === "auth" || failure === next) return;
-    failure = next;
-    cancelInitialization?.();
+  const fail = () => {
+    if (!active || failed) return;
+    failed = true;
     clearMap();
-    onStatus({ phase: "error", message, retryable });
+    onStatus({ phase: "error", message: copy.error, retryable: true });
   };
 
-  const unwatch = watchGoogleMapsAuth(host, () => fail(PLACE_MAPS_AUTH_MESSAGE, false));
-
-  onStatus({ phase: "loading", message: "Đang tải bản đồ…" });
+  onStatus({ phase: "loading", message: copy.loading });
 
   const ready = (async () => {
     try {
-      const maps = await loadGoogleMaps(host, apiKey);
-      if (!active || failure !== "none") return;
-      const resolution = resolveMapConstructors(maps, host, () => !active || failure !== "none");
-      cancelInitialization = resolution.cancel;
-      let constructors;
-      try {
-        constructors = await resolution.promise;
-      } finally {
-        cancelInitialization = undefined;
+      if (!isValidGeoPoint(currentPoint)) {
+        throw new Error("Invalid place coordinates.");
       }
-      if (!active || failure !== "none") return;
-      const { Map, Marker } = constructors;
-      const position = { lat: currentPoint.latitude, lng: currentPoint.longitude };
-      map = new Map(element, {
-        center: position,
+      const L = await loadLeaflet();
+      if (!active || failed) return;
+
+      element.replaceChildren?.();
+      const latlng: [number, number] = [currentPoint.latitude, currentPoint.longitude];
+      map = L.map(element, {
+        center: latlng,
         zoom: 15,
-        mapId,
-        keyboardShortcuts: true,
-        streetViewControl: false,
-        mapTypeControl: false,
+        zoomControl: true,
+        attributionControl: true,
+        scrollWheelZoom: false,
+        keyboard: true,
       });
-      if (!active || failure !== "none") {
+      if (!active || failed) {
         clearMap();
         return;
       }
-      marker = new Marker({
-        map,
-        position,
-        gmpDraggable: false,
+
+      createVoyagerTileLayer(L).addTo(map);
+      marker = L.marker(latlng, {
+        icon: createEditorialPinIcon(L, "primary"),
+        draggable: false,
         title: currentTitle,
+        alt: currentTitle,
+        keyboard: true,
+        zIndexOffset: 400,
+      }).addTo(map);
+
+      marker.bindTooltip?.(escapeMapHtml(currentTitle), {
+        direction: "top",
+        offset: [0, -6],
+        className: "vs-leaflet-tooltip",
+        opacity: 0.98,
       });
-      if (!active || failure !== "none") {
+      marker.bindPopup?.(buildPlacePopupHtml(currentTitle, currentPoint), {
+        closeButton: true,
+        offset: [0, -4],
+        className: "vs-leaflet-popup",
+      });
+
+      if (!active || failed) {
         clearMap();
         return;
       }
-      onStatus({ phase: "ready", message: "Đã hiển thị ghim vị trí địa điểm." });
-    } catch (error) {
-      const authFailed = isGoogleMapsAuthFailed(host);
-      const missingKey = error instanceof Error && error.message === MAPS_MISSING_KEY_MESSAGE;
-      fail(
-        authFailed
-          ? PLACE_MAPS_AUTH_MESSAGE
-          : missingKey
-            ? PLACE_MAPS_MISSING_KEY_MESSAGE
-            : PLACE_MAPS_LOAD_MESSAGE,
-        !authFailed && !missingKey,
-      );
+
+      cancelResize = scheduleMapResize(map);
+      onStatus({ phase: "ready", message: copy.ready });
+    } catch {
+      fail();
     }
   })();
 
   return {
     ready,
     update(nextPoint: GeoPoint, nextTitle: string) {
+      if (!isValidGeoPoint(nextPoint)) return;
+      const normalizedPoint: GeoPoint = {
+        latitude: normalizeCoordinate(nextPoint.latitude),
+        longitude: normalizeCoordinate(nextPoint.longitude),
+      };
       const samePosition =
-        currentPoint.latitude === nextPoint.latitude &&
-        currentPoint.longitude === nextPoint.longitude;
+        currentPoint.latitude === normalizedPoint.latitude &&
+        currentPoint.longitude === normalizedPoint.longitude;
       const sameTitle = currentTitle === nextTitle;
-      currentPoint = nextPoint;
+      currentPoint = normalizedPoint;
       currentTitle = nextTitle;
-      if (!map || !marker || !active || failure !== "none") return;
+      if (!map || !marker || !active || failed) return;
+
       if (!samePosition) {
-        const position = { lat: currentPoint.latitude, lng: currentPoint.longitude };
-        map.setCenter?.(position);
-        marker.position = position;
+        moveMapView(map, currentPoint);
+        marker.setLatLng([currentPoint.latitude, currentPoint.longitude]);
       }
       if (!sameTitle) {
-        marker.title = currentTitle;
+        marker.setTooltipContent?.(escapeMapHtml(currentTitle));
+      }
+      if (!samePosition || !sameTitle) {
+        marker.setPopupContent?.(buildPlacePopupHtml(currentTitle, currentPoint));
       }
     },
     dispose() {
       active = false;
-      cancelInitialization?.();
-      unwatch();
       clearMap();
     },
   };

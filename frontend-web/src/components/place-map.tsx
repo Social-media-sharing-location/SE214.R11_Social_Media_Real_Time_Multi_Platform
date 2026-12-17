@@ -17,11 +17,10 @@ export function PlaceMap({
   onStatusChange?: (status: MapStatus) => void;
 }) {
   const isEn = locale === "en";
-  const apiKey = (process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY ?? "").trim();
   const mapElement = useRef<HTMLDivElement>(null);
   const statusElement = useRef<HTMLParagraphElement>(null);
   const mapSession = useRef<ReturnType<typeof createPlaceMap> | null>(null);
-  const latest = useRef({ point, placeName, onStatusChange });
+  const latest = useRef({ point, placeName, locale, onStatusChange });
   const [attempt, setAttempt] = useState(0);
   const [status, setStatus] = useState<MapStatus>({
     phase: "loading",
@@ -33,12 +32,13 @@ export function PlaceMap({
   const longitude = point?.longitude ?? null;
 
   useLayoutEffect(() => {
-    const nextPoint = latitude !== null && longitude !== null ? { latitude, longitude } : null;
-    latest.current = { point: nextPoint, placeName, onStatusChange };
+    const nextPoint =
+      latitude !== null && longitude !== null ? { latitude, longitude } : null;
+    latest.current = { point: nextPoint, placeName, locale, onStatusChange };
     if (nextPoint) {
       mapSession.current?.update(nextPoint, placeName);
     }
-  }, [latitude, longitude, placeName, onStatusChange]);
+  }, [latitude, longitude, placeName, locale, onStatusChange]);
 
   useEffect(() => {
     if (!hasPoint || !latest.current.point || !mapElement.current) return;
@@ -46,28 +46,33 @@ export function PlaceMap({
       element: mapElement.current,
       point: latest.current.point,
       title: latest.current.placeName,
+      locale: latest.current.locale,
       onStatus: next => {
         setStatus(next);
         latest.current.onStatusChange?.(next);
       },
-      apiKey,
-      mapId: process.env.NEXT_PUBLIC_GOOGLE_MAPS_MAP_ID || "DEMO_MAP_ID",
     });
     mapSession.current = session;
     return () => {
       session.dispose();
       mapSession.current = null;
     };
-  }, [attempt, hasPoint, apiKey]);
+  }, [attempt, hasPoint, locale]);
 
   if (!point) {
     return (
       <section
-        className="space-y-2 rounded-2xl border border-border bg-secondary/20 p-3.5"
+        className="space-y-2 rounded-2xl border p-3.5"
+        style={{
+          borderColor: "var(--border-subtle)",
+          backgroundColor: "var(--surface-subtle)",
+        }}
         aria-label={isEn ? "Place map" : "Bản đồ địa điểm"}
       >
-        <p role="status" className="text-sm text-muted-foreground m-0">
-          {isEn ? "This place has no pinned coordinates yet." : "Địa điểm chưa có tọa độ ghim trên bản đồ."}
+        <p role="status" className="m-0 text-sm text-muted-foreground">
+          {isEn
+            ? "This place has no pinned coordinates yet."
+            : "Địa điểm chưa có tọa độ ghim trên bản đồ."}
         </p>
       </section>
     );
@@ -75,44 +80,77 @@ export function PlaceMap({
 
   return (
     <section
-      className="space-y-3 rounded-2xl border border-border bg-secondary/20 p-3.5"
+      className="space-y-2.5 rounded-2xl border p-3"
+      style={{
+        borderColor: "var(--border-subtle)",
+        backgroundColor: "var(--surface-raised)",
+      }}
       aria-label={isEn ? "Place map" : "Bản đồ địa điểm"}
     >
-      <p
-        ref={statusElement}
-        id={descriptionId}
-        tabIndex={-1}
-        role={status.phase === "error" ? "alert" : "status"}
-        className={
-          status.phase === "error"
-            ? "text-sm text-destructive m-0"
-            : "text-sm text-muted-foreground m-0"
-        }
-      >
-        {status.message}
-      </p>
       <div
-        ref={mapElement}
-        className="h-72 w-full rounded-xl border border-border"
-        role="region"
-        aria-label={isEn ? `Map location for ${placeName}` : `Vị trí bản đồ của ${placeName}`}
-        aria-describedby={descriptionId}
-        aria-busy={status.phase === "loading"}
+        className="relative isolate z-0 overflow-hidden rounded-xl border"
+        style={{
+          borderColor: "var(--border-subtle)",
+          backgroundColor: "var(--map-land)",
+        }}
         hidden={status.phase === "error"}
-      />
-      {status.phase === "error" && status.retryable && (
-        <Button
-          type="button"
-          variant="outline"
-          className="rounded-full"
-          onClick={() => {
-            statusElement.current?.focus();
-            setAttempt(current => current + 1);
-          }}
+      >
+        <div
+          ref={mapElement}
+          className="vs-leaflet-map h-72 w-full"
+          role="region"
+          aria-label={
+            isEn ? `Map location for ${placeName}` : `Vị trí bản đồ của ${placeName}`
+          }
+          aria-describedby={descriptionId}
+          aria-busy={status.phase === "loading"}
+        />
+        {status.phase === "loading" && (
+          <div
+            aria-hidden="true"
+            data-testid="place-map-skeleton"
+            className="pointer-events-none absolute inset-0 flex items-center justify-center animate-pulse motion-reduce:animate-none"
+            style={{ backgroundColor: "var(--map-land)" }}
+          >
+            <span
+              className="h-9 w-9 rounded-full border-2"
+              style={{
+                borderColor: "var(--border-accent)",
+                backgroundColor: "var(--accent-soft)",
+              }}
+            />
+          </div>
+        )}
+      </div>
+      <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
+        <p
+          ref={statusElement}
+          id={descriptionId}
+          tabIndex={-1}
+          role={status.phase === "error" ? "alert" : "status"}
+          className={
+            status.phase === "error"
+              ? "m-0 text-sm text-destructive"
+              : "m-0 text-xs text-muted-foreground"
+          }
         >
-          {isEn ? "Retry map" : "Thử tải lại bản đồ"}
-        </Button>
-      )}
+          {status.message}
+        </p>
+        {status.phase === "error" && status.retryable && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="rounded-full"
+            onClick={() => {
+              statusElement.current?.focus();
+              setAttempt(current => current + 1);
+            }}
+          >
+            {isEn ? "Retry map" : "Thử tải lại bản đồ"}
+          </Button>
+        )}
+      </div>
     </section>
   );
 }
