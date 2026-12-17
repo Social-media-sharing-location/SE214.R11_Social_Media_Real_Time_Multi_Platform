@@ -2053,7 +2053,7 @@ export function EditProfileScreen() {
 
             <div className="px-5 sm:px-6 pb-5 pt-0 flex flex-col sm:flex-row sm:items-end justify-between gap-4">
               <div className="flex items-end gap-4 min-w-0">
-                <div className="relative -mt-10 shrink-0">
+                <div className="relative z-20 -mt-10 shrink-0">
                   <span
                     className="profile-media-frame block w-20 h-20 rounded-full overflow-hidden border-4 relative"
                     data-kind="avatar"
@@ -2120,10 +2120,11 @@ export function EditProfileScreen() {
                   <p className="m-0 font-editorial text-lg font-semibold truncate" style={{ color: "var(--text-main)" }}>
                     {self.name || (isEn ? "Your profile" : "Hồ sơ của bạn")}
                   </p>
-                  <p className="m-0 text-xs truncate mt-0.5" style={{ color: "var(--text-sub)" }}>
-                    {[self.location, self.workplace].filter(Boolean).join(" · ") ||
-                      (isEn ? "JPG, PNG, GIF or WebP · Max 10 MB" : "JPG, PNG, GIF hoặc WebP · Tối đa 10 MB")}
-                  </p>
+                  {[self.location, self.workplace].filter(Boolean).length > 0 && (
+                    <p className="m-0 text-xs truncate mt-0.5" style={{ color: "var(--text-sub)" }}>
+                      {[self.location, self.workplace].filter(Boolean).join(" · ")}
+                    </p>
+                  )}
                 </div>
               </div>
               <p className="m-0 text-[11.5px] shrink-0" style={{ color: "var(--text-sub)" }}>
