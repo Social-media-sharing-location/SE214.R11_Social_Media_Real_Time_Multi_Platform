@@ -8,6 +8,7 @@ import * as i18n from '../src/lib/i18n.ts';
 import * as placeContract from '../src/lib/place-contract.ts';
 import * as proposalContract from '../src/lib/proposal-contract.ts';
 import * as postContract from '../src/lib/place-post-contract.ts';
+import * as uiError from '../src/lib/ui-error.ts';
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -27,7 +28,7 @@ function memoryStorage(seed = {}) {
   return { getItem: key => data.get(key) ?? null, setItem: (key, value) => data.set(key, String(value)), removeItem: key => data.delete(key) };
 }
 
-function pickerHarness({ respond, postType = 'SHARE', selected = null, accountId = 'user-1', sessionStorage = memoryStorage() } = {}) {
+function pickerHarness({ respond, postType = 'SHARE', selected = null, accountId = 'user-1', locale = 'vi', sessionStorage = memoryStorage() } = {}) {
   const slots = [], effects = [], calls = [], chosen = [];
   let cursor = 0, nodes = [];
   const hooks = {
@@ -61,6 +62,7 @@ function pickerHarness({ respond, postType = 'SHARE', selected = null, accountId
       : name.includes('place-contract') ? placeContract
       : name.includes('proposal-contract') ? proposalContract
       : name.includes('place-post-contract') ? postContract
+      : name.includes('ui-error') ? uiError
       : name.includes('ui/button') ? { Button: 'button' }
       : name.includes('ui/input') ? { Input: 'input' }
       : name.includes('ui/dialog') ? { Dialog: 'dialog', DialogContent: 'dialog-content', DialogHeader: 'dialog-header', DialogDescription: 'dialog-description', DialogTitle: 'dialog-title' }
@@ -86,7 +88,7 @@ function pickerHarness({ respond, postType = 'SHARE', selected = null, accountId
       cursor = 0;
       nodes = flatten(exports.PlaceTargetPicker({
         open: true, onOpenChange: () => {}, postType: h.postType, selected,
-        accountId, onSelect: target => chosen.push(target),
+        accountId, locale, onSelect: target => chosen.push(target),
       }));
       for (const run of effects.splice(0)) run();
       return nodes;
@@ -213,4 +215,51 @@ test('Minor #12: Enter in the proposal field verifies instead of doing nothing',
   for (let i = 0; i < 5; i++) { await sleep(0); h.render(); }
   assert.equal(h.chosen.length, 1, 'submitting the form verifies and selects the proposal');
   assert.equal(h.chosen[0].proposal.id, 'proposal-9');
+});
+
+test('F3 & F7: picker rows auto-expand with localized labels and sanitize 5xx server failures', async () => {
+  const recent = proposal({ primaryCategoryId: 'restaurant-food' });
+  const storage = memoryStorage({ 'vibesocial.recentProposals.user-1': JSON.stringify([recent]) });
+  const vi = pickerHarness({
+    locale: 'vi',
+    sessionStorage: storage,
+    respond: () => placePage([place({ primaryCategoryId: 'cafe' })]),
+  });
+  await vi.type('Góc');
+  const placeBtn = vi.placeButtons()[0];
+  assert.match(placeBtn.props.className, /\bh-auto\b/);
+  assert.match(placeBtn.props.className, /\bwhitespace-normal\b/);
+  assert.match(placeBtn.props.className, /\bitems-start\b/);
+  assert.ok(JSON.stringify(placeBtn).includes('Cà phê'));
+  assert.ok(JSON.stringify(placeBtn).includes('Đang hoạt động'));
+
+  vi.openProposalTab();
+  const proposalBtnVi = vi.node(node => node.props?.['data-proposal-id'] === 'proposal-1');
+  assert.match(proposalBtnVi.props.className, /\bh-auto\b/);
+  assert.match(proposalBtnVi.props.className, /\bwhitespace-normal\b/);
+  assert.ok(JSON.stringify(proposalBtnVi).includes('Nhà hàng / Ẩm thực'));
+  assert.ok(JSON.stringify(proposalBtnVi).includes('Đang chờ duyệt'));
+
+  const en = pickerHarness({
+    locale: 'en',
+    sessionStorage: storage,
+    respond: () => placePage([place({ primaryCategoryId: 'cafe' })]),
+  });
+  await en.type('Góc');
+  const placeBtnEn = en.placeButtons()[0];
+  assert.ok(JSON.stringify(placeBtnEn).includes('Café'));
+  assert.ok(JSON.stringify(placeBtnEn).includes('Active'));
+  en.openProposalTab();
+  const proposalBtnEn = en.node(node => node.props?.['data-proposal-id'] === 'proposal-1');
+  assert.ok(JSON.stringify(proposalBtnEn).includes('Pending review'));
+
+  const leaky = pickerHarness({
+    locale: 'vi',
+    respond: () => {
+      throw new apiClient.ApiError('Internal error: No fallback available.', 500);
+    },
+  });
+  await leaky.type('lỗi');
+  assert.ok(leaky.alerts().some(text => text.includes('Không tải được danh sách địa điểm.')));
+  assert.equal(leaky.alerts().some(text => text.includes('No fallback available')), false);
 });
