@@ -9,8 +9,8 @@ from sqlalchemy.orm import Session, sessionmaker
 SessionFactory = Callable[[], AbstractContextManager[Session]]
 
 
-def make_engine(url: URL) -> Engine:
-    return create_engine(url, pool_pre_ping=True, pool_size=5, max_overflow=10)
+def make_engine(url: URL, *, pool_size: int = 2, max_overflow: int = 0) -> Engine:
+    return create_engine(url, pool_pre_ping=True, pool_size=pool_size, max_overflow=max_overflow)
 
 
 def make_session_factory(engine: Engine) -> sessionmaker[Session]:
