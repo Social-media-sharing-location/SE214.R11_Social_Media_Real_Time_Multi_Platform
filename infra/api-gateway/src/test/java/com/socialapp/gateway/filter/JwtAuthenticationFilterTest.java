@@ -182,13 +182,40 @@ class JwtAuthenticationFilterTest {
         assertThat(child.getResponse().getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
         verify(chain, never()).filter(any());
     }
-    @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(strings={"/api/media/media-1","/api/media/media-1/content/image.png"})
-    void anonymousRequestsCannotUseInternalMetadataExceptionThroughGateway(String path) {
-        var exchange=MockServerWebExchange.from(MockServerHttpRequest.get(path).header("X-User-Id","alice").build());
+    @Test
+    void anonymousRequestsCannotUseInternalMetadataExceptionThroughGateway() {
+        var exchange=MockServerWebExchange.from(MockServerHttpRequest.get("/api/media/media-1").header("X-User-Id","alice").build());
         filter.filter(exchange,chain).block();
         assertThat(exchange.getResponse().getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
         verify(chain,never()).filter(any());
+    }
+
+    @Test
+    void mediaContentReadSupportsOptionalAuthAndStripsForgedHeaders() {
+        var guest = MockServerWebExchange.from(MockServerHttpRequest.get("/api/media/media-1/content/media.jpg")
+                .header("X-User-Id", "alice")
+                .header("X-User-Roles", "ADMIN")
+                .build());
+        filter.filter(guest, chain).block();
+        var forwarded = org.mockito.ArgumentCaptor.forClass(ServerWebExchange.class);
+        verify(chain).filter(forwarded.capture());
+        assertThat(forwarded.getValue().getRequest().getHeaders()).doesNotContainKeys("X-User-Id", "X-User-Roles");
+
+        var invalid = MockServerWebExchange.from(MockServerHttpRequest.get("/api/media/media-1/content/media.jpg")
+                .header("Authorization", "Bearer invalid-token")
+                .build());
+        filter.filter(invalid, chain).block();
+        assertThat(invalid.getResponse().getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+
+        String token = tokenProvider.generateAccessToken("alice", List.of("USER"));
+        var auth = MockServerWebExchange.from(MockServerHttpRequest.get("/api/media/media-1/content/media.jpg")
+                .header("Authorization", "Bearer " + token)
+                .header("X-User-Id", "forged")
+                .build());
+        filter.filter(auth, chain).block();
+        var authForwarded = org.mockito.ArgumentCaptor.forClass(ServerWebExchange.class);
+        verify(chain, org.mockito.Mockito.times(2)).filter(authForwarded.capture());
+        assertThat(authForwarded.getValue().getRequest().getHeaders().getFirst("X-User-Id")).isEqualTo("alice");
     }
 
 
