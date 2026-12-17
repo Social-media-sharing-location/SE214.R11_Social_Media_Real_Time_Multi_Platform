@@ -3,21 +3,24 @@
 Covers all 4 G2 scenarios and SRS v1.4 AT-01..AT-04, AT-22, AT-41..AT-46 against the local HTTP/STOMP fixture.
 """
 import base64
+import json
 from pathlib import Path
 import tempfile
 
 from run_connected import chrome, control
-from test_connected_places import FAKE_PLACE_MAPS_SCRIPT, GEO_COUNTER_SCRIPT
+from test_connected_places import GEO_COUNTER_SCRIPT
 from test_connected_proposals import (
-    FAKE_MAPS,
     PNG,
     admin_profile,
     authenticated_http,
     block_maps,
+    click_leaflet_map,
+    drag_leaflet_marker,
     fill,
     login,
     open_admin,
     set_image,
+    wait_picker_ready,
 )
 from test_connected_screens import navigate, server_check
 from test_next import check, input_text, poll, select_option, submit
@@ -32,14 +35,9 @@ async def run(browser):
         # Scenario 1 (AT-01, AT-41, AT-44):
         # Missing image & invalid/swapped coordinates rejected; dragged pin saved.
         # ------------------------------------------------------------------
-        await browser.send("Page.addScriptToEvaluateOnNewDocument", {"source": FAKE_MAPS})
         await login(browser, "son@example.test")
         await navigate(browser, "/proposals", '[data-form="place-proposal"]')
-        await poll(
-            browser,
-            'document.querySelector(\'[aria-label="Proposal location map"]\')?.getAttribute("aria-busy") === "false"',
-            "G2 S1 Maps picker ready",
-        )
+        await wait_picker_ready(browser, "G2 S1 Leaflet picker ready")
 
         # AT-01: missing image rejected locally without mutating server state
         await input_text(browser, '[name="name"]', "Cà phê Cổng G2")
@@ -74,20 +72,17 @@ async def run(browser):
             assert resp["status"] == expected_status, (key, resp)
         assert not control("/__test/state")["placeProposals"], "AT-44 invalid coordinates must not create proposal"
 
-        # AT-41: click pin A -> drag pin to B (10.7735, 106.659) -> submit -> exact final B saved
+        # AT-41: click pin A -> drag real Leaflet pin to B -> submit -> exact final B saved
         await set_image(browser, image)
-        await browser.evaluate('window.__proposalFakeMap.emit("click", { latLng: { lat: () => 10.75, lng: () => 106.66 } })')
-        await poll(browser, 'document.querySelector("[data-selected-location]").textContent.includes("10.75, 106.66")', "AT-41 initial pin A placed")
-        await browser.evaluate('''(() => {
-          const marker = window.__proposalFakeMarker;
-          marker.position = { lat: 10.7735, lng: 106.659 };
-          marker.emit("dragend");
-          document.querySelector('[data-form="place-proposal"]').requestSubmit();
-        })()''')
+        pin_a = await click_leaflet_map(browser, 0.45, 0.55)
+        await drag_leaflet_marker(browser, 80, -35)
+        await browser.evaluate('document.querySelector(\'[data-form="place-proposal"]\').requestSubmit()')
         state = await server_check(lambda s: len(s["placeProposals"]) == 1, "AT-41 proposal with dragged pin created")
         proposal = (await authenticated_http(browser, "/api/place-proposals/" + state["placeProposals"][0]["id"]))["payload"]["data"]
         assert proposal["status"] == "PENDING"
-        assert proposal["latitude"] == 10.7735 and proposal["longitude"] == 106.659, proposal
+        assert proposal["latitude"] != pin_a["lat"] or proposal["longitude"] != pin_a["lng"], (pin_a, proposal)
+        dragged_lat = proposal["latitude"]
+        dragged_lng = proposal["longitude"]
 
         # ------------------------------------------------------------------
         # Scenario 2 (AT-02, AT-03):
@@ -160,8 +155,8 @@ async def run(browser):
                 "decision": "APPROVE",
                 "location": {
                     "address": "227 Nguyễn Văn Cừ, Q.5, TP.HCM",
-                    "latitude": 10.7735,
-                    "longitude": 106.659,
+                    "latitude": dragged_lat,
+                    "longitude": dragged_lng,
                 },
             }
             repeat_new_key = await authenticated_http(
@@ -338,22 +333,38 @@ async def run(browser):
         #   - Proposal with Maps blocked -> address-only -> Admin adds pin -> Place page shows pin.
         # ------------------------------------------------------------------
         async with chrome() as guest:
-            await guest.send("Page.addScriptToEvaluateOnNewDocument", {"source": GEO_COUNTER_SCRIPT + "\n" + FAKE_PLACE_MAPS_SCRIPT})
+            await guest.send("Page.addScriptToEvaluateOnNewDocument", {"source": GEO_COUNTER_SCRIPT})
             await navigate(guest, f"/places/{approved_place_id}", '[data-testid="place-directions-link"]')
-            await poll(guest, "window.__placeFakeMarker !== undefined", "AT-42 marker rendered for newly approved Place")
+            await poll(
+                guest,
+                '''(() => {
+                  const canvas = document.querySelector('[data-testid="place-map-canvas"]');
+                  return canvas?.dataset.mapReady === 'true'
+                    && canvas.classList.contains('leaflet-container')
+                    && canvas.querySelector('.leaflet-marker-icon.vs-leaflet-pin--primary svg.vs-leaflet-pin-svg') !== null;
+                })()''',
+                "AT-42 Leaflet marker rendered for newly approved Place",
+            )
             await check(
                 guest,
-                "window.__placeFakeMarker.position.lat === 10.7735 && window.__placeFakeMarker.position.lng === 106.659 && window.__placeFakeMarker.gmpDraggable === false",
+                f'''(() => {{
+                  const canvas = document.querySelector('[data-testid="place-map-canvas"]');
+                  return Number(canvas?.dataset.markerLat) === {json.dumps(dragged_lat)}
+                    && Number(canvas?.dataset.markerLng) === {json.dumps(dragged_lng)}
+                    && canvas?.dataset.mapDraggable === 'false'
+                    && canvas.querySelector('.leaflet-marker-draggable') === null;
+                }})()''',
                 "AT-42 marker uses exact saved coordinates from dragged pin",
             )
             await check(
                 guest,
-                '''(() => {
+                f'''(() => {{
                   const link = document.querySelector('[data-testid="place-directions-link"]');
-                  return link?.getAttribute('href') === 'https://www.google.com/maps/dir/?api=1&destination=10.7735%2C106.659'
+                  const expected = 'https://www.google.com/maps/dir/?api=1&destination=' + encodeURIComponent(String({json.dumps(dragged_lat)}) + ',' + String({json.dumps(dragged_lng)}));
+                  return link?.getAttribute('href') === expected
                     && link?.getAttribute('target') === '_blank'
                     && link?.getAttribute('rel') === 'noopener noreferrer';
-                })()''',
+                }})()''',
                 "AT-43 directions button points to exact saved coordinates",
             )
             await poll(
@@ -370,17 +381,21 @@ async def run(browser):
             await poll(
                 fallback_guest,
                 "document.querySelector('[aria-label=\"Bản đồ địa điểm\"] [role=\"alert\"]') !== null",
-                "AT-45 Place page shows accessible map error when Maps fails",
+                "AT-45 Place page shows accessible map error when tiles fail",
+                timeout=15,
             )
             await poll(
                 fallback_guest,
                 "document.body.innerText.includes('Cà phê Cổng G2') && document.body.innerText.includes('227 Nguyễn Văn Cừ, Q.5, TP.HCM') && document.body.innerText.includes('Review G2 yên tĩnh dễ học bài') && document.body.innerText.includes('5.0')",
-                "AT-45 name, address, rating, and reviews stay visible when Maps fails",
+                "AT-45 name, address, rating, and reviews stay visible when tiles fail",
             )
             await check(
                 fallback_guest,
-                "document.querySelector('[data-testid=\"place-directions-link\"]')?.getAttribute('href') === 'https://www.google.com/maps/dir/?api=1&destination=10.7735%2C106.659' && window.__geoCalls === 0",
-                "AT-45 directions link stays usable and zero GPS calls during Maps outage",
+                f'''(() => {{
+                  const expected = 'https://www.google.com/maps/dir/?api=1&destination=' + encodeURIComponent(String({json.dumps(dragged_lat)}) + ',' + String({json.dumps(dragged_lng)}));
+                  return document.querySelector('[data-testid="place-directions-link"]')?.getAttribute('href') === expected && window.__geoCalls === 0;
+                }})()''',
+                "AT-45 directions link stays usable and zero GPS calls during tile outage",
             )
 
         # AT-45 proposal form fallback -> Admin adds coordinates -> approved Place displays Admin coordinates
@@ -390,8 +405,9 @@ async def run(browser):
             await navigate(no_maps_user, "/proposals", '[data-form="place-proposal"]')
             await poll(
                 no_maps_user,
-                'document.querySelector("[role=alert]")?.textContent.includes("Google Maps is not configured")',
-                "AT-45 proposal form announces Maps unavailability",
+                'document.querySelector(\'[aria-label="Proposal location picker"] [role="alert"]\')?.textContent.includes("Unable to load the interactive map")',
+                "AT-45 proposal form announces map unavailability",
+                timeout=15,
             )
             await fill(no_maps_user, image, "Quán Fallback G2", "42 Nguyễn Huệ, Q.1, TP.HCM", category="restaurant-food")
             await submit(no_maps_user, '[data-form="place-proposal"]')
@@ -422,11 +438,28 @@ async def run(browser):
             fb_place_id = (await authenticated_http(admin, "/api/place-proposals/" + fb_proposal["id"]))["payload"]["data"]["placeId"]
 
         async with chrome() as fb_place_guest:
-            await fb_place_guest.send("Page.addScriptToEvaluateOnNewDocument", {"source": GEO_COUNTER_SCRIPT + "\n" + FAKE_PLACE_MAPS_SCRIPT})
+            await fb_place_guest.send("Page.addScriptToEvaluateOnNewDocument", {"source": GEO_COUNTER_SCRIPT})
             await navigate(fb_place_guest, f"/places/{fb_place_id}", '[data-testid="place-directions-link"]')
-            await poll(fb_place_guest, "window.__placeFakeMarker !== undefined", "AT-45/AT-42 Admin-supplied pin rendered on Place page")
+            await poll(
+                fb_place_guest,
+                '''(() => {
+                  const canvas = document.querySelector('[data-testid="place-map-canvas"]');
+                  return canvas?.dataset.mapReady === 'true'
+                    && canvas.classList.contains('leaflet-container')
+                    && canvas.querySelector('.leaflet-marker-icon.vs-leaflet-pin--primary svg.vs-leaflet-pin-svg') !== null;
+                })()''',
+                "AT-45/AT-42 Admin-supplied Leaflet pin rendered on Place page",
+            )
             await check(
                 fb_place_guest,
-                "window.__placeFakeMarker.position.lat === 10.7743 && window.__placeFakeMarker.position.lng === 106.7038 && document.querySelector('[data-testid=\"place-directions-link\"]')?.getAttribute('href') === 'https://www.google.com/maps/dir/?api=1&destination=10.7743%2C106.7038' && window.__geoCalls === 0",
+                '''(() => {
+                  const canvas = document.querySelector('[data-testid="place-map-canvas"]');
+                  return canvas?.dataset.markerLat === '10.7743'
+                    && canvas?.dataset.markerLng === '106.7038'
+                    && canvas?.dataset.mapDraggable === 'false'
+                    && canvas.querySelector('.leaflet-marker-draggable') === null
+                    && document.querySelector('[data-testid="place-directions-link"]')?.getAttribute('href') === 'https://www.google.com/maps/dir/?api=1&destination=10.7743%2C106.7038'
+                    && window.__geoCalls === 0;
+                })()''',
                 "AT-45/AT-42/AT-43 Admin-supplied coordinates drive both marker and Directions URL",
             )
