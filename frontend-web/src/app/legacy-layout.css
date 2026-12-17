@@ -2343,7 +2343,7 @@ select:focus-visible {
 .profile-cover {
   height: 180px;
   overflow: hidden;
-  border-radius: 20px;
+  border-radius: 0;
 }
 .profile-cover img {
   width: 100%;
@@ -2359,6 +2359,7 @@ select:focus-visible {
   border: 5px solid var(--bg-window);
   margin: -44px 0 12px;
   position: relative;
+  z-index: 2;
 }
 .profile-heading {
   display: flex;
