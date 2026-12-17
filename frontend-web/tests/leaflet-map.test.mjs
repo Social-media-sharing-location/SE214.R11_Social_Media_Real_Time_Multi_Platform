@@ -401,7 +401,7 @@ test('MiniSpotsMap component mounts interactive Leaflet map without API key, sho
   cErr.close();
 });
 
-test('watchTileLayerAvailability reports error only when all visible tiles fail and detaches listeners on cleanup', () => {
+test('watchTileLayerAvailability reports error only when all visible tiles fail and detaches listeners on cleanup', async () => {
   const makeLayer = () => {
     const listeners = new Map();
     return {
@@ -425,17 +425,30 @@ test('watchTileLayerAvailability reports error only when all visible tiles fail 
     };
   };
 
-  // All tiles fail -> triggers once
+  // All tiles fail -> triggers once after microtask so Leaflet finishes _tileReady safely
   const failedLayer = makeLayer();
   let unavailableCalls = 0;
   const unwatchFailed = watchTileLayerAvailability(failedLayer, () => { unavailableCalls += 1; });
   failedLayer.emit('tileerror');
   failedLayer.emit('tileerror');
   failedLayer.emit('load');
+  assert.equal(unavailableCalls, 0);
+  await Promise.resolve();
   failedLayer.emit('load');
+  await Promise.resolve();
   assert.equal(unavailableCalls, 1);
   unwatchFailed();
   assert.equal(failedLayer.listenerCount(), 0);
+
+  // Disposing before the microtask runs cancels the deferred unavailable callback
+  const disposedLayer = makeLayer();
+  let disposedCalls = 0;
+  const unwatchDisposed = watchTileLayerAvailability(disposedLayer, () => { disposedCalls += 1; });
+  disposedLayer.emit('tileerror');
+  disposedLayer.emit('load');
+  unwatchDisposed();
+  await Promise.resolve();
+  assert.equal(disposedCalls, 0);
 
   // Partial tile error with at least one loaded tile -> stays healthy
   const partialLayer = makeLayer();
@@ -444,6 +457,7 @@ test('watchTileLayerAvailability reports error only when all visible tiles fail 
   partialLayer.emit('tileerror');
   partialLayer.emit('tileload');
   partialLayer.emit('load');
+  await Promise.resolve();
   assert.equal(partialUnavailable, 0);
   unwatchPartial();
   assert.equal(partialLayer.listenerCount(), 0);
