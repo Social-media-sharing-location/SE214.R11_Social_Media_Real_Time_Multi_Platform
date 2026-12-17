@@ -12,6 +12,7 @@ import com.socialapp.common.exception.BadRequestException;
 import com.socialapp.common.exception.ConflictException;
 import com.socialapp.common.exception.ForbiddenException;
 import com.socialapp.common.exception.ResourceNotFoundException;
+import com.socialapp.common.exception.ServiceUnavailableException;
 import com.socialapp.common.exception.UnauthorizedException;
 import com.socialapp.common.security.CurrentUserContext;
 import com.socialapp.fanpage.client.PlaceClient;
@@ -190,7 +191,7 @@ public class FanpageVerificationService {
             // SE214-60: re-verify Place via GET /api/places/{id} before approving so a closed/relocated
             // Place (409 PLACE_CLOSED) or a non-ACTIVE record_status Place (404 from post-service)
             // cannot receive Official Fanpage status from a stale PENDING request.
-            // Intentionally fails closed (400) if post-service is unavailable, matching submitVerification.
+            // Intentionally fails closed (503) if post-service is unavailable, matching submitVerification.
             requireVerifiablePlace(verification.getPlaceId());
 
             // AT-32: Không có hơn 1 official Fanpage hợp lệ trên một Place
@@ -345,7 +346,7 @@ public class FanpageVerificationService {
     /**
      * Verifies via GET /api/places/{id} (which filters record_status = 'ACTIVE', returning 404 for
      * ARCHIVED/MERGED Places) that the Place exists and its businessStatus is not PERMANENTLY_CLOSED
-     * or RELOCATED. Fails closed with 400 if post-service cannot be reached.
+     * or RELOCATED. Fails closed with 503 if post-service cannot be reached.
      */
     private PlaceClient.PlaceDto requireVerifiablePlace(String placeId) {
         try {
@@ -360,13 +361,17 @@ public class FanpageVerificationService {
                         "Cannot verify a closed or relocated place");
             }
             return place;
-        } catch (FeignException.NotFound ex) {
-            throw new ResourceNotFoundException("Place not found: " + placeId);
         } catch (ResourceNotFoundException | ConflictException ex) {
             throw ex;
         } catch (Exception ex) {
+            var seen = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<Throwable, Boolean>());
+            for (Throwable cause = ex; cause != null && seen.add(cause); cause = cause.getCause()) {
+                if (cause instanceof FeignException.NotFound || (cause instanceof FeignException feign && feign.status() == 404)) {
+                    throw new ResourceNotFoundException("Place not found: " + placeId);
+                }
+            }
             log.error("Place lookup error for place {}: {}", placeId, ex.getMessage(), ex);
-            throw new BadRequestException("Cannot verify place: Place service is unavailable or encountered an error");
+            throw new ServiceUnavailableException("Cannot verify place: Place service is temporarily unavailable");
         }
     }
 

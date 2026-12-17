@@ -5,6 +5,7 @@ import com.socialapp.common.exception.BadRequestException;
 import com.socialapp.common.exception.ConflictException;
 import com.socialapp.common.exception.ForbiddenException;
 import com.socialapp.common.exception.ResourceNotFoundException;
+import com.socialapp.common.exception.ServiceUnavailableException;
 import com.socialapp.common.exception.UnauthorizedException;
 import com.socialapp.common.security.CurrentUserContext;
 import com.socialapp.fanpage.client.PlaceClient;
@@ -398,7 +399,7 @@ class FanpageVerificationServiceTest {
     }
 
     @Test
-    void submitVerification_placeServiceError_throwsBadRequest() {
+    void submitVerification_placeServiceError_throwsServiceUnavailable() {
         CurrentUserContext.setForTests("user-owner", List.of("USER"));
         Fanpage page = createPage("page-1", "user-owner");
 
@@ -413,8 +414,8 @@ class FanpageVerificationServiceTest {
                 "page-1", "place-err", "General", List.of("media-1"), null, null, null, null);
 
         assertThatThrownBy(() -> verificationService.submitVerification(request))
-                .isInstanceOf(BadRequestException.class)
-                .hasMessageContaining("Cannot verify place: Place service is unavailable");
+                .isInstanceOf(ServiceUnavailableException.class)
+                .hasMessageContaining("Cannot verify place: Place service is temporarily unavailable");
 
         verify(verificationRepository, never()).save(any());
     }
