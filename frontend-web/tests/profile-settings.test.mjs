@@ -293,3 +293,20 @@ test('SettingsScreen exposes language selector (vi/en) and updates locale withou
   h.render();
   assert.ok(h.statuses().some(text => text.includes('Unsaved changes.')), 'dirty status uses active English locale');
 });
+
+test('F4: EditProfileScreen layers avatar container above cover (z-20) and shows 10 MB hint strictly once when location/workplace are blank', () => {
+  const h = settingsHarness({
+    screen: 'EditProfileScreen',
+    self: { ...SELF, location: '', workplace: '' },
+  });
+  const avatarWrapper = h.nodes.find(
+    node => typeof node.props?.className === 'string' && node.props.className.includes('-mt-10'),
+  );
+  assert.ok(avatarWrapper, 'overlapping avatar wrapper exists');
+  assert.match(avatarWrapper.props.className, /\bz-20\b/, 'avatar wrapper uses z-20 above cover z-10');
+
+  const hintNodes = h.nodes.filter(
+    node => node.type === 'p' && typeof node.props?.children === 'string' && node.props.children.includes('10 MB'),
+  );
+  assert.equal(hintNodes.length, 1, `expected 10 MB hint paragraph exactly once, found ${hintNodes.length}`);
+});
