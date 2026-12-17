@@ -6,6 +6,108 @@ import { api } from "@/lib/api-client";
 const subscribe = (listener: () => void) => api.subscribe(listener);
 const snapshot = () => api.getVersion();
 
+type AccessSnapshot = {
+  version: number;
+  accountId: string;
+  authorized: boolean;
+  error: string;
+};
+
+type InflightAccess = {
+  version: number;
+  accountId: string;
+  controller: AbortController | null;
+  consumers: number;
+  promise: Promise<AccessSnapshot | null>;
+};
+
+let cachedAccess: AccessSnapshot | null = null;
+let inflightAccess: InflightAccess | null = null;
+
+function isAbortError(cause: unknown): boolean {
+  return (
+    typeof cause === "object" &&
+    cause !== null &&
+    "name" in cause &&
+    (cause as { name?: unknown }).name === "AbortError"
+  );
+}
+
+function getOrStartAccessRequest(version: number, accountId: string): InflightAccess {
+  if (
+    inflightAccess &&
+    inflightAccess.version === version &&
+    inflightAccess.accountId === accountId &&
+    !inflightAccess.controller?.signal.aborted
+  ) {
+    inflightAccess.consumers += 1;
+    return inflightAccess;
+  }
+
+  if (inflightAccess && inflightAccess.version !== version) {
+    inflightAccess.controller?.abort();
+    inflightAccess = null;
+  }
+
+  const controller = typeof AbortController === "function" ? new AbortController() : null;
+  const entry: InflightAccess = {
+    version,
+    accountId,
+    controller,
+    consumers: 1,
+    promise: Promise.resolve(null),
+  };
+
+  entry.promise = api
+    .request<{ id: string; roles: string[] }>(
+      "/api/auth/me",
+      controller ? { signal: controller.signal } : undefined,
+    )
+    .then((me): AccessSnapshot | null => {
+      if (controller?.signal.aborted || version !== api.getVersion()) return null;
+      if (
+        !me ||
+        me.id !== accountId ||
+        !Array.isArray(me.roles) ||
+        !me.roles.every((role) => typeof role === "string")
+      ) {
+        throw new Error("Invalid authenticated roles response.");
+      }
+      const next: AccessSnapshot = {
+        version,
+        accountId,
+        authorized: hasSystemAdminRole(me.roles),
+        error: "",
+      };
+      cachedAccess = next;
+      return next;
+    })
+    .catch((cause): AccessSnapshot | null => {
+      if (controller?.signal.aborted || isAbortError(cause) || version !== api.getVersion()) {
+        return null;
+      }
+      const next: AccessSnapshot = {
+        version,
+        accountId,
+        authorized: false,
+        error:
+          cause instanceof Error
+            ? cause.message
+            : "Unable to read authenticated roles.",
+      };
+      cachedAccess = next;
+      return next;
+    })
+    .finally(() => {
+      if (inflightAccess === entry) {
+        inflightAccess = null;
+      }
+    });
+
+  inflightAccess = entry;
+  return entry;
+}
+
 export function hasSystemAdminRole(roles: unknown): boolean {
   return (
     Array.isArray(roles) &&
@@ -23,55 +125,74 @@ export function useSystemAdminAccess() {
     error: "",
   });
 
+  const session = api.getSession();
+  const cachedMatch =
+    session &&
+    cachedAccess &&
+    cachedAccess.version === version &&
+    cachedAccess.accountId === session.accountId
+      ? cachedAccess
+      : null;
+
   useEffect(() => {
-    const session = api.getSession();
-    if (!session) return;
+    const currentSession = api.getSession();
+    if (!currentSession) {
+      if (inflightAccess) {
+        inflightAccess.controller?.abort();
+        inflightAccess = null;
+      }
+      cachedAccess = null;
+      return;
+    }
+
+    const accountId = currentSession.accountId;
+    if (
+      cachedAccess &&
+      cachedAccess.version === version &&
+      cachedAccess.accountId === accountId
+    ) {
+      return;
+    }
+
     let active = true;
-    const accountId = session.accountId;
-    void api
-      .request<{ id: string; roles: string[] }>("/api/auth/me")
-      .then((me) => {
-        if (
-          !me ||
-          me.id !== accountId ||
-          !Array.isArray(me.roles) ||
-          !me.roles.every((role) => typeof role === "string")
-        ) {
-          throw new Error("Invalid authenticated roles response.");
-        }
-        if (active && version === api.getVersion()) {
-          setResult({
-            version,
-            attempt,
-            authorized: hasSystemAdminRole(me.roles),
-            error: "",
-          });
-        }
-      })
-      .catch((cause) => {
-        if (active && version === api.getVersion()) {
-          setResult({
-            version,
-            attempt,
-            authorized: false,
-            error:
-              cause instanceof Error
-                ? cause.message
-                : "Unable to read authenticated roles.",
-          });
-        }
+    const entry = getOrStartAccessRequest(version, accountId);
+
+    void entry.promise.then((resolved) => {
+      if (!active || !resolved || version !== api.getVersion()) return;
+      setResult({
+        version,
+        attempt,
+        authorized: resolved.authorized,
+        error: resolved.error,
       });
+    });
+
     return () => {
       active = false;
+      entry.consumers = Math.max(0, entry.consumers - 1);
+      if (entry.consumers === 0) {
+        entry.controller?.abort();
+        if (inflightAccess === entry) {
+          inflightAccess = null;
+        }
+      }
     };
   }, [version, attempt]);
 
-  const settled = result.version === version && result.attempt === attempt;
+  const settled = Boolean(cachedMatch) || (result.version === version && result.attempt === attempt);
+  const authorized = cachedMatch ? cachedMatch.authorized : settled && result.authorized;
+  const error = cachedMatch ? cachedMatch.error : settled ? result.error : "";
+
   return {
     version,
-    authorized: settled && result.authorized,
-    loading: !!api.getSession() && !settled,
-    error: settled ? result.error : "",
-    retry: () => setAttempt((value) => value + 1),
+    authorized,
+    loading: !!session && !settled,
+    error,
+    retry: () => {
+      if (cachedAccess && cachedAccess.version === version) {
+        cachedAccess = null;
+      }
+      setAttempt((value) => value + 1);
+    },
   };
 }
