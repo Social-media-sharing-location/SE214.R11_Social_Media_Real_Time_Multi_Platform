@@ -114,14 +114,14 @@ public class PlaceChangeService {
             // any error rolls back this service's place/post transaction.
             try {
                 fanpages.mergeOfficialFanpage(command.sourceId(), command.targetId());
-            } catch (FeignException failure) {
-                if (failure.status() == 409) {
-                    throw PlaceChangeService.failure(409, "FANPAGE_PLACE_CONFLICT",
-                            "Resolve the Official Fanpage conflict before merging Places");
-                }
-                throw PlaceChangeService.failure(503, "SERVICE_UNAVAILABLE",
-                        "Cannot preserve the Official Fanpage association right now");
             } catch (RuntimeException failure) {
+                var seen = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<Throwable, Boolean>());
+                for (Throwable cause = failure; cause != null && seen.add(cause); cause = cause.getCause()) {
+                    if (cause instanceof FeignException.Conflict || (cause instanceof FeignException feign && feign.status() == 409)) {
+                        throw PlaceChangeService.failure(409, "FANPAGE_PLACE_CONFLICT",
+                                "Resolve the Official Fanpage conflict before merging Places");
+                    }
+                }
                 throw PlaceChangeService.failure(503, "SERVICE_UNAVAILABLE",
                         "Cannot preserve the Official Fanpage association right now");
             }
