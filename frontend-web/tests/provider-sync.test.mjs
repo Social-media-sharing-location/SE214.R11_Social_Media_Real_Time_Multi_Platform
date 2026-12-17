@@ -19,8 +19,8 @@ import { ApiError, SessionChangedError } from '../src/lib/api-client.ts';
 
 // Execute the actual hook with controlled HTTP/socket scheduling. Only expose
 // private callbacks in memory; no copy of the synchronization algorithm.
-function harness() {
-  const session = { accountId: 'self', accessToken: 'test' }, slots = [], effects = [], sockets = [], calls = [];
+function harness(options = {}) {
+  const session = { accountId: 'self', accessToken: 'test' }, slots = [], effects = [], sockets = [], calls = [], intervals = [];
   let cursor = 0, request = async (path, options) => {
     if (path.startsWith('/api/chat/requests')) return [];
     if (path.startsWith('/api/pages/')) {
@@ -62,9 +62,9 @@ function harness() {
   const exports = {};
   runInNewContext(ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText, {
     exports, require: name => name === 'react' ? hooks : name.includes('api-client') ? { api, ApiError, SessionChangedError } : name.includes('adapters') ? adapters : name.includes('chat-request-contract') ? chatRequestContract : name.includes('chat-request-api') ? chatRequestApi : name.includes('fanpage-contract') ? fanpageContract : name.includes('i18n') ? i18n : name.includes('route') ? route : name.includes('place-contract') ? placeContract : name.includes('place-post-contract') ? postContract : name.includes('profile-contract') ? profileContract : name.includes('saved-contract') ? savedContract : name.includes('social-relationship-contract') ? socialContract : name.includes('realtime') ? { StompConnection: Socket } : name.includes('notification-link') ? notificationLink : {},
-    window: { location: { pathname: '/messages/friend', origin: 'http://localhost' } }, process: { env: {} }, URL, URLSearchParams,
+    window: { location: { pathname: options.pathname ?? '/messages/friend', origin: 'http://localhost' } }, process: { env: {} }, URL, URLSearchParams,
     setTimeout: (...args) => { const timer = setTimeout(...args); timer.unref(); return timer; }, clearTimeout,
-    setInterval: () => 1, clearInterval, FormData, Blob, File,
+    setInterval: (fn, ms) => { intervals.push({ fn, ms }); return intervals.length; }, clearInterval, FormData, Blob, File,
   });
   const render = () => {
     cursor = 0; effects.length = 0;
@@ -73,7 +73,7 @@ function harness() {
     for (const effect of effects) if (String(effect).includes('postCache.current =')) effect();
     return state;
   };
-  return { render, effects, sockets, calls, setRequest: fn => { const previous = request; request = (path, options) => fn(path, options, previous); } };
+  return { render, effects, sockets, calls, intervals, setRequest: fn => { const previous = request; request = (path, options) => fn(path, options, previous); } };
 }
 const message = (id, extra = {}) => ({ id, conversationId: 'chat', senderId: 'self', content: 'same text', sentAt: '2026-10-25T01:00:00Z', ...extra });
 const tick = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
@@ -1748,4 +1748,76 @@ test('SE214-45: unblockUser and acceptFriend clear threadLocks and account reset
   assert.deepEqual(Object.keys(cleared.threadLocks), []);
   assert.deepEqual(Object.keys(cleared.fanpageProfiles), []);
   assert.deepEqual(Object.keys(cleared.fanpageConversations), []);
+});
+
+test('F6: loadConversations skips /messages pagination for non-active threads and lazy-loads on openConversation', async () => {
+  const h = harness({ pathname: '/pages' });
+  h.setRequest((path, options, previous) => {
+    if (path === '/api/chat/conversations' && !options?.method) {
+      return [
+        { id: 'c-1', type: 'PRIVATE', participantIds: ['self', 'u-1'], unreadCount: 2 },
+        { id: 'c-2', type: 'PRIVATE', participantIds: ['self', 'u-2'], unreadCount: 0 },
+      ];
+    }
+    if (path === '/api/chat/conversations' && options?.method === 'POST') {
+      return { id: 'c-1', type: 'PRIVATE', participantIds: ['self', 'u-1'] };
+    }
+    if (path.startsWith('/api/chat/conversations/c-1/messages')) {
+      return { content: [{ id: 'm-1', conversationId: 'c-1', senderId: 'u-1', content: 'Hello lazy', sentAt: '2026-12-17T00:00:00Z' }], last: true };
+    }
+    if (path.endsWith('/read')) return null;
+    return previous(path, options);
+  });
+
+  const state = h.render();
+  await state.__test.loadConversations();
+  await tick();
+
+  assert.equal(h.calls.some(([path]) => path.includes('/messages')), false, 'boot on /pages fires zero /messages requests');
+  assert.equal(h.render().conversations['u-1'].unread, 2);
+  assert.deepEqual(Array.from(h.render().conversations['u-1'].messages), []);
+
+  await h.render().openConversation('u-1');
+  await tick();
+  assert.equal(h.calls.filter(([path]) => path.includes('/c-1/messages')).length, 1, 'opening thread lazy-loads its messages');
+  assert.equal(h.calls.some(([path]) => path.includes('/c-2/messages')), false, 'unopened threads stay unloaded');
+  assert.deepEqual(Array.from(h.render().conversations['u-1'].messages).map(m => m.text), ['Hello lazy']);
+});
+
+test('F6: 15s polling skips refreshNotifications when notificationSocket is connected and polls when disconnected', async () => {
+  const h = harness({ pathname: '/' });
+  h.setRequest((path, options, previous) => {
+    if (path.startsWith('/api/notifications/me')) return { content: [], last: true };
+    if (path === '/api/auth/me') return { id: 'self', roles: ['USER'] };
+    return previous(path, options);
+  });
+  h.render().__test.setReady(true);
+  h.render();
+  const socketEffect = h.effects.find(effect => effect.toString().includes('new realtime_1.StompConnection'));
+  assert.ok(socketEffect);
+  socketEffect();
+  await tick();
+
+  assert.equal(h.intervals.length, 1);
+  const poll = h.intervals[0].fn;
+  const notifCallsBefore = h.calls.filter(([path]) => path.startsWith('/api/notifications/me')).length;
+
+  // Both sockets report connected -> poll must skip notifications
+  poll();
+  await tick();
+  assert.equal(
+    h.calls.filter(([path]) => path.startsWith('/api/notifications/me')).length,
+    notifCallsBefore,
+    'skips notification polling while notificationSocket is connected',
+  );
+
+  // Disconnect notificationSocket -> poll refreshes notifications
+  h.sockets[1].isConnected = () => false;
+  poll();
+  await tick();
+  assert.equal(
+    h.calls.filter(([path]) => path.startsWith('/api/notifications/me')).length,
+    notifCallsBefore + 1,
+    'polls notifications when notificationSocket is disconnected',
+  );
 });
