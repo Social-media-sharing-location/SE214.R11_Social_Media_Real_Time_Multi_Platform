@@ -208,8 +208,9 @@ public class PostService {
     }
 
     public boolean canReadMedia(String mediaUrl, String ownerId, String viewerId) {
-        if (mediaUrl == null || ownerId == null || viewerId == null || viewerId.isBlank()) return false;
+        if (mediaUrl == null || mediaUrl.isBlank()) return false;
         if (postRepository.existsVisiblePlaceCoverImage(mediaUrl)) return true;
+        if (ownerId == null || viewerId == null || viewerId.isBlank()) return false;
         return postRepository.findOwnedMediaPosts(mediaUrl, ownerId).stream().anyMatch(post -> canView(post, viewerId));
     }
 
