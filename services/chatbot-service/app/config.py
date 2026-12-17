@@ -18,6 +18,10 @@ class Settings(BaseSettings):
     post_service_url: str = ""
     recommendation_service_url: str = ""
     user_service_url: str = ""
+    # Seconds to wait for a recommendation-service response. That service may spend up to its own
+    # ai_request_budget_seconds (15 s) analysing reviews on a first visit, then ranks; 20 s leaves room for both,
+    # so the agent no longer reports "chưa sẵn sàng" while the answer is still on its way.
+    recommendation_read_timeout: float = Field(default=20.0, gt=0)
 
     redis_host: str = "localhost"
     redis_port: int = 6381
