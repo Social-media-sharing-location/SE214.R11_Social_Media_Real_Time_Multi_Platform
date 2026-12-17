@@ -244,9 +244,18 @@ public class FanpageVerificationService {
     }
 
     public VerificationResponse getVerification(String id) {
-        return verificationRepository.findById(id)
-                .map(VerificationResponse::from)
+        String userId = requireUserId();
+        FanpagePlaceVerification verification = verificationRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Verification request not found: " + id));
+        boolean allowed = CurrentUserContext.hasAdminRole()
+                || userId.equals(verification.getApplicantId())
+                || pageAdminRepository.findByPageIdAndUserId(verification.getFanpageId(), userId)
+                        .map(admin -> admin.getRole() == AdminRole.OWNER || admin.getRole() == AdminRole.ADMIN)
+                        .orElse(false);
+        if (!allowed) {
+            throw new ForbiddenException("Not authorized to view this verification request");
+        }
+        return VerificationResponse.from(verification);
     }
 
     public Page<VerificationResponse> listVerifications(VerificationStatus status, Pageable pageable) {
