@@ -120,3 +120,39 @@ test('native Gateway unavailable envelopes recover while feature services are st
     assert.equal(calls.length, 2);
   }
 });
+
+function makeJwt(expSeconds) {
+  const encode = obj => Buffer.from(JSON.stringify(obj)).toString('base64url');
+  return `${encode({ alg: 'HS512', typ: 'JWT' })}.${encode({ sub: 'user-1', exp: expSeconds })}.sig`;
+}
+
+test('ensureFreshAccessToken refreshes expired/expiring JWTs and skips fresh or opaque tokens', async t => {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const freshJwt = makeJwt(nowSec + 600);
+  const expiredJwt = makeJwt(nowSec - 30);
+  const renewedJwt = makeJwt(nowSec + 900);
+
+  const { client, calls } = await fixture(t, call => {
+    if (call.path === '/api/auth/refresh') {
+      return { body: { success: true, data: { accessToken: renewedJwt, refreshToken: 'refresh-2' } } };
+    }
+    return { status: 404, body: { success: false, message: 'not found' } };
+  });
+
+  // 1. Fresh JWT does not trigger /api/auth/refresh
+  client.setSession({ ...session, accessToken: freshJwt });
+  assert.equal(await client.ensureFreshAccessToken(), freshJwt);
+  assert.equal(calls.length, 0);
+
+  // 2. Opaque non-JWT token does not trigger refresh unless forced
+  client.setSession({ ...session, accessToken: 'opaque-test-token' });
+  assert.equal(await client.ensureFreshAccessToken(), 'opaque-test-token');
+  assert.equal(calls.length, 0);
+
+  // 3. Expired JWT proactively triggers single-flight /api/auth/refresh
+  client.setSession({ ...session, accessToken: expiredJwt });
+  assert.equal(await client.ensureFreshAccessToken(), renewedJwt);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].path, '/api/auth/refresh');
+  assert.equal(client.getSession().accessToken, renewedJwt);
+});

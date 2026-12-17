@@ -160,3 +160,87 @@ test('StompConnection reconnect() cancels long backoff, transitions states, and 
   assert.equal(subscribeBatches.length, 2);
   assert.deepEqual(subscribeBatches[1], ['/user/queue/messages', '/user/queue/errors', '/user/queue/chat-requests']);
 });
+
+test('StompConnection runs beforeConnect to refresh expired token before reconnect and sends keepalive heartbeats', async t => {
+  const seenTokens = [];
+  const rawMessages = [];
+  const server = new WebSocketServer({
+    host: '127.0.0.1',
+    port: 0,
+    verifyClient: (info, done) => {
+      const token = new URL(info.req.url, 'http://127.0.0.1').searchParams.get('token');
+      seenTokens.push(token);
+      if (token !== 'fresh-token') {
+        done(false, 401, 'Unauthorized');
+        return;
+      }
+      done(true);
+    },
+  });
+  await new Promise(resolve => server.once('listening', resolve));
+  t.after(() => { for (const socket of server.clients) socket.terminate(); server.close(); });
+
+  server.on('connection', socket => {
+    socket.on('message', raw => {
+      const text = raw.toString();
+      rawMessages.push(text);
+      const { frames } = realtime.parseFrames(text);
+      for (const frame of frames) {
+        if (frame.command === 'CONNECT') socket.send('CONNECTED\nversion:1.2\nheart-beat:0,0\n\n\0');
+      }
+    });
+  });
+
+  let currentToken = 'expired-token';
+  const attempts = [];
+  const connection = new realtime.StompConnection({
+    url: () => `ws://127.0.0.1:${server.address().port}/ws/websocket?token=${currentToken}`,
+    beforeConnect: async ({ attempt }) => {
+      attempts.push(attempt);
+      if (attempt >= 1) currentToken = 'fresh-token';
+    },
+    reconnectDelay: 40,
+    keepaliveMs: 35,
+    destination: '/user/queue/messages',
+    onMessage: () => {},
+  });
+  t.after(() => connection.disconnect());
+
+  // First connect uses expired-token -> rejected with 401
+  await assert.rejects(() => connection.connect());
+  // Auto-reconnect runs beforeConnect with attempt=1, swaps in fresh-token, and succeeds
+  await new Promise(resolve => setTimeout(resolve, 180));
+
+  assert.equal(connection.isConnected(), true);
+  assert.deepEqual(attempts, [0, 1]);
+  assert.deepEqual([...new Set(seenTokens)], ['expired-token', 'fresh-token']);
+  assert.equal(seenTokens.at(-1), 'fresh-token');
+  assert.ok(rawMessages.some(msg => msg === '\n'), 'expected client STOMP keepalive EOL heartbeat even when server replies heart-beat:0,0');
+});
+
+test('StompConnection disconnect() cancels an in-flight beforeConnect without opening a socket', async t => {
+  let socketOpened = false;
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await new Promise(resolve => server.once('listening', resolve));
+  t.after(() => { for (const socket of server.clients) socket.terminate(); server.close(); });
+  server.on('connection', () => { socketOpened = true; });
+
+  let releaseHook;
+  const connection = new realtime.StompConnection({
+    url: () => `ws://127.0.0.1:${server.address().port}/ws/websocket?token=test`,
+    beforeConnect: () => new Promise(resolve => { releaseHook = resolve; }),
+    destination: '/user/queue/messages',
+    onMessage: () => {},
+  });
+  t.after(() => connection.disconnect());
+
+  const pending = connection.connect();
+  await new Promise(resolve => setTimeout(resolve, 15));
+  connection.disconnect();
+  await assert.rejects(() => pending);
+  releaseHook?.();
+  await new Promise(resolve => setTimeout(resolve, 40));
+
+  assert.equal(socketOpened, false);
+  assert.equal(connection.isConnected(), false);
+});
