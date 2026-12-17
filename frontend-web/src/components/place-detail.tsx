@@ -24,7 +24,7 @@ import type { FanpagePlaceProfileDto } from "@/lib/fanpage-contract";
 import {
   buildGoogleMapsDirectionsUrl,
   businessStatusLabel,
-  categoryLabel,
+  categoryDisplayName,
   formatCoordinate,
   isPlaceInteractionClosed,
   parsePlaceDetail,
@@ -802,8 +802,8 @@ export function PlaceDetail({
           )}
           <div className="relative space-y-4 p-6">
           <div className="relative flex flex-wrap items-start justify-between gap-4">
-            <div className="space-y-2.5 min-w-0 flex-1">
-              <h2 className="font-editorial text-3xl sm:text-[34px] font-semibold tracking-[-0.025em] leading-[1.15] text-foreground break-words m-0">{place.name}</h2>
+            <div className="flex flex-col gap-3 min-w-0 flex-1">
+              <h2 className="font-editorial text-3xl sm:text-[34px] font-semibold tracking-[-0.025em] leading-[1.28] text-foreground break-words m-0">{place.name}</h2>
               <div className="flex flex-wrap items-center gap-2">
                 <span
                   className="rounded-full border px-3 py-0.5 text-xs font-medium backdrop-blur-md"
@@ -813,16 +813,19 @@ export function PlaceDetail({
                     color: "var(--accent-ink)",
                   }}
                 >
-                  {categoryLabel(place.primaryCategoryId)}
+                  {categoryDisplayName(place.primaryCategoryId, locale, place.primaryCategory?.name)}
                 </span>
-                {place.secondaryCategoryIds.map(categoryId => (
-                  <span
-                    key={categoryId}
-                    className="rounded-full border border-[var(--border-subtle)] bg-[var(--surface-translucent)] backdrop-blur-md px-3 py-0.5 text-xs text-muted-foreground"
-                  >
-                    {categoryLabel(categoryId)}
-                  </span>
-                ))}
+                {place.secondaryCategoryIds.map(categoryId => {
+                  const serverName = place.secondaryCategories?.find(cat => cat.id === categoryId)?.name;
+                  return (
+                    <span
+                      key={categoryId}
+                      className="rounded-full border border-[var(--border-subtle)] bg-[var(--surface-translucent)] backdrop-blur-md px-3 py-0.5 text-xs text-muted-foreground"
+                    >
+                      {categoryDisplayName(categoryId, locale, serverName)}
+                    </span>
+                  );
+                })}
                 <span className="rounded-full border border-[var(--border-subtle)] bg-[var(--surface-translucent)] backdrop-blur-md px-3 py-0.5 text-xs font-medium text-foreground whitespace-nowrap">
                   {businessStatusLabel(place.businessStatus, locale)}
                 </span>
