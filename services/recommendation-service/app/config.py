@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import parse_qsl, unquote, urlsplit
 
-from pydantic import SecretStr
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import URL
 
@@ -27,6 +27,8 @@ class Settings(BaseSettings):
     db_user: str = "sma"
     db_password: str = "sma"
     db_name: str = "recommendation_db"
+    db_pool_size: int = Field(default=2, ge=1)
+    db_max_overflow: int = Field(default=0, ge=0)
     cloud_postgres_jdbc_url: str = ""
     cloud_postgres_username: str = ""
     cloud_postgres_password: str = ""
