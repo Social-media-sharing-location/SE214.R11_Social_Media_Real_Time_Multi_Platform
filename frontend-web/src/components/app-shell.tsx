@@ -6,7 +6,6 @@ import { motion, useAnimationControls } from "motion/react";
 import { Modal as AntModal } from "antd";
 import {
   BarChart3,
-  CalendarDays,
   ChevronDown,
   ChevronRight,
   Compass,
@@ -23,12 +22,10 @@ import {
   LogOut,
   MapPin,
   Menu,
-  MessageSquareText,
   Pencil,
   Plus,
   Search,
   ShieldCheck,
-  SlidersHorizontal,
   Store,
   X,
 } from "lucide-react";
@@ -125,12 +122,6 @@ const socialDestinations: readonly (readonly [string, CopyKey, typeof Compass])[
   ["friends", "nav.friends", Users],
   ["pages", "nav.pages", Store],
   ["proposals", "nav.proposals", Flag],
-];
-
-const aiDestinations: readonly (readonly [string, CopyKey, typeof Compass])[] = [
-  ["assistant", "nav.assistant", MessageSquareText],
-  ["for-you", "nav.forYou", SlidersHorizontal],
-  ["outings", "nav.outings", CalendarDays],
 ];
 
 function renderLocaleSwitch({
@@ -1243,35 +1234,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               style={{ backgroundColor: "var(--border-subtle)" }}
             />
 
-            {/* Group 2: Dedicated AI Assistant & Smart Place Matching */}
-            <div className="nav-section-label">
-              {locale === "en" ? "AI & Smart Picks" : "Trợ lý & Gợi ý AI"}
-            </div>
-            <div className="nav-ai-group flex flex-col gap-0.5 w-full min-w-0">
-              {aiDestinations.map(([path, labelKey, Icon]) => {
-                const isActive = active === path;
-                return (
-                  <Link
-                    key={path}
-                    className={`nav-item social-nav-link relative ${isActive ? "active" : ""}`}
-                    href={`/${path}`}
-                    aria-current={isActive ? "page" : undefined}
-                    data-tab={path}
-                  >
-                    <Icon
-                      size={17}
-                      strokeWidth={isActive ? 2.1 : 1.75}
-                      className="shrink-0"
-                      style={isActive ? { color: "var(--accent-ink)" } : undefined}
-                      aria-hidden="true"
-                    />
-                    <span className="nav-label">{t(labelKey)}</span>
-                  </Link>
-                );
-              })}
-            </div>
-
-            {/* Group 3: Conditional Admin Tools */}
+            {/* Group 2: Conditional Admin Tools */}
             <div className="flex flex-col gap-0.5 w-full min-w-0 pt-2">
               <FanpageAdminNavItem
                 active={pathname === "/pages/verifications/admin"}
@@ -1479,27 +1442,6 @@ export function AppShell({ children }: { children: ReactNode }) {
                 </button>
               </div>
             </div>
-
-            <div className="px-3 pt-2 pb-1 text-[11px] font-semibold uppercase tracking-[0.06em]" style={{ color: "var(--text-sub)" }}>
-              {locale === "en" ? "AI & Smart Picks" : "Trợ lý & Gợi ý AI"}
-            </div>
-            {aiDestinations.map(([path, labelKey, Icon]) => (
-              <Link
-                key={`drawer-${path}`}
-                href={`/${path}`}
-                onClick={() => setMobileMoreOpen(false)}
-                className="flex items-center justify-between rounded-xl px-3 min-h-[44px] text-sm font-medium no-underline"
-                style={{
-                  backgroundColor: active === path ? "var(--accent-soft)" : "transparent",
-                  color: active === path ? "var(--accent-ink)" : "var(--text-main)",
-                }}
-              >
-                <span className="inline-flex items-center gap-2.5">
-                  <Icon size={17} aria-hidden="true" />
-                  <span>{t(labelKey)}</span>
-                </span>
-              </Link>
-            ))}
 
             <div className="px-3 pt-2.5 pb-1 text-[11px] font-semibold uppercase tracking-[0.06em]" style={{ color: "var(--text-sub)" }}>
               {locale === "en" ? "More" : "Mở rộng"}
