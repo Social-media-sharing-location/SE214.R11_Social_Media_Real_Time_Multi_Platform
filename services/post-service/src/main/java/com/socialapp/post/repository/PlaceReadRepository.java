@@ -134,7 +134,8 @@ public class PlaceReadRepository {
                        array(select c.name from %2$s sc join %1$s c on c.id = sc.category_id
                              where sc.place_id = p.id order by sc.category_id) as secondary_names,
                        rs.effective_rating, rs.effective_review_count,
-                       p.price_level, p.area_id, a.name as area_name, a.city as area_city
+                       p.price_level, p.area_id, a.name as area_name, a.city as area_city,
+                       p.cover_image_url
                 """.formatted(categoriesTable, secondaryCategories);
         visiblePlaces = " from " + placesTable + " p where p.record_status = 'ACTIVE'";
         byId = projection + " from " + placesTable + " p" + ratingLateral
@@ -549,7 +550,7 @@ public class PlaceReadRepository {
                         new PlaceResponse.Category(primaryId, rs.getString("primary_category_name")), List.copyOf(secondary),
                         rs.getObject("effective_rating", Double.class), rs.getInt("effective_review_count"),
                         rs.getString("merged_into_place_id"), rs.getString("relocated_to_place_id"),
-                        rs.getString("price_level"), area);
+                        rs.getString("price_level"), area, rs.getString("cover_image_url"));
             } finally {
                 categories.free();
                 categoryNames.free();

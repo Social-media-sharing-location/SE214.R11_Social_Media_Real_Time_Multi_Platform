@@ -31,6 +31,7 @@ import {
   parsePlacePostPage,
   parsePlaceRating,
   priceLevelLabel,
+  resolveVisiblePlaceCoverImageUrl,
   type FanpageReviewReply,
   type PlaceDetail as PlaceDetailData,
   type PlacePostPage,
@@ -772,11 +773,34 @@ export function PlaceDetail({
   const isTempClosed = !placeClosed && place.businessStatus === "TEMPORARILY_CLOSED";
   const showClosureBanner = place.businessStatus !== "ACTIVE" || place.recordStatus !== "ACTIVE";
   const canWriteHere = !placeClosed && canPostToTarget({ kind: "place", place }, "SHARE").allowed;
+  const coverUrl = resolveVisiblePlaceCoverImageUrl(place.coverImageUrl, authenticated);
 
   return (
     <div className="space-y-5 pb-8 min-w-0">
       <section className="bento-shell" aria-label={isEn ? "Place overview" : "Thông tin địa điểm"}>
-        <div className="bento-core relative overflow-hidden space-y-4 p-6">
+        <div className="bento-core relative overflow-hidden">
+          {coverUrl && (
+            <div
+              data-testid="place-detail-cover"
+              className="relative h-52 sm:h-64 w-full overflow-hidden border-b"
+              style={{ backgroundColor: "var(--surface-subtle)", borderColor: "var(--border-subtle)" }}
+            >
+              {coverUrl.startsWith("/api/media/") ? (
+                <SecureImage
+                  src={coverUrl}
+                  alt={place.name}
+                  className="h-full w-full object-cover"
+                />
+              ) : (
+                <img
+                  src={coverUrl}
+                  alt={place.name}
+                  className="h-full w-full object-cover"
+                />
+              )}
+            </div>
+          )}
+          <div className="relative space-y-4 p-6">
           <div className="relative flex flex-wrap items-start justify-between gap-4">
             <div className="space-y-2.5 min-w-0 flex-1">
               <h2 className="font-editorial text-3xl sm:text-[34px] font-semibold tracking-[-0.025em] leading-[1.15] text-foreground break-words m-0">{place.name}</h2>
@@ -912,6 +936,7 @@ export function PlaceDetail({
               </span>
             </div>
           )}
+          </div>
         </div>
       </section>
 

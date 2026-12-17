@@ -107,6 +107,27 @@ class PostMigrationPostgresTest {
     }
 
     @Test
+    void visiblePlaceCoverImageAllowsAuthenticatedReadWhileArchivedPlaceDenies() throws Exception {
+        inSchema(schema -> {
+            flyway(schema, false).migrate();
+            String activeCover = "/api/media/place-active/content/media.jpg";
+            String archivedCover = "/api/media/place-archived/content/media.jpg";
+            execute(schema, """
+                    insert into places(id, name, primary_category_id, cover_image_url, business_status, record_status)
+                    values ('p-cover-active', 'Active Cafe', 'cafe', '/api/media/place-active/content/media.jpg', 'ACTIVE', 'ACTIVE'),
+                           ('p-cover-archived', 'Archived Cafe', 'cafe', '/api/media/place-archived/content/media.jpg', 'ACTIVE', 'ARCHIVED')
+                    """);
+            try (var factory = hibernate(schema, "validate"); var session = factory.openSession()) {
+                var repository = new JpaRepositoryFactory(session).getRepository(PostRepository.class);
+                var service = new PostService(repository, null, mock(UserServiceClient.class), null);
+                assertThat(service.canReadMedia(activeCover, "proposer", "other-user")).isTrue();
+                assertThat(service.canReadMedia(activeCover, "proposer", "")).isFalse();
+                assertThat(service.canReadMedia(archivedCover, "proposer", "other-user")).isFalse();
+            }
+        });
+    }
+
+    @Test
     void legacyMediaRewritePointsEveryPostAtTheProtectedUrl() throws Exception {
         inSchema(schema -> {
             flyway(schema,false).migrate();

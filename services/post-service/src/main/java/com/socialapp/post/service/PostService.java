@@ -209,7 +209,8 @@ public class PostService {
 
     public boolean canReadMedia(String mediaUrl, String ownerId, String viewerId) {
         if (mediaUrl == null || ownerId == null || viewerId == null || viewerId.isBlank()) return false;
-        return postRepository.findOwnedMediaPosts(mediaUrl,ownerId).stream().anyMatch(post -> canView(post,viewerId));
+        if (postRepository.existsVisiblePlaceCoverImage(mediaUrl)) return true;
+        return postRepository.findOwnedMediaPosts(mediaUrl, ownerId).stream().anyMatch(post -> canView(post, viewerId));
     }
 
     private static final java.util.regex.Pattern PROTECTED_MEDIA_URL =

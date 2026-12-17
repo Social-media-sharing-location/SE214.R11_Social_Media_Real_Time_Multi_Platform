@@ -1060,6 +1060,19 @@ class PostServiceTest {
         verify(postRepository, times(1)).rewriteMediaUrl(anyString(), anyString());
     }
 
+    @Test
+    void visiblePlaceCoverImageGrantsAuthenticatedMediaAccessButDeniesBlankViewer() {
+        String coverUrl = "/api/media/place-cover-1/content/media.jpg";
+        when(postRepository.existsVisiblePlaceCoverImage(coverUrl)).thenReturn(true);
+
+        assertThat(postService.canReadMedia(coverUrl, "proposer", "stranger")).isTrue();
+        assertThat(postService.canReadMedia(coverUrl, "proposer", "")).isFalse();
+        assertThat(postService.canReadMedia(coverUrl, "proposer", null)).isFalse();
+
+        when(postRepository.existsVisiblePlaceCoverImage(coverUrl)).thenReturn(false);
+        assertThat(postService.canReadMedia(coverUrl, "proposer", "stranger")).isFalse();
+    }
+
     private boolean authenticatedMediaRead(String viewer) {
         return postService.canReadMedia("/api/media/x/content/x.png","alice",viewer);
     }
