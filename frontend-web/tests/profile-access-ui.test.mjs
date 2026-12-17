@@ -54,6 +54,7 @@ function render(component, props, social) {
       : name.includes('next/link') ? 'link'
       : name.includes('next/navigation') ? { useRouter: () => ({ push() {}, replace() {} }) }
       : name.includes('motion/react') ? { motion: any, useAnimationControls: () => ({ start: async () => {} }) }
+      : name.includes('ui/skeleton') ? { PostCardSkeleton: 'post-card-skeleton', ProfileHeaderSkeleton: 'profile-header-skeleton' }
       : name.includes('ui/') ? new Proxy({}, { get: () => 'ui' })
       : name.includes('social-provider') ? { useSocial: () => social }
       : name.includes('relationship-actions') ? { RelationshipActions: 'relationship-actions' }
@@ -234,4 +235,17 @@ test('AC3: a missing-post fallback after loadPost resolves renders Vietnamese .p
   assert.ok(body.includes('Bài viết không tồn tại hoặc bạn không có quyền xem.'), body);
   assert.ok(body.includes('Quay lại bảng tin'), body);
   assert.ok(!body.includes('Post not found') && !body.includes('Return to feed'), 'fallback must not show raw English copy');
+});
+
+test('F8: PostDetail and ProfileScreen render skeleton placeholders while loading instead of plain text', () => {
+  const pendingPost = render('PostDetail', { id: 'post-loading' }, socialFor({ loadPost: () => new Promise(() => {}) }));
+  assert.equal(pendingPost.type('post-card-skeleton').length, 1, 'PostDetail renders PostCardSkeleton while loading');
+
+  const pendingProfile = render(
+    'ProfileScreen',
+    { name: 'user-pending' },
+    socialFor({ people: [], loadProfile: () => new Promise(() => {}) }),
+  );
+  assert.equal(pendingProfile.type('profile-header-skeleton').length, 1, 'ProfileScreen renders ProfileHeaderSkeleton while loading');
+  assert.equal(pendingProfile.type('post-card-skeleton').length, 1, 'ProfileScreen renders PostCardSkeleton while loading');
 });
