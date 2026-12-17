@@ -171,7 +171,7 @@ public class PlaceChangeService {
         if (!admin(CurrentUserContext.getRoles())) {
             throw failure(403, "PERMISSION_DENIED", "System administrator role required");
         }
-        ApiResponse<PostAccountClient.Account> account = accounts.get(actor);
+        ApiResponse<PostAccountClient.Account> account = AccountVerification.fetch(accounts, actor);
         if (account == null || !account.success() || account.data() == null
                 || !actor.equals(account.data().id()) || !"ACTIVE".equals(account.data().status())
                 || !admin(account.data().roles())) {

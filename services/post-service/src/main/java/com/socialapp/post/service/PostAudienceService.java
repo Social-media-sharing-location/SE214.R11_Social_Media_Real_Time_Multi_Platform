@@ -152,7 +152,7 @@ public class PostAudienceService {
         if (key == null || key.isBlank() || key.length() > 128) {
             throw new PostPayloadFailure(400, "BAD_REQUEST", "Idempotency-Key is required (1–128 characters)");
         }
-        var account = accounts.get(actor);
+        var account = AccountVerification.fetch(accounts, actor);
         if (account == null || !account.success() || account.data() == null
                 || !actor.equals(account.data().id()) || !"ACTIVE".equals(account.data().status())) {
             throw new PostPayloadFailure(403, "PERMISSION_DENIED", "Account is not active");

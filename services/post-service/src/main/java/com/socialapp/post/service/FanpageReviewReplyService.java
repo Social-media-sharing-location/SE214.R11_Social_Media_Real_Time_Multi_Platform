@@ -136,7 +136,7 @@ public class FanpageReviewReplyService {
         }
 
         if (accounts != null) {
-            var account = accounts.get(actor);
+            var account = AccountVerification.fetch(accounts, actor);
             if (account == null || !account.success() || account.data() == null
                     || !actor.equals(account.data().id()) || !"ACTIVE".equals(account.data().status())) {
                 fail(403, "PERMISSION_DENIED", "Account is not active");

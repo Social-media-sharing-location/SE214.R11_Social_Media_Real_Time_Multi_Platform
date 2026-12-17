@@ -2,14 +2,20 @@ package com.socialapp.reaction.service;
 
 import com.socialapp.common.dto.ContentAccessResponse;
 import com.socialapp.common.enums.TargetType;
+import com.socialapp.common.exception.ApiException;
 import com.socialapp.common.exception.ConflictException;
 import com.socialapp.common.exception.ForbiddenException;
 import com.socialapp.common.exception.ResourceNotFoundException;
+import com.socialapp.common.exception.ServiceUnavailableException;
 import com.socialapp.reaction.client.CommentAccessClient;
 import com.socialapp.reaction.client.PostAccessClient;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
+import java.util.function.Supplier;
+
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class ReactionTargetAccessService {
@@ -67,20 +73,35 @@ public class ReactionTargetAccessService {
     private ContentAccessResponse check(TargetType type, String targetId, String viewerId) {
         String normalizedViewer = viewerId == null ? "" : viewerId;
         return switch (type) {
-            case POST -> postAccessClient.check(targetId, normalizedViewer);
+            case POST -> callAccess("post-service", () -> postAccessClient.check(targetId, normalizedViewer));
             // Reels and Stories were removed from the SE214 P0 scope; their enum
             // values remain only so legacy rows still load. Treat them as gone.
             case REEL, STORY -> MISSING;
-            case COMMENT -> commentAccessClient.check(targetId, normalizedViewer);
+            case COMMENT -> callAccess("comment-service", () -> commentAccessClient.check(targetId, normalizedViewer));
         };
     }
 
     private ContentAccessResponse checkRead(TargetType type, String targetId, String viewerId) {
         String normalizedViewer = viewerId == null ? "" : viewerId;
         return switch (type) {
-            case POST -> postAccessClient.checkRead(targetId, normalizedViewer);
+            case POST -> callAccess("post-service", () -> postAccessClient.checkRead(targetId, normalizedViewer));
             case REEL, STORY -> MISSING;
-            case COMMENT -> commentAccessClient.checkRead(targetId, normalizedViewer);
+            case COMMENT -> callAccess("comment-service", () -> commentAccessClient.checkRead(targetId, normalizedViewer));
         };
+    }
+
+    private ContentAccessResponse callAccess(String service, Supplier<ContentAccessResponse> call) {
+        try {
+            ContentAccessResponse response = call.get();
+            if (response == null) {
+                throw new ServiceUnavailableException("Content access check is temporarily unavailable; please retry");
+            }
+            return response;
+        } catch (ApiException ex) {
+            throw ex;
+        } catch (RuntimeException ex) {
+            log.warn("{} access check unavailable: {}", service, ex.toString());
+            throw new ServiceUnavailableException("Content access check is temporarily unavailable; please retry");
+        }
     }
 }

@@ -76,7 +76,7 @@ public class PlaceLinkedPostService {
         if (key == null || key.isBlank() || key.length() > 128) fail(400, "BAD_REQUEST", "Idempotency-Key is required (1–128 characters)");
 
         // 1. External dependencies verification OUTSIDE of database transaction (TD-POST-01)
-        var account = accounts.get(actor);
+        var account = AccountVerification.fetch(accounts, actor);
         if (account == null || !account.success() || account.data() == null
                 || !actor.equals(account.data().id()) || !"ACTIVE".equals(account.data().status())) {
             fail(403, "PERMISSION_DENIED", "Account is not active");
@@ -271,7 +271,7 @@ public class PlaceLinkedPostService {
         if (actor == null || actor.isBlank()) fail(401, "UNAUTHENTICATED", "Authentication required");
         if (key == null || key.isBlank() || key.length() > 128) fail(400, "BAD_REQUEST", "Idempotency-Key is required (1–128 characters)");
 
-        var account = accounts.get(actor);
+        var account = AccountVerification.fetch(accounts, actor);
         if (account == null || !account.success() || account.data() == null
                 || !actor.equals(account.data().id()) || !"ACTIVE".equals(account.data().status())) {
             fail(403, "PERMISSION_DENIED", "Account is not active");
@@ -433,7 +433,7 @@ public class PlaceLinkedPostService {
         PlaceLinkedPostPayload.validationSharePatchError(body)
                 .ifPresent(code -> fail(422, code, "Invalid share update payload"));
 
-        var account = accounts.get(actor);
+        var account = AccountVerification.fetch(accounts, actor);
         if (account == null || !account.success() || account.data() == null
                 || !actor.equals(account.data().id()) || !"ACTIVE".equals(account.data().status())) {
             fail(403, "PERMISSION_DENIED", "Account is not active");
