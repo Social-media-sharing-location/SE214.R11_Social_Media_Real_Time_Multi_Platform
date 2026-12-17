@@ -3,13 +3,14 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
-  createProposalLocationPicker,
-  type PickerStatus,
-  type ProposalPoint,
-} from "@/lib/proposal-location-picker";
+  createLeafletLocationPicker,
+  type GeoPoint,
+  type MapStatus,
+} from "@/lib/leaflet-map";
 import type { Locale } from "@/lib/i18n";
 
-export type { ProposalPoint } from "@/lib/proposal-location-picker";
+export type ProposalPoint = GeoPoint;
+export type PickerStatus = MapStatus;
 
 export function ProposalLocationPicker({
   value,
@@ -27,28 +28,33 @@ export function ProposalLocationPicker({
   const isVi = locale === "vi";
   const mapElement = useRef<HTMLDivElement>(null);
   const statusElement = useRef<HTMLParagraphElement>(null);
-  const picker = useRef<ReturnType<typeof createProposalLocationPicker> | null>(null);
-  const latest = useRef({ value, onChange, disabled, onStatusChange });
+  const picker = useRef<ReturnType<typeof createLeafletLocationPicker> | null>(null);
+  const latest = useRef({ value, onChange, disabled, locale, onStatusChange });
   const lastCoords = useRef<string | null>(null);
   const [attempt, setAttempt] = useState(0);
-  const [status, setStatus] = useState<PickerStatus>({ phase: "loading", message: "Loading map…" });
+  const [status, setStatus] = useState<PickerStatus>({
+    phase: "loading",
+    message: isVi ? "Đang tải bản đồ…" : "Loading map…",
+  });
   const descriptionId = useId();
   const coordsKey = value ? `${value.latitude},${value.longitude}` : null;
 
   useLayoutEffect(() => {
-    latest.current = { value, onChange, disabled, onStatusChange };
+    latest.current = { value, onChange, disabled, locale, onStatusChange };
+    picker.current?.setDisabled(disabled);
     if (lastCoords.current !== coordsKey) {
       lastCoords.current = coordsKey;
       picker.current?.setValue(value);
     }
-  }, [value, coordsKey, onChange, disabled, onStatusChange]);
+  }, [value, coordsKey, onChange, disabled, locale, onStatusChange]);
 
   useEffect(() => {
     if (!mapElement.current) return;
-    const apiKey = (process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY ?? "").trim();
-    const session = createProposalLocationPicker({
+    const session = createLeafletLocationPicker({
       element: mapElement.current,
       value: latest.current.value,
+      disabled: latest.current.disabled,
+      locale: latest.current.locale,
       onChange: point => {
         if (!latest.current.disabled) latest.current.onChange(point);
       },
@@ -56,37 +62,74 @@ export function ProposalLocationPicker({
         setStatus(next);
         latest.current.onStatusChange?.(next);
       },
-      apiKey,
-      mapId: process.env.NEXT_PUBLIC_GOOGLE_MAPS_MAP_ID || "DEMO_MAP_ID",
     });
     picker.current = session;
     return () => {
       session.dispose();
       picker.current = null;
     };
-  }, [attempt]);
+  }, [attempt, locale]);
 
   return (
-    <section className="space-y-3 rounded-2xl border border-border bg-secondary/20 p-3.5" aria-label={isVi ? "Chọn vị trí đề xuất" : "Proposal location picker"}>
+    <section
+      className="space-y-3 rounded-2xl border p-3.5"
+      style={{
+        borderColor: "var(--border-subtle)",
+        backgroundColor: "var(--surface-raised)",
+      }}
+      aria-label={isVi ? "Chọn vị trí đề xuất" : "Proposal location picker"}
+    >
       <p
         ref={statusElement}
         id={descriptionId}
         tabIndex={-1}
         role={status.phase === "error" ? "alert" : "status"}
-        className={status.phase === "error" ? "text-sm text-destructive" : "text-sm text-muted-foreground"}
+        className={
+          status.phase === "error"
+            ? "m-0 text-sm text-destructive"
+            : "m-0 text-sm text-muted-foreground"
+        }
       >
         {status.message}
       </p>
       <div
-        ref={mapElement}
-        className={disabled ? "h-80 w-full rounded-xl border pointer-events-none opacity-60" : "h-80 w-full rounded-xl border"}
-        role="region"
-        aria-label={isVi ? "Bản đồ chọn vị trí đề xuất" : "Proposal location map"}
-        aria-describedby={descriptionId}
-        aria-busy={status.phase === "loading"}
-        inert={disabled || undefined}
+        className="relative isolate z-0 overflow-hidden rounded-xl border"
+        style={{
+          borderColor: "var(--border-subtle)",
+          backgroundColor: "var(--map-land)",
+        }}
         hidden={status.phase === "error"}
-      />
+      >
+        <div
+          ref={mapElement}
+          className={
+            disabled
+              ? "vs-leaflet-map h-80 w-full pointer-events-none opacity-60"
+              : "vs-leaflet-map h-80 w-full cursor-crosshair"
+          }
+          role="region"
+          aria-label={isVi ? "Bản đồ chọn vị trí đề xuất" : "Proposal location map"}
+          aria-describedby={descriptionId}
+          aria-busy={status.phase === "loading"}
+          inert={disabled || undefined}
+        />
+        {status.phase === "loading" && (
+          <div
+            aria-hidden="true"
+            data-testid="proposal-picker-skeleton"
+            className="pointer-events-none absolute inset-0 flex items-center justify-center animate-pulse motion-reduce:animate-none"
+            style={{ backgroundColor: "var(--map-land)" }}
+          >
+            <span
+              className="h-9 w-9 rounded-full border-2"
+              style={{
+                borderColor: "var(--border-accent)",
+                backgroundColor: "var(--accent-soft)",
+              }}
+            />
+          </div>
+        )}
+      </div>
       <div className="flex flex-wrap gap-2">
         <Button
           type="button"
@@ -117,7 +160,11 @@ export function ProposalLocationPicker({
       </div>
       <p
         role="status"
-        className={value ? "rounded-xl border border-border bg-background px-3 py-2 text-sm font-medium tabular-nums" : "text-sm text-muted-foreground"}
+        className={
+          value
+            ? "m-0 rounded-xl border border-border bg-background px-3 py-2 text-sm font-medium tabular-nums"
+            : "m-0 text-sm text-muted-foreground"
+        }
       >
         {value
           ? `${isVi ? "Ghim đã chọn: " : "Selected pin: "}${value.latitude}, ${value.longitude}`
