@@ -69,4 +69,42 @@ class RecommendationRouteAuthTest {
         verify(chain).filter(forwarded.capture());
         assertThat(forwarded.getValue().getRequest().getHeaders().getFirst("X-User-Id")).isEqualTo("alice");
     }
+
+    @Test
+    void reviewAssistRoutePrecedesGeneralRecommendationRouteWithTightRateLimitAndRequiresJwt() throws Exception {
+        var loaded = new org.springframework.boot.env.YamlPropertySourceLoader()
+                .load("application", new org.springframework.core.io.ClassPathResource("application.yml"));
+        var env = new org.springframework.core.env.StandardEnvironment();
+        loaded.forEach(env.getPropertySources()::addLast);
+        var binder = org.springframework.boot.context.properties.bind.Binder.get(env);
+        var gatewayProps = binder.bind("spring.cloud.gateway",
+                org.springframework.cloud.gateway.config.GatewayProperties.class).get();
+
+        var routes = gatewayProps.getRoutes();
+        int assistIdx = -1;
+        int generalIdx = -1;
+        for (int i = 0; i < routes.size(); i++) {
+            if ("recommendation-review-assist".equals(routes.get(i).getId())) assistIdx = i;
+            if ("recommendation-service".equals(routes.get(i).getId())) generalIdx = i;
+        }
+        assertThat(assistIdx).isGreaterThanOrEqualTo(0);
+        assertThat(generalIdx).isGreaterThan(assistIdx);
+
+        var assistRoute = routes.get(assistIdx);
+        assertThat(assistRoute.getUri().toString()).isEqualTo("lb://RECOMMENDATION-SERVICE");
+        assertThat(assistRoute.getPredicates())
+                .anySatisfy(p -> assertThat(p.getArgs().values()).contains("/api/recommendations/review-assist/**"));
+        assertThat(assistRoute.getFilters())
+                .anySatisfy(f -> {
+                    assertThat(f.getName()).isEqualTo("RequestRateLimiter");
+                    assertThat(f.getArgs()).containsEntry("redis-rate-limiter.replenishRate", "1");
+                    assertThat(f.getArgs()).containsEntry("redis-rate-limiter.burstCapacity", "3");
+                });
+
+        var unauth = MockServerWebExchange.from(
+                MockServerHttpRequest.post("/api/recommendations/review-assist/scores").build());
+        filter.filter(unauth, chain).block();
+        assertThat(unauth.getResponse().getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        verify(chain, never()).filter(any());
+    }
 }
