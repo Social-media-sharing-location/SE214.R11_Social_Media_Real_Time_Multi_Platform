@@ -1,0 +1,438 @@
+import type * as LeafletNamespace from "leaflet";
+
+export type GeoPoint = {
+  latitude: number;
+  longitude: number;
+};
+
+export type MapStatus =
+  | { phase: "loading" | "ready"; message: string }
+  | { phase: "error"; message: string; retryable: boolean };
+
+export type EditorialPinVariant = "primary" | "active" | "muted" | "draggable";
+
+export const CARTO_VOYAGER_TILE_URL =
+  "https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png";
+export const CARTO_VOYAGER_SUBDOMAINS = "abcd";
+export const CARTO_VOYAGER_MAX_ZOOM = 20;
+export const CARTO_VOYAGER_ATTRIBUTION =
+  '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a> · © <a href="https://carto.com/attributions" target="_blank" rel="noopener noreferrer">CARTO</a>';
+
+export const HCMC_DEFAULT_CENTER: GeoPoint = {
+  latitude: 10.7769,
+  longitude: 106.7009,
+};
+
+export type LeafletLatLngLike = {
+  lat: number;
+  lng: number;
+};
+
+export type LeafletMouseEventLike = {
+  latlng?: LeafletLatLngLike;
+};
+
+export type LeafletTileLayerLike = {
+  addTo(map: LeafletMapLike): LeafletTileLayerLike;
+};
+
+export type LeafletMarkerLike = {
+  addTo(map: LeafletMapLike): LeafletMarkerLike;
+  remove(): LeafletMarkerLike;
+  setLatLng(latlng: [number, number]): LeafletMarkerLike;
+  getLatLng(): LeafletLatLngLike;
+  setIcon?(icon: unknown): LeafletMarkerLike;
+  setZIndexOffset?(offset: number): LeafletMarkerLike;
+  bindPopup?(
+    content: string,
+    options?: {
+      closeButton?: boolean;
+      offset?: [number, number];
+      className?: string;
+    },
+  ): LeafletMarkerLike;
+  setPopupContent?(content: string): LeafletMarkerLike;
+  bindTooltip?(
+    content: string,
+    options?: {
+      direction?: "top" | "bottom" | "left" | "right" | "center" | "auto";
+      offset?: [number, number];
+      className?: string;
+      opacity?: number;
+    },
+  ): LeafletMarkerLike;
+  setTooltipContent?(content: string): LeafletMarkerLike;
+  on(type: string, fn: (event?: LeafletMouseEventLike) => void): LeafletMarkerLike;
+  off(type: string, fn?: (event?: LeafletMouseEventLike) => void): LeafletMarkerLike;
+  dragging?: {
+    enable(): void;
+    disable(): void;
+  };
+};
+
+export type LeafletMapLike = {
+  setView(
+    center: [number, number],
+    zoom?: number,
+    options?: { animate?: boolean; duration?: number },
+  ): LeafletMapLike;
+  flyTo?(
+    latlng: [number, number],
+    zoom?: number,
+    options?: { animate?: boolean; duration?: number },
+  ): LeafletMapLike;
+  panTo?(
+    latlng: [number, number],
+    options?: { animate?: boolean; duration?: number },
+  ): LeafletMapLike;
+  fitBounds?(
+    bounds: [number, number][],
+    options?: { padding?: [number, number]; maxZoom?: number; animate?: boolean },
+  ): LeafletMapLike;
+  getCenter(): LeafletLatLngLike;
+  getZoom?(): number;
+  invalidateSize?(options?: boolean): LeafletMapLike;
+  on(type: string, fn: (event: LeafletMouseEventLike) => void): LeafletMapLike;
+  off(type: string, fn?: (event: LeafletMouseEventLike) => void): LeafletMapLike;
+  remove(): LeafletMapLike;
+};
+
+export type LeafletModuleLike = {
+  map(
+    element: HTMLElement,
+    options?: {
+      center?: [number, number];
+      zoom?: number;
+      zoomControl?: boolean;
+      attributionControl?: boolean;
+      scrollWheelZoom?: boolean;
+      keyboard?: boolean;
+    },
+  ): LeafletMapLike;
+  tileLayer(
+    urlTemplate: string,
+    options?: {
+      subdomains?: string | string[];
+      maxZoom?: number;
+      attribution?: string;
+      detectRetina?: boolean;
+    },
+  ): LeafletTileLayerLike;
+  divIcon(options: {
+    html: string;
+    className: string;
+    iconSize: [number, number];
+    iconAnchor: [number, number];
+    popupAnchor?: [number, number];
+    tooltipAnchor?: [number, number];
+  }): unknown;
+  marker(
+    latlng: [number, number],
+    options?: {
+      icon?: unknown;
+      draggable?: boolean;
+      title?: string;
+      alt?: string;
+      keyboard?: boolean;
+      zIndexOffset?: number;
+    },
+  ): LeafletMarkerLike;
+};
+
+export type LeafletLoader = () => Promise<LeafletModuleLike>;
+
+const LEAFLET_THEME_STYLE_ID = "vibesocial-leaflet-theme";
+
+const LEAFLET_THEME_CSS = `
+.vs-leaflet-map {
+  background-color: var(--map-land, #ebe8e2);
+  font-family: var(--font-bento-sans, system-ui, -apple-system, sans-serif);
+}
+.vs-leaflet-map.leaflet-container {
+  background: var(--map-land, #ebe8e2);
+  font-family: var(--font-bento-sans, system-ui, -apple-system, sans-serif);
+  color: var(--text-main, #1c1917);
+  outline: none;
+}
+.vs-leaflet-map.leaflet-container:focus-visible {
+  outline: 2px solid var(--accent, #8b6d4b);
+  outline-offset: -2px;
+}
+.vs-leaflet-pin {
+  background: transparent !important;
+  border: 0 !important;
+}
+.vs-leaflet-pin:focus-visible {
+  outline: 2px solid var(--accent, #8b6d4b);
+  outline-offset: 2px;
+  border-radius: 9999px;
+}
+.vs-leaflet-pin-svg {
+  display: block;
+  overflow: visible;
+  filter: drop-shadow(0 3px 6px rgba(28, 25, 23, 0.22));
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.vs-leaflet-pin:hover .vs-leaflet-pin-svg,
+.vs-leaflet-pin:focus-visible .vs-leaflet-pin-svg {
+  transform: translateY(-2px) scale(1.04);
+}
+.vs-leaflet-pin--draggable {
+  cursor: grab;
+}
+.vs-leaflet-pin--draggable:active {
+  cursor: grabbing;
+}
+.vs-leaflet-map .leaflet-control-zoom {
+  border: 1px solid var(--border-subtle, rgba(23, 22, 20, 0.12)) !important;
+  border-radius: 12px !important;
+  overflow: hidden;
+  box-shadow: 0 6px 18px -8px rgba(28, 25, 23, 0.24) !important;
+  margin: 10px !important;
+}
+.vs-leaflet-map .leaflet-control-zoom a {
+  width: 32px !important;
+  height: 32px !important;
+  line-height: 30px !important;
+  background-color: var(--surface-solid, #ffffff) !important;
+  color: var(--text-main, #1c1917) !important;
+  border-color: var(--border-subtle, rgba(23, 22, 20, 0.09)) !important;
+  font-size: 15px !important;
+  font-weight: 600;
+  transition: background-color 0.16s cubic-bezier(0.22, 1, 0.36, 1), color 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.vs-leaflet-map .leaflet-control-zoom a:hover {
+  background-color: var(--surface-raised, #f7f5f1) !important;
+  color: var(--accent-ink, #70532c) !important;
+}
+.vs-leaflet-map .leaflet-control-zoom a:focus-visible {
+  outline: 2px solid var(--accent, #8b6d4b);
+  outline-offset: -2px;
+}
+.vs-leaflet-map .leaflet-control-attribution {
+  background: var(--surface-glass-strong, rgba(252, 251, 249, 0.92)) !important;
+  color: var(--text-sub, #5c5852) !important;
+  font-size: 10.5px !important;
+  line-height: 1.35 !important;
+  padding: 2px 8px !important;
+  border-top-left-radius: 10px;
+  border-top: 1px solid var(--border-subtle, rgba(23, 22, 20, 0.09));
+  border-left: 1px solid var(--border-subtle, rgba(23, 22, 20, 0.09));
+}
+.vs-leaflet-map .leaflet-control-attribution a {
+  color: var(--accent-ink, #70532c) !important;
+  text-decoration: none;
+}
+.vs-leaflet-map .leaflet-control-attribution a:hover {
+  text-decoration: underline;
+}
+.vs-leaflet-popup .leaflet-popup-content-wrapper {
+  background: var(--surface-solid, #ffffff);
+  color: var(--text-main, #1c1917);
+  border: 1px solid var(--border-subtle, rgba(23, 22, 20, 0.1));
+  border-radius: 12px;
+  box-shadow: 0 12px 28px -12px rgba(28, 25, 23, 0.28);
+  padding: 0;
+}
+.vs-leaflet-popup .leaflet-popup-content {
+  margin: 10px 12px;
+  font-family: var(--font-bento-sans, system-ui, -apple-system, sans-serif);
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+.vs-leaflet-popup .leaflet-popup-tip {
+  background: var(--surface-solid, #ffffff);
+  border: 1px solid var(--border-subtle, rgba(23, 22, 20, 0.1));
+}
+.vs-leaflet-tooltip {
+  background: var(--surface-solid, #ffffff) !important;
+  color: var(--text-main, #1c1917) !important;
+  border: 1px solid var(--border-subtle, rgba(23, 22, 20, 0.12)) !important;
+  border-radius: 10px !important;
+  box-shadow: 0 8px 20px -10px rgba(28, 25, 23, 0.26) !important;
+  font-family: var(--font-bento-sans, system-ui, -apple-system, sans-serif);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 4px 9px !important;
+}
+.vs-leaflet-tooltip::before {
+  border-top-color: var(--surface-solid, #ffffff) !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  .vs-leaflet-pin-svg,
+  .vs-leaflet-map .leaflet-control-zoom a {
+    transition: none !important;
+  }
+  .vs-leaflet-pin:hover .vs-leaflet-pin-svg,
+  .vs-leaflet-pin:focus-visible .vs-leaflet-pin-svg {
+    transform: none !important;
+  }
+}
+`;
+
+let cachedLeafletPromise: Promise<LeafletModuleLike> | null = null;
+
+export function escapeMapHtml(value: string): string {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+export function normalizeCoordinate(value: number): number {
+  return Object.is(value, -0) ? 0 : value;
+}
+
+export function isValidGeoPoint(value: unknown): value is GeoPoint {
+  if (!value || typeof value !== "object") return false;
+  const { latitude, longitude } = value as { latitude?: unknown; longitude?: unknown };
+  return (
+    typeof latitude === "number" &&
+    typeof longitude === "number" &&
+    Number.isFinite(latitude) &&
+    Number.isFinite(longitude) &&
+    Math.abs(latitude) <= 90 &&
+    Math.abs(longitude) <= 180
+  );
+}
+
+export function geoPointFromLatLng(latlng: LeafletLatLngLike | null | undefined): GeoPoint | null {
+  if (!latlng) return null;
+  const candidate = {
+    latitude: normalizeCoordinate(latlng.lat),
+    longitude: normalizeCoordinate(latlng.lng),
+  };
+  return isValidGeoPoint(candidate) ? candidate : null;
+}
+
+export function prefersReducedMotion(): boolean {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+    return false;
+  }
+  return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
+export function ensureLeafletThemeStyles(doc?: Document | null): void {
+  const targetDoc = doc ?? (typeof document !== "undefined" ? document : null);
+  if (!targetDoc?.head || typeof targetDoc.getElementById !== "function") return;
+  if (targetDoc.getElementById(LEAFLET_THEME_STYLE_ID)) return;
+  const style = targetDoc.createElement("style");
+  style.id = LEAFLET_THEME_STYLE_ID;
+  style.textContent = LEAFLET_THEME_CSS;
+  targetDoc.head.appendChild(style);
+}
+
+export function createEditorialPinMarkup(variant: EditorialPinVariant = "primary"): string {
+  if (variant === "muted") {
+    return [
+      '<svg class="vs-leaflet-pin-svg" width="28" height="36" viewBox="0 0 28 36" fill="none" aria-hidden="true" focusable="false">',
+      '<ellipse cx="14" cy="33" rx="5.5" ry="1.9" fill="#1c1917" fill-opacity="0.22" />',
+      '<path d="M14 3 C8.4 3 4 7.4 4 13 C4 20.1 12.2 28.4 13.4 29.7 C13.7 30.1 14.3 30.1 14.6 29.7 C15.8 28.4 24 20.1 24 13 C24 7.4 19.6 3 14 3 Z" fill="#1c1917" stroke="#ffffff" stroke-width="2.2" stroke-linejoin="round" />',
+      '<circle cx="14" cy="13" r="3.4" fill="#d6b685" />',
+      "</svg>",
+    ].join("");
+  }
+
+  const isActive = variant === "active";
+  const isDraggable = variant === "draggable";
+  return [
+    '<svg class="vs-leaflet-pin-svg" width="36" height="46" viewBox="0 0 36 46" fill="none" aria-hidden="true" focusable="false">',
+    '<ellipse cx="18" cy="42.5" rx="7.5" ry="2.4" fill="#1c1917" fill-opacity="0.24" />',
+    isActive
+      ? '<circle cx="18" cy="17" r="15" fill="#8b6d4b" fill-opacity="0.18" />'
+      : "",
+    '<path d="M18 4 C10.8 4 5 9.8 5 17 C5 26.2 15.8 36.8 17.3 38.4 C17.7 38.8 18.3 38.8 18.7 38.4 C20.2 36.8 31 26.2 31 17 C31 9.8 25.2 4 18 4 Z" fill="#8b6d4b" stroke="#ffffff" stroke-width="2.4" stroke-linejoin="round" />',
+    '<circle cx="18" cy="17" r="7.2" stroke="#ffffff" stroke-opacity="0.3" stroke-width="1" />',
+    '<circle cx="18" cy="17" r="4.3" fill="#faf7f2" stroke="#1c1917" stroke-opacity="0.14" stroke-width="0.8" />',
+    isDraggable ? '<circle cx="18" cy="17" r="1.6" fill="#1c1917" />' : "",
+    "</svg>",
+  ].join("");
+}
+
+export function createEditorialPinIcon(
+  L: LeafletModuleLike,
+  variant: EditorialPinVariant = "primary",
+): unknown {
+  const isMuted = variant === "muted";
+  return L.divIcon({
+    html: createEditorialPinMarkup(variant),
+    className: `vs-leaflet-pin vs-leaflet-pin--${variant}`,
+    iconSize: isMuted ? [28, 36] : [36, 46],
+    iconAnchor: isMuted ? [14, 33] : [18, 43],
+    popupAnchor: isMuted ? [0, -30] : [0, -39],
+    tooltipAnchor: isMuted ? [0, -28] : [0, -36],
+  });
+}
+
+export function createVoyagerTileLayer(L: LeafletModuleLike): LeafletTileLayerLike {
+  return L.tileLayer(CARTO_VOYAGER_TILE_URL, {
+    subdomains: CARTO_VOYAGER_SUBDOMAINS,
+    maxZoom: CARTO_VOYAGER_MAX_ZOOM,
+    attribution: CARTO_VOYAGER_ATTRIBUTION,
+    detectRetina: true,
+  });
+}
+
+export function moveMapView(
+  map: LeafletMapLike,
+  point: GeoPoint,
+  zoom?: number,
+): void {
+  const target: [number, number] = [point.latitude, point.longitude];
+  const resolvedZoom = zoom ?? map.getZoom?.() ?? 15;
+  const reduced = prefersReducedMotion();
+  if (!reduced && typeof map.flyTo === "function") {
+    map.flyTo(target, resolvedZoom, { animate: true, duration: 0.55 });
+    return;
+  }
+  if (!reduced && typeof map.panTo === "function" && zoom === undefined) {
+    map.panTo(target, { animate: true, duration: 0.45 });
+    return;
+  }
+  map.setView(target, resolvedZoom, { animate: false });
+}
+
+export function scheduleMapResize(map: LeafletMapLike): () => void {
+  if (typeof window === "undefined" || typeof window.requestAnimationFrame !== "function") {
+    return () => {};
+  }
+  const frameId = window.requestAnimationFrame(() => {
+    map.invalidateSize?.(false);
+  });
+  return () => {
+    window.cancelAnimationFrame?.(frameId);
+  };
+}
+
+export async function loadLeafletClient(): Promise<LeafletModuleLike> {
+  if (typeof window === "undefined" || typeof document === "undefined") {
+    throw new Error("Interactive map requires a browser environment.");
+  }
+  if (cachedLeafletPromise) return cachedLeafletPromise;
+
+  const pending = (async () => {
+    ensureLeafletThemeStyles(document);
+    await import("leaflet/dist/leaflet.css");
+    const mod = (await import("leaflet")) as
+      | (typeof LeafletNamespace & { default?: typeof LeafletNamespace })
+      | { default: typeof LeafletNamespace };
+    const resolved =
+      "default" in mod && mod.default && typeof mod.default.map === "function"
+        ? mod.default
+        : (mod as typeof LeafletNamespace);
+    if (!resolved || typeof resolved.map !== "function") {
+      throw new Error("Unable to initialize Leaflet map runtime.");
+    }
+    return resolved as unknown as LeafletModuleLike;
+  })().catch(error => {
+    if (cachedLeafletPromise === pending) {
+      cachedLeafletPromise = null;
+    }
+    throw error;
+  });
+
+  cachedLeafletPromise = pending;
+  return pending;
+}
