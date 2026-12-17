@@ -101,7 +101,6 @@ export function ProposalLocationPicker({
         hidden={status.phase === "error"}
       >
         <div
-          ref={mapElement}
           data-testid="proposal-map-canvas"
           data-map-ready={status.phase === "ready" ? "true" : "false"}
           data-map-lat={value ? String(value.latitude) : undefined}
@@ -109,15 +108,17 @@ export function ProposalLocationPicker({
           data-map-draggable={disabled ? "false" : "true"}
           className={
             disabled
-              ? "vs-leaflet-map h-80 w-full pointer-events-none opacity-60"
-              : "vs-leaflet-map h-80 w-full cursor-crosshair"
+              ? "h-80 w-full pointer-events-none opacity-60"
+              : "h-80 w-full cursor-crosshair"
           }
           role="region"
           aria-label={isVi ? "Bản đồ chọn vị trí đề xuất" : "Proposal location map"}
           aria-describedby={descriptionId}
           aria-busy={status.phase === "loading"}
           inert={disabled || undefined}
-        />
+        >
+          <div ref={mapElement} className="vs-leaflet-map h-full w-full" />
+        </div>
         {status.phase === "loading" && (
           <div
             aria-hidden="true"
