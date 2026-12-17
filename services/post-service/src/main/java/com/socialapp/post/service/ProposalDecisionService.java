@@ -56,7 +56,7 @@ public class ProposalDecisionService {
         ProposalDecisionPayload.validate(body);
         if (key == null || key.isBlank() || key.length() > 128) throw new PostPayloadFailure(400, "BAD_REQUEST", "Idempotency-Key is required (1–128 characters)");
         // Remote checks happen before opening a transaction or acquiring DB locks.
-        var account = accounts.get(actor);
+        var account = AccountVerification.fetch(accounts, actor);
         if (account == null || !account.success() || account.data() == null || !actor.equals(account.data().id())
                 || !"ACTIVE".equals(account.data().status())
                 || !CurrentUserContext.hasAdminRole(account.data().roles())) throw new PostPayloadFailure(403, "PERMISSION_DENIED", "Active administrator account required");

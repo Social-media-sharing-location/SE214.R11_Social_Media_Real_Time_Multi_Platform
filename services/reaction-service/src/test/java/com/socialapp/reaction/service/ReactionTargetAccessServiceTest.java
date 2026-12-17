@@ -5,6 +5,7 @@ import com.socialapp.common.enums.TargetType;
 import com.socialapp.common.exception.ConflictException;
 import com.socialapp.common.exception.ForbiddenException;
 import com.socialapp.common.exception.ResourceNotFoundException;
+import com.socialapp.common.exception.ServiceUnavailableException;
 import com.socialapp.reaction.client.CommentAccessClient;
 import com.socialapp.reaction.client.PostAccessClient;
 import org.junit.jupiter.api.BeforeEach;
@@ -157,5 +158,16 @@ class ReactionTargetAccessServiceTest {
     void isVisibleForSaved_legacyReelAndStory_returnsFalseWithoutRpc(TargetType type) {
         assertThat(service.isVisibleForSaved(type, "legacy-1", "viewer-1")).isFalse();
         verifyNoInteractions(posts, comments);
+    }
+
+    @Test
+    void downstreamFailureMapsToServiceUnavailableInsteadOf500() {
+        when(posts.check("post-1", "viewer-1")).thenThrow(new IllegalStateException("post-service timeout"));
+        when(comments.checkRead("comment-1", "viewer-1")).thenReturn(null);
+
+        assertThatThrownBy(() -> service.requireInteractive(TargetType.POST, "post-1", "viewer-1"))
+                .isInstanceOf(ServiceUnavailableException.class);
+        assertThatThrownBy(() -> service.requireReadable(TargetType.COMMENT, "comment-1", "viewer-1"))
+                .isInstanceOf(ServiceUnavailableException.class);
     }
 }

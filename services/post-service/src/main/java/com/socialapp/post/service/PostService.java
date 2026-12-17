@@ -5,9 +5,11 @@ import com.socialapp.common.dto.ContentAccessResponse;
 import com.socialapp.common.event.KafkaTopics;
 import com.socialapp.common.event.PostCreatedEvent;
 import com.socialapp.common.event.PostTaggedEvent;
+import com.socialapp.common.exception.ApiException;
 import com.socialapp.common.exception.BadRequestException;
 import com.socialapp.common.exception.ForbiddenException;
 import com.socialapp.common.exception.ResourceNotFoundException;
+import com.socialapp.common.exception.ServiceUnavailableException;
 import com.socialapp.common.exception.UnauthorizedException;
 import com.socialapp.common.moderation.ProfanityFilter;
 import com.socialapp.common.security.CurrentUserContext;
@@ -19,6 +21,7 @@ import com.socialapp.post.dto.UpdatePostRequest;
 import com.socialapp.post.entity.Post;
 import com.socialapp.post.repository.PostRepository;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.Pageable;
@@ -31,6 +34,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class PostService {
@@ -95,9 +99,19 @@ public class PostService {
     }
 
     private void authorizeContainerPost(CreatePostRequest request, String authorId) {
-        if (request.pageId() != null && !request.pageId().isBlank()
-                && !fanpageAuthorizationClient.canManagePosts(request.pageId(), authorId)) {
-            throw new ForbiddenException("Only a current page manager may create a page post");
+        if (request.pageId() != null && !request.pageId().isBlank()) {
+            boolean allowed;
+            try {
+                allowed = fanpageAuthorizationClient.canManagePosts(request.pageId(), authorId);
+            } catch (ApiException ex) {
+                throw ex;
+            } catch (RuntimeException ex) {
+                log.warn("fanpage-service authorization check unavailable: {}", ex.toString());
+                throw new ServiceUnavailableException("Cannot verify page permissions right now; please retry");
+            }
+            if (!allowed) {
+                throw new ForbiddenException("Only a current page manager may create a page post");
+            }
         }
     }
 
@@ -177,8 +191,20 @@ public class PostService {
         if (viewerId == null || post.getAuthorId().equals(viewerId)) {
             return false;
         }
-        var relationship = typedRelationships.get(post.getAuthorId(), viewerId);
+        var relationship = lookupRelationship(post.getAuthorId(), viewerId);
         return relationship == null || relationship.blocked();
+    }
+
+    private com.socialapp.post.client.PostRelationshipClient.Relationship lookupRelationship(
+            String authorId, String viewerId) {
+        try {
+            return typedRelationships.get(authorId, viewerId);
+        } catch (ApiException ex) {
+            throw ex;
+        } catch (RuntimeException ex) {
+            log.warn("user-service relationship check unavailable: {}", ex.toString());
+            throw new ServiceUnavailableException("Cannot verify relationship right now; please retry");
+        }
     }
 
     public boolean canReadMedia(String mediaUrl, String ownerId, String viewerId) {
@@ -463,7 +489,7 @@ public class PostService {
     private boolean canView(Post post, String viewerId, boolean checkPlaceBlock) {
         if (postRepository.isUnpublished(post.getId())) return false;
         if (checkPlaceBlock) {
-            var relationship = typedRelationships.get(post.getAuthorId(), viewerId);
+            var relationship = lookupRelationship(post.getAuthorId(), viewerId);
             if (relationship == null || relationship.blocked()) return false;
         }
         boolean privacyAllows = viewerId != null && post.getAuthorId().equals(viewerId)

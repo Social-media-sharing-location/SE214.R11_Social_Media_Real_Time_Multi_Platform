@@ -6,10 +6,12 @@ import com.socialapp.common.enums.TargetType;
 import com.socialapp.common.exception.ConflictException;
 import com.socialapp.common.exception.ForbiddenException;
 import com.socialapp.common.exception.ResourceNotFoundException;
+import com.socialapp.common.exception.ServiceUnavailableException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.springframework.cloud.client.circuitbreaker.NoFallbackAvailableException;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
@@ -108,5 +110,17 @@ class CommentTargetAccessServiceTest {
         service.requireReadable(TargetType.POST, "public", null);
 
         verify(posts).checkRead("public", "");
+    }
+
+    @Test
+    void downstreamCircuitBreakerOrNullResponseMapsToServiceUnavailable() {
+        when(posts.check("post-1", "viewer"))
+                .thenThrow(new NoFallbackAvailableException("No fallback available.", new RuntimeException("timeout")));
+        when(posts.checkRead("post-1", "viewer")).thenReturn(null);
+
+        assertThatThrownBy(() -> service.requireInteractive(TargetType.POST, "post-1", "viewer"))
+                .isInstanceOf(ServiceUnavailableException.class);
+        assertThatThrownBy(() -> service.requireReadable(TargetType.POST, "post-1", "viewer"))
+                .isInstanceOf(ServiceUnavailableException.class);
     }
 }

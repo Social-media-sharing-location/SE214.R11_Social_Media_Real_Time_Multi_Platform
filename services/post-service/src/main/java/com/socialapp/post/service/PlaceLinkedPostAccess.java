@@ -62,7 +62,14 @@ public class PlaceLinkedPostAccess {
         boolean isPublic = "PUBLIC".equals(row.get("privacy"));
         boolean review = "REVIEW".equals(row.get("post_type"));
         if (!authenticated) return isPublic ? Mode.FULL : review ? Mode.ANONYMOUS : Mode.HIDDEN;
-        var relationship = lookup.apply((String) row.get("author_id"));
+        PostRelationshipClient.Relationship relationship;
+        try {
+            relationship = lookup.apply((String) row.get("author_id"));
+        } catch (PostPayloadFailure failure) {
+            throw failure;
+        } catch (RuntimeException failure) {
+            throw new PostPayloadFailure(503, "SERVICE_UNAVAILABLE", "Cannot verify the relationship right now, please retry");
+        }
         if (relationship == null) {
             throw new PostPayloadFailure(503, "SERVICE_UNAVAILABLE", "Cannot verify the relationship right now, please retry");
         }
