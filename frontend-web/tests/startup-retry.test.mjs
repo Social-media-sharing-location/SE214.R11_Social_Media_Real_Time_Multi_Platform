@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { test } from 'node:test';
-import { ApiClient, ApiError, SessionChangedError } from '../src/lib/api-client.ts';
+import { ApiClient, ApiError, DEFAULT_MAX_STARTUP_WAIT_MS, SessionChangedError } from '../src/lib/api-client.ts';
 
 const session = { accountId: 'user-1', email: 'one@example.test', accessToken: 'access', refreshToken: 'refresh' };
 async function fixture(t, handler, options = {}) {
@@ -155,4 +155,8 @@ test('ensureFreshAccessToken refreshes expired/expiring JWTs and skips fresh or 
   assert.equal(calls.length, 1);
   assert.equal(calls[0].path, '/api/auth/refresh');
   assert.equal(client.getSession().accessToken, renewedJwt);
+});
+
+test('default maxStartupWaitMs is capped at 15 seconds so Retry never hangs for minutes', () => {
+  assert.equal(DEFAULT_MAX_STARTUP_WAIT_MS, 15_000);
 });
