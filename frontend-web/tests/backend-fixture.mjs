@@ -310,6 +310,7 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
       reviewCount: summary?.nReview ?? 0,
       priceLevel: p.priceLevel ?? null,
       area: p.area ? { ...p.area } : (p.areaId ? FIXTURE_AREA_BY_ID.get(p.areaId) ?? null : null),
+      ...(p.coverImageUrl ? { coverImageUrl: p.coverImageUrl } : {}),
     };
   };
   const repliesForReview = reviewId =>
@@ -510,6 +511,7 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
   const canViewPost = (post, uid) => !isBlockedEitherWay(post.authorId, uid) && (post.authorId === uid || post.privacy === 'PUBLIC' || post.privacy === 'FRIENDS' && friends(uid).includes(post.authorId) || post.privacy === 'CUSTOM' && post.customAudienceUserIds.includes(uid));
   const visibleTo = (post, uid) => canViewPost(post, uid);
   const canViewProposalMedia = (uploadId, uid) => state.placeProposals.some(p => p.imageIds.includes(uploadId) && (p.proposerId === uid || isAdmin(uid)));
+  const canViewPlaceCoverMedia = (uploadUrl, uid) => Boolean(uid) && state.places.some(p => ((p.recordStatus || 'ACTIVE') === 'ACTIVE' || p.mergedIntoPlaceId || p.relocatedToPlaceId) && p.coverImageUrl === uploadUrl);
   const requireIdempotencyKey = key => {
     valid(typeof key === 'string' && key.trim().length > 0 && key.length <= 128, 'Idempotency-Key phải dài 1–128 ký tự', 400, 'INVALID_REQUEST');
     return key;
@@ -1700,6 +1702,9 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
           resolved = { address: proposal.address.trim(), latitude: normalizeZero(proposal.latitude), longitude: normalizeZero(proposal.longitude) };
         }
         // One synchronous fixture mutation, not evidence of PostgreSQL transaction atomicity.
+        const firstCoverUpload = proposal.imageIds?.length
+          ? state.uploads.find(item => item.id === proposal.imageIds[0])
+          : null;
         const place = {
           id: id('place'),
           proposalId: proposal.id,
@@ -1707,6 +1712,7 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
           primaryCategoryId: proposal.primaryCategoryId,
           secondaryCategoryIds: [...proposal.secondaryCategoryIds],
           imageIds: [...proposal.imageIds],
+          coverImageUrl: firstCoverUpload?.url ?? null,
           address: resolved.address,
           latitude: resolved.latitude,
           longitude: resolved.longitude,
@@ -1860,7 +1866,7 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
       if (method === 'GET') {
         if (upload.purpose === 'POST') {
           const linked = state.posts.filter(post => post.mediaUrls.includes(upload.url));
-          valid(upload.ownerId === actor || linked.some(post => canViewPost(post, actor)) || canViewProposalMedia(upload.id, actor), 'Media not found', 404);
+          valid(upload.ownerId === actor || linked.some(post => canViewPost(post, actor)) || canViewProposalMedia(upload.id, actor) || canViewPlaceCoverMedia(upload.url, actor), 'Media not found', 404);
         }
         return upload;
       }
@@ -2940,7 +2946,7 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
       if (/^\/api\/media\/[^/]+\/content\/[^/]+$/.test(path) && method === 'GET') {
         const upload = state.uploads.find(item => item.url === path); valid(upload, 'Media not found', 404);
         const linked = state.posts.filter(post => post.mediaUrls.includes(path));
-        valid(upload.ownerId === actor && !linked.length || linked.some(post => canViewPost(post, actor)) || canViewProposalMedia(upload.id, actor), 'Media is not visible to this account', 403);
+        valid(upload.ownerId === actor && !linked.length || linked.some(post => canViewPost(post, actor)) || canViewProposalMedia(upload.id, actor) || canViewPlaceCoverMedia(upload.url, actor), 'Media is not visible to this account', 403);
         entry.status = 200; entry.actor = actor;
         res.writeHead(200, { 'Content-Type': upload.contentType, 'Cache-Control': 'private, no-store' }); res.end(png); return;
       }

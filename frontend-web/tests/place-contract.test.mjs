@@ -22,6 +22,7 @@ import {
   parseReviewRatingSummary,
   priceLevelLabel,
   priceLevelShortLabel,
+  resolveVisiblePlaceCoverImageUrl,
 } from '../src/lib/place-contract.ts';
 
 test('AT-43 buildGoogleMapsDirectionsUrl produces exact Google Maps URL and normalizes -0 and small exponents', () => {
@@ -80,6 +81,25 @@ test('parsePlaceDetail accepts valid Place with coords or both-null coords and r
   assert.deepEqual(parsePlaceDetail({ ...valid, priceLevel: null, area: null }), { ...valid, priceLevel: null, area: null });
   assert.equal(parsePlaceDetail({ ...valid, priceLevel: 'CHEAP' }), null);
   assert.equal(parsePlaceDetail({ ...valid, area: { id: '' } }), null);
+
+  assert.deepEqual(
+    parsePlaceDetail({ ...valid, coverImageUrl: '/api/media/m-1/content/media.jpg' }),
+    { ...valid, coverImageUrl: '/api/media/m-1/content/media.jpg' },
+  );
+  assert.deepEqual(
+    parsePlaceDetail({ ...valid, coverImageUrl: 'https://cdn.example.test/cover.jpg' }),
+    { ...valid, coverImageUrl: 'https://cdn.example.test/cover.jpg' },
+  );
+  assert.deepEqual(parsePlaceDetail({ ...valid, coverImageUrl: null }), { ...valid, coverImageUrl: null });
+  assert.equal(parsePlaceDetail({ ...valid, coverImageUrl: 'javascript:alert(1)' }), null);
+  assert.equal(parsePlaceDetail({ ...valid, coverImageUrl: '   ' }), null);
+  assert.equal(parsePlaceDetail({ ...valid, coverImageUrl: '/etc/passwd' }), null);
+
+  assert.equal(resolveVisiblePlaceCoverImageUrl('/api/media/m-1/content/media.jpg', true), '/api/media/m-1/content/media.jpg');
+  assert.equal(resolveVisiblePlaceCoverImageUrl('/api/media/m-1/content/media.jpg', false), null);
+  assert.equal(resolveVisiblePlaceCoverImageUrl('https://cdn.example.test/cover.jpg', false), 'https://cdn.example.test/cover.jpg');
+  assert.equal(resolveVisiblePlaceCoverImageUrl('javascript:alert(1)', true), null);
+  assert.equal(resolveVisiblePlaceCoverImageUrl(null, true), null);
 });
 
 test('parsePlaceRating enforces PB-02 rating/nReview invariant', () => {

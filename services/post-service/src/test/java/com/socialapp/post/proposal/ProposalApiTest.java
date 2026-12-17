@@ -44,8 +44,8 @@ class ProposalApiTest {
         if (!postgres()) {
         jdbc.execute("create table categories(id varchar primary key)");
         jdbc.execute("insert into categories values ('cafe'),('food')");
-        jdbc.execute("create table places(id varchar primary key)");
-        jdbc.execute("create table place_proposals(id varchar primary key,proposer_id varchar,name varchar,primary_category_id varchar references categories(id),address varchar,latitude double precision,longitude double precision,status varchar default 'PENDING',place_id varchar references places(id),rejection_reason varchar,created_at timestamp with time zone default current_timestamp)");
+        jdbc.execute("create table places(id varchar primary key,cover_image_url varchar)");
+        jdbc.execute("create table place_proposals(id varchar primary key,proposer_id varchar,name varchar,primary_category_id varchar references categories(id),address varchar,latitude double precision,longitude double precision,cover_image_url varchar,status varchar default 'PENDING',place_id varchar references places(id),rejection_reason varchar,created_at timestamp with time zone default current_timestamp)");
         jdbc.execute("create table proposal_images(proposal_id varchar references place_proposals(id),media_id varchar, primary key(proposal_id,media_id))");
         jdbc.execute("create table place_proposal_secondary_categories(proposal_id varchar references place_proposals(id),category_id varchar references categories(id),primary key(proposal_id,category_id))");
         jdbc.execute("create table post_idempotency(actor_id varchar,operation varchar,request_key varchar,request_hash varchar(128),response_status int,response_body jsonb,primary key(actor_id,operation,request_key))");
@@ -208,6 +208,22 @@ class ProposalApiTest {
         CurrentUserContext.setForTests("admin-role",List.of("USER"," ROLE_ADMIN "));
         assertThat(service.pending(0,20)).containsExactly(p);
         assertThat(service.get(p.id())).isEqualTo(p);
+    }
+
+    @Test void persistsFirstSubmittedImageUrlAsProposalCoverEvenWhenSecondSortsEarlier() {
+        when(media.get("z-first")).thenReturn(ApiResponse.success(
+                new ProposalMediaClient.Media("z-first", "alice", "image/jpeg", "/api/media/z-first/content/media.jpg")));
+        when(media.get("a-second")).thenReturn(ApiResponse.success(
+                new ProposalMediaClient.Media("a-second", "alice", "image/png", "/api/media/a-second/content/media.png")));
+        var created = create(request("Quán có bìa", 10.77, 106.70, List.of("z-first", "a-second")));
+        assertThat(jdbc.queryForObject("select cover_image_url from place_proposals where id=?", String.class, created.id()))
+                .isEqualTo("/api/media/z-first/content/media.jpg");
+
+        when(media.get("bad-url")).thenReturn(ApiResponse.success(
+                new ProposalMediaClient.Media("bad-url", "alice", "image/png", "javascript:alert(1)")));
+        var sanitized = create(request("Quán URL lạ", 10.77, 106.70, List.of("bad-url")));
+        assertThat(jdbc.queryForObject("select cover_image_url from place_proposals where id=?", String.class, sanitized.id()))
+                .isNull();
     }
 
 }

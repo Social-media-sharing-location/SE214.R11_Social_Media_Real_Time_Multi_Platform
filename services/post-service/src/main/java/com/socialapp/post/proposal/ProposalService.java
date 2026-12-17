@@ -39,11 +39,11 @@ public class ProposalService {
             var replay = cached(previous.get(0), payload);
             if (replay != null) return replay;
         }
-        checkImages(request, actor);
-        return new TransactionTemplate(transactionManager).execute(status -> persist(request, key, actor, payload));
+        String coverImageUrl = checkImages(request, actor);
+        return new TransactionTemplate(transactionManager).execute(status -> persist(request, key, actor, payload, coverImageUrl));
     }
 
-    private ProposalView persist(ProposalRequest request, String key, String actor, String payload) {
+    private ProposalView persist(ProposalRequest request, String key, String actor, String payload, String coverImageUrl) {
         // Serialize concurrent retries through the existing actor/operation/key primary key.
         jdbc.update("insert into post_idempotency(actor_id,operation,request_key,request_hash) values (?,?,?,?) on conflict do nothing",
                 actor, "create-proposal", key, payload);
@@ -54,8 +54,8 @@ public class ProposalService {
         checkCategory(request.primaryCategoryId());
         if (request.secondaryCategoryIds() != null) request.secondaryCategoryIds().forEach(this::checkCategory);
         String id = UUID.randomUUID().toString();
-        jdbc.update("insert into place_proposals(id,proposer_id,name,primary_category_id,address,latitude,longitude,status) values (?,?,?,?,?,?,?,'PENDING')",
-                id, actor, request.name().trim(), request.primaryCategoryId(), request.address() == null ? null : request.address().trim(), request.latitude(), request.longitude());
+        jdbc.update("insert into place_proposals(id,proposer_id,name,primary_category_id,address,latitude,longitude,cover_image_url,status) values (?,?,?,?,?,?,?,?,'PENDING')",
+                id, actor, request.name().trim(), request.primaryCategoryId(), request.address() == null ? null : request.address().trim(), request.latitude(), request.longitude(), coverImageUrl);
         for (String imageId : request.imageIds()) jdbc.update("insert into proposal_images(proposal_id,media_id) values (?,?)", id, imageId);
         if (request.secondaryCategoryIds() != null) for (String category : request.secondaryCategoryIds())
             jdbc.update("insert into place_proposal_secondary_categories(proposal_id,category_id) values (?,?)", id, category);
@@ -73,8 +73,10 @@ public class ProposalService {
         catch (JsonProcessingException ex) { throw new IllegalStateException(ex); }
     }
 
-    private void checkImages(ProposalRequest request, String actor) {
-        for (String imageId : request.imageIds()) {
+    private String checkImages(ProposalRequest request, String actor) {
+        String coverImageUrl = null;
+        for (int i = 0; i < request.imageIds().size(); i++) {
+            String imageId = request.imageIds().get(i);
             ProposalMediaClient.Media image;
             try {
                 var response = media.get(imageId);
@@ -92,7 +94,21 @@ public class ProposalService {
                 throw failure(HttpStatus.UNPROCESSABLE_ENTITY, "INVALID_MEDIA", "Đề xuất chỉ nhận ảnh đã tải lên hợp lệ");
             if (!actor.equals(image.ownerId()))
                 throw failure(HttpStatus.FORBIDDEN, "FORBIDDEN", "Bạn không có quyền sử dụng ảnh này");
+            if (i == 0) {
+                coverImageUrl = normalizeCoverImageUrl(image.url());
+            }
         }
+        return coverImageUrl;
+    }
+
+    private static String normalizeCoverImageUrl(String raw) {
+        if (raw == null) return null;
+        String trimmed = raw.trim();
+        if (trimmed.isEmpty() || trimmed.length() > 2048) return null;
+        if (trimmed.startsWith("/api/media/") || trimmed.startsWith("https://") || trimmed.startsWith("http://")) {
+            return trimmed;
+        }
+        return null;
     }
 
     @Transactional(readOnly = true)

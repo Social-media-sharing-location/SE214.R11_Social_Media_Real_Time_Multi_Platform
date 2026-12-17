@@ -11,6 +11,7 @@ import {
   categoryDisplayName,
   parsePlacePage,
   priceLevelLabel,
+  resolveVisiblePlaceCoverImageUrl,
   type PlaceAreaSummary,
   type PlaceDetail,
   type PlacePage,
@@ -35,6 +36,7 @@ import {
   type AmenityDefinition,
 } from "@/lib/place-filter-contract";
 import { PROPOSAL_CATEGORIES } from "@/lib/proposal-contract";
+import { SecureImage } from "./secure-media";
 import { useSocial } from "./social-provider";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
@@ -96,7 +98,12 @@ function placeCategoryVisual(categoryId: string) {
   }
 }
 
-function renderPlaceCard(place: PlaceDetail, locale: Locale, t: (key: CopyKey, params?: Record<string, string | number>) => string) {
+function renderPlaceCard(
+  place: PlaceDetail,
+  locale: Locale,
+  t: (key: CopyKey, params?: Record<string, string | number>) => string,
+  authenticated: boolean,
+) {
   const directionsUrl = buildGoogleMapsDirectionsUrl(place.location.latitude, place.location.longitude);
   const primaryLabel = categoryDisplayName(place.primaryCategoryId, locale, place.primaryCategory?.name);
   const secondaryItems = place.secondaryCategoryIds.map(id => {
@@ -106,6 +113,7 @@ function renderPlaceCard(place: PlaceDetail, locale: Locale, t: (key: CopyKey, p
   const hasScore = typeof place.rating === "number" && Number.isFinite(place.rating);
   const isClosed = place.businessStatus !== "ACTIVE";
   const { Icon: CategoryIcon, gradient, iconBg, iconColor } = placeCategoryVisual(place.primaryCategoryId);
+  const coverUrl = resolveVisiblePlaceCoverImageUrl(place.coverImageUrl, authenticated);
 
   return (
     <div key={place.id} className="bento-shell">
@@ -113,6 +121,29 @@ function renderPlaceCard(place: PlaceDetail, locale: Locale, t: (key: CopyKey, p
         data-testid={`place-card-${place.id}`}
         className="bento-core overflow-hidden flex flex-col justify-between h-full min-w-0"
       >
+        {coverUrl && (
+          <Link
+            href={`/places/${encodeURIComponent(place.id)}`}
+            data-testid={`place-card-cover-${place.id}`}
+            className="block relative h-40 w-full overflow-hidden border-b"
+            style={{ backgroundColor: "var(--surface-subtle)", borderColor: "var(--border-subtle)" }}
+          >
+            {coverUrl.startsWith("/api/media/") ? (
+              <SecureImage
+                src={coverUrl}
+                alt={place.name}
+                className="h-40 w-full object-cover"
+              />
+            ) : (
+              <img
+                src={coverUrl}
+                alt={place.name}
+                loading="lazy"
+                className="h-40 w-full object-cover"
+              />
+            )}
+          </Link>
+        )}
         {/* Warm Category Header Strip */}
         <div
           className="px-4 py-3 flex items-center justify-between gap-2 border-b"
@@ -277,6 +308,10 @@ export function PlaceDiscovery({
 }) {
   const social = useSocial();
   const { locale, t } = safeLocale(social);
+  const authenticated = Boolean(
+    (social as { session?: unknown } | null | undefined)?.session ??
+      (typeof api.getSession === "function" ? api.getSession() : null),
+  );
 
   const [searchInput, setSearchInput] = useState("");
   const [appliedQuery, setAppliedQuery] = useState("");
@@ -1202,7 +1237,7 @@ export function PlaceDiscovery({
 
       {readyData && readyData.content.length > 0 && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 min-w-0">
-          {readyData.content.map(place => renderPlaceCard(place, locale, t))}
+          {readyData.content.map(place => renderPlaceCard(place, locale, t, authenticated))}
         </div>
       )}
 

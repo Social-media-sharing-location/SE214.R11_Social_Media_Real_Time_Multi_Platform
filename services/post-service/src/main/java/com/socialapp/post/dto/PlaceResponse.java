@@ -18,13 +18,14 @@ public record PlaceResponse(String id, String name, String primaryCategoryId,
                             @JsonInclude(JsonInclude.Include.NON_NULL) String mergedIntoPlaceId,
                             @JsonInclude(JsonInclude.Include.NON_NULL) String relocatedToPlaceId,
                             @JsonInclude(JsonInclude.Include.ALWAYS) String priceLevel,
-                            @JsonInclude(JsonInclude.Include.ALWAYS) Area area) {
+                            @JsonInclude(JsonInclude.Include.ALWAYS) Area area,
+                            @JsonInclude(JsonInclude.Include.NON_NULL) String coverImageUrl) {
     public PlaceResponse(String id, String name, String primaryCategoryId,
                          List<String> secondaryCategoryIds, String businessStatus,
                          String recordStatus, Location location,
                          Category primaryCategory, List<Category> secondaryCategories) {
         this(id, name, primaryCategoryId, secondaryCategoryIds, businessStatus, recordStatus,
-                location, primaryCategory, secondaryCategories, null, 0, null, null, null, null);
+                location, primaryCategory, secondaryCategories, null, 0, null, null, null, null, null);
     }
 
     public PlaceResponse(String id, String name, String primaryCategoryId,
@@ -33,7 +34,7 @@ public record PlaceResponse(String id, String name, String primaryCategoryId,
                          Category primaryCategory, List<Category> secondaryCategories,
                          Double rating, int reviewCount) {
         this(id, name, primaryCategoryId, secondaryCategoryIds, businessStatus, recordStatus,
-                location, primaryCategory, secondaryCategories, rating, reviewCount, null, null, null, null);
+                location, primaryCategory, secondaryCategories, rating, reviewCount, null, null, null, null, null);
     }
 
     public PlaceResponse(String id, String name, String primaryCategoryId,
@@ -43,7 +44,19 @@ public record PlaceResponse(String id, String name, String primaryCategoryId,
                          Double rating, int reviewCount,
                          String priceLevel, Area area) {
         this(id, name, primaryCategoryId, secondaryCategoryIds, businessStatus, recordStatus,
-                location, primaryCategory, secondaryCategories, rating, reviewCount, null, null, priceLevel, area);
+                location, primaryCategory, secondaryCategories, rating, reviewCount, null, null, priceLevel, area, null);
+    }
+
+    public PlaceResponse(String id, String name, String primaryCategoryId,
+                         List<String> secondaryCategoryIds, String businessStatus,
+                         String recordStatus, Location location,
+                         Category primaryCategory, List<Category> secondaryCategories,
+                         Double rating, int reviewCount,
+                         String mergedIntoPlaceId, String relocatedToPlaceId,
+                         String priceLevel, Area area) {
+        this(id, name, primaryCategoryId, secondaryCategoryIds, businessStatus, recordStatus,
+                location, primaryCategory, secondaryCategories, rating, reviewCount,
+                mergedIntoPlaceId, relocatedToPlaceId, priceLevel, area, null);
     }
 
     @JsonInclude(JsonInclude.Include.ALWAYS)

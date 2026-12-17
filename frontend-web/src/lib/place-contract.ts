@@ -43,6 +43,7 @@ export type PlaceDetail = {
   reviewCount?: number;
   priceLevel?: PlacePriceLevel | null;
   area?: PlaceAreaSummary | null;
+  coverImageUrl?: string | null;
 };
 
 export type PlaceRating = {
@@ -380,6 +381,26 @@ function parseCategorySummary(value: unknown): PlaceCategorySummary | null {
   return { id: value.id, name: value.name };
 }
 
+function isSafePlaceCoverImageUrl(value: unknown): value is string {
+  if (typeof value !== "string") return false;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 2048 || /[\u0000-\u001f\u007f\s]/.test(trimmed)) return false;
+  if (trimmed.startsWith("/api/media/")) return true;
+  return /^https?:\/\//i.test(trimmed);
+}
+
+export function resolveVisiblePlaceCoverImageUrl(
+  coverImageUrl: string | null | undefined,
+  authenticated: boolean,
+): string | null {
+  if (!isSafePlaceCoverImageUrl(coverImageUrl)) return null;
+  const trimmed = coverImageUrl.trim();
+  if (trimmed.startsWith("/api/media/")) {
+    return authenticated ? trimmed : null;
+  }
+  return trimmed;
+}
+
 export function parsePlaceDetail(value: unknown): PlaceDetail | null {
   if (!isPlainObject(value)) return null;
   const {
@@ -396,6 +417,7 @@ export function parsePlaceDetail(value: unknown): PlaceDetail | null {
     reviewCount,
     priceLevel,
     area,
+    coverImageUrl,
   } = value;
   if (!isNonBlankString(id) || !isNonBlankString(name) || !isNonBlankString(primaryCategoryId)) {
     return null;
@@ -485,6 +507,15 @@ export function parsePlaceDetail(value: unknown): PlaceDetail | null {
       const parsedArea = parsePlaceAreaSummary(area);
       if (!parsedArea) return null;
       parsed.area = parsedArea;
+    }
+  }
+  if (coverImageUrl !== undefined) {
+    if (coverImageUrl === null) {
+      parsed.coverImageUrl = null;
+    } else if (isSafePlaceCoverImageUrl(coverImageUrl)) {
+      parsed.coverImageUrl = coverImageUrl.trim();
+    } else {
+      return null;
     }
   }
 

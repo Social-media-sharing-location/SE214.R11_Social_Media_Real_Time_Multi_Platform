@@ -1131,3 +1131,42 @@ test('SE214-77: PlaceDetail renders priceLevel and area badges when present and 
   assert.equal(nullNodes.find(n => n.props?.['data-testid'] === 'place-detail-price'), undefined);
   assert.equal(nullNodes.find(n => n.props?.['data-testid'] === 'place-detail-area'), undefined);
 });
+
+test('PlaceDetail renders coverImageUrl via SecureImage when authenticated, hides private media for guest, and omits when absent', async () => {
+  const responderFor = coverImageUrl => async path => {
+    if (path === '/api/places/p-cover') return { ...PLACE_A, id: 'p-cover', coverImageUrl };
+    if (path.endsWith('/rating')) return { placeId: 'p-cover', rating: null, nReview: 0, summaryVersion: 1 };
+    if (path.includes('/posts')) return { content: [], page: 0, size: 20, totalElements: 0, totalPages: 0, last: true };
+    throw new Error('Not found');
+  };
+
+  const authed = mountPlaceDetail({
+    session: { accessToken: 'tok', user: { id: 'u-1' } },
+    responder: responderFor('/api/media/cover-hero/content/media.png'),
+  });
+  authed.render('p-cover');
+  await tick();
+  const authedNodes = authed.render('p-cover');
+  const coverBox = authedNodes.find(n => n.props?.['data-testid'] === 'place-detail-cover');
+  assert.ok(coverBox, 'renders place-detail-cover for authenticated /api/media cover');
+  const secureImg = flatten(coverBox).find(n => n.type === 'SecureImage');
+  assert.equal(secureImg?.props?.src, '/api/media/cover-hero/content/media.png');
+
+  const guestPrivate = mountPlaceDetail({
+    session: null,
+    responder: responderFor('/api/media/cover-hero/content/media.png'),
+  });
+  guestPrivate.render('p-cover');
+  await tick();
+  assert.equal(guestPrivate.render('p-cover').find(n => n.props?.['data-testid'] === 'place-detail-cover'), undefined);
+
+  const guestPublic = mountPlaceDetail({
+    session: null,
+    responder: responderFor('https://cdn.example.test/hero.jpg'),
+  });
+  guestPublic.render('p-cover');
+  await tick();
+  const publicBox = guestPublic.render('p-cover').find(n => n.props?.['data-testid'] === 'place-detail-cover');
+  assert.ok(publicBox);
+  assert.equal(flatten(publicBox).find(n => n.type === 'img')?.props?.src, 'https://cdn.example.test/hero.jpg');
+});

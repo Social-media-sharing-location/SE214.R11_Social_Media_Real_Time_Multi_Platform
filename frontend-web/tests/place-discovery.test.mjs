@@ -77,7 +77,7 @@ const DEFAULT_AMENITIES_RESPONSE = placeFilterContract.CANONICAL_AMENITY_OPTIONS
 
 const DEFAULT_AREAS_RESPONSE = [...placeFilterContract.CANONICAL_AREA_OPTIONS];
 
-function mountPlaceDiscovery({ responder, amenitiesResponder, areasResponder, locale = 'vi' } = {}) {
+function mountPlaceDiscovery({ responder, amenitiesResponder, areasResponder, locale = 'vi', session = null } = {}) {
   const slots = [];
   const effects = [];
   const calls = [];
@@ -138,7 +138,10 @@ function mountPlaceDiscovery({ responder, amenitiesResponder, areasResponder, lo
         if (name === 'next/link') return { __esModule: true, default: 'a' };
         if (name === '@/lib/api-client') return { api: { request: async () => ({}) }, ApiError: apiClient.ApiError, SessionChangedError: apiClient.SessionChangedError };
         if (name === './social-provider' || name === '@/components/social-provider') {
-          return { useSocial: () => ({ locale, setLocale() {} }) };
+          return { useSocial: () => ({ session, locale, setLocale() {} }) };
+        }
+        if (name === './secure-media' || name === '@/components/secure-media') {
+          return { SecureImage: 'SecureImage' };
         }
         if (name === '@/lib/i18n') return i18n;
         if (name === '@/lib/place-contract') return placeContract;
@@ -620,4 +623,38 @@ test('PlaceDiscovery builds multi-select priceLevels and areaIds queries, remove
   await tick();
   h.render();
   assert.equal(h.calls.at(-1).path, '/api/places?page=0&size=12');
+});
+
+test('PlaceDiscovery renders cover image on cards for authenticated /api/media and public https URLs, and omits when unavailable', async () => {
+  const placesWithCovers = [
+    { ...SAMPLE_PLACES[0], coverImageUrl: '/api/media/cover-1/content/media.jpg' },
+    { ...SAMPLE_PLACES[1], id: 'place-public-cover', coverImageUrl: 'https://cdn.example.test/place.jpg' },
+    { ...SAMPLE_PLACES[1], id: 'place-no-cover', coverImageUrl: null },
+  ];
+
+  // Guest hides /api/media cover (no 401/broken skeleton) but renders public https cover.
+  const guest = mountPlaceDiscovery({ responder: async () => pageOf(placesWithCovers) });
+  guest.render();
+  await tick();
+  guest.render();
+  assert.equal(guest.byTestId('place-card-cover-place-cafe-high'), undefined);
+  const guestPublicCover = guest.byTestId('place-card-cover-place-public-cover');
+  assert.ok(guestPublicCover);
+  const guestImg = flatten(guestPublicCover).find(n => n.type === 'img');
+  assert.equal(guestImg?.props?.src, 'https://cdn.example.test/place.jpg');
+  assert.equal(guest.byTestId('place-card-cover-place-no-cover'), undefined);
+
+  // Authenticated viewer renders SecureImage for /api/media cover.
+  const authed = mountPlaceDiscovery({
+    session: { accessToken: 'tok', user: { id: 'u-1' } },
+    responder: async () => pageOf(placesWithCovers),
+  });
+  authed.render();
+  await tick();
+  authed.render();
+  const authedPrivateCover = authed.byTestId('place-card-cover-place-cafe-high');
+  assert.ok(authedPrivateCover);
+  const secureImg = flatten(authedPrivateCover).find(n => n.type === 'SecureImage');
+  assert.equal(secureImg?.props?.src, '/api/media/cover-1/content/media.jpg');
+  assert.equal(authed.byTestId('place-card-cover-place-no-cover'), undefined);
 });

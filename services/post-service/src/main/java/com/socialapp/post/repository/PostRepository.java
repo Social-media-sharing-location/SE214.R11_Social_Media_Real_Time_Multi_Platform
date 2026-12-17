@@ -16,6 +16,11 @@ public interface PostRepository extends JpaRepository<Post, String> {
     List<Post> findOwnedMediaPosts(@org.springframework.data.repository.query.Param("url") String url,
             @org.springframework.data.repository.query.Param("ownerId") String ownerId);
 
+    @Query(value = "select exists(select 1 from {h-schema}places p where p.cover_image_url = :url "
+            + "and (p.record_status = 'ACTIVE' or p.merged_into_place_id is not null or p.relocated_to_place_id is not null))",
+            nativeQuery = true)
+    boolean existsVisiblePlaceCoverImage(@Param("url") String url);
+
     @Query(value = "select exists(select 1 from {h-schema}posts where id = :id and post_type is not null)", nativeQuery = true)
     boolean isPlaceLinked(@Param("id") String id);
 

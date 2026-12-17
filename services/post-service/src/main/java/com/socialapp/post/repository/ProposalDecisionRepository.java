@@ -38,9 +38,10 @@ public class ProposalDecisionRepository {
 
     public void approve(Map<String, Object> proposal, String place, JsonNode location, String actor, Instant now) {
         String id = (String) proposal.get("id");
-        jdbc.update("insert into " + schema + "places(id,name,primary_category_id,address,latitude,longitude,created_at,updated_at) values (?,?,?,?,?,?,?,?)",
+        jdbc.update("insert into " + schema + "places(id,name,primary_category_id,address,latitude,longitude,cover_image_url,created_at,updated_at) values (?,?,?,?,?,?,?,?,?)",
                 place, proposal.get("name"), proposal.get("primary_category_id"), location.get("address").textValue(),
-                location.get("latitude").doubleValue(), location.get("longitude").doubleValue(), Timestamp.from(now), Timestamp.from(now));
+                location.get("latitude").doubleValue(), location.get("longitude").doubleValue(),
+                proposal.get("cover_image_url"), Timestamp.from(now), Timestamp.from(now));
         jdbc.update("insert into " + schema + "place_secondary_categories(place_id,category_id) select ?,category_id from "
                 + schema + "place_proposal_secondary_categories where proposal_id=?", place, id);
         jdbc.update("update " + schema + "place_proposals set status='APPROVED',place_id=?,address=?,latitude=?,longitude=?,decided_at=?,decided_by=? where id=?",

@@ -560,6 +560,38 @@ class ProposalDecisionPostgresTest {
                 .isEqualTo("proposer-1");
     }
 
+    @Test
+    void approvalCopiesFirstProposalImageUrlToPlaceAndExposesCoverImageUrl() throws Exception {
+        ProposalMediaClient propMedia = mock(ProposalMediaClient.class);
+        String firstCoverUrl = "/api/media/z-cover/content/media.png";
+        String secondUrl = "/api/media/a-extra/content/media.jpg";
+        when(propMedia.get("z-cover")).thenReturn(ApiResponse.success(
+                new ProposalMediaClient.Media("z-cover", "proposer-1", "image/png", firstCoverUrl)));
+        when(propMedia.get("a-extra")).thenReturn(ApiResponse.success(
+                new ProposalMediaClient.Media("a-extra", "proposer-1", "image/jpeg", secondUrl)));
+        ProposalService propService = new ProposalService(jdbc, propMedia, mapper, tx.getTransactionManager());
+
+        CurrentUserContext.setForTests("proposer-1", List.of("USER"));
+        ProposalView created = propService.create(
+                new ProposalRequest("Roastery Cover", "cafe", List.of(), List.of("z-cover", "a-extra"), "12 Nguyễn Huệ", 10.77, 106.70),
+                "cover-proposal-key");
+
+        CurrentUserContext.setForTests("admin", List.of("ADMIN"));
+        when(accounts.get("admin")).thenReturn(ApiResponse.success(
+                new PostAccountClient.Account("admin", "ACTIVE", List.of("ADMIN"))));
+        String placeId = service.decide(created.id(), approve(), "cover-approve-key").path("placeId").asText();
+
+        var placeRead = new com.socialapp.post.repository.PlaceReadRepository(jdbc, schema);
+        var loaded = placeRead.findVisibleById(placeId).orElseThrow();
+        assertThat(loaded.coverImageUrl()).isEqualTo(firstCoverUrl);
+        var listed = placeRead.searchVisible(List.of("Roastery"), null, org.springframework.data.domain.PageRequest.of(0, 10));
+        assertThat(listed.getContent()).singleElement().satisfies(p -> assertThat(p.coverImageUrl()).isEqualTo(firstCoverUrl));
+
+        // Legacy proposal without cover_image_url still approves cleanly with null coverImageUrl.
+        String legacyPlaceId = decide();
+        assertThat(placeRead.findVisibleById(legacyPlaceId).orElseThrow().coverImageUrl()).isNull();
+    }
+
     private void race(Callable<Integer> first, Callable<Integer> second) throws Exception {
         var executor = Executors.newFixedThreadPool(2);
         var ready = new CountDownLatch(2);
