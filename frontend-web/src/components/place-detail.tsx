@@ -119,6 +119,8 @@ function renderPlacePostCard(
     t: (key: CopyKey, params?: Record<string, string | number>) => string;
     savedIds: readonly string[];
     savingPostId: string | null;
+    failedImageUrls?: ReadonlySet<string>;
+    onImageError?: (url: string) => void;
     onToggleSave?: (postId: string) => void;
     submitRating?: (
       reviewId: string,
@@ -141,6 +143,8 @@ function renderPlacePostCard(
     t,
     savedIds,
     savingPostId,
+    failedImageUrls,
+    onImageError,
     onToggleSave,
     submitRating,
     onRated,
@@ -236,12 +240,24 @@ function renderPlacePostCard(
                   alt={`Ảnh bài viết của ${authorLabel}`}
                   className="h-36 w-full rounded-xl border border-border object-cover"
                 />
+              ) : failedImageUrls?.has(url) ? (
+                <div
+                  key={`${post.postId}-media-${index}`}
+                  data-testid="place-post-media-fallback"
+                  role="img"
+                  aria-label={isEn ? "Image unavailable" : "Không hiển thị được ảnh"}
+                  className="flex h-36 w-full items-center justify-center rounded-xl border border-border px-3 text-center text-xs text-muted-foreground"
+                  style={{ backgroundColor: "var(--surface-subtle)" }}
+                >
+                  {isEn ? "Image unavailable" : "Không hiển thị được ảnh"}
+                </div>
               ) : (
                 <img
                   key={`${post.postId}-media-${index}`}
                   src={url}
                   alt={`Ảnh bài viết của ${authorLabel}`}
                   className="h-36 w-full rounded-xl border border-border object-cover"
+                  onError={() => onImageError?.(url)}
                 />
               ),
             )}
@@ -389,6 +405,15 @@ export function PlaceDetail({
   const [ratingReload, setRatingReload] = useState(0);
   const [postsReload, setPostsReload] = useState(0);
   const [savingPostId, setSavingPostId] = useState<string | null>(null);
+  const [failedImageUrls, setFailedImageUrls] = useState<ReadonlySet<string>>(() => new Set());
+  const markImageFailed = (url: string) => {
+    setFailedImageUrls(prev => {
+      if (prev.has(url)) return prev;
+      const next = new Set(prev);
+      next.add(url);
+      return next;
+    });
+  };
   const [rawFanpageState, setFanpageState] = useState<OfficialFanpageLoadState | null>(null);
   const [rawFanpageMode, setFanpageMode] = useState<{
     scopeKey: string;
@@ -779,7 +804,7 @@ export function PlaceDetail({
     <div className="space-y-5 pb-8 min-w-0">
       <section className="bento-shell" aria-label={isEn ? "Place overview" : "Thông tin địa điểm"}>
         <div className="bento-core relative overflow-hidden">
-          {coverUrl && (
+          {coverUrl && !failedImageUrls.has(coverUrl) && (
             <div
               data-testid="place-detail-cover"
               className="relative h-52 sm:h-64 w-full overflow-hidden border-b"
@@ -796,6 +821,7 @@ export function PlaceDetail({
                   src={coverUrl}
                   alt={place.name}
                   className="h-full w-full object-cover"
+                  onError={() => markImageFailed(coverUrl)}
                 />
               )}
             </div>
@@ -1248,6 +1274,8 @@ export function PlaceDetail({
                 t,
                 savedIds,
                 savingPostId,
+                failedImageUrls,
+                onImageError: markImageFailed,
                 onToggleSave:
                   authenticated && !isFanpageMode && canToggleSave
                     ? (postId: string) => {
