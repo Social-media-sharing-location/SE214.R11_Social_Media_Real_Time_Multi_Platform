@@ -82,7 +82,7 @@ class PostDownstreamResilienceTest {
         var amenitiesFeign = feignProps.getConfig().get("fanpageAmenitiesClient");
         assertThat(defaultFeign).isNotNull();
         assertThat(defaultFeign.getConnectTimeout()).isEqualTo(3000);
-        assertThat(defaultFeign.getReadTimeout()).isEqualTo(6000);
+        assertThat(defaultFeign.getReadTimeout()).isEqualTo(10000);
         assertThat(amenitiesFeign).isNotNull();
         assertThat(amenitiesFeign.getReadTimeout()).isEqualTo(3000);
 
@@ -95,7 +95,7 @@ class PostDownstreamResilienceTest {
         TimeLimiterRegistry tlRegistry = TimeLimiterRegistry.of(tlConfigs);
 
         assertThat(tlRegistry.getDefaultConfig().getTimeoutDuration())
-                .isEqualTo(Duration.ofSeconds(7))
+                .isEqualTo(Duration.ofSeconds(11))
                 .isGreaterThan(Duration.ofMillis(defaultFeign.getReadTimeout()));
         assertThat(tlRegistry.getConfiguration("fanpageAmenitiesClient"))
                 .isPresent()

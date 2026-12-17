@@ -11,7 +11,7 @@ spring:
         config:
           default:
             connect-timeout: 3000
-            read-timeout: 6000
+            read-timeout: 10000
           fanpageAmenitiesClient:
             connect-timeout: 3000
             read-timeout: 3000
@@ -101,6 +101,6 @@ resilience4j:
   timelimiter:
     configs:
       default:
-        timeout-duration: 7s
+        timeout-duration: 11s
       fanpageAmenitiesClient:
         timeout-duration: 4s
