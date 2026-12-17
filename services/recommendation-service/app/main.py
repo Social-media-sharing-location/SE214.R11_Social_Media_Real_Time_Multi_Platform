@@ -146,17 +146,18 @@ def create_app(
         stop = Event()
         workers = []
         if settings.kafka_enabled:
-            dispatcher = TopicDispatcher()
-            dispatcher.subscribe(PLACE_MODERATION, proactive.moderation)
-            dispatcher.subscribe(POST_CREATED, proactive.post_created)
-            kafka = ProactiveKafka(
-                settings.kafka_bootstrap_servers, dispatcher, proactive.deliver_next, proactive.retry_next
-            )
+            if settings.proactive_recommendations_enabled:
+                dispatcher = TopicDispatcher()
+                dispatcher.subscribe(PLACE_MODERATION, proactive.moderation)
+                dispatcher.subscribe(POST_CREATED, proactive.post_created)
+                kafka = ProactiveKafka(
+                    settings.kafka_bootstrap_servers, dispatcher, proactive.deliver_next, proactive.retry_next
+                )
+                workers.append(asyncio.create_task(asyncio.to_thread(kafka.run, stop)))
+            else:
+                log.info("Proactive recommendation Kafka worker disabled (PROACTIVE_RECOMMENDATIONS_ENABLED=false)")
             outing_worker = OutingNotificationWorker(settings.kafka_bootstrap_servers, OutingOutbox(sessions))
-            workers = [
-                asyncio.create_task(asyncio.to_thread(kafka.run, stop)),
-                asyncio.create_task(asyncio.to_thread(outing_worker.run, stop)),
-            ]
+            workers.append(asyncio.create_task(asyncio.to_thread(outing_worker.run, stop)))
         try:
             yield
         finally:
