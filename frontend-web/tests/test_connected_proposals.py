@@ -41,7 +41,7 @@ async def wait_picker_ready(browser, label="Leaflet location picker ready"):
           const canvas = document.querySelector('[data-testid="proposal-map-canvas"]');
           return canvas?.getAttribute("aria-busy") === "false"
             && canvas?.dataset.mapReady === "true"
-            && canvas.classList.contains("leaflet-container");
+            && (canvas.classList.contains("leaflet-container") || canvas.querySelector(".leaflet-container") !== null);
         })()''',
         label,
     )
