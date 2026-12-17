@@ -338,19 +338,80 @@ export function FanpageHub() {
       )}
 
       {loading && (
-        <p
+        <div
           role="status"
-          className="text-xs px-3 py-2 rounded-full inline-flex self-start"
-          style={{
-            backgroundColor: "var(--surface-subtle)",
-            color: "var(--text-sub)",
-          }}
+          aria-busy="true"
+          data-testid="fanpage-loading-skeleton"
+          className="grid grid-cols-1 md:grid-cols-2 gap-4 min-w-0"
         >
-          {t("fanpage.loading")}
-        </p>
+          <span className="sr-only">{t("fanpage.loading")}</span>
+          {[0, 1, 2, 3].map((idx) => (
+            <div
+              key={idx}
+              aria-hidden="true"
+              className="rounded-2xl border overflow-hidden flex flex-col"
+              style={{
+                backgroundColor: "var(--surface-card)",
+                borderColor: "var(--border-subtle)",
+              }}
+            >
+              <div
+                className="h-20 w-full border-b animate-pulse motion-reduce:animate-none"
+                style={{
+                  backgroundColor: "var(--surface-subtle)",
+                  borderColor: "var(--border-subtle)",
+                }}
+              />
+              <div className="px-4 pb-4 pt-0 flex flex-col gap-3">
+                <div className="relative z-10 flex items-end gap-3 -mt-6">
+                  <div
+                    className="w-12 h-12 rounded-2xl border-2 shrink-0 animate-pulse motion-reduce:animate-none"
+                    style={{
+                      backgroundColor: "var(--surface-tray)",
+                      borderColor: "var(--surface-canvas)",
+                    }}
+                  />
+                  <div className="flex-1 pt-6 flex flex-col gap-2 min-w-0">
+                    <div
+                      className="h-4 w-2/3 rounded-full animate-pulse motion-reduce:animate-none"
+                      style={{ backgroundColor: "var(--surface-tray)" }}
+                    />
+                    <div
+                      className="h-3 w-1/3 rounded-full animate-pulse motion-reduce:animate-none"
+                      style={{ backgroundColor: "var(--surface-subtle)" }}
+                    />
+                  </div>
+                </div>
+                <div className="flex flex-col gap-1.5">
+                  <div
+                    className="h-3 w-full rounded-full animate-pulse motion-reduce:animate-none"
+                    style={{ backgroundColor: "var(--surface-subtle)" }}
+                  />
+                  <div
+                    className="h-3 w-4/5 rounded-full animate-pulse motion-reduce:animate-none"
+                    style={{ backgroundColor: "var(--surface-subtle)" }}
+                  />
+                </div>
+                <div
+                  className="flex items-center justify-between pt-3 border-t"
+                  style={{ borderColor: "var(--border-subtle)" }}
+                >
+                  <div
+                    className="h-3.5 w-24 rounded-full animate-pulse motion-reduce:animate-none"
+                    style={{ backgroundColor: "var(--surface-subtle)" }}
+                  />
+                  <div
+                    className="h-6 w-20 rounded-full animate-pulse motion-reduce:animate-none"
+                    style={{ backgroundColor: "var(--accent-soft)" }}
+                  />
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
       )}
 
-      {activeTab !== "verifications" ? (
+      {!loading && (activeTab !== "verifications" ? (
         displayedPages.length === 0 && !loading && !error ? (
           <AntCard>
             <div
@@ -581,7 +642,7 @@ export function FanpageHub() {
             );
           })}
         </div>
-      )}
+      ))}
 
       <FanpageCreateDialog
         open={createOpen}
