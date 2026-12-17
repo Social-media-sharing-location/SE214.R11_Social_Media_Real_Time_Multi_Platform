@@ -42,7 +42,7 @@ import {
 } from "@/lib/i18n";
 import {
   businessStatusLabel,
-  categoryLabel,
+  categoryDisplayName,
   type PlaceDetail,
 } from "@/lib/place-contract";
 import { useSocial } from "./social-provider";
@@ -440,14 +440,14 @@ export function FanpageVerificationPanel({
                               className="fanpage-status-pill"
                               data-status={blocked ? "CLOSED" : "APPROVED"}
                             >
-                              {businessStatusLabel(place.businessStatus)}
+                              {businessStatusLabel(place.businessStatus, locale)}
                             </span>
                           </div>
                           <span
                             className="text-xs fanpage-wrap"
                             style={{ color: "var(--text-sub)" }}
                           >
-                            {categoryLabel(place.primaryCategoryId)} ·{" "}
+                            {categoryDisplayName(place.primaryCategoryId, locale, place.primaryCategory?.name)} ·{" "}
                             {place.location.address}
                           </span>
                         </button>
@@ -478,7 +478,7 @@ export function FanpageVerificationPanel({
                       className="fanpage-status-pill"
                       data-status={selectedPlaceBlocked ? "CLOSED" : "APPROVED"}
                     >
-                      {businessStatusLabel(selectedPlace.businessStatus)}
+                      {businessStatusLabel(selectedPlace.businessStatus, locale)}
                     </span>
                   </div>
                 )}
