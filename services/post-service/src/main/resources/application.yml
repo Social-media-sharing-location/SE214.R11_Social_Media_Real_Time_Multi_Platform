@@ -85,7 +85,11 @@ resilience4j:
         permitted-number-of-calls-in-half-open-state: 3
         automatic-transition-from-open-to-half-open-enabled: true
         ignore-exceptions:
+          - feign.FeignException$BadRequest
+          - feign.FeignException$Unauthorized
+          - feign.FeignException$Forbidden
           - feign.FeignException$NotFound
+          - feign.FeignException$Conflict
       fanpageAmenitiesClient:
         base-config: default
         ignore-exceptions:
