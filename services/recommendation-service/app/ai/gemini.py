@@ -70,12 +70,24 @@ def _generate_json(client: httpx.Client, settings: Settings, system: str, conten
         {"x-goog-api-key": settings.gemini_api_key},
         body,
     )
-    # Bước 2: Lấy văn bản để lớp phân tích kiểm tra kết quả.
+    # Bước 2: Bỏ qua các phần suy luận (thought) trước khi ghép văn bản JSON trả về.
     try:
-        text = reply["candidates"][0]["content"]["parts"][0]["text"]
+        parts = reply["candidates"][0]["content"]["parts"]
+        if not isinstance(parts, list):
+            raise TypeError("Gemini parts must be a list")
+        chunks: list[str] = []
+        for part in parts:
+            if not isinstance(part, dict):
+                raise TypeError("Gemini part must be an object")
+            if part.get("thought"):
+                continue
+            chunk = part.get("text")
+            if isinstance(chunk, str):
+                chunks.append(chunk)
     except (KeyError, IndexError, TypeError) as missing:
         raise AiProviderError("Gemini returned no text candidate") from missing
-    if not isinstance(text, str):
+    text = "".join(chunks)
+    if not text.strip():
         raise AiProviderError("Gemini returned no text candidate")
     return text
 
