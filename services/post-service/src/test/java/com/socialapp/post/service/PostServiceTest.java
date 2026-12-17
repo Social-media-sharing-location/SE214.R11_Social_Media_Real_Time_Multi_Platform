@@ -1061,16 +1061,19 @@ class PostServiceTest {
     }
 
     @Test
-    void visiblePlaceCoverImageGrantsAuthenticatedMediaAccessButDeniesBlankViewer() {
+    void visiblePlaceCoverImageAllowsGuestWhilePrivatePostMediaDeniesGuest() {
         String coverUrl = "/api/media/place-cover-1/content/media.jpg";
         when(postRepository.existsVisiblePlaceCoverImage(coverUrl)).thenReturn(true);
 
         assertThat(postService.canReadMedia(coverUrl, "proposer", "stranger")).isTrue();
-        assertThat(postService.canReadMedia(coverUrl, "proposer", "")).isFalse();
-        assertThat(postService.canReadMedia(coverUrl, "proposer", null)).isFalse();
+        assertThat(postService.canReadMedia(coverUrl, "proposer", "")).isTrue();
+        assertThat(postService.canReadMedia(coverUrl, "proposer", null)).isTrue();
 
-        when(postRepository.existsVisiblePlaceCoverImage(coverUrl)).thenReturn(false);
-        assertThat(postService.canReadMedia(coverUrl, "proposer", "stranger")).isFalse();
+        String privateUrl = "/api/media/private-post-1/content/media.jpg";
+        when(postRepository.existsVisiblePlaceCoverImage(privateUrl)).thenReturn(false);
+        assertThat(postService.canReadMedia(privateUrl, "author", "")).isFalse();
+        assertThat(postService.canReadMedia(privateUrl, "author", null)).isFalse();
+        assertThat(postService.canReadMedia(privateUrl, "author", "stranger")).isFalse();
     }
 
     private boolean authenticatedMediaRead(String viewer) {
