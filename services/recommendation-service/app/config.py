@@ -44,6 +44,8 @@ class Settings(BaseSettings):
 
     kafka_enabled: bool = True
     kafka_bootstrap_servers: str = "localhost:9092"
+    # Opt-in only: background proactive loops hold Postgres transactions/locks across HTTP/LLM/Kafka calls.
+    proactive_recommendations_enabled: bool = False
 
     # AI provider (Strategy: gemini | openai). Without a key nothing new is analysed (aiConfigured=false).
     ai_provider: Literal["gemini", "openai"] = "gemini"
