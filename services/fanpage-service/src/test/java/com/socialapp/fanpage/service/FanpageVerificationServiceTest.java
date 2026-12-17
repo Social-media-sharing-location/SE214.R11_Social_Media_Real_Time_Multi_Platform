@@ -1029,4 +1029,59 @@ class FanpageVerificationServiceTest {
         verify(promotionRepository).movePlaceForFanpage("page-1", "place-source", "place-target");
         verify(fanpageRepository).save(page);
     }
+
+    @Test
+    void getVerification_allowsSystemAdminApplicantAndPageOwnerOrAdmin() {
+        FanpagePlaceVerification verification = FanpagePlaceVerification.builder()
+                .id("verif-1")
+                .fanpageId("page-1")
+                .placeId("place-1")
+                .applicantId("applicant-1")
+                .status(VerificationStatus.PENDING)
+                .build();
+        when(verificationRepository.findById("verif-1")).thenReturn(Optional.of(verification));
+
+        CurrentUserContext.setForTests("sys-admin", List.of("ADMIN"));
+        assertThat(verificationService.getVerification("verif-1").id()).isEqualTo("verif-1");
+
+        CurrentUserContext.setForTests("applicant-1", List.of("USER"));
+        assertThat(verificationService.getVerification("verif-1").id()).isEqualTo("verif-1");
+
+        CurrentUserContext.setForTests("page-owner", List.of("USER"));
+        when(pageAdminRepository.findByPageIdAndUserId("page-1", "page-owner"))
+                .thenReturn(Optional.of(createAdmin("page-1", "page-owner", AdminRole.OWNER)));
+        assertThat(verificationService.getVerification("verif-1").id()).isEqualTo("verif-1");
+
+        CurrentUserContext.setForTests("page-admin", List.of("USER"));
+        when(pageAdminRepository.findByPageIdAndUserId("page-1", "page-admin"))
+                .thenReturn(Optional.of(createAdmin("page-1", "page-admin", AdminRole.ADMIN)));
+        assertThat(verificationService.getVerification("verif-1").id()).isEqualTo("verif-1");
+    }
+
+    @Test
+    void getVerification_rejectsUnauthenticatedEditorAndOutsider() {
+        assertThatThrownBy(() -> verificationService.getVerification("verif-1"))
+                .isInstanceOf(UnauthorizedException.class);
+
+        FanpagePlaceVerification verification = FanpagePlaceVerification.builder()
+                .id("verif-1")
+                .fanpageId("page-1")
+                .placeId("place-1")
+                .applicantId("applicant-1")
+                .status(VerificationStatus.PENDING)
+                .build();
+        when(verificationRepository.findById("verif-1")).thenReturn(Optional.of(verification));
+
+        CurrentUserContext.setForTests("page-editor", List.of("USER"));
+        when(pageAdminRepository.findByPageIdAndUserId("page-1", "page-editor"))
+                .thenReturn(Optional.of(createAdmin("page-1", "page-editor", AdminRole.EDITOR)));
+        assertThatThrownBy(() -> verificationService.getVerification("verif-1"))
+                .isInstanceOf(ForbiddenException.class);
+
+        CurrentUserContext.setForTests("outsider", List.of("USER"));
+        when(pageAdminRepository.findByPageIdAndUserId("page-1", "outsider"))
+                .thenReturn(Optional.empty());
+        assertThatThrownBy(() -> verificationService.getVerification("verif-1"))
+                .isInstanceOf(ForbiddenException.class);
+    }
 }

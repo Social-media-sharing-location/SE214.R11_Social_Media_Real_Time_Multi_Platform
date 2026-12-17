@@ -142,6 +142,16 @@ class FanpageVerificationControllerTest {
     }
 
     @Test
+    void getById_unauthorizedCaller_returnsForbidden403() throws Exception {
+        when(verificationService.getVerification("verif-1"))
+                .thenThrow(new ForbiddenException("Not authorized to view this verification request"));
+
+        mockMvc.perform(get("/api/fanpage-verifications/verif-1"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.success").value(false));
+    }
+
+    @Test
     void list_returnsPageResponse() throws Exception {
         when(verificationService.listVerifications(eq(VerificationStatus.PENDING), any()))
                 .thenReturn(new PageImpl<>(List.of(sampleResponse(VerificationStatus.PENDING))));
