@@ -21,6 +21,7 @@ function loadTsx(relativePath, mocks = {}) {
     }).outputText,
     {
       exports,
+      AbortController,
       process: { env: {} },
       require: name => {
         if (name === 'react/jsx-runtime') return { jsx, jsxs: jsx, Fragment: 'fragment' };
@@ -157,4 +158,94 @@ test('AppShell mounts /pages nav, isolated FanpageAdminNavItem, localized titles
 
   const adminEn = renderShell('/pages/verifications/admin', 'en');
   assert.equal(adminEn.nodes.find(n => n.type === 'h1')?.props?.children, 'Fanpage Verification Admin');
+});
+
+test('F6: useSystemAdminAccess deduplicates concurrent /api/auth/me calls, caches per session version, and aborts when all consumers unmount', async () => {
+  const requests = [];
+  let resolveMe;
+  let version = 1;
+  const session = { accountId: 'u-admin', accessToken: 'tok' };
+
+  const hooksPerConsumer = () => {
+    let idx = 0;
+    const states = [];
+    const effects = [];
+    return {
+      reset() { idx = 0; effects.length = 0; },
+      effects,
+      react: {
+        useEffect(cb) { effects.push(cb); },
+        useState(init) {
+          const i = idx++;
+          if (!(i in states)) states[i] = typeof init === 'function' ? init() : init;
+          return [states[i], next => { states[i] = typeof next === 'function' ? next(states[i]) : next; }];
+        },
+        useSyncExternalStore: (_sub, snap) => snap(),
+      },
+    };
+  };
+
+  let activeReact = null;
+  const mod = loadTsx('../src/components/system-admin-access.ts', {
+    react: {
+      useEffect: (...args) => activeReact.useEffect(...args),
+      useState: (...args) => activeReact.useState(...args),
+      useSyncExternalStore: (...args) => activeReact.useSyncExternalStore(...args),
+    },
+    '@/lib/api-client': {
+      api: {
+        subscribe: () => () => {},
+        getVersion: () => version,
+        getSession: () => session,
+        request: (path, options) => {
+          requests.push({ path, signal: options?.signal });
+          return new Promise(resolve => { resolveMe = resolve; });
+        },
+      },
+    },
+  });
+
+  // Mount 5 consumers simultaneously on the same session version
+  const consumers = Array.from({ length: 5 }, () => hooksPerConsumer());
+  const cleanups = [];
+  for (const c of consumers) {
+    activeReact = c.react;
+    c.reset();
+    mod.useSystemAdminAccess();
+    for (const eff of c.effects) cleanups.push(eff());
+  }
+
+  assert.equal(requests.length, 1, '5 mounted consumers fire exactly 1 /api/auth/me request');
+  assert.equal(requests[0].path, '/api/auth/me');
+  assert.ok(requests[0].signal, 'passes AbortSignal to /api/auth/me');
+  assert.equal(requests[0].signal.aborted, false);
+
+  // Unmounting 4 of 5 does not abort the shared request
+  for (let i = 0; i < 4; i++) cleanups[i]?.();
+  assert.equal(requests[0].signal.aborted, false);
+
+  // Resolve the shared request; 6th consumer hits cache with 0 extra requests
+  resolveMe({ id: 'u-admin', roles: ['ADMIN'] });
+  for (let i = 0; i < 5; i++) await Promise.resolve();
+
+  const sixth = hooksPerConsumer();
+  activeReact = sixth.react;
+  sixth.reset();
+  const cachedResult = mod.useSystemAdminAccess();
+  for (const eff of sixth.effects) eff();
+  assert.equal(cachedResult.authorized, true);
+  assert.equal(cachedResult.loading, false);
+  assert.equal(requests.length, 1, 'subsequent mount reuses cached result for same session version');
+
+  // New session version starts a fresh request and aborts when all consumers unmount
+  version = 2;
+  const v2Consumer = hooksPerConsumer();
+  activeReact = v2Consumer.react;
+  v2Consumer.reset();
+  mod.useSystemAdminAccess();
+  const v2Cleanup = v2Consumer.effects[0]?.();
+  assert.equal(requests.length, 2, 'new session version triggers a fresh /api/auth/me request');
+  assert.equal(requests[1].signal.aborted, false);
+  v2Cleanup?.();
+  assert.equal(requests[1].signal.aborted, true, 'unmounting last consumer aborts in-flight request');
 });
