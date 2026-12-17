@@ -5,6 +5,7 @@ import { motion, useAnimationControls } from "motion/react";
 import { Segmented, Tag } from "antd";
 import { Coffee, Compass, MapPin, Plus, ShoppingBag, Users, UtensilsCrossed } from "lucide-react";
 import { Button } from "./ui/button";
+import { FeedForYouStrip } from "./feed-for-you-strip";
 import { PostCard } from "./post-card";
 import { useSocial } from "./social-provider";
 import { useSpatialFocus } from "./app-shell";
@@ -206,6 +207,8 @@ export function Feed() {
         />
       </div>
 
+      <FeedForYouStrip />
+
       <div id="feedStream" className="w-full min-w-0 flex flex-col gap-5">
         <motion.div
           id="dynamicPostsFeed"
@@ -228,6 +231,82 @@ export function Feed() {
                 />
               </motion.div>
             ))
+          ) : loading ? (
+            <div
+              role="status"
+              aria-busy="true"
+              data-testid="feed-loading-skeleton"
+              className="flex flex-col gap-5 min-w-0"
+            >
+              <span className="sr-only">{t("feed.loading")}</span>
+              {[0, 1, 2].map((idx) => (
+                <div
+                  key={idx}
+                  aria-hidden="true"
+                  className="rounded-2xl border p-5 flex flex-col gap-4"
+                  style={{
+                    backgroundColor: "var(--surface-card)",
+                    borderColor: "var(--border-subtle)",
+                  }}
+                >
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0 flex-1">
+                      <div
+                        className="w-10 h-10 rounded-full shrink-0 animate-pulse motion-reduce:animate-none"
+                        style={{ backgroundColor: "var(--surface-tray)" }}
+                      />
+                      <div className="flex flex-col gap-2 min-w-0 flex-1">
+                        <div
+                          className="h-3.5 w-36 rounded-full animate-pulse motion-reduce:animate-none"
+                          style={{ backgroundColor: "var(--surface-tray)" }}
+                        />
+                        <div
+                          className="h-3 w-24 rounded-full animate-pulse motion-reduce:animate-none"
+                          style={{ backgroundColor: "var(--surface-subtle)" }}
+                        />
+                      </div>
+                    </div>
+                    <div
+                      className="h-6 w-20 rounded-full shrink-0 animate-pulse motion-reduce:animate-none"
+                      style={{ backgroundColor: "var(--accent-soft)" }}
+                    />
+                  </div>
+                  <div className="flex flex-col gap-2">
+                    <div
+                      className="h-3.5 w-11/12 rounded-full animate-pulse motion-reduce:animate-none"
+                      style={{ backgroundColor: "var(--surface-subtle)" }}
+                    />
+                    <div
+                      className="h-3.5 w-4/5 rounded-full animate-pulse motion-reduce:animate-none"
+                      style={{ backgroundColor: "var(--surface-subtle)" }}
+                    />
+                  </div>
+                  {idx !== 1 && (
+                    <div
+                      className="h-48 w-full rounded-xl animate-pulse motion-reduce:animate-none"
+                      style={{ backgroundColor: "var(--surface-subtle)" }}
+                    />
+                  )}
+                  <div
+                    className="flex items-center gap-3 pt-2 border-t"
+                    style={{ borderColor: "var(--border-subtle)" }}
+                  >
+                    <div
+                      className="h-7 w-16 rounded-full animate-pulse motion-reduce:animate-none"
+                      style={{ backgroundColor: "var(--surface-subtle)" }}
+                    />
+                    <div
+                      className="h-7 w-20 rounded-full animate-pulse motion-reduce:animate-none"
+                      style={{ backgroundColor: "var(--surface-subtle)" }}
+                    />
+                    <div
+                      className="h-7 w-16 rounded-full animate-pulse motion-reduce:animate-none"
+                      style={{ backgroundColor: "var(--surface-subtle)" }}
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
           ) : (
             <div className="bento-shell" data-feed-empty role="status">
               <div className="bento-core p-8 text-center flex flex-col items-center gap-3">
@@ -240,13 +319,11 @@ export function Feed() {
                 </span>
                 <div className="space-y-1 max-w-md">
                   <h2 className="text-base font-bold m-0" style={{ color: "var(--text-main)" }}>
-                    {loading ? t("feed.loading") : t("feed.empty")}
+                    {t("feed.empty")}
                   </h2>
-                  {!loading && (
-                    <p className="text-xs leading-relaxed m-0" style={{ color: "var(--text-sub)" }}>
-                      Khám phá những quán cà phê, quán ăn hay cửa hàng quanh bạn, hoặc chia sẻ trải nghiệm đầu tiên cho bạn bè.
-                    </p>
-                  )}
+                  <p className="text-xs leading-relaxed m-0" style={{ color: "var(--text-sub)" }}>
+                    Khám phá những quán cà phê, quán ăn hay cửa hàng quanh bạn, hoặc chia sẻ trải nghiệm đầu tiên cho bạn bè.
+                  </p>
                 </div>
                 <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
                   {(category !== "all" || filter !== "recents") ? (
