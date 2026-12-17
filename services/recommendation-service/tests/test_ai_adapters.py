@@ -10,7 +10,7 @@ import respx
 from app.ai import build_providers, http, prompt
 from app.ai.base import AiProviderError, AttributeOption
 from app.ai.gemini import BASE_URL as GEMINI_URL
-from app.ai.gemini import GeminiAspectExtractor, GeminiEmbeddingProvider
+from app.ai.gemini import GeminiAspectExtractor, GeminiEmbeddingProvider, GeminiIdentityHintDetector
 from app.ai.openai import BASE_URL as OPENAI_URL
 from app.ai.openai import OpenAiAspectExtractor, OpenAiEmbeddingProvider
 from app.config import Settings
@@ -126,3 +126,58 @@ def test_the_prompt_keeps_review_text_inside_its_data_block() -> None:
     assert message.startswith("Attribute catalog")
     assert message.endswith("</review>")
     assert message.count("</review>") == 1
+
+
+@respx.mock
+def test_gemini_skips_thought_parts_and_joins_answer_text() -> None:
+    respx.post(f"{GEMINI_URL}/models/{SETTINGS.gemini_chat_model}:generateContent").respond(
+        json={
+            "candidates": [
+                {
+                    "content": {
+                        "parts": [
+                            {"text": "Internal reasoning that is not JSON", "thought": True},
+                            {"text": '{"aspects":'},
+                            {"text": "[]}"},
+                        ]
+                    }
+                }
+            ]
+        }
+    )
+
+    reply = GeminiAspectExtractor(httpx.Client(), SETTINGS).extract(REVIEW, CATALOG)
+
+    assert reply == '{"aspects":[]}'
+
+
+@respx.mock
+def test_gemini_identity_hint_detector_skips_thought_parts() -> None:
+    respx.post(f"{GEMINI_URL}/models/{SETTINGS.gemini_chat_model}:generateContent").respond(
+        json={
+            "candidates": [
+                {
+                    "content": {
+                        "parts": [
+                            {"text": "Thinking about employee hints", "thought": True},
+                            {"text": '{"hints":[]}'},
+                        ]
+                    }
+                }
+            ]
+        }
+    )
+
+    reply = GeminiIdentityHintDetector(httpx.Client(), SETTINGS).detect(REVIEW)
+
+    assert reply == '{"hints":[]}'
+
+
+@respx.mock
+def test_gemini_reply_with_only_thought_parts_is_an_error() -> None:
+    respx.post(f"{GEMINI_URL}/models/{SETTINGS.gemini_chat_model}:generateContent").respond(
+        json={"candidates": [{"content": {"parts": [{"text": "Only reasoning", "thought": True}]}}]}
+    )
+
+    with pytest.raises(AiProviderError):
+        GeminiAspectExtractor(httpx.Client(), SETTINGS).extract(REVIEW, CATALOG)
