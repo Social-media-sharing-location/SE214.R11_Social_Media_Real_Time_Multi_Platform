@@ -16,6 +16,7 @@ import "@/app/pages/fanpage.css";
 import { Button as AntButton, Card as AntCard } from "antd";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Skeleton } from "@/components/ui/skeleton";
 import {
   listFanpages,
   listMyFollowedFanpages,
@@ -37,6 +38,7 @@ import {
   type Locale,
 } from "@/lib/i18n";
 import { categoryDisplayName } from "@/lib/place-contract";
+import { sanitizeUiError } from "@/lib/ui-error";
 import { FanpageCreateDialog } from "./fanpage-create-dialog";
 import { SecureImage } from "./secure-media";
 import { useSocial } from "./social-provider";
@@ -62,9 +64,6 @@ function safeLocale(social: unknown): {
   };
 }
 
-const RAW_SERVER_ERROR_RE =
-  /internal\s+error|no\s+fallback\s+available|unable\s+to\s+find\s+instance|service\s+unavailable|bad\s+gateway|gateway\s+timeout|econnrefused|java\.|org\.springframework|sqlstate|traceback|exception\b/i;
-
 function sanitizeFanpageHubError(cause: unknown, mapped: string, locale: Locale): string {
   const status =
     typeof cause === "object" && cause !== null && "status" in cause
@@ -75,17 +74,18 @@ function sanitizeFanpageHubError(cause: unknown, mapped: string, locale: Locale)
       ? String((cause as { code?: unknown }).code ?? "")
       : "";
   const isKnownMediaUnavailable = status === 503 && code === "MEDIA_UNAVAILABLE";
+  if (isKnownMediaUnavailable && mapped.trim()) {
+    return mapped;
+  }
   const fallback =
     locale === "en"
       ? "Could not load Fanpages right now. Please try again."
       : "Không thể tải danh sách Fanpage lúc này. Vui lòng thử lại.";
-  if (!isKnownMediaUnavailable && Number.isFinite(status) && status >= 500) {
-    return fallback;
-  }
-  if (!mapped.trim() || RAW_SERVER_ERROR_RE.test(mapped)) {
-    return fallback;
-  }
-  return mapped;
+  return sanitizeUiError(
+    Number.isFinite(status) ? { status, message: mapped } : mapped || cause,
+    fallback,
+    locale,
+  );
 }
 
 function statusLabel(
@@ -355,55 +355,25 @@ export function FanpageHub() {
                 borderColor: "var(--border-subtle)",
               }}
             >
-              <div
-                className="h-20 w-full border-b animate-pulse motion-reduce:animate-none"
-                style={{
-                  backgroundColor: "var(--surface-subtle)",
-                  borderColor: "var(--border-subtle)",
-                }}
-              />
+              <Skeleton className="h-20 w-full rounded-none border-0 border-b" />
               <div className="px-4 pb-4 pt-0 flex flex-col gap-3">
                 <div className="relative z-10 flex items-end gap-3 -mt-6">
-                  <div
-                    className="w-12 h-12 rounded-2xl border-2 shrink-0 animate-pulse motion-reduce:animate-none"
-                    style={{
-                      backgroundColor: "var(--surface-tray)",
-                      borderColor: "var(--surface-canvas)",
-                    }}
-                  />
+                  <Skeleton className="w-12 h-12 rounded-2xl border-2 shrink-0" />
                   <div className="flex-1 pt-6 flex flex-col gap-2 min-w-0">
-                    <div
-                      className="h-4 w-2/3 rounded-full animate-pulse motion-reduce:animate-none"
-                      style={{ backgroundColor: "var(--surface-tray)" }}
-                    />
-                    <div
-                      className="h-3 w-1/3 rounded-full animate-pulse motion-reduce:animate-none"
-                      style={{ backgroundColor: "var(--surface-subtle)" }}
-                    />
+                    <Skeleton className="h-4 w-2/3 rounded-full" />
+                    <Skeleton className="h-3 w-1/3 rounded-full" />
                   </div>
                 </div>
                 <div className="flex flex-col gap-1.5">
-                  <div
-                    className="h-3 w-full rounded-full animate-pulse motion-reduce:animate-none"
-                    style={{ backgroundColor: "var(--surface-subtle)" }}
-                  />
-                  <div
-                    className="h-3 w-4/5 rounded-full animate-pulse motion-reduce:animate-none"
-                    style={{ backgroundColor: "var(--surface-subtle)" }}
-                  />
+                  <Skeleton className="h-3 w-full rounded-full" />
+                  <Skeleton className="h-3 w-4/5 rounded-full" />
                 </div>
                 <div
                   className="flex items-center justify-between pt-3 border-t"
                   style={{ borderColor: "var(--border-subtle)" }}
                 >
-                  <div
-                    className="h-3.5 w-24 rounded-full animate-pulse motion-reduce:animate-none"
-                    style={{ backgroundColor: "var(--surface-subtle)" }}
-                  />
-                  <div
-                    className="h-6 w-20 rounded-full animate-pulse motion-reduce:animate-none"
-                    style={{ backgroundColor: "var(--accent-soft)" }}
-                  />
+                  <Skeleton className="h-3.5 w-24 rounded-full" />
+                  <Skeleton className="h-6 w-20 rounded-full" />
                 </div>
               </div>
             </div>

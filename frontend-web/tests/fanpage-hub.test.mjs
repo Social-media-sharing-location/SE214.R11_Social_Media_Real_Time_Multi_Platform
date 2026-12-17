@@ -7,6 +7,7 @@ import * as i18n from '../src/lib/i18n.ts';
 import * as contract from '../src/lib/fanpage-contract.ts';
 import * as placeContract from '../src/lib/place-contract.ts';
 import * as proposalContract from '../src/lib/proposal-contract.ts';
+import * as uiError from '../src/lib/ui-error.ts';
 
 const jsx = (type, props) => ({ type, props });
 const flatten = tree =>
@@ -39,6 +40,8 @@ function loadTsx(relativePath, mocks = {}) {
         if (name === 'react/jsx-runtime') return { jsx, jsxs: jsx, Fragment: 'fragment' };
         if (name.endsWith('.css')) return {};
         if (name in mocks) return mocks[name];
+        if (name === '@/lib/ui-error') return uiError;
+        if (name === '@/components/ui/skeleton') return { Skeleton: 'skeleton' };
         return new Proxy({}, { get: (_, key) => key });
       },
     },

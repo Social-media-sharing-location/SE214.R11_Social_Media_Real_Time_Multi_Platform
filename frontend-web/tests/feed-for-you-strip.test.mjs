@@ -275,6 +275,7 @@ test('C2 & F8: Feed mounts FeedForYouStrip and renders editorial post skeletons 
     antd: { Segmented: 'segmented', Tag: 'tag' },
     'lucide-react': new Proxy({}, { get: (_, key) => String(key) }),
     './ui/button': { Button: 'button' },
+    './ui/skeleton': { PostCardSkeleton: 'post-card-skeleton' },
     './feed-for-you-strip': { FeedForYouStrip: StripMarker },
     './post-card': { PostCard: 'post-card' },
     './social-provider': {
