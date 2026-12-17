@@ -10,7 +10,7 @@ import * as placePostContract from '../src/lib/place-post-contract.ts';
 const jsx = (type, props) => ({ type, props });
 const flatten = tree => Array.isArray(tree) ? tree.flatMap(flatten) : tree && typeof tree === 'object' ? [tree, ...flatten(tree.props?.children)] : [];
 
-function renderShell({ pathname, session = null, ready = true, selfId = '', locale = 'vi', people = [], conversations = {}, incomingChatRequests = undefined }) {
+function renderShell({ pathname, session = null, ready = true, selfId = '', locale = 'vi', people = [], conversations = {}, incomingChatRequests = undefined, loading = false, error = '' }) {
   const redirects = [];
   const effects = [];
   const social = {
@@ -19,7 +19,7 @@ function renderShell({ pathname, session = null, ready = true, selfId = '', loca
     ...(incomingChatRequests !== undefined ? { incomingChatRequests } : {}),
     feedPosts: [],
     theme: 'light', setTheme() {}, locale, setLocale() {}, toast: '', shareFlight: null, clearShareFlight() {},
-    storageError: '', session, ready, loading: false, error: '', logout: async () => {},
+    storageError: '', session, ready, loading, error, logout: async () => {},
     refreshData: async () => {}, setToast() {}, toggleFollow: async () => {},
   };
   const exports = {};
@@ -221,4 +221,40 @@ test('SE214-45: #messagesBadge sums unread messages and incomingChatRequests cou
   });
   const reqOnlyBadge = onlyRequest.nodes.find(n => n.props?.id === 'messagesBadge');
   assert.equal(reqOnlyBadge?.props?.children, 1);
+});
+
+test('F1 & F6: AppShell suppresses global partial-boot error banner on /pages, shows Retry loading feedback on /, and renders concentric w-full h-full avatar', () => {
+  const onPages = renderShell({
+    pathname: '/pages',
+    session: { accountId: 'u1', accessToken: 'tok' },
+    ready: true,
+    selfId: 'u1',
+    error: 'Có 3 mục chưa tải được. Bấm thử lại để cập nhật.',
+  });
+  assert.equal(
+    onPages.nodes.some(n => n.props?.['data-testid'] === 'shell-boot-error-banner'),
+    false,
+    'global boot error banner is hidden on /pages',
+  );
+
+  const onFeedRetrying = renderShell({
+    pathname: '/',
+    session: { accountId: 'u1', accessToken: 'tok' },
+    ready: true,
+    selfId: 'u1',
+    loading: true,
+    error: 'Có 1 mục chưa tải được.',
+  });
+  const retryBtn = onFeedRetrying.nodes.find(n => n.props?.['data-testid'] === 'shell-retry-btn');
+  assert.ok(retryBtn, 'renders Retry button on / when boot error exists');
+  assert.equal(retryBtn.props.disabled, true);
+  assert.equal(retryBtn.props['aria-busy'], true);
+  assert.ok(JSON.stringify(retryBtn).includes('Đang thử lại…'));
+
+  const avatarTrigger = onFeedRetrying.nodes.find(n => n.props?.['data-testid'] === 'account-menu-trigger');
+  const avatarImg = flatten(avatarTrigger).find(n => n.type === 'img');
+  assert.ok(avatarImg, 'renders header trigger avatar img');
+  assert.match(String(avatarImg.props.className), /\bw-full\b/);
+  assert.match(String(avatarImg.props.className), /\bh-full\b/);
+  assert.equal(avatarImg.props.width, undefined, 'no hardcoded 36px mismatch inside concentric ring');
 });
