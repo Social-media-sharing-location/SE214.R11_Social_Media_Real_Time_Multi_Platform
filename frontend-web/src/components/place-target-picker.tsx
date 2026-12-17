@@ -6,10 +6,11 @@ import { api, ApiError, SessionChangedError } from "@/lib/api-client";
 import { DEFAULT_LOCALE, normalizeLocale, type Locale } from "@/lib/i18n";
 import {
   businessStatusLabel,
-  categoryLabel,
+  categoryDisplayName,
   parsePlacePage,
   type PlaceDetail,
 } from "@/lib/place-contract";
+import { sanitizeUiError } from "@/lib/ui-error";
 import { parseProposalView, type ProposalView } from "@/lib/proposal-contract";
 import {
   canPostToTarget,
@@ -90,6 +91,10 @@ export function PlaceTargetPicker({
   const [proposalError, setProposalError] = useState("");
   const [verifying, setVerifying] = useState(false);
   const searchSeq = useRef(0);
+  const safeLocRef = useRef(safeLoc);
+  useEffect(() => {
+    safeLocRef.current = safeLoc;
+  }, [safeLoc]);
   const selectedId = targetId(selected);
 
   const sessionStore = useMemo<Storage | undefined>(() => {
@@ -120,7 +125,16 @@ export function PlaceTargetPicker({
           if (seq !== searchSeq.current) return;
           if (error instanceof SessionChangedError || (error instanceof Error && error.name === "AbortError")) return;
           setResults([]);
-          setSearchError(error instanceof ApiError && error.message ? error.message : "Không tải được danh sách địa điểm.");
+          const currentLocale = safeLocRef.current;
+          setSearchError(
+            sanitizeUiError(
+              error,
+              currentLocale === "en"
+                ? "Could not load places."
+                : "Không tải được danh sách địa điểm.",
+              currentLocale,
+            ),
+          );
         })
         .finally(() => {
           if (seq === searchSeq.current) setSearching(false);
@@ -146,7 +160,13 @@ export function PlaceTargetPicker({
       choose({ kind: "proposal", proposal });
     } catch (error) {
       if (error instanceof SessionChangedError) return;
-      setProposalError(error instanceof Error && error.message ? error.message : "Không kiểm tra được đề xuất.");
+      setProposalError(
+        sanitizeUiError(
+          error,
+          isEn ? "Could not verify proposal." : "Không kiểm tra được đề xuất.",
+          safeLoc,
+        ),
+      );
     } finally {
       setVerifying(false);
     }
@@ -161,20 +181,20 @@ export function PlaceTargetPicker({
           type="button"
           variant="ghost"
           data-place-id={place.id}
-          className="w-full justify-start text-left"
+          className="w-full h-auto py-2.5 items-start justify-start whitespace-normal text-left"
           aria-current={selectedId === place.id ? "true" : undefined}
           aria-describedby={verdict.allowed ? undefined : hintId}
           disabled={!verdict.allowed}
           onClick={() => choose({ kind: "place", place })}
         >
-          <span className="flex flex-col items-start gap-0.5 whitespace-normal">
-            <span className="inline-flex items-center gap-1.5 font-medium">
+          <span className="flex flex-col items-start gap-1 whitespace-normal min-w-0">
+            <span className="inline-flex items-center gap-1.5 font-medium leading-snug">
               <MapPin size={14} aria-hidden="true" />
               {place.name}
               {selectedId === place.id && <Check size={14} aria-hidden="true" />}
             </span>
-            <small className="text-muted-foreground">
-              {place.location.address} · {categoryLabel(place.primaryCategoryId)} · {businessStatusLabel(place.businessStatus)}
+            <small className="text-muted-foreground leading-snug break-words">
+              {place.location.address} · {categoryDisplayName(place.primaryCategoryId, safeLoc, place.primaryCategory?.name)} · {businessStatusLabel(place.businessStatus, safeLoc)}
             </small>
             {!verdict.allowed && (
               <small id={hintId} className="text-destructive">
@@ -194,18 +214,18 @@ export function PlaceTargetPicker({
           type="button"
           variant="ghost"
           data-proposal-id={proposal.id}
-          className="w-full justify-start text-left"
+          className="w-full h-auto py-2.5 items-start justify-start whitespace-normal text-left"
           aria-current={selectedId === proposal.id ? "true" : undefined}
           onClick={() => choose({ kind: "proposal", proposal })}
         >
-          <span className="flex flex-col items-start gap-0.5 whitespace-normal">
-            <span className="inline-flex items-center gap-1.5 font-medium">
+          <span className="flex flex-col items-start gap-1 whitespace-normal min-w-0">
+            <span className="inline-flex items-center gap-1.5 font-medium leading-snug">
               <MapPin size={14} aria-hidden="true" />
               {proposal.name}
               {selectedId === proposal.id && <Check size={14} aria-hidden="true" />}
             </span>
-            <small className="text-muted-foreground">
-              {categoryLabel(proposal.primaryCategoryId)} · Đang chờ duyệt
+            <small className="text-muted-foreground leading-snug break-words">
+              {categoryDisplayName(proposal.primaryCategoryId, safeLoc)} · {isEn ? "Pending review" : "Đang chờ duyệt"}
               {proposal.address ? ` · ${proposal.address}` : ""}
             </small>
           </span>
