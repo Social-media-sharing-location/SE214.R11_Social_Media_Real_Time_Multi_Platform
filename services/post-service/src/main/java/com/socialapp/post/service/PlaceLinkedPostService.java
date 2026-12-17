@@ -531,8 +531,18 @@ public class PlaceLinkedPostService {
 
     /** Same rule as read(): a signed-in non-owner reads a PUBLIC post, or a FRIENDS post only as a friend, and never when blocked. */
     private boolean mayRead(Map<String, Object> row, String viewer) {
-        var relationship = relationships.get((String) row.get("author_id"), viewer);
-        if (relationship == null || relationship.blocked()) return false;
+        PostRelationshipClient.Relationship relationship;
+        try {
+            relationship = relationships.get((String) row.get("author_id"), viewer);
+        } catch (PostPayloadFailure failure) {
+            throw failure;
+        } catch (RuntimeException failure) {
+            throw new PostPayloadFailure(503, "SERVICE_UNAVAILABLE", "Cannot verify the relationship right now, please retry");
+        }
+        if (relationship == null) {
+            throw new PostPayloadFailure(503, "SERVICE_UNAVAILABLE", "Cannot verify the relationship right now, please retry");
+        }
+        if (relationship.blocked()) return false;
         return "PUBLIC".equals(row.get("privacy")) || relationship.friends();
     }
 
@@ -558,13 +568,16 @@ public class PlaceLinkedPostService {
             com.socialapp.common.dto.ApiResponse<PostMediaClient.Media> response;
             try {
                 response = media.get(mediaId.textValue());
+            } catch (PostPayloadFailure failure) {
+                throw failure;
             } catch (RuntimeException failure) {
-                for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+                var seen = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<Throwable, Boolean>());
+                for (Throwable cause = failure; cause != null && seen.add(cause); cause = cause.getCause()) {
                     if (cause instanceof feign.FeignException feign && feign.status() == 404) {
                         throw new PostPayloadFailure(422, "INVALID_POST_PAYLOAD", "Media not found");
                     }
                 }
-                throw failure;
+                throw new PostPayloadFailure(503, "SERVICE_UNAVAILABLE", "Cannot verify media right now, please retry");
             }
             if (response == null || !response.success() || response.data() == null) fail(422, "INVALID_POST_PAYLOAD", "Media not found");
             var file = response.data();
