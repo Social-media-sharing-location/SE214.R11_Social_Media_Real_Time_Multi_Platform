@@ -165,6 +165,10 @@ test("answer Markdown renders safe elements and only links to individual places"
   assert.match(markup, /<ul><li><strong>Cà phê<\/strong><ul><li>Yên tĩnh<\/li><\/ul><\/li><li>Góc Sách<\/li><\/ul>/);
   assert.equal((markup.match(/<a /g) || []).length, 1);
 
+  const escapedPlace = String.raw`[Cà Phê \[Góc\] (Nhỏ) QA](/places/q223-cafe-1)`;
+  const placeMarkup = renderToStaticMarkup(createElement(exports.AnswerMarkdown, { text: escapedPlace }));
+  assert.match(placeMarkup, /<p><a href="\/places\/q223-cafe-1">Cà Phê \[Góc\] \(Nhỏ\) QA<\/a><\/p>/);
+
   const rich = [
     "## Gợi ý *Quận 1*",
     "1. [Góc Sân](/places/p1) — `4.8/5`",

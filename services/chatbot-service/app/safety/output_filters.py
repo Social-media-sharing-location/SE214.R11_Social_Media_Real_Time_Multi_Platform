@@ -1,14 +1,28 @@
 """Safety · output Chain of Responsibility · validate the answer before SSE deltas."""
 
+import re
 from dataclasses import dataclass
 
 from app.safety.attribution import review_attribution
 from app.safety.chain import Handler
-from app.safety.guardrails import check_output_guardrail
+from app.safety.guardrails import check_output_guardrail, is_vietnamese
 from app.safety.links import clean_label, clean_links, linked_paths, place_name_pattern, place_reference
 from app.safety.numbers import grounded_answer, verify_numbers
-from app.safety.text import remaining_follow_up
+from app.safety.text import fold, remaining_follow_up, visible_prose
 from app.tools.base import PlaceFacts, ToolResult
+
+_NO_MATCH = re.compile(
+    r"\b(?:(?:chua|khong) (?:tim thay|tim duoc|co (?:du )?(?:thong tin|du lieu|quan nao|dia diem nao))|"
+    r"(?:chua|khong) (?:ho tro|co (?:\w+ ){1,8}?(?:nao|trong he thong|trong du lieu))|"
+    r"(?:not support(?:ed)?|only (?:help|support)s?)|"
+    r"no (?:matching )?(?:places|cafes|results|information|data)|"
+    r"(?:couldn['\u2019]t|could not|can['\u2019]t|didn['\u2019]t|did not) find|"
+    r"(?:don['\u2019]t|do not) have (?:any |enough )?(?:information|data))\b"
+)
+
+
+def _reports_no_match(answer: str) -> bool:
+    return bool(_NO_MATCH.search(fold(visible_prose(answer))))
 
 
 @dataclass
@@ -42,16 +56,21 @@ class GroundedNumbers(Handler[Output]):
         if context.blocked:
             return
         places = context.places
+        vietnamese = is_vietnamese(context.question)
         answer, lost_context = verify_numbers(context.question, context.answer, places)
-        if not lost_context and any(char.isalnum() for char in answer):
+        has_prose = any(char.isalnum() for char in answer)
+        if has_prose and (not lost_context or _reports_no_match(answer)):
             context.answer = answer
-            return
-
-        comparison = next((result.places for result in reversed(context.results) if result.kind == "comparison"), [])
-        context.stable_answer = ""
-        context.answer = grounded_answer(comparison or places[:6])
-        if lost_context and (follow_up := remaining_follow_up(answer)):
-            context.answer += "\n\n" + follow_up
+        else:
+            comparison = next(
+                (result.places for result in reversed(context.results) if result.kind == "comparison"), []
+            )
+            no_match = _reports_no_match(context.answer)
+            fallback_places = [] if no_match else comparison or places[:6]
+            context.stable_answer = ""
+            context.answer = grounded_answer(fallback_places, vietnamese=vietnamese)
+            if lost_context and (follow_up := remaining_follow_up(answer)):
+                context.answer += "\n\n" + follow_up
 
 
 class PlaceMentions(Handler[Output]):
@@ -68,11 +87,19 @@ class PlaceMentions(Handler[Output]):
         names = [clean_label(place.name) for place in places]
         if place_name_pattern(names).search(" ".join(context.answer.split())):
             return
+        # Unnamed recommendations can use returned places. An explicit no-match answer says those results did not help.
+        if _reports_no_match(context.answer):
+            return
 
-        references = [place_reference(place.link, name) for place, name in zip(places[:6], names[:6], strict=True)]
+        vietnamese = is_vietnamese(context.question)
+        default_name = "Địa điểm" if vietnamese else "Place"
+        references = [
+            place_reference(place.link, name or default_name) for place, name in zip(places[:6], names[:6], strict=True)
+        ]
         if context.stable_answer is None:
             context.stable_answer = context.answer
-        context.answer += "\n\nĐịa điểm: " + ", ".join(references)
+        heading = "Địa điểm: " if vietnamese else "Places: "
+        context.answer += "\n\n" + heading + ", ".join(references)
 
 
 class ReviewAttribution(Handler[Output]):

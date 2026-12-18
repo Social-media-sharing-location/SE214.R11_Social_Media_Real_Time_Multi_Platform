@@ -20,8 +20,8 @@ _MAX_FALLBACK_DISTANCE_METERS = 30_000
 
 # Matches the separator in "quan-1". Skips the letters in "quan".
 _AREA_SEPARATOR = re.compile(r"[^a-z0-9]+")
-# Matches "quan " in "quan 1". Skips "quan" in "pho quan".
-_AREA_PREFIX = re.compile(r"^(tp |thanh pho |quan |huyen )")
+# Matches "quan " in "quan 1" and "district " in "district 1". Skips "quan" in "pho quan".
+_AREA_PREFIX = re.compile(r"^(tp |thanh pho |quan |huyen |district )")
 # Matches district abbreviations such as "q1" and "q 1". Skips non-numeric area names.
 _DISTRICT_SHORT = re.compile(r"^q ?([0-9]+)$")
 

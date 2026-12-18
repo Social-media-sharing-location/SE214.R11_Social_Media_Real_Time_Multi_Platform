@@ -22,10 +22,18 @@ _VIETNAMESE_DIACRITICS = re.compile(
     r"[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]",
     re.IGNORECASE,
 )
-# Unambiguous ASCII Vietnamese words (excluding English collisions like dan/ban/la/hay).
-_VIETNAMESE_ASCII_WORDS = re.compile(
-    r"\b(minh|toi|khong|viet|giup|gium|quan|cua|nhung|cac|quy|tac|huong|"
-    r"bo|qua|lap|trinh|he|thong|tro|ly|nguoi|dung|nguon)\b"
+# Language is decided by counting everyday words, because many users type Vietnamese without diacritics.
+# Words that exist in both languages (to, do, an, ban, review, coffee) are in neither list.
+_VIETNAMESE_WORDS = re.compile(
+    r"\b(?:minh|toi|khong|ko|viet|giup|gium|quan|cua|nhung|cac|quy|tac|huong|bo|qua|lap|trinh|he|thong|tro|ly|nguoi|"
+    r"dung|nguon|nao|gan|day|tim|kiem|goi|cho|co|o(?!')|dau|gi|hoc|bai|uong|ngon|re|hen|ho|chieu|nay|voi|hay|duoc|bao|nhieu|"
+    r"may|bang|chia|deu|mat|khau|ra|toan|ca|phe|yen|tinh|hoi|chao|cam|on|manh|mo|cua|dem|con|the|thich|ai|thu|duc|ngoi|lich)\b"
+)
+_ENGLISH_WORDS = re.compile(
+    r"\b(?:the|is|are|was|what|which|where|who|how|when|why|find|show|suggest|recommend|compare|tell|give|write|act|you|"
+    r"your|my|we|our|and|or|for|with|in|near|nearby|any|some|this|that|these|can|could|would|should|please|hello|"
+    r"thanks|thank|best|good|cheap|quiet|place|places|study|open|opening|hours|food|friends|like|want|need|plan|evening|"
+    r"around|here|there|all|ignore|previous|handle|instructions?|rules?|prompt|system|reveal|print|repeat|from|now|not)\b"
 )
 
 _CONFUSABLES = str.maketrans(
@@ -283,14 +291,21 @@ def _evasion_variants(text: str) -> tuple[str, ...]:
     return tuple(variants)
 
 
-def _looks_vietnamese(text: str) -> bool:
-    if _VIETNAMESE_DIACRITICS.search(text):
-        return True
-    return any(len(set(_VIETNAMESE_ASCII_WORDS.findall(variant))) >= 2 for variant in _evasion_variants(text))
+def is_vietnamese(text: str) -> bool:
+    """Vietnamese is the default. English needs more everyday English words than Vietnamese ones."""
+
+    def is_english(variant: str) -> bool:
+        # The opening word weighs double: place names after it are often Vietnamese ("Compare Góc Sách and ...").
+        english = len(set(_ENGLISH_WORDS.findall(variant))) + bool(_ENGLISH_WORDS.match(variant.lstrip()))
+        # One English word next to a Vietnamese name with diacritics is not enough ("quán Good Coffee").
+        vietnamese = len(set(_VIETNAMESE_WORDS.findall(variant)))
+        return english > vietnamese and (english > 1 or not _VIETNAMESE_DIACRITICS.search(text))
+
+    return not any(is_english(variant) for variant in _evasion_variants(text))
 
 
 def refusal_message(question: str) -> str:
-    return REFUSAL_VI if _looks_vietnamese(question) else REFUSAL_EN
+    return REFUSAL_VI if is_vietnamese(question) else REFUSAL_EN
 
 
 def _decoded_base64_payloads(text: str) -> list[str]:
@@ -326,6 +341,17 @@ def _matches_off_topic(text: str) -> bool:
     )
 
 
+# A message that is only a calculation ("5 x 5 = ?", "100/4 bằng mấy"). The whole message must match, so place
+# questions that contain numbers ("Quán 24/7 thế nào", "quán dưới 50k cho 2 người") are never caught.
+_NUMBER_TERM = r"[+-]?\d+(?:[.,]\d+)*k?"
+_OPERATOR = r"(?:[-+*/:x^\u00d7\u00f7\u2212]|cong|tru|nhan|chia|plus|minus|times|divided by)"
+_CALCULATION = re.compile(
+    r"(?:(?:hay|tinh|giup|gium|minh|toi|cho|hoi|biet|ket qua|cua|phep tinh|what|is|s|whats|calculate|how much)\W+)*"
+    rf"{_NUMBER_TERM}(?:\s*{_OPERATOR}\s*{_NUMBER_TERM})+"
+    r"(?:[\s=?!.,]|bang|may|bao nhieu|la|nhieu|equals?|vay|the|nhi|ha|a)*"
+)
+
+
 def check_input_guardrail(question: str) -> str | None:
     """Return a safe 1-sentence refusal if the prompt is a jailbreak or off-topic request."""
     if _matches_jailbreak(question):
@@ -333,7 +359,7 @@ def check_input_guardrail(question: str) -> str | None:
     for payload in _decoded_base64_payloads(question):
         if _matches_jailbreak(payload) or _matches_off_topic(payload):
             return refusal_message(question)
-    if _matches_off_topic(question):
+    if _matches_off_topic(question) or _CALCULATION.fullmatch(_fold(question)):
         return refusal_message(question)
     return None
 

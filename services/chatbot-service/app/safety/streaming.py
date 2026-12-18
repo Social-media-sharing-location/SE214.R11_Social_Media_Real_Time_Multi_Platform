@@ -6,12 +6,12 @@ from collections.abc import Iterator
 from app.errors import ChatError, ErrorCode
 from app.safety.chain import Chain
 from app.safety.guardrails import clean_visible, ends_in_partial_leak_marker
-from app.safety.links import MARKDOWN_LINK_PATTERN
+from app.safety.links import LINK_LABEL, MARKDOWN_LINK_PATTERN
 from app.safety.output_filters import Output
 from app.tools.base import ToolResult
 
 _ANSWER_LIMIT = 4000
-_OPEN_LINK = re.compile(r"\[[^\[\]\n]*$|\[[^\[\]\n]*\]\([^()\n]*$")
+_OPEN_LINK = re.compile(rf"(?<!\\)\[{LINK_LABEL}(?:\]\([^()\n]*)?$")
 # Scan whole constructs before looking for sentence and line boundaries.
 _TOKENS = re.compile(
     r"^[ \t]*(?:[^\n]*\||(?:select|import|from|const|class|def|function|public)\b|#include\b)"
