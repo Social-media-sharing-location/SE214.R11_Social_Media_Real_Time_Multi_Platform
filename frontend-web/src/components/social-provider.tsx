@@ -1,5 +1,6 @@
 "use client";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { usePathname } from "next/navigation";
 import { MotionConfig } from "motion/react";
 import { api, ApiError, SessionChangedError } from "@/lib/api-client";
 import { normalizePostDto, privacyToApi, toComment, toMessage, toPerson, toPost } from "@/lib/adapters";
@@ -153,6 +154,7 @@ function useSocialState() {
   const postCache = useRef<{ posts: Post[]; feedIds: string[]; profilePostIds: Record<string, string[]> }>({ posts: [], feedIds: [], profilePostIds: {} });
   const [notifications, setNotifications] = useState<NotificationView[]>([]);
   const [preferences, setPreferences] = useState({ audience: "Public", notifications: true }), [theme, setThemeState] = useState("dark");
+  const themeHydrated = useRef(false);
   const setTheme = useCallback((next: string | ((current: string) => string)) => {
     setThemeState(current => {
       const resolved = (typeof next === "function" ? next(current) : next) === "light" ? "light" : "dark";
@@ -2185,7 +2187,17 @@ function useSocialState() {
       }),
     );
   }, [ready, posts, loadPlaceSummary]);
-  useEffect(() => { document.documentElement.dataset.theme = theme; document.documentElement.classList.toggle("dark", theme === "dark"); }, [theme]);
+  useEffect(() => {
+    if (!themeHydrated.current) {
+      themeHydrated.current = true;
+      try {
+        const stored = localStorage.getItem("vibesocial.theme.mode");
+        if (stored === "light" && theme !== "light") return;
+      } catch { /* ignore private-browsing storage errors */ }
+    }
+    document.documentElement.dataset.theme = theme;
+    document.documentElement.classList.toggle("dark", theme === "dark");
+  }, [theme]);
   useEffect(() => { localeRef.current = locale; document.documentElement.lang = locale; }, [locale]);
   useEffect(() => { if (!toastState.text) return; const timer = setTimeout(() => writeToast(""), 4200); return () => clearTimeout(timer); }, [toastState.id, toastState.text, writeToast]);
   const setPreview = useCallback((value: Preview | null) => { if (value) previewFocus.current = document.activeElement as HTMLElement; writePreview(value); }, []);
@@ -2322,8 +2334,8 @@ export type SocialContextValue = Omit<
 const SocialContext = createContext<SocialContextValue | null>(null);
 export function SocialProvider({ children }: { children: ReactNode }) {
   const state = useSocialState();
-  const isAuthRoute =
-    typeof window !== "undefined" && /^\/(login|register)(\/|$)/.test(window.location?.pathname || "");
+  const pathname = usePathname() || "";
+  const isAuthRoute = /^\/(login|register)(\/|$)/.test(pathname);
   return (
     <SocialContext.Provider value={state}>
       <MotionConfig reducedMotion="user">

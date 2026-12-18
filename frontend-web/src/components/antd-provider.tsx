@@ -4,28 +4,24 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { App as AntdApp, ConfigProvider, theme as antdTheme } from "antd";
 import { useSocial } from "./social-provider";
 
-function readPrefersReducedMotion(): boolean {
-  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
-    return false;
-  }
-  return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-}
-
 export function AntdProvider({ children }: { children: ReactNode }) {
   const { theme: mode } = useSocial();
   const isDark = mode !== "light";
-  const [reducedMotion, setReducedMotion] = useState<boolean>(readPrefersReducedMotion);
+  const [reducedMotion, setReducedMotion] = useState(false);
 
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
     const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
     const update = () => setReducedMotion(mq.matches);
-    update();
+    const frame = window.requestAnimationFrame(update);
     if (typeof mq.addEventListener === "function") {
       mq.addEventListener("change", update);
-      return () => mq.removeEventListener("change", update);
+      return () => {
+        window.cancelAnimationFrame(frame);
+        mq.removeEventListener("change", update);
+      };
     }
-    return undefined;
+    return () => window.cancelAnimationFrame(frame);
   }, []);
 
   const themeConfig = useMemo(
@@ -36,7 +32,7 @@ export function AntdProvider({ children }: { children: ReactNode }) {
         colorPrimary: isDark ? "#d6b685" : "#8c6a3b",
         colorInfo: isDark ? "#7da8cc" : "#3b6b94",
         colorSuccess: isDark ? "#7da8cc" : "#3b6b94",
-        colorWarning: isDark ? "#d6b685" : "#9a6d28",
+        colorWarning: isDark ? "#d6b685" : "#82591b",
         colorError: isDark ? "#ff758f" : "#b42c43",
         colorBgBase: isDark ? "#0c0d10" : "#f2f0ec",
         colorBgContainer: isDark ? "#14151a" : "#ffffff",

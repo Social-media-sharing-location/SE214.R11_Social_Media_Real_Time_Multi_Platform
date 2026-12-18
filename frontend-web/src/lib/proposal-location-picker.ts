@@ -115,13 +115,24 @@ export function createProposalLocationPicker({
   const clearMap = () => {
     stopResizeObserver?.();
     stopResizeObserver = undefined;
-    for (const listener of listeners.splice(0)) listener.remove();
-    if (marker) marker.map = null;
+    for (const listener of listeners.splice(0)) {
+      try {
+        listener.remove();
+      } catch {
+        /* ignore Google Maps SDK teardown errors */
+      }
+    }
+    if (marker) {
+      try {
+        marker.map = null;
+      } catch {
+        /* ignore Google Maps SDK teardown errors */
+      }
+    }
     marker = undefined;
     map = undefined;
     loadedMaps = undefined;
     syncMarkerAttributes();
-    element.replaceChildren?.();
   };
 
   const fail = (message: string, retryable = true) => {

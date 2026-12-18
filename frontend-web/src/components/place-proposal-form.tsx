@@ -641,6 +641,7 @@ export function PlaceProposalForm() {
         if (
           placeAddress &&
           !resolvedPoint &&
+          pickerOpen &&
           pickerStatus === "ready" &&
           verifiedAddressRef.current !== placeAddress
         ) {

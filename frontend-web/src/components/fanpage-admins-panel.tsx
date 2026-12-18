@@ -384,6 +384,7 @@ export function FanpageAdminsPanel({
         {(!canReadRoster || !hasOwnerInRoster) && (
           <div
             data-testid="fanpage-owner-row"
+            data-owner-id={page.ownerId}
             className="rounded-2xl border p-3.5 flex flex-wrap items-center justify-between gap-2 min-w-0"
             style={{
               backgroundColor: "var(--surface-subtle)",
@@ -446,6 +447,7 @@ export function FanpageAdminsPanel({
                 <div
                   key={admin.userId}
                   data-testid="fanpage-owner-row"
+                  data-owner-id={admin.userId}
                   className="rounded-2xl border p-3.5 flex flex-wrap items-center justify-between gap-2 min-w-0"
                   style={{
                     backgroundColor: "var(--surface-subtle)",

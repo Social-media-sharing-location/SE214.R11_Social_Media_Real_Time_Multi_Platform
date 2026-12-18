@@ -308,8 +308,8 @@ async def run(browser):
         await click(browser, '[data-testid="fanpage-admin-approve"]')
         await poll(
             browser,
-            'document.querySelector(\'[role="alert"]\')?.innerText.includes("FANPAGE_PLACE_CONFLICT") && document.querySelector(\'[data-testid="admin-selected-status"]\')?.dataset.status === "CONFLICT"',
-            "AT-32 409 FANPAGE_PLACE_CONFLICT alert and synced CONFLICT status",
+            'Boolean(document.querySelector(\'[role="alert"]\')?.innerText.trim()) && !document.querySelector(\'[role="alert"]\')?.innerText.includes("FANPAGE_PLACE_CONFLICT") && document.querySelector(\'[data-testid="admin-selected-status"]\')?.dataset.status === "CONFLICT"',
+            "AT-32 409 conflict alert (sanitized, no raw code) and synced CONFLICT status",
         )
 
         # Reject v3 -> blank reason blocked, valid reason persists REJECTED
@@ -558,7 +558,7 @@ async def run(browser):
         await click(browser, '[data-testid="fanpage-owner-transfer-confirm"]')
         await poll(
             browser,
-            'document.querySelector(\'[data-testid="fanpage-owner-row"]\')?.innerText.includes("user-3") && document.querySelector(\'[data-testid="fanpage-admin-row-user-1"]\')?.innerText.includes("EDITOR")',
+            'document.querySelector(\'[data-testid="fanpage-owner-row"]\')?.dataset.ownerId === "user-3" && document.querySelector(\'[data-testid="fanpage-admin-row-user-1"]\')?.innerText.includes("EDITOR")',
             "Owner transfer updated OWNER to user-3 and demoted previous OWNER to EDITOR",
         )
 

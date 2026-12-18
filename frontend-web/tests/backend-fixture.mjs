@@ -1603,6 +1603,20 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
         .slice(pageNum * sizeNum, (pageNum + 1) * sizeNum)
         .map(proposalView);
     }
+    if (path === '/api/place-proposals/me' && method === 'GET') {
+      const rawPage = query.has('page') ? query.get('page') : '0';
+      const rawSize = query.has('size') ? query.get('size') : '20';
+      valid(/^-?\d+$/.test(rawPage) && /^-?\d+$/.test(rawSize), 'Phân trang không hợp lệ', 400, 'INVALID_REQUEST');
+      const pageNum = Number(rawPage), sizeNum = Number(rawSize);
+      valid(Number.isSafeInteger(pageNum) && Number.isSafeInteger(sizeNum) && pageNum >= 0 && sizeNum >= 1 && sizeNum <= 100, 'Phân trang không hợp lệ', 400, 'INVALID_REQUEST');
+      const statusFilter = (query.get('status') || '').trim().toUpperCase();
+      if (statusFilter) valid(['PENDING', 'APPROVED', 'REJECTED'].includes(statusFilter), 'Trạng thái không hợp lệ', 400, 'INVALID_REQUEST');
+      return state.placeProposals
+        .filter(item => item.proposerId === actor && (!statusFilter || item.status === statusFilter))
+        .toSorted((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id))
+        .slice(pageNum * sizeNum, (pageNum + 1) * sizeNum)
+        .map(proposalView);
+    }
     if ((match = path.match(/^\/api\/place-proposals\/([^/]+)(\/decision)?$/))) {
       if (method === 'GET' && !match[2]) {
         const proposal = state.placeProposals.find(item => item.id === match[1]);
@@ -1670,7 +1684,14 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
           );
           explicitLocation = { address: loc.address.trim(), latitude: normalizeZero(loc.latitude), longitude: normalizeZero(loc.longitude) };
         }
-        const fp = JSON.stringify({ decision: 'APPROVE', ...(explicitLocation ? { location: explicitLocation } : {}) });
+        const areaId = typeof body.areaId === 'string' && body.areaId.trim() ? body.areaId.trim() : undefined;
+        const priceLevel = typeof body.priceLevel === 'string' && body.priceLevel.trim() ? body.priceLevel.trim() : undefined;
+        const fp = JSON.stringify({
+          decision: 'APPROVE',
+          ...(explicitLocation ? { location: explicitLocation } : {}),
+          ...(areaId ? { areaId } : {}),
+          ...(priceLevel ? { priceLevel } : {}),
+        });
         const previous = state.proposalIdempotency[idemKey];
         if (previous) {
           valid(previous.fingerprint === fp, 'Khóa đã dùng cho dữ liệu khác', 409, 'IDEMPOTENCY_CONFLICT');
@@ -1716,6 +1737,8 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
           address: resolved.address,
           latitude: resolved.latitude,
           longitude: resolved.longitude,
+          ...(areaId ? { areaId } : {}),
+          ...(priceLevel ? { priceLevel } : {}),
         };
         state.places.push(place);
         Object.assign(proposal, { status: 'APPROVED', address: resolved.address, latitude: resolved.latitude, longitude: resolved.longitude, placeId: place.id });

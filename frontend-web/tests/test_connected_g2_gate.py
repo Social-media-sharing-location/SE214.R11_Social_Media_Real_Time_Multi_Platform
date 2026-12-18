@@ -8,7 +8,7 @@ from pathlib import Path
 import tempfile
 
 from run_connected import chrome, control
-from test_connected_places import GEO_COUNTER_SCRIPT
+from test_connected_places import FAKE_PLACE_MAPS_SCRIPT, GEO_COUNTER_SCRIPT
 from test_connected_proposals import (
     PNG,
     admin_profile,
@@ -17,6 +17,7 @@ from test_connected_proposals import (
     click_leaflet_map,
     drag_leaflet_marker,
     fill,
+    install_fake_maps,
     login,
     open_admin,
     set_image,
@@ -35,9 +36,10 @@ async def run(browser):
         # Scenario 1 (AT-01, AT-41, AT-44):
         # Missing image & invalid/swapped coordinates rejected; dragged pin saved.
         # ------------------------------------------------------------------
+        await install_fake_maps(browser)
         await login(browser, "son@example.test")
         await navigate(browser, "/proposals", '[data-form="place-proposal"]')
-        await wait_picker_ready(browser, "G2 S1 Leaflet picker ready")
+        await wait_picker_ready(browser, "G2 S1 Google Maps picker ready")
 
         # AT-01: missing image rejected locally without mutating server state
         await input_text(browser, '[name="name"]', "Cà phê Cổng G2")
@@ -144,7 +146,7 @@ async def run(browser):
             await submit(admin, '[data-form="proposal-decision"]')
             await poll(
                 admin,
-                'document.querySelector(\'[data-field="status"]\')?.textContent === "APPROVED" && document.querySelector(\'[data-field="placeId"]\')?.textContent.startsWith("place-")',
+                'document.querySelector(\'[data-field="status"]\')?.dataset.status === "APPROVED" && document.querySelector(\'[data-field="placeId"]\')?.textContent.startsWith("place-")',
                 "AT-03 Admin UI approval confirmed",
             )
             approved_view = (await authenticated_http(admin, "/api/place-proposals/" + proposal["id"]))["payload"]["data"]
@@ -333,17 +335,17 @@ async def run(browser):
         #   - Proposal with Maps blocked -> address-only -> Admin adds pin -> Place page shows pin.
         # ------------------------------------------------------------------
         async with chrome() as guest:
-            await guest.send("Page.addScriptToEvaluateOnNewDocument", {"source": GEO_COUNTER_SCRIPT})
+            await guest.send("Page.addScriptToEvaluateOnNewDocument", {"source": GEO_COUNTER_SCRIPT + "\n" + FAKE_PLACE_MAPS_SCRIPT})
             await navigate(guest, f"/places/{approved_place_id}", '[data-testid="place-directions-link"]')
             await poll(
                 guest,
                 '''(() => {
                   const canvas = document.querySelector('[data-testid="place-map-canvas"]');
                   return canvas?.dataset.mapReady === 'true'
-                    && canvas.classList.contains('leaflet-container')
-                    && canvas.querySelector('.leaflet-marker-icon.vs-leaflet-pin--primary svg.vs-leaflet-pin-svg') !== null;
+                    && canvas?.dataset.mapProvider === 'google'
+                    && window.__placeFakeMarker !== undefined;
                 })()''',
-                "AT-42 Leaflet marker rendered for newly approved Place",
+                "AT-42 Google Maps marker rendered for newly approved Place",
             )
             await check(
                 guest,
@@ -352,7 +354,7 @@ async def run(browser):
                   return Number(canvas?.dataset.markerLat) === {json.dumps(dragged_lat)}
                     && Number(canvas?.dataset.markerLng) === {json.dumps(dragged_lng)}
                     && canvas?.dataset.mapDraggable === 'false'
-                    && canvas.querySelector('.leaflet-marker-draggable') === null;
+                    && window.__placeFakeMarker?.gmpDraggable === false;
                 }})()''',
                 "AT-42 marker uses exact saved coordinates from dragged pin",
             )
@@ -405,7 +407,7 @@ async def run(browser):
             await navigate(no_maps_user, "/proposals", '[data-form="place-proposal"]')
             await poll(
                 no_maps_user,
-                'document.querySelector(\'[aria-label="Proposal location picker"] [role="alert"]\')?.textContent.includes("Unable to load the interactive map")',
+                'document.querySelector(\'[aria-label="Proposal location picker"] [role="alert"]\')?.textContent.includes("Unable to load Google Maps")',
                 "AT-45 proposal form announces map unavailability",
                 timeout=15,
             )
@@ -432,23 +434,23 @@ async def run(browser):
             await submit(admin, '[data-form="proposal-decision"]')
             await poll(
                 admin,
-                'document.querySelector(\'[data-field="status"]\')?.textContent === "APPROVED" && document.querySelector(\'[data-field="placeId"]\')?.textContent.startsWith("place-")',
+                'document.querySelector(\'[data-field="status"]\')?.dataset.status === "APPROVED" && document.querySelector(\'[data-field="placeId"]\')?.textContent.startsWith("place-")',
                 "AT-45 Admin supplies coordinates and approves fallback proposal",
             )
             fb_place_id = (await authenticated_http(admin, "/api/place-proposals/" + fb_proposal["id"]))["payload"]["data"]["placeId"]
 
         async with chrome() as fb_place_guest:
-            await fb_place_guest.send("Page.addScriptToEvaluateOnNewDocument", {"source": GEO_COUNTER_SCRIPT})
+            await fb_place_guest.send("Page.addScriptToEvaluateOnNewDocument", {"source": GEO_COUNTER_SCRIPT + "\n" + FAKE_PLACE_MAPS_SCRIPT})
             await navigate(fb_place_guest, f"/places/{fb_place_id}", '[data-testid="place-directions-link"]')
             await poll(
                 fb_place_guest,
                 '''(() => {
                   const canvas = document.querySelector('[data-testid="place-map-canvas"]');
                   return canvas?.dataset.mapReady === 'true'
-                    && canvas.classList.contains('leaflet-container')
-                    && canvas.querySelector('.leaflet-marker-icon.vs-leaflet-pin--primary svg.vs-leaflet-pin-svg') !== null;
+                    && canvas?.dataset.mapProvider === 'google'
+                    && window.__placeFakeMarker !== undefined;
                 })()''',
-                "AT-45/AT-42 Admin-supplied Leaflet pin rendered on Place page",
+                "AT-45/AT-42 Admin-supplied Google Maps pin rendered on Place page",
             )
             await check(
                 fb_place_guest,
@@ -457,7 +459,7 @@ async def run(browser):
                   return canvas?.dataset.markerLat === '10.7743'
                     && canvas?.dataset.markerLng === '106.7038'
                     && canvas?.dataset.mapDraggable === 'false'
-                    && canvas.querySelector('.leaflet-marker-draggable') === null
+                    && window.__placeFakeMarker?.gmpDraggable === false
                     && document.querySelector('[data-testid="place-directions-link"]')?.getAttribute('href') === 'https://www.google.com/maps/dir/?api=1&destination=10.7743%2C106.7038'
                     && window.__geoCalls === 0;
                 })()''',

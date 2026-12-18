@@ -39,10 +39,8 @@ export default function RootLayout({
       className={`dark ${beVietnamPro.variable} ${plusJakartaSans.variable}`}
       suppressHydrationWarning
     >
-      <head>
-        <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
-      </head>
       <body>
+        <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
         <AntdRegistry>
           <SocialProvider>
             <AntdProvider>

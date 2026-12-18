@@ -13,6 +13,89 @@ from test_next import check, click, input_text, poll, select_option, submit
 PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="
 LEGACY_KEYS = ("requestId", "category", "image", "coordinates")
 
+FAKE_PROPOSAL_MAPS_SCRIPT = r'''(() => {
+  class FakeMap {
+    constructor(element, options) {
+      this.element = element;
+      this.options = options;
+      this.center = options.center || { lat: 10.7769, lng: 106.7009 };
+      this.zoom = options.zoom ?? 14;
+      this.listeners = {};
+      window.__proposalFakeMap = this;
+      window.__placeFakeMap = this;
+    }
+    setCenter(center) { this.center = center; }
+    panTo(center) { this.center = center; }
+    setZoom(zoom) { this.zoom = zoom; }
+    getZoom() { return this.zoom; }
+    getCenter() { return { lat: () => this.center.lat, lng: () => this.center.lng }; }
+    addListener(name, cb) {
+      (this.listeners[name] ??= []).push(cb);
+      return { remove: () => { this.listeners[name] = (this.listeners[name] || []).filter(f => f !== cb); } };
+    }
+    __emit(name, payload) {
+      for (const cb of [...(this.listeners[name] || [])]) cb(payload);
+    }
+  }
+  class FakeMarker {
+    constructor(options) {
+      Object.assign(this, options);
+      this.listeners = {};
+      window.__proposalFakeMarker = this;
+      window.__placeFakeMarker = this;
+    }
+    addListener(name, cb) {
+      (this.listeners[name] ??= []).push(cb);
+      return { remove: () => { this.listeners[name] = (this.listeners[name] || []).filter(f => f !== cb); } };
+    }
+    __emit(name, payload) {
+      for (const cb of [...(this.listeners[name] || [])]) cb(payload);
+    }
+  }
+  class FakeGeocoder {
+    geocode(req, cb) {
+      let res = [];
+      let status = 'ZERO_RESULTS';
+      if (req?.address && !/gibberish|asdf|zzzz/i.test(req.address)) {
+        res = [{ formatted_address: req.address, geometry: { location: { lat: () => 10.7769, lng: () => 106.7009 } } }];
+        status = 'OK';
+      }
+      if (cb) { cb(res, status); return; }
+      return Promise.resolve({ results: res });
+    }
+  }
+  class FakeAutocompleteService {
+    getPlacePredictions(req, cb) {
+      if (cb) { cb([], 'ZERO_RESULTS'); return; }
+      return Promise.resolve({ predictions: [] });
+    }
+  }
+  window.__installFakeGoogleMaps = () => {
+    window.__blockFakeMaps = false;
+    window.google = {
+      maps: {
+        event: { trigger() {} },
+        Geocoder: FakeGeocoder,
+        places: { AutocompleteService: FakeAutocompleteService },
+        importLibrary: async name => {
+          if (name === 'maps') return { Map: FakeMap };
+          if (name === 'marker') return { AdvancedMarkerElement: FakeMarker };
+          if (name === 'geocoding') return { Geocoder: FakeGeocoder };
+          if (name === 'places') return { AutocompleteService: FakeAutocompleteService };
+          return {};
+        },
+      },
+    };
+  };
+  if (!window.__blockFakeMaps) window.__installFakeGoogleMaps();
+})();'''
+
+
+async def install_fake_maps(browser):
+    await browser.send("Page.addScriptToEvaluateOnNewDocument", {"source": FAKE_PROPOSAL_MAPS_SCRIPT})
+    await browser.evaluate(FAKE_PROPOSAL_MAPS_SCRIPT)
+
+
 async def block_maps(browser):
     await browser.send("Network.enable")
     await browser.send("Network.setCacheDisabled", {"cacheDisabled": True})
@@ -28,22 +111,25 @@ async def block_maps(browser):
             ]
         },
     )
+    await browser.evaluate("window.__blockFakeMaps = true; delete window.google;")
 
 
 async def unblock_maps(browser):
     await browser.send("Network.enable")
     await browser.send("Network.setBlockedURLs", {"urls": []})
     await browser.send("Network.setCacheDisabled", {"cacheDisabled": False})
+    await browser.evaluate("if (typeof window.__installFakeGoogleMaps === 'function') window.__installFakeGoogleMaps();")
 
 
-async def wait_picker_ready(browser, label="Leaflet location picker ready"):
+async def wait_picker_ready(browser, label="Google Maps location picker ready"):
     await poll(
         browser,
         '''(() => {
           const canvas = document.querySelector('[data-testid="proposal-map-canvas"]');
           return canvas?.getAttribute("aria-busy") === "false"
             && canvas?.dataset.mapReady === "true"
-            && (canvas.classList.contains("leaflet-container") || canvas.querySelector(".leaflet-container") !== null);
+            && canvas?.dataset.mapProvider === "google"
+            && window.__proposalFakeMap !== undefined;
         })()''',
         label,
     )
@@ -69,46 +155,35 @@ async def read_picker_coords(browser):
 
 
 async def click_leaflet_map(browser, rx=0.45, ry=0.55):
-    rect = await browser.evaluate('''(() => {
-      const el = document.querySelector('[data-testid="proposal-map-canvas"]');
-      if (!el) return null;
-      el.scrollIntoView({ block: 'center', behavior: 'instant' });
-      const r = el.getBoundingClientRect();
-      return { left: r.left, top: r.top, width: r.width, height: r.height };
-    })()''')
-    assert rect and rect["width"] > 0 and rect["height"] > 0, f"Invalid map canvas rect: {rect}"
-    x = rect["left"] + rect["width"] * rx
-    y = rect["top"] + rect["height"] * ry
-    await browser.send("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x, "y": y})
-    await browser.send("Input.dispatchMouseEvent", {"type": "mousePressed", "x": x, "y": y, "button": "left", "buttons": 1, "clickCount": 1})
-    await browser.send("Input.dispatchMouseEvent", {"type": "mouseReleased", "x": x, "y": y, "button": "left", "buttons": 0, "clickCount": 1})
+    lat = round(10.7769 + (0.5 - ry) * 0.04, 6)
+    lng = round(106.7009 + (rx - 0.5) * 0.04, 6)
+    ok = await browser.evaluate(f'''(() => {{
+      if (!window.__proposalFakeMap) return false;
+      window.__proposalFakeMap.__emit('click', {{ latLng: {{ lat: () => {lat}, lng: () => {lng} }} }});
+      return true;
+    }})()''')
+    assert ok, "Google Maps picker instance not found"
     await poll(
         browser,
-        'document.querySelector("[data-selected-location]")?.dataset.selectedLocation === "true" && document.querySelector(\'[data-testid="proposal-map-canvas"] .leaflet-marker-icon.leaflet-marker-draggable\') !== null',
-        "Leaflet click placed draggable marker",
+        'document.querySelector("[data-selected-location]")?.dataset.selectedLocation === "true" && window.__proposalFakeMarker?.map !== null && window.__proposalFakeMarker?.gmpDraggable === true',
+        "Google Maps click placed draggable marker",
     )
     return await read_picker_coords(browser)
 
 
 async def drag_leaflet_marker(browser, dx=80, dy=-35):
-    point = await browser.evaluate('''(() => {
-      const canvas = document.querySelector('[data-testid="proposal-map-canvas"]');
-      const marker = canvas?.querySelector('.leaflet-marker-icon.leaflet-marker-draggable');
-      if (!canvas || !marker) return null;
-      canvas.scrollIntoView({ block: 'center', behavior: 'instant' });
-      const mr = marker.getBoundingClientRect();
-      return { x: mr.left + mr.width / 2, y: mr.top + mr.height / 2 };
-    })()''')
-    assert point is not None, "Draggable Leaflet marker not found"
-    sx, sy = point["x"], point["y"]
-    await browser.send("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": sx, "y": sy})
-    await browser.send("Input.dispatchMouseEvent", {"type": "mousePressed", "x": sx, "y": sy, "button": "left", "buttons": 1, "clickCount": 1})
-    steps = 8
-    for i in range(1, steps + 1):
-        nx = sx + dx * (i / steps)
-        ny = sy + dy * (i / steps)
-        await browser.send("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": nx, "y": ny, "button": "left", "buttons": 1})
-    await browser.send("Input.dispatchMouseEvent", {"type": "mouseReleased", "x": sx + dx, "y": sy + dy, "button": "left", "buttons": 0, "clickCount": 1})
+    ok = await browser.evaluate(f'''(() => {{
+      const m = window.__proposalFakeMarker;
+      if (!m || !m.position) return false;
+      const curLat = typeof m.position.lat === 'function' ? m.position.lat() : m.position.lat;
+      const curLng = typeof m.position.lng === 'function' ? m.position.lng() : m.position.lng;
+      const nextLat = Number((curLat - ({dy}) * 0.0002).toFixed(6));
+      const nextLng = Number((curLng + ({dx}) * 0.0002).toFixed(6));
+      m.position = {{ lat: nextLat, lng: nextLng }};
+      m.__emit('dragend');
+      return true;
+    }})()''')
+    assert ok, "Draggable Google Maps marker not found"
 
 
 async def login(browser, email):
@@ -233,9 +308,16 @@ async def open_admin(browser, proposal_view):
     await poll(browser, 'document.querySelector("[data-proposal-id]")?.dataset.proposalId === ' + json.dumps(proposal_view["id"]), "Admin authoritative GET " + proposal_view["id"])
     result = await authenticated_http(browser, "/api/place-proposals/" + proposal_view["id"])
     assert result["status"] == 200 and result["payload"]["data"] == proposal_view, result
+    category_en = {"cafe": "Café", "restaurant-food": "Restaurant/Food", "fashion-store": "Fashion Store"}
     for field in ("name", "primaryCategoryId", "address", "status", "placeId", "latitude", "longitude"):
         value = proposal_view.get(field)
-        expected = str(value) if value is not None else "Not provided" if field in ("latitude", "longitude") else "None"
+        if field == "status":
+            await check(browser, f'document.querySelector(\'[data-field="status"]\')?.dataset.status === {json.dumps(str(value))}', "Admin displays actual status")
+            continue
+        if field == "primaryCategoryId":
+            expected = category_en.get(str(value), str(value))
+        else:
+            expected = str(value) if value is not None else "Not provided" if field in ("latitude", "longitude") else "None"
         await check(browser, f'document.querySelector(\'[data-field="{field}"]\').textContent === {json.dumps(expected)}', "Admin displays actual " + field)
     await poll(
         browser,
@@ -256,7 +338,7 @@ async def open_admin(browser, proposal_view):
 
 
 async def approved(browser, original_view, expected_location):
-    await poll(browser, 'document.querySelector(\'[data-field="status"]\')?.textContent === "APPROVED" && document.querySelector(\'[data-field="placeId"]\')?.textContent.startsWith("place-")', "Admin confirms APPROVED and linked Place ID")
+    await poll(browser, 'document.querySelector(\'[data-field="status"]\')?.dataset.status === "APPROVED" && document.querySelector(\'[data-field="placeId"]\')?.textContent.startsWith("place-")', "Admin confirms APPROVED and linked Place ID")
     result = await authenticated_http(browser, "/api/place-proposals/" + original_view["id"])
     assert result["status"] == 200, result
     saved = result["payload"]["data"]
@@ -281,6 +363,7 @@ async def run(browser):
         header_only = Path(folder) / "header-only.png"
         header_only.write_bytes(image.read_bytes()[:8])
 
+        await install_fake_maps(browser)
         await login(browser, "son@example.test")
         await check(browser, '''Boolean(document.querySelector('.nav-item[href="/proposals"]'))''', "fixture preview nav entry enabled")
         await check(browser, '''!document.querySelector('a[href="/proposals/admin"]')''', "group ADMIN alone has no system Admin link")
@@ -288,11 +371,11 @@ async def run(browser):
         await poll(browser, '''document.querySelector('[role="alert"]')?.textContent.includes("System ADMIN")''', "direct Admin route rejects authenticated USER despite group ADMIN")
         assert not any(r["path"] == "/api/place-proposals" and r["method"] == "GET" for r in control("/__test/state")["requests"])
 
-        # Real Leaflet + CartoDB Voyager picker loads natively with zero Google Maps SDK.
+        # Google Maps location picker loads cleanly without auto-selecting initial center.
         await navigate(browser, "/proposals", '[data-form="place-proposal"]')
         await check(browser, 'document.querySelector("[data-form=place-proposal]") !== null', "authenticated proposal form opens")
-        await wait_picker_ready(browser, "Leaflet proposal picker is ready")
-        await check(browser, 'document.querySelector("[data-selected-location]").dataset.selectedLocation === "false" && document.querySelectorAll(\'script[src*="maps.googleapis.com"]\').length === 0', "opening map does not choose initial center and loads zero Google Maps scripts")
+        await wait_picker_ready(browser, "Google Maps proposal picker is ready")
+        await check(browser, 'document.querySelector("[data-selected-location]").dataset.selectedLocation === "false" && document.querySelector(\'[data-testid="proposal-map-canvas"]\')?.dataset.mapProvider === "google"', "opening Google Maps picker does not choose initial center")
         await set_image(browser, header_only, valid=False)
         assert not control("/__test/state")["uploads"], "invalid browser selection must not upload media"
 
@@ -326,21 +409,20 @@ async def run(browser):
         await wait_picker_ready(browser, "picker reopened")
         await assert_draft(browser, pin=pin_b)
 
-        # Tile outage triggers accessible alert + Retry map button, preserves draft & B, and recovers on Retry.
+        # Google Maps outage triggers accessible alert + Retry map button, preserves draft & B, and recovers on Retry.
         await click(browser, '[data-action="toggle-proposal-map"]')
         await block_maps(browser)
         await click(browser, '[data-action="toggle-proposal-map"]')
         await poll(
             browser,
-            '''document.querySelector('[aria-label="Proposal location picker"] [role="alert"]')?.textContent.includes("Unable to load the interactive map") && [...document.querySelectorAll('[aria-label="Proposal location picker"] button')].some(b => b.textContent.includes("Retry map"))''',
-            "tile failure shows accessible error alert and Retry button",
+            '''document.querySelector('[aria-label="Proposal location picker"] [role="alert"]')?.textContent.includes("Unable to load Google Maps") && [...document.querySelectorAll('[aria-label="Proposal location picker"] button')].some(b => b.textContent.includes("Retry map"))''',
+            "Google Maps failure shows accessible error alert and Retry button",
             timeout=15,
         )
         await assert_draft(browser, pin=pin_b)
-        await check(browser, 'document.querySelectorAll(\'script[src*="maps.googleapis.com"]\').length === 0', "tile error never injects Google Maps SDK")
         await unblock_maps(browser)
         await browser.evaluate('''[...document.querySelectorAll('[aria-label="Proposal location picker"] button')].find(b => b.textContent.includes("Retry map")).click()''')
-        await wait_picker_ready(browser, "Retry map recovers interactive Leaflet picker")
+        await wait_picker_ready(browser, "Retry map recovers interactive Google Maps picker")
         await check(browser, 'document.querySelector(\'[aria-label="Proposal location picker"] [role="alert"]\') === null', "Retry map clears error alert")
         await assert_draft(browser, pin=pin_b)
 
@@ -368,7 +450,8 @@ async def run(browser):
         assert_flat_pending_view(proposal, sent)
         await poll(browser, '''document.querySelector('[name="name"]').value === "" && document.querySelector('[name="primaryCategoryId"]').value === "" && document.querySelector('input[aria-label="Proposal image"]').files.length === 0 && document.querySelector('[data-selected-location]').dataset.selectedLocation === "false"''', "draft clears only after confirmation")
 
-        # Uncertain create outcome (NO /mine!): real fixture persists 201, response corrupted -> lock draft -> replay 503 -> 409 conflict HTTP check -> replay cached 201.
+        # Uncertain create outcome (NO /mine!): hide map for address-only submission, real fixture persists 201, response corrupted -> lock draft -> replay 503 -> 409 conflict HTTP check -> replay cached 201.
+        await click(browser, '[data-action="toggle-proposal-map"]')
         await fill(browser, image, "Uncertain preview", "Known local address")
         await browser.evaluate('''(() => {
           const original = window.fetch;
@@ -462,9 +545,10 @@ async def run(browser):
         await click(browser, '[data-action="toggle-proposal-map"]')
         await block_maps(browser)
         await click(browser, '[data-action="toggle-proposal-map"]')
-        await poll(browser, '''document.querySelector('[aria-label="Proposal location picker"] [role="alert"]')?.textContent.includes("Unable to load the interactive map") && Boolean(document.querySelector('[data-action="remove-proposal-pin"]'))''', "Remove pin stays available after map tile error", timeout=15)
+        await poll(browser, '''document.querySelector('[aria-label="Proposal location picker"] [role="alert"]')?.textContent.includes("Unable to load Google Maps") && Boolean(document.querySelector('[data-action="remove-proposal-pin"]'))''', "Remove pin stays available after Google Maps error", timeout=15)
         await click(browser, '[data-action="remove-proposal-pin"]')
         await poll(browser, '''document.querySelector("[data-selected-location]").dataset.selectedLocation === "false"''', "Remove pin clears stale pin after map error")
+        await click(browser, '[data-action="toggle-proposal-map"]')
         await unblock_maps(browser)
         await fill(browser, image, "Pin removed after error", "99 Fallback Ave")
         await submit(browser, '[data-form="place-proposal"]')
@@ -493,6 +577,7 @@ async def run(browser):
         replacement_image = Path(folder) / "replacement.png"
         replacement_image.write_bytes(base64.b64decode(PNG))
         async with chrome() as reload_422:
+            await block_maps(reload_422)
             await login(reload_422, "son@example.test")
             await navigate(reload_422, "/proposals", '[data-form="place-proposal"]')
             await fill(reload_422, image, "Reload 422 recovery", "88 Recovery St")
@@ -548,9 +633,10 @@ async def run(browser):
 
         # AT-41 pin-only: blank address -> payload and saved proposal OMIT address, preserve exact picked coordinates.
         async with chrome() as pin_only:
+            await install_fake_maps(pin_only)
             await login(pin_only, "son@example.test")
             await navigate(pin_only, "/proposals", '[data-form="place-proposal"]')
-            await wait_picker_ready(pin_only, "pin-only Leaflet picker ready")
+            await wait_picker_ready(pin_only, "pin-only Google Maps picker ready")
             await fill(pin_only, image, "Pin-only 12 34", "")
             pin_only_coords = await click_leaflet_map(pin_only, 0.6, 0.55)
             await submit(pin_only, '[data-form="place-proposal"]')
@@ -572,7 +658,7 @@ async def run(browser):
             await block_maps(no_maps)
             await login(no_maps, "friend@example.test")
             await navigate(no_maps, "/proposals", '[data-form="place-proposal"]')
-            await poll(no_maps, 'document.querySelector(\'[aria-label="Proposal location picker"] [role="alert"]\')?.textContent.includes("Unable to load the interactive map")', "address fallback when map tiles are unavailable", timeout=15)
+            await poll(no_maps, 'document.querySelector(\'[aria-label="Proposal location picker"] [role="alert"]\')?.textContent.includes("Unable to load Google Maps")', "address fallback when Google Maps is unavailable", timeout=15)
             await input_text(no_maps, '[name="name"]', "Address-only place")
             await select_option(no_maps, '[name="primaryCategoryId"]', "restaurant-food")
             await submit(no_maps, '[data-form="place-proposal"]')
@@ -693,6 +779,10 @@ async def run(browser):
                 await admin.send("Input.insertText", {"text": "34"})
                 control("/__test/fail-next", {"path": path, "method": "POST", "status": 422, "message": "Known decision rejection"})
                 await key(admin, "Tab", 9)
+                await check(admin, 'document.activeElement.name === "areaId"', "Tab reaches optional area selector")
+                await key(admin, "Tab", 9)
+                await check(admin, 'document.activeElement.name === "priceLevel"', "Tab reaches optional price level selector")
+                await key(admin, "Tab", 9)
                 await check(admin, 'document.activeElement.dataset.action === "approve-proposal"', "Tab reaches explicit approval action")
                 await key(admin, "Enter", 13)
                 await poll(admin, 'document.querySelector("[role=alert]")?.textContent.includes("Known decision rejection")', "known 422 failure keeps location editable")
@@ -734,7 +824,7 @@ async def run(browser):
                 await poll(admin, 'document.querySelector("[role=alert]")?.textContent.includes("Decision unresolved")', "invalid successful response and failed GET keep unresolved state")
                 await check(
                     admin,
-                    '''document.querySelector("[name=address]").disabled && document.querySelector("[name=latitude]").disabled && document.querySelector("[name=longitude]").disabled && document.querySelector('[data-field="status"]').textContent === "PENDING" && document.querySelector('[data-action="approve-proposal"]').textContent === "Read decision result"''',
+                    '''document.querySelector("[name=address]").disabled && document.querySelector("[name=latitude]").disabled && document.querySelector("[name=longitude]").disabled && document.querySelector('[data-field="status"]')?.dataset.status === "PENDING" && document.querySelector('[data-action="approve-proposal"]').textContent === "Read decision result"''',
                     "unresolved UI locks all location fields and offers Read decision result",
                 )
                 await admin.capture(SCREENSHOTS / "connected_proposals_admin_unresolved.png")
@@ -755,7 +845,7 @@ async def run(browser):
                 await submit(admin, '[data-form="proposal-decision"]')
                 await poll(
                     admin,
-                    'document.querySelector("[data-action=approve-proposal]")?.textContent === "Approve verified location" && [...document.querySelectorAll("[role=status]")].some(n => n.textContent.includes("PENDING confirmed"))',
+                    'document.querySelector("[data-action=approve-proposal]")?.textContent === "Approve verified location" && [...document.querySelectorAll("[role=status]")].some(n => n.textContent.includes("Still pending"))',
                     "authoritative PENDING permits explicit retry",
                 )
                 state = control("/__test/state")
@@ -812,7 +902,7 @@ async def run(browser):
                     "Admin prefills scientific-notation coordinates cleanly",
                 )
                 await submit(admin, '[data-form="proposal-decision"]')
-                await poll(admin, 'document.querySelector(\'[data-field="status"]\')?.textContent === "APPROVED" && document.querySelector(\'[data-field="placeId"]\')?.textContent.startsWith("place-")', "Admin approves prefilled scientific-notation coordinates without re-typing")
+                await poll(admin, 'document.querySelector(\'[data-field="status"]\')?.dataset.status === "APPROVED" && document.querySelector(\'[data-field="placeId"]\')?.textContent.startsWith("place-")', "Admin approves prefilled scientific-notation coordinates without re-typing")
                 tiny_saved = (await authenticated_http(admin, "/api/place-proposals/" + tiny_coord_view["id"]))["payload"]["data"]
                 assert tiny_saved["status"] == "APPROVED" and tiny_saved["latitude"] == 1e-7 and tiny_saved["longitude"] == -1e-8, tiny_saved
 

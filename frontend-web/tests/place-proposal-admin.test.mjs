@@ -430,7 +430,7 @@ test('role failure is accessible and retry reads auth/me again; wrong identity n
     if (++reads === 1) throw new ApiError('Roles unavailable', 503);
     return { id: 'admin-1', roles: ['ADMIN'] };
   });
-  await tick(); h.render(); assert.equal(h.result().authorized, false); assert.match(h.result().error, /Roles unavailable/);
+  await tick(); h.render(); assert.equal(h.result().authorized, false); assert.match(h.result().error, /Không thể kiểm tra quyền|Unable to verify/);
   h.result().retry(); h.render(); await tick(); h.render(); assert.equal(h.result().authorized, true);
   const wrong = harness('../src/components/proposal-admin-access.ts', 'useProposalAdminAccess', () => ({ id: 'other-id', roles: ['ADMIN'] }));
   await tick(); wrong.render(); assert.equal(wrong.result().authorized, false); assert.match(wrong.result().error, /roles response/);

@@ -90,12 +90,17 @@ export function createPlaceMap({
   const clearMap = () => {
     stopResizeObserver?.();
     stopResizeObserver = undefined;
-    if (marker) marker.map = null;
+    if (marker) {
+      try {
+        marker.map = null;
+      } catch {
+        /* ignore Google Maps SDK teardown errors */
+      }
+    }
     marker = undefined;
     map = undefined;
     loadedMaps = undefined;
     syncMarkerAttributes();
-    element.replaceChildren?.();
   };
 
   const fail = (message: string, retryable = true) => {
@@ -371,14 +376,17 @@ export function createGoogleMultiSpotsMap({
     stopResizeObserver?.();
     stopResizeObserver = undefined;
     for (const entry of markerMap.values()) {
-      entry.listener.remove();
-      entry.marker.map = null;
+      try {
+        entry.listener.remove();
+        entry.marker.map = null;
+      } catch {
+        /* ignore Google Maps SDK teardown errors */
+      }
     }
     markerMap.clear();
     map = undefined;
     MarkerCtor = undefined;
     loadedMaps = undefined;
-    element.replaceChildren?.();
   };
 
   const fail = (message: string, retryable = true) => {
