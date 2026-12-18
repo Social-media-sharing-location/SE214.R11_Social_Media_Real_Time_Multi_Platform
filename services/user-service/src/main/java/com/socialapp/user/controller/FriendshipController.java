@@ -2,6 +2,8 @@ package com.socialapp.user.controller;
 
 import com.socialapp.common.dto.ApiResponse;
 import com.socialapp.common.dto.PageResponse;
+import com.socialapp.common.exception.ForbiddenException;
+import com.socialapp.common.exception.UnauthorizedException;
 import com.socialapp.common.security.CurrentUserContext;
 import com.socialapp.user.dto.FriendshipResponse;
 import com.socialapp.user.dto.FriendshipStatusResponse;
@@ -71,6 +73,13 @@ public class FriendshipController {
 
     @GetMapping("/{id}/friend-ids")
     public ResponseEntity<List<String>> friendIds(@PathVariable String id) {
+        String currentUserId = CurrentUserContext.getUserId();
+        if (currentUserId == null || currentUserId.isBlank()) {
+            throw new UnauthorizedException("Not authenticated");
+        }
+        if (!id.equals(currentUserId)) {
+            throw new ForbiddenException("Cannot access another user's friend list");
+        }
         return ResponseEntity.ok(friendshipService.friendIds(id));
     }
 

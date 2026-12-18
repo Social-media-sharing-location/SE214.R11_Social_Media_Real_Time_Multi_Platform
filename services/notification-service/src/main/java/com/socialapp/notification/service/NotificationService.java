@@ -17,22 +17,62 @@ import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.stereotype.Service;
 
 import java.time.Instant;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 
 @Service
 @RequiredArgsConstructor
 public class NotificationService {
 
     static final String QUEUE = "/queue/notifications";
+    private static final int MAX_COMMENT_POST_CACHE = 10_000;
 
     private final NotificationRepository notificationRepository;
     private final SimpMessagingTemplate messagingTemplate;
     private final NotificationAccessPolicy accessPolicy;
 
+    private final Map<String, String> commentToPostCache = Collections.synchronizedMap(
+            new LinkedHashMap<>(256, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, String> eldest) {
+                    return size() > MAX_COMMENT_POST_CACHE;
+                }
+            });
+
     public Notification notifyPostDiscarded(PostDiscardedEvent event) {
         String message = event.reason() + (event.retryAt() == null ? "" : ". Có thể tạo REVIEW mới từ " + event.retryAt());
+        String proposalId = event.proposalId() != null && !event.proposalId().isBlank()
+                ? event.proposalId().trim()
+                : null;
+        // C-06: the discarded post does not exist at /post/{id} (404), so route to PROPOSAL /proposals instead.
         return createAndPushOnce("post-discarded:" + event.eventId(), event.recipientId(), event.actorId(),
-                NotificationType.POST_DISCARDED, "POST", event.postId(), message, event.occurredAt());
+                NotificationType.POST_DISCARDED, "PROPOSAL", proposalId, message, event.occurredAt());
+    }
+
+    /** Records commentId -> postId when a comment arrives so later COMMENT reactions can deep-link to the Post (C-06). */
+    public void rememberCommentPost(String commentId, String postId) {
+        if (commentId != null && !commentId.isBlank() && postId != null && !postId.isBlank()) {
+            commentToPostCache.put(commentId.trim(), postId.trim());
+        }
+    }
+
+    /** Resolves parent postId for a comment from cache or stored comment notification, if available (C-06). */
+    public Optional<String> findPostIdForComment(String commentId) {
+        if (commentId == null || commentId.isBlank()) {
+            return Optional.empty();
+        }
+        String normalized = commentId.trim();
+        String cached = commentToPostCache.get(normalized);
+        if (cached != null && !cached.isBlank()) {
+            return Optional.of(cached);
+        }
+        return notificationRepository.findById("comment:" + normalized)
+                .filter(n -> "POST".equalsIgnoreCase(n.getTargetType())
+                        && n.getTargetId() != null && !n.getTargetId().isBlank())
+                .map(Notification::getTargetId);
     }
 
     /** Proposal approved/rejected, or a Post that waited on it published. Deduplicated by the outbox event id. */

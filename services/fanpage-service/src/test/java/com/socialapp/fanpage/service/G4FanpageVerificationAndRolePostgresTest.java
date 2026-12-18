@@ -135,7 +135,7 @@ class G4FanpageVerificationAndRolePostgresTest {
         FanpageService fanpageService = proxy(
                 new FanpageService(fanpageRepo, followerRepo, adminRepo, kafkaTemplate), txAdvice);
         FanpageVerificationService verificationService = proxy(
-                new FanpageVerificationService(fanpageRepo, adminRepo, verificationRepo, profileRepo, declaredAmenityRepo, promotionRepo, placeClient, jdbcTemplate, sharedEm, kafkaTemplate),
+                new FanpageVerificationService(fanpageRepo, adminRepo, verificationRepo, profileRepo, declaredAmenityRepo, promotionRepo, placeClient, mediaClient, jdbcTemplate, sharedEm, kafkaTemplate),
                 txAdvice);
         FanpageChatAccessService chatAccessService = new FanpageChatAccessService(fanpageRepo, adminRepo, sharedEm);
         FanpagePlaceProfileService profileService = new FanpagePlaceProfileService(
@@ -187,6 +187,14 @@ class G4FanpageVerificationAndRolePostgresTest {
 
         when(placeClient.getPlace("place-cafe-1")).thenReturn(
                 ApiResponse.success(new PlaceClient.PlaceDto("place-cafe-1", "Highland Q1", "cafe", "ACTIVE")));
+        when(mediaClient.get("m-space-1")).thenReturn(ApiResponse.success(
+                new FanpageMediaClient.Media("m-space-1", "owner-1", "/api/media/m-space-1/content/s.jpg", "image/jpeg", "PAGE")));
+        when(mediaClient.get("m-menu-1")).thenReturn(ApiResponse.success(
+                new FanpageMediaClient.Media("m-menu-1", "owner-1", "/api/media/m-menu-1/content/m.jpg", "image/jpeg", "PAGE")));
+        when(mediaClient.get("m-space-2")).thenReturn(ApiResponse.success(
+                new FanpageMediaClient.Media("m-space-2", "owner-2", "/api/media/m-space-2/content/s2.jpg", "image/jpeg", "PAGE")));
+        when(mediaClient.get("m-menu-2")).thenReturn(ApiResponse.success(
+                new FanpageMediaClient.Media("m-menu-2", "owner-2", "/api/media/m-menu-2/content/m2.jpg", "image/jpeg", "PAGE")));
 
         String validFoodVerification = """
                 {
@@ -236,7 +244,18 @@ class G4FanpageVerificationAndRolePostgresTest {
         String v2 = json(mvc.perform(post("/api/pages/" + fp2 + "/verifications")
                         .header("X-User-Id", "owner-2").header("X-User-Roles", "USER")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(validFoodVerification.formatted(fp2)))
+                        .content("""
+                                {
+                                  "fanpageId": "%s",
+                                  "placeId": "place-cafe-1",
+                                  "businessCategory": "Cafe",
+                                  "evidence": [
+                                    {"mediaId": "m-space-2", "type": "SPACE"},
+                                    {"mediaId": "m-menu-2", "type": "MENU"}
+                                  ],
+                                  "businessRegistration": "DKKD-G4-02"
+                                }
+                                """.formatted(fp2)))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.data.status").value("PENDING"))
                 .andReturn()).path("data").path("id").asText();
@@ -405,6 +424,10 @@ class G4FanpageVerificationAndRolePostgresTest {
         String fp = createFanpage("owner-p", "Self Declared Cafe", "Cafe");
         when(placeClient.getPlace("place-cafe-2")).thenReturn(
                 ApiResponse.success(new PlaceClient.PlaceDto("place-cafe-2", "Cafe G4 Branch 2", "cafe", "ACTIVE")));
+        when(mediaClient.get("m-s2")).thenReturn(ApiResponse.success(
+                new FanpageMediaClient.Media("m-s2", "owner-p", "/api/media/m-s2/content/s2.jpg", "image/jpeg", "PAGE")));
+        when(mediaClient.get("m-m2")).thenReturn(ApiResponse.success(
+                new FanpageMediaClient.Media("m-m2", "owner-p", "/api/media/m-m2/content/m2.jpg", "image/jpeg", "PAGE")));
 
         // Before verification: cannot publish self-declared profile -> 403
         mvc.perform(put("/api/pages/" + fp + "/place-profile")

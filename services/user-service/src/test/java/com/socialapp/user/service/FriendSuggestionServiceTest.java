@@ -1,5 +1,6 @@
 package com.socialapp.user.service;
 
+import com.socialapp.common.exception.BadRequestException;
 import com.socialapp.common.exception.UnauthorizedException;
 import com.socialapp.user.dto.FriendSuggestionResponse;
 import com.socialapp.user.entity.Block;
@@ -77,6 +78,14 @@ class FriendSuggestionServiceTest {
     @Test
     void suggestions_notAuthenticated_throwsUnauthorized() {
         assertThatThrownBy(() -> service.suggestions(null, 10)).isInstanceOf(UnauthorizedException.class);
+    }
+
+    @Test
+    void suggestions_invalidLimit_throwsBadRequest() {
+        assertThatThrownBy(() -> service.suggestions("me", 0)).isInstanceOf(BadRequestException.class);
+        assertThatThrownBy(() -> service.suggestions("me", -5)).isInstanceOf(BadRequestException.class);
+        assertThatThrownBy(() -> service.suggestions("me", 101)).isInstanceOf(BadRequestException.class);
+        verify(userProfileRepository, never()).findAll();
     }
 
     @Test
