@@ -158,16 +158,69 @@ def discover(root, cloud, pages_origin):
     return sorted(services, key=lambda item: (item["stage"], item["name"]))
 
 
-def backend_digest(source, manifest):
+def backend_digest(source, manifest, frontend=None):
     digest = hashlib.sha256()
     with tarfile.open(fileobj=io.BytesIO(source)) as archive:
         for member in sorted(archive.getmembers(), key=lambda item: item.name):
             if member.isfile() and not member.name.endswith('.md'):
                 digest.update(member.name.encode() + b'\0')
                 digest.update(archive.extractfile(member).read())
+    if frontend is not None:
+        digest.update(b'frontend.tar\0')
+        digest.update(frontend)
     settings = {key:value for key,value in manifest.items() if key not in {'revision','backend_digest'}}
     digest.update(json.dumps(settings, sort_keys=True).encode())
     return digest.hexdigest()
+
+
+def build_frontend_archive(root, frontend_dir):
+    fe_path = (root / frontend_dir).resolve()
+    if not fe_path.is_relative_to(root.resolve()) or not fe_path.is_dir():
+        raise ValueError('Frontend directory must exist inside repository')
+    build_id_path = fe_path / '.next/BUILD_ID'
+    lock_path = fe_path / 'package-lock.json'
+    pkg_path = fe_path / 'package.json'
+    runner_path = root / 'infra/no-docker/nextjs/run.mjs'
+    for required_file in (build_id_path, lock_path, pkg_path, runner_path):
+        if not required_file.is_file():
+            raise ValueError('Missing frontend release artifact: ' + str(required_file.relative_to(root)))
+    entries = []
+    for base_rel in ('.next', 'public'):
+        base_dir = fe_path / base_rel
+        if not base_dir.is_dir():
+            continue
+        for item in sorted(base_dir.rglob('*')):
+            if not item.is_file() or item.is_symlink():
+                continue
+            rel = item.relative_to(fe_path).as_posix()
+            if rel.startswith('.next/cache/') or rel == '.next/trace':
+                continue
+            entries.append((f'frontend-web/{rel}', item))
+    for single in ('package.json', 'package-lock.json', 'next.config.ts', 'next.config.mjs', 'next.config.js'):
+        candidate = fe_path / single
+        if candidate.is_file() and not candidate.is_symlink():
+            entries.append((f'frontend-web/{single}', candidate))
+    entries.append(('infra/no-docker/nextjs/run.mjs', runner_path))
+    entries.sort(key=lambda pair: pair[0])
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode='w') as archive:
+        for arcname, source_file in entries:
+            data = source_file.read_bytes()
+            info = tarfile.TarInfo(arcname)
+            info.size = len(data)
+            info.mode = 0o644
+            info.mtime = 0
+            info.uid = 0
+            info.gid = 0
+            info.uname = ''
+            info.gname = ''
+            archive.addfile(info, io.BytesIO(data))
+    metadata = {
+        'archive': 'frontend.tar',
+        'lock_sha256': hashlib.sha256(lock_path.read_bytes()).hexdigest(),
+        'build_id': build_id_path.read_text(encoding='utf-8').strip(),
+    }
+    return buf.getvalue(), metadata
 
 
 def add_prebuilt(archive, root, services):
@@ -194,6 +247,7 @@ def main():
     parser.add_argument("--output", required=True)
     parser.add_argument("--backend-host", required=True)
     parser.add_argument("--pages-origin", required=True)
+    parser.add_argument("--frontend-dir", default="")
     args = parser.parse_args()
     if not re.fullmatch(r"[0-9a-f]{40}", args.revision):
         raise ValueError("Expected a full commit SHA")
@@ -209,17 +263,24 @@ def main():
         "database_admin": {"url": required(cloud, "SUPABASE_JDBC_BASE"), "user": required(cloud, "SUPABASE_DB_USER"), "password": required(cloud, "SUPABASE_DB_PASSWORD")},
         "alloy_env": {key: str(value) for key, value in cloud.items() if key.startswith("GRAFANA_")},
     }
+    frontend_tar = None
+    if args.frontend_dir:
+        frontend_tar, frontend_meta = build_frontend_archive(root, args.frontend_dir)
+        manifest["frontend"] = frontend_meta
     source = subprocess.check_output(["git", "archive", "--format=tar", args.revision, "pom.xml", "common", "services", "infra", "config-repo"])
-    manifest['backend_digest'] = backend_digest(source, manifest)
+    manifest['backend_digest'] = backend_digest(source, manifest, frontend=frontend_tar)
     Path(args.output + '.digest').write_text(manifest['backend_digest'])
     with open(args.output, 'wb') as output, gzip.GzipFile(fileobj=output, mode='wb', mtime=0, filename='') as compressed:
         with tarfile.open(fileobj=compressed, mode='w') as archive:
             add_prebuilt(archive, root, manifest['services'])
-            for filename, data in (("source.tar", source), ("deployment.json", json.dumps(manifest, sort_keys=True).encode())):
+            extra_blobs = [("source.tar", source), ("deployment.json", json.dumps(manifest, sort_keys=True).encode())]
+            if frontend_tar is not None:
+                extra_blobs.append(("frontend.tar", frontend_tar))
+            for filename, data in extra_blobs:
                 info = tarfile.TarInfo(filename)
                 info.size, info.mode = len(data), 0o600
                 archive.addfile(info, io.BytesIO(data))
-    print(f"Private release packaged: {len(manifest['services'])} services, revision {args.revision}")
+    print(f"Private release packaged: {len(manifest['services'])} services, frontend={bool(frontend_tar)}, revision {args.revision}")
 
 
 if __name__ == "__main__":
