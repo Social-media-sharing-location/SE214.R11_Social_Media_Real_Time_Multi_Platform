@@ -322,7 +322,7 @@ class FanpageReviewReplyServiceTest {
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.code").value("PERMISSION_DENIED"));
 
-        // Editing or deleting user REVIEW -> 403 PERMISSION_DENIED (AT-33)
+        // Editing or deleting user REVIEW -> 403 when using Fanpage header or readable, uniform 404 when unreadable FRIENDS review (#230)
         mvc.perform(patch("/api/reviews/rev-1")
                         .header("Idempotency-Key", "k-edit")
                         .header("X-Fanpage-Id", "fanpage-a")
@@ -334,8 +334,23 @@ class FanpageReviewReplyServiceTest {
         mvc.perform(put("/api/posts/rev-1")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"content\":\"Tamper PUT\"}"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("RESOURCE_NOT_FOUND"));
+
+        mvc.perform(put("/api/posts/rev-1")
+                        .header("X-Fanpage-Id", "fanpage-a")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"content\":\"Tamper PUT\"}"))
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.code").value("PERMISSION_DENIED"));
+
+        reviewRow.put("privacy", "PUBLIC");
+        mvc.perform(put("/api/posts/rev-1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"content\":\"Tamper PUT public\"}"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("PERMISSION_DENIED"));
+        reviewRow.put("privacy", "FRIENDS");
 
         mvc.perform(delete("/api/posts/rev-1"))
                 .andExpect(status().isForbidden())

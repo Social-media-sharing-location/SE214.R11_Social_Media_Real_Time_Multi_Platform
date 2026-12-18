@@ -246,6 +246,14 @@ class PlaceChangePostgresTest {
         assertThat(jdbc.queryForObject("select action from place_change_audit where request_key='relocate-1'", String.class)).isEqualTo("RELOCATE");
         assertThat(new PlaceReadRepository(jdbc, schema).findVisibleById("source").orElseThrow().relocatedToPlaceId()).isEqualTo(newId);
         assertThat(service.relocate("source", body, "relocate-1")).isEqualTo(result);
+
+        // #230: PATCH on a RELOCATED place must fail with 409 PLACE_STATE_CONFLICT
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch("/api/places/source")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"businessStatus\":\"ACTIVE\"}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("PLACE_STATE_CONFLICT"));
+        assertThat(jdbc.queryForObject("select business_status from places where id='source'", String.class)).isEqualTo("RELOCATED");
     }
 
     private void seedPlaces() {

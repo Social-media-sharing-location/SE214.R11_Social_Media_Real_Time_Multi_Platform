@@ -14,6 +14,7 @@ import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import com.socialapp.post.dto.PlacePatchRequest;
 import com.socialapp.common.exception.BadRequestException;
+import com.socialapp.common.exception.ConflictException;
 import com.socialapp.common.exception.ResourceNotFoundException;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Isolation;
@@ -469,9 +470,13 @@ public class PlaceReadRepository {
 
     public PlaceResponse update(String id, PlacePatchRequest patch) {
         // The service transaction holds this lock across primary and secondary category changes.
-        String currentPrimary = jdbc.query("select p.primary_category_id" + visiblePlaces + " and p.id = ? for update",
-                (rs, row) -> rs.getString(1), id).stream().findFirst()
+        var current = jdbc.query("select p.primary_category_id, p.business_status" + visiblePlaces + " and p.id = ? for update",
+                (rs, row) -> new String[]{rs.getString(1), rs.getString(2)}, id).stream().findFirst()
                 .orElseThrow(() -> new ResourceNotFoundException("Place not found"));
+        if ("RELOCATED".equals(current[1])) {
+            throw new ConflictException("PLACE_STATE_CONFLICT", "Relocated Place cannot be modified");
+        }
+        String currentPrimary = current[0];
         var categories = patch.secondaryCategoryIds();
         var categoryIds = new java.util.LinkedHashSet<String>();
         if (patch.primaryCategoryId() != null) categoryIds.add(patch.primaryCategoryId());

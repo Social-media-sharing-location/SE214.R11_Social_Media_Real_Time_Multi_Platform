@@ -174,6 +174,7 @@ class PlaceClosureRulesTest {
     void putTypedShareAtClosedPlace_isRejectedWithUseTypedPatchWithoutMutation() throws Exception {
         when(repository.isTyped("share-1")).thenReturn(true);
         when(repository.postType("share-1")).thenReturn(Optional.of("SHARE"));
+        when(repository.find("share-1")).thenReturn(Optional.of(publishedRow("share-1", "SHARE", "PUBLIC")));
 
         mvc.perform(put("/api/posts/share-1")
                         .contentType("application/json")

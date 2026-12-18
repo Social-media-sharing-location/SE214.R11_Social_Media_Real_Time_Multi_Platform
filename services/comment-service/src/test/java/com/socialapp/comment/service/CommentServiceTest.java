@@ -7,6 +7,7 @@ import com.socialapp.comment.repository.CommentRepository;
 import com.socialapp.common.dto.ContentAccessResponse;
 import com.socialapp.common.enums.TargetType;
 import com.socialapp.common.event.CommentCreatedEvent;
+import com.socialapp.common.event.CommentDeletedEvent;
 import com.socialapp.common.event.KafkaTopics;
 import com.socialapp.common.exception.BadRequestException;
 import com.socialapp.common.exception.ForbiddenException;
@@ -137,6 +138,7 @@ class CommentServiceTest {
         ArgumentCaptor<CommentCreatedEvent> captor = ArgumentCaptor.forClass(CommentCreatedEvent.class);
         verify(kafkaTemplate).send(eq(KafkaTopics.COMMENT_CREATED), eq(saved.getId()), captor.capture());
         assertThat(captor.getValue().parentCommentId()).isEqualTo("parent-comment-1");
+        assertThat(captor.getValue().parentAuthorId()).isEqualTo("parent-author");
     }
 
     @Test
@@ -398,15 +400,23 @@ class CommentServiceTest {
     }
 
     @Test
-    void removeForModeration_existingComment_softDeletesIt() {
+    void removeForModeration_existingComment_softDeletesItAndEmitsCommentDeletedEventOnce_236() {
         Comment comment = existingComment("c-1", "author-1", "post-1");
         when(commentRepository.findById("c-1")).thenReturn(Optional.of(comment));
         when(commentRepository.save(any(Comment.class))).thenAnswer(inv -> inv.getArgument(0));
 
         commentService.removeForModeration("c-1");
+        // Second moderation call is idempotent and must not emit a duplicate decrement event
+        commentService.removeForModeration("c-1");
 
         assertThat(comment.isDeleted()).isTrue();
-        verify(commentRepository).save(comment);
+        verify(commentRepository, Mockito.times(1)).save(comment);
+        ArgumentCaptor<CommentDeletedEvent> captor = ArgumentCaptor.forClass(CommentDeletedEvent.class);
+        verify(kafkaTemplate, Mockito.times(1)).send(eq(KafkaTopics.COMMENT_DELETED), eq("c-1"), captor.capture());
+        assertThat(captor.getValue().targetType()).isEqualTo("POST");
+        assertThat(captor.getValue().targetId()).isEqualTo("post-1");
+        assertThat(captor.getValue().parentCommentId()).isNull();
+        assertThat(captor.getValue().decrementCount()).isEqualTo(1);
     }
 
     @Test
@@ -537,6 +547,46 @@ class CommentServiceTest {
         assertThatThrownBy(() -> commentService.deleteComment("comment-1"))
                 .isInstanceOf(ResourceNotFoundException.class);
 
+        verify(commentRepository, never()).save(any());
+        verify(kafkaTemplate, never()).send(any(), any(), any());
+    }
+
+    @Test
+    void deleteComment_topLevelAndReply_emitCommentDeletedEventWithCorrectDecrementCount_236() {
+        CurrentUserContext.setForTests("author-1", List.of("USER"));
+        Comment topLevel = existingComment("c-top", "author-1", "post-1");
+        when(commentRepository.findById("c-top")).thenReturn(Optional.of(topLevel));
+
+        commentService.deleteComment("c-top");
+
+        ArgumentCaptor<CommentDeletedEvent> topCaptor = ArgumentCaptor.forClass(CommentDeletedEvent.class);
+        verify(kafkaTemplate).send(eq(KafkaTopics.COMMENT_DELETED), eq("c-top"), topCaptor.capture());
+        assertThat(topCaptor.getValue().targetId()).isEqualTo("post-1");
+        assertThat(topCaptor.getValue().parentCommentId()).isNull();
+        assertThat(topCaptor.getValue().decrementCount()).isEqualTo(1);
+
+        Comment reply = existingComment("c-rep", "author-1", "post-1");
+        reply.setParentCommentId("c-top");
+        when(commentRepository.findById("c-rep")).thenReturn(Optional.of(reply));
+
+        commentService.deleteComment("c-rep");
+
+        ArgumentCaptor<CommentDeletedEvent> repCaptor = ArgumentCaptor.forClass(CommentDeletedEvent.class);
+        verify(kafkaTemplate).send(eq(KafkaTopics.COMMENT_DELETED), eq("c-rep"), repCaptor.capture());
+        assertThat(repCaptor.getValue().parentCommentId()).isEqualTo("c-top");
+        assertThat(repCaptor.getValue().decrementCount()).isZero();
+    }
+
+    @Test
+    void updateComment_blankOrNullContent_throwsBadRequest_230() {
+        CurrentUserContext.setForTests("author-1", List.of("USER"));
+
+        assertThatThrownBy(() -> commentService.updateComment("c-1", new UpdateCommentRequest("   ")))
+                .isInstanceOf(BadRequestException.class);
+        assertThatThrownBy(() -> commentService.updateComment("c-1", new UpdateCommentRequest(null)))
+                .isInstanceOf(BadRequestException.class);
+        assertThatThrownBy(() -> commentService.updateComment("c-1", null))
+                .isInstanceOf(BadRequestException.class);
         verify(commentRepository, never()).save(any());
     }
 }

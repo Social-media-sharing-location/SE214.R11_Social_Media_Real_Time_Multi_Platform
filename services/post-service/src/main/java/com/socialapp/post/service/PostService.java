@@ -14,8 +14,11 @@ import com.socialapp.common.exception.UnauthorizedException;
 import com.socialapp.common.moderation.ProfanityFilter;
 import com.socialapp.common.security.CurrentUserContext;
 import com.socialapp.post.client.FanpageAuthorizationClient;
+import com.socialapp.post.client.PostAuthorDisplayNameClient;
 import com.socialapp.post.client.UserServiceClient;
 import com.socialapp.post.dto.CreatePostRequest;
+import com.socialapp.post.dto.FanpageReviewReplyResponse;
+import com.socialapp.post.dto.PostView;
 import com.socialapp.post.dto.ShareRequest;
 import com.socialapp.post.dto.UpdatePostRequest;
 import com.socialapp.post.entity.Post;
@@ -28,11 +31,22 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.stereotype.Service;
 
+import java.sql.Timestamp;
 import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
 
 @Slf4j
 @Service
@@ -49,6 +63,9 @@ public class PostService {
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.socialapp.post.repository.PlaceLinkedPostRepository placeLinkedPosts;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private PostAuthorDisplayNameClient authorDisplayNames;
 
     public Post createPost(CreatePostRequest request) {
         String authorId = CurrentUserContext.getUserId();
@@ -100,18 +117,24 @@ public class PostService {
 
     private void authorizeContainerPost(CreatePostRequest request, String authorId) {
         if (request.pageId() != null && !request.pageId().isBlank()) {
-            boolean allowed;
-            try {
-                allowed = fanpageAuthorizationClient.canManagePosts(request.pageId(), authorId);
-            } catch (ApiException ex) {
-                throw ex;
-            } catch (RuntimeException ex) {
-                log.warn("fanpage-service authorization check unavailable: {}", ex.toString());
-                throw new ServiceUnavailableException("Cannot verify page permissions right now; please retry");
-            }
-            if (!allowed) {
-                throw new ForbiddenException("Only a current page manager may create a page post");
-            }
+            authorizePagePostManagement(request.pageId(), authorId, "Only a current page manager may create a page post");
+        }
+    }
+
+    private void authorizePagePostManagement(String pageId, String userId, String forbiddenMessage) {
+        if (!canManagePagePosts(pageId, userId)) {
+            throw new ForbiddenException("PERMISSION_DENIED", forbiddenMessage);
+        }
+    }
+
+    private boolean canManagePagePosts(String pageId, String userId) {
+        try {
+            return fanpageAuthorizationClient.canManagePosts(pageId, userId);
+        } catch (ApiException ex) {
+            throw ex;
+        } catch (RuntimeException ex) {
+            log.warn("fanpage-service authorization check unavailable: {}", ex.toString());
+            throw new ServiceUnavailableException("Cannot verify page permissions right now; please retry");
         }
     }
 
@@ -143,29 +166,194 @@ public class PostService {
     /** Public batch reads return only items the current viewer may read. */
     public List<Post> getVisiblePostsByIds(List<String> ids, String viewerId) {
         String viewer = blankToNull(viewerId);
+        var lookup = memoizedRelationshipLookup(viewer);
         return postRepository.findByIdIn(ids).stream()
-                .filter(post -> canView(post, viewer))
+                .filter(post -> canView(post, viewer, lookup))
                 .toList();
+    }
+
+    /** Public/internal batch reads enriched with typed place-linked projection fields (#234 / C-01). */
+    public List<PostView> getVisiblePostViewsByIds(List<String> ids, String viewerId) {
+        List<Post> visible = getVisiblePostsByIds(ids, viewerId);
+        return projectPosts(visible, viewerId);
+    }
+
+    /** Author timeline reads enriched with typed place-linked projection fields (#234 / C-01). */
+    public Page<PostView> getPostViewsByAuthor(String authorId, Pageable pageable) {
+        Page<Post> visible = getPostsByAuthor(authorId, pageable);
+        return new PageImpl<>(projectPosts(visible.getContent(), CurrentUserContext.getUserId()),
+                visible.getPageable(), visible.getTotalElements());
+    }
+
+    /** Fanpage timeline reads enriched with typed place-linked projection fields. */
+    public Page<PostView> getPostViewsByPage(String pageId, Pageable pageable) {
+        Page<Post> visible = getPostsByPage(pageId, pageable);
+        return new PageImpl<>(projectPosts(visible.getContent(), CurrentUserContext.getUserId()),
+                visible.getPageable(), visible.getTotalElements());
+    }
+
+    /** Public search reads enriched with typed place-linked projection fields. */
+    public Page<PostView> searchPublicPostViews(String query, Pageable pageable) {
+        Page<Post> visible = searchPublicPosts(query, pageable);
+        return new PageImpl<>(projectPosts(visible.getContent(), CurrentUserContext.getUserId()),
+                visible.getPageable(), visible.getTotalElements());
+    }
+
+    /**
+     * Projects visible posts into {@link PostView}: pure legacy posts retain all legacy fields unchanged;
+     * place-linked typed posts ({@code SHARE}, {@code REVIEW}, {@code PROMOTION}) are batch-enriched with
+     * typed metadata, review score/attributes, Official Fanpage replies, permissions, and author displayName.
+     */
+    public List<PostView> projectPosts(List<Post> posts, String viewerId) {
+        if (posts == null || posts.isEmpty()) {
+            return List.of();
+        }
+        if (placeLinkedPosts == null) {
+            return posts.stream().map(PostView::fromLegacy).toList();
+        }
+        List<String> postIds = posts.stream().map(Post::getId).filter(Objects::nonNull).toList();
+        Map<String, Map<String, Object>> typedById = placeLinkedPosts.findTypedMetadataByIds(postIds);
+        if (typedById == null || typedById.isEmpty()) {
+            return posts.stream().map(PostView::fromLegacy).toList();
+        }
+
+        String viewer = blankToNull(viewerId);
+        List<String> reviewIds = new ArrayList<>();
+        Set<String> placeIds = new LinkedHashSet<>();
+        Set<String> typedAuthorIds = new LinkedHashSet<>();
+
+        for (Post post : posts) {
+            Map<String, Object> row = typedById.get(post.getId());
+            if (row == null) {
+                continue;
+            }
+            if ("REVIEW".equals(row.get("post_type"))) {
+                reviewIds.add(post.getId());
+            }
+            Object placeIdObj = row.get("place_id");
+            if (placeIdObj instanceof String placeId && !placeId.isBlank()) {
+                placeIds.add(placeId);
+            }
+            if (post.getAuthorId() != null && !post.getAuthorId().isBlank()) {
+                typedAuthorIds.add(post.getAuthorId());
+            }
+        }
+
+        Map<String, List<PostView.ReviewAttributeView>> attributesByReview = reviewIds.isEmpty()
+                ? Map.of()
+                : placeLinkedPosts.attributesByReviewIds(reviewIds);
+        Map<String, List<FanpageReviewReplyResponse>> repliesByReview = reviewIds.isEmpty()
+                ? Map.of()
+                : placeLinkedPosts.fanpageRepliesByReviewIds(reviewIds);
+        Set<String> interactivePlaces = (viewer == null || placeIds.isEmpty())
+                ? Set.of()
+                : placeLinkedPosts.interactivePlaceIds(placeIds);
+        Map<String, String> displayNames = resolveAuthorDisplayNames(typedAuthorIds);
+
+        List<PostView> views = new ArrayList<>(posts.size());
+        for (Post post : posts) {
+            Map<String, Object> row = typedById.get(post.getId());
+            if (row == null) {
+                views.add(PostView.fromLegacy(post));
+                continue;
+            }
+            String postType = (String) row.get("post_type");
+            String placeId = (String) row.get("place_id");
+            String placeProposalId = (String) row.get("place_proposal_id");
+            String publishStatus = (String) row.get("publish_status");
+            Instant publishedAt = toInstant(row.get("published_at"));
+            Long version = row.get("effective_version") instanceof Number n ? n.longValue() : null;
+            Integer editCount = row.get("effective_edits") instanceof Number n ? n.intValue() : null;
+            boolean isReview = "REVIEW".equals(postType);
+            boolean owner = viewer != null && viewer.equals(post.getAuthorId());
+            boolean interactive = viewer != null && placeId != null
+                    && interactivePlaces != null && interactivePlaces.contains(placeId);
+            PostView.PermissionsView permissions = new PostView.PermissionsView(
+                    true, interactive, interactive, interactive && !owner && isReview, false);
+            PostView.ReviewView review = null;
+            List<FanpageReviewReplyResponse> fanpageReplies = null;
+            if (isReview) {
+                Integer authorScore = row.get("author_score") instanceof Number n ? n.intValue() : null;
+                List<PostView.ReviewAttributeView> attrs = attributesByReview == null
+                        ? List.of()
+                        : attributesByReview.getOrDefault(post.getId(), List.of());
+                review = new PostView.ReviewView(authorScore, attrs);
+                fanpageReplies = repliesByReview == null
+                        ? List.of()
+                        : repliesByReview.getOrDefault(post.getId(), List.of());
+            }
+            views.add(PostView.fromTyped(
+                    post,
+                    postType,
+                    placeId,
+                    placeProposalId,
+                    publishStatus,
+                    publishedAt,
+                    version,
+                    editCount,
+                    displayNames.get(post.getAuthorId()),
+                    permissions,
+                    review,
+                    fanpageReplies
+            ));
+        }
+        return views;
+    }
+
+    private Map<String, String> resolveAuthorDisplayNames(Collection<String> authorIds) {
+        if (authorDisplayNames == null || authorIds == null || authorIds.isEmpty()) {
+            return Map.of();
+        }
+        List<String> distinct = authorIds.stream()
+                .filter(id -> id != null && !id.isBlank())
+                .map(String::trim)
+                .distinct()
+                .toList();
+        if (distinct.isEmpty()) {
+            return Map.of();
+        }
+        try {
+            Map<String, String> fetched = authorDisplayNames.getDisplayNames(String.join(",", distinct));
+            if (fetched == null || fetched.isEmpty()) {
+                return Map.of();
+            }
+            Map<String, String> clean = new LinkedHashMap<>();
+            for (var entry : fetched.entrySet()) {
+                if (entry.getKey() != null && entry.getValue() != null && !entry.getValue().isBlank()) {
+                    clean.put(entry.getKey(), entry.getValue().trim());
+                }
+            }
+            return clean;
+        } catch (RuntimeException ex) {
+            log.debug("author display-name lookup unavailable: {}", ex.toString());
+            return Map.of();
+        }
+    }
+
+    private static Instant toInstant(Object value) {
+        if (value instanceof Timestamp ts) {
+            return ts.toInstant();
+        }
+        if (value instanceof Instant instant) {
+            return instant;
+        }
+        if (value instanceof OffsetDateTime odt) {
+            return odt.toInstant();
+        }
+        return null;
     }
 
     /**
      * Private Feign endpoint for new interactions (comment create/edit, reactions).
-     * Returns exists=false when the viewer cannot read the post (no authorId or existence leak),
-     * returns denialCode=PLACE_CLOSED when the linked Place (or repost ancestor) is closed,
-     * and returns accessible=false without denialCode when blocked on a legacy post.
+     * Returns exists=false when the viewer cannot read the post (including bidirectional block on any post),
+     * and returns denialCode=PLACE_CLOSED when the linked Place (or repost ancestor) is closed.
      */
     public ContentAccessResponse commentAccess(String id, String viewerId) {
         String viewer = blankToNull(viewerId);
         return postRepository.findById(id)
                 .map(post -> {
-                    boolean checkBlockInCanView = viewer != null
-                            && !post.getAuthorId().equals(viewer)
-                            && postRepository.isPlaceLinked(id);
-                    if (!canView(post, viewer, checkBlockInCanView)) {
+                    if (!canView(post, viewer)) {
                         return new ContentAccessResponse(false, false, null);
-                    }
-                    if (!checkBlockInCanView && blockedWithAuthor(post, viewer)) {
-                        return new ContentAccessResponse(true, false, post.getAuthorId());
                     }
                     if (postRepository.isInteractionClosed(id)) {
                         return new ContentAccessResponse(true, false, post.getAuthorId(),
@@ -187,16 +375,12 @@ public class PostService {
                 .orElseGet(() -> new ContentAccessResponse(false, false, null));
     }
 
-    private boolean blockedWithAuthor(Post post, String viewerId) {
-        if (viewerId == null || post.getAuthorId().equals(viewerId)) {
-            return false;
-        }
-        var relationship = lookupRelationship(post.getAuthorId(), viewerId);
-        return relationship == null || relationship.blocked();
-    }
-
     private com.socialapp.post.client.PostRelationshipClient.Relationship lookupRelationship(
             String authorId, String viewerId) {
+        if (typedRelationships == null) {
+            log.warn("PostRelationshipClient not configured; failing closed for relationship check");
+            return null;
+        }
         try {
             return typedRelationships.get(authorId, viewerId);
         } catch (ApiException ex) {
@@ -207,11 +391,24 @@ public class PostService {
         }
     }
 
+    private Function<String, com.socialapp.post.client.PostRelationshipClient.Relationship> memoizedRelationshipLookup(
+            String viewerId) {
+        if (viewerId == null) {
+            return authorId -> null;
+        }
+        Map<String, Optional<com.socialapp.post.client.PostRelationshipClient.Relationship>> cache = new HashMap<>();
+        return authorId -> cache.computeIfAbsent(authorId,
+                id -> Optional.ofNullable(lookupRelationship(id, viewerId))).orElse(null);
+    }
+
     public boolean canReadMedia(String mediaUrl, String ownerId, String viewerId) {
         if (mediaUrl == null || mediaUrl.isBlank()) return false;
         if (postRepository.existsVisiblePlaceCoverImage(mediaUrl)) return true;
-        if (ownerId == null || viewerId == null || viewerId.isBlank()) return false;
-        return postRepository.findOwnedMediaPosts(mediaUrl, ownerId).stream().anyMatch(post -> canView(post, viewerId));
+        String viewer = blankToNull(viewerId);
+        if (ownerId == null || viewer == null) return false;
+        var lookup = memoizedRelationshipLookup(viewer);
+        return postRepository.findOwnedMediaPosts(mediaUrl, ownerId).stream()
+                .anyMatch(post -> canView(post, viewer, lookup));
     }
 
     public boolean isProposalImage(String mediaId) {
@@ -240,8 +437,21 @@ public class PostService {
 
     public Post updatePost(String id, UpdatePostRequest request) {
         Post post = getPost(id);
-        String currentUserId = CurrentUserContext.getUserId();
-        if (!post.getAuthorId().equals(currentUserId)) {
+        String currentUserId = blankToNull(CurrentUserContext.getUserId());
+        if (currentUserId == null) {
+            throw new UnauthorizedException("Authentication required");
+        }
+        if (post.getPageId() != null && !post.getPageId().isBlank()) {
+            if (!canManagePagePosts(post.getPageId(), currentUserId)) {
+                if (!canView(post, currentUserId)) {
+                    throw new ResourceNotFoundException("Post not found");
+                }
+                throw new ForbiddenException("PERMISSION_DENIED", "Only a current page manager may update this page post");
+            }
+        } else if (!post.getAuthorId().equals(currentUserId)) {
+            if (!canView(post, currentUserId)) {
+                throw new ResourceNotFoundException("Post not found");
+            }
             throw new ForbiddenException("PERMISSION_DENIED", "Only the author can update this post");
         }
         if (postRepository.isPlaceLinked(id)) {
@@ -280,8 +490,14 @@ public class PostService {
     @org.springframework.transaction.annotation.Transactional
     public void deletePost(String id) {
         Post post = getPost(id);
-        String currentUserId = CurrentUserContext.getUserId();
-        if (!post.getAuthorId().equals(currentUserId)) {
+        String currentUserId = blankToNull(CurrentUserContext.getUserId());
+        if (currentUserId == null) {
+            throw new UnauthorizedException("Authentication required");
+        }
+        if (post.getPageId() != null && !post.getPageId().isBlank()) {
+            authorizePagePostManagement(post.getPageId(), currentUserId,
+                    "Only a current page manager may delete this page post");
+        } else if (!post.getAuthorId().equals(currentUserId)) {
             throw new ForbiddenException("PERMISSION_DENIED", "Only the author can delete this post");
         }
         java.util.Optional<String> reviewPlaceId = placeLinkedPosts == null
@@ -308,8 +524,14 @@ public class PostService {
 
     private Post setPinned(String id, boolean pinned) {
         Post post = getPost(id);
-        String currentUserId = CurrentUserContext.getUserId();
-        if (!post.getAuthorId().equals(currentUserId)) {
+        String currentUserId = blankToNull(CurrentUserContext.getUserId());
+        if (currentUserId == null) {
+            throw new UnauthorizedException("Authentication required");
+        }
+        if (post.getPageId() != null && !post.getPageId().isBlank()) {
+            authorizePagePostManagement(post.getPageId(), currentUserId,
+                    "Only a current page manager may pin this page post");
+        } else if (!post.getAuthorId().equals(currentUserId)) {
             throw new ForbiddenException("Only the author can pin this post");
         }
         if (postRepository.isPlaceLinked(id)) throw new PostPayloadFailure(409, "USE_TYPED_PATCH", "Pinning is only supported for legacy Posts");
@@ -327,10 +549,8 @@ public class PostService {
     }
 
     /**
-     * Global content search — deliberately PUBLIC-only. A viewer-aware search
-     * (FRIENDS/CUSTOM posts included when the searcher may see them) would need
-     * the same privacy-check machinery as filterVisible, so scoping to PUBLIC
-     * keeps the result anonymous-safe without needing that plumbing yet.
+     * Global content search — deliberately PUBLIC-only. Passes the authenticated viewer into
+     * {@code filterVisible} so bidirectional blocks hide blocked/blocking authors' posts (#226).
      */
     public Page<Post> searchPublicPosts(String query, Pageable pageable) {
         if (query == null || query.isBlank()) {
@@ -338,22 +558,18 @@ public class PostService {
         }
         // PUBLIC post privacy does not make legacy group content public (see canView).
         return filterVisible(postRepository.findByContentContainingIgnoreCaseAndPrivacy(
-                query, Privacy.PUBLIC, pageable), null);
+                query, Privacy.PUBLIC, pageable), CurrentUserContext.getUserId());
     }
 
     /** Share/repost — creates a new post that references the original; original.shareCount is incremented. */
     public Post sharePost(String id, ShareRequest request) {
         Post original = getPost(id);
-        String currentUserId = CurrentUserContext.getUserId();
-        boolean checkBlockInCanView = currentUserId != null
-                && !original.getAuthorId().equals(currentUserId)
-                && postRepository.isPlaceLinked(original.getId());
-        if (!canView(original, currentUserId, checkBlockInCanView)) {
-            throw new ForbiddenException("You do not have permission to share this post");
+        String currentUserId = blankToNull(CurrentUserContext.getUserId());
+        if (currentUserId == null) {
+            throw new UnauthorizedException("Authentication required");
         }
-        // SE214-64: sharing is a new interaction, so a block either way rejects it.
-        if (!checkBlockInCanView && blockedWithAuthor(original, currentUserId)) {
-            throw new ForbiddenException("You cannot share this post because a block exists with its author");
+        if (!canView(original, currentUserId)) {
+            throw new ResourceNotFoundException("Post not found");
         }
         // SE214-60: a permanently closed, relocated, or non-active Place rejects new interactions,
         // including reposting an intermediate share whose ancestor is linked to that Place.
@@ -395,6 +611,16 @@ public class PostService {
         });
     }
 
+    public void decrementCommentCount(String postId, int delta) {
+        if (delta <= 0) {
+            return;
+        }
+        postRepository.findById(postId).ifPresent(post -> {
+            post.setCommentCount(Math.max(0, post.getCommentCount() - delta));
+            postRepository.save(post);
+        });
+    }
+
     /** Atomic in SQL, so concurrent events and unrelated Post saves cannot lose an update. */
     public void applyReactionDelta(String postId, boolean removed) {
         postRepository.addReactionDelta(postId, removed ? -1 : 1);
@@ -418,11 +644,12 @@ public class PostService {
                 org.springframework.data.domain.Sort.by(org.springframework.data.domain.Sort.Direction.DESC, "createdAt")
                         .and(org.springframework.data.domain.Sort.by(org.springframework.data.domain.Sort.Direction.DESC, "id")));
         var visible = new java.util.LinkedHashMap<String, Post>();
+        var lookup = memoizedRelationshipLookup(viewer);
         int scanned = 0;
         while (scanned < RECENT_VISIBLE_SCAN_LIMIT) {
             var slice = postRepository.findByAuthorIdAndPrivacyIn(authorId, privacies, pageable);
             for (Post post : slice.getContent()) {
-                if (canView(post, viewer)) {
+                if (canView(post, viewer, lookup)) {
                     visible.putIfAbsent(post.getId(), post);
                     if (visible.size() == size) {
                         return List.copyOf(visible.values());
@@ -484,35 +711,41 @@ public class PostService {
         kafkaTemplate.send(KafkaTopics.POST_TAGGED, taggedUserId, event);
     }
 
-    /** Author always sees their own post regardless of privacy. */
+    /** Author always sees their own post regardless of privacy; enforces 2-way block for all posts (#226). */
     private boolean canView(Post post, String viewerId) {
-        boolean checkPlaceBlock = viewerId != null
-                && !post.getAuthorId().equals(viewerId)
-                && postRepository.isPlaceLinked(post.getId());
-        return canView(post, viewerId, checkPlaceBlock);
+        return canView(post, viewerId, authorId -> lookupRelationship(authorId, viewerId));
     }
 
-    private boolean canView(Post post, String viewerId, boolean checkPlaceBlock) {
-        if (postRepository.isUnpublished(post.getId())) return false;
-        if (checkPlaceBlock) {
-            var relationship = lookupRelationship(post.getAuthorId(), viewerId);
-            if (relationship == null || relationship.blocked()) return false;
-        }
-        boolean privacyAllows = viewerId != null && post.getAuthorId().equals(viewerId)
-                || switch (post.getPrivacy()) {
-                    case PUBLIC -> true;
-                    case PRIVATE -> false;
-                    case FRIENDS -> viewerId != null && userServiceClient.getFriendIds(post.getAuthorId()).contains(viewerId);
-                    case CUSTOM -> viewerId != null && post.getCustomAudienceUserIds().contains(viewerId);
-                };
-        if (!privacyAllows) {
+    private boolean canView(Post post, String viewerId,
+                            Function<String, com.socialapp.post.client.PostRelationshipClient.Relationship> relationshipLookup) {
+        if (postRepository.isUnpublished(post.getId())) {
             return false;
         }
+        boolean isAuthor = viewerId != null && post.getAuthorId().equals(viewerId);
         // Legacy group posts: group-service (and with it group membership/visibility)
         // was removed from SE214 P0, so membership can no longer be verified.
         // Fail closed — only the author keeps read access; the row is preserved.
-        return post.getGroupId() == null || post.getGroupId().isBlank()
-                || viewerId != null && post.getAuthorId().equals(viewerId);
+        if (post.getGroupId() != null && !post.getGroupId().isBlank() && !isAuthor) {
+            return false;
+        }
+        if (isAuthor) {
+            return true;
+        }
+        if (post.getPrivacy() == Privacy.PRIVATE) {
+            return false;
+        }
+        if (viewerId != null) {
+            var relationship = relationshipLookup.apply(post.getAuthorId());
+            if (relationship == null || relationship.blocked()) {
+                return false;
+            }
+        }
+        return switch (post.getPrivacy()) {
+            case PUBLIC -> true;
+            case PRIVATE -> false;
+            case FRIENDS -> viewerId != null && userServiceClient.getFriendIds(post.getAuthorId()).contains(viewerId);
+            case CUSTOM -> viewerId != null && post.getCustomAudienceUserIds().contains(viewerId);
+        };
     }
 
     /**
@@ -523,8 +756,10 @@ public class PostService {
      * simple and doesn't require a second privacy-aware count query.
      */
     private Page<Post> filterVisible(Page<Post> page, String viewerId) {
+        String viewer = blankToNull(viewerId);
+        var lookup = memoizedRelationshipLookup(viewer);
         List<Post> visible = page.getContent().stream()
-                .filter(post -> canView(post, viewerId))
+                .filter(post -> canView(post, viewer, lookup))
                 .toList();
         return new PageImpl<>(visible, page.getPageable(), page.getTotalElements());
     }
