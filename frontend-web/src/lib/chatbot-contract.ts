@@ -2,7 +2,9 @@
 
 export type ChatbotHistoryEntry = { role: "user" | "assistant"; text: string };
 export type ChatbotLocation = { latitude: number; longitude: number };
-export type ChatbotRequest = { message: string; history: ChatbotHistoryEntry[]; location?: ChatbotLocation };
+export type ChatbotRequest = {
+  message: string; history: ChatbotHistoryEntry[]; location?: ChatbotLocation; locationDenied?: boolean;
+};
 
 type Area = { id: string; name: string };
 type Attribute = { attributeId: string; name: string; averageScore: number };
@@ -30,10 +32,13 @@ export type ItineraryStop = {
 };
 export type ItineraryOption = { kind: "taste" | "rated" | "nearby" | "fresh"; placeIds: (string | null)[] };
 type ItineraryNote = { code: "UNSUPPORTED_ACTIVITY" | "LEFT_OUT" | "BUDGET_NOT_MET" | "NO_PLACE"; items: string[] };
-export type ChatbotItinerary = { areaName: string; stops: ItineraryStop[]; options: ItineraryOption[]; notes: ItineraryNote[] };
+export type ChatbotItinerary = {
+  areaName: string; startsNearUser: boolean; stops: ItineraryStop[]; options: ItineraryOption[]; notes: ItineraryNote[];
+};
 
 export type ChatbotEvent =
   | { type: "status"; message: string }
+  | { type: "location_required" }
   | { type: "places" | "comparison"; places: ChatbotPlace[] }
   | { type: "itinerary"; itinerary: ChatbotItinerary }
   | { type: "delta"; text: string }
@@ -136,8 +141,9 @@ function isNote(value: unknown): value is ItineraryNote {
 
 export function parseChatbotItinerary(value: unknown): ChatbotItinerary | null {
   if (!isRecord(value)) return null;
-  const { areaName, stops, options, notes } = value;
+  const { areaName, startsNearUser = false, stops, options, notes } = value;
   if (typeof areaName !== "string" || !areaName.trim() || Array.from(areaName).length > 120 ||
+      typeof startsNearUser !== "boolean" ||
       !Array.isArray(stops) || stops.length < 1 || stops.length > 4 ||
       !Array.isArray(options) || options.length > 3 || !Array.isArray(notes) || !notes.every(isNote)) return null;
 
@@ -153,6 +159,8 @@ export function parseChatbotItinerary(value: unknown): ChatbotItinerary | null {
       const place = parsePlace(choice);
       if (!place || !place.name.trim() || !isItineraryPlaceId(place.placeId) || !isRecord(choice) ||
           !isCoordinate(choice.latitude, 90) || !isCoordinate(choice.longitude, 180) ||
+          (startsNearUser && (place.distanceMeters === undefined || place.distanceMeters > 30_000 ||
+            place.distanceMeters % 50 !== 0)) ||
           parsedChoices.some(existing => existing.placeId === place.placeId)) return null;
       parsedChoices.push({ ...place, latitude: choice.latitude, longitude: choice.longitude });
     }
@@ -171,13 +179,14 @@ export function parseChatbotItinerary(value: unknown): ChatbotItinerary | null {
           ? choices.some(choice => choice.placeId === placeIds[index]) : placeIds[index] === null)) return null;
     parsedOptions.push({ kind, placeIds });
   }
-  return { areaName, stops: parsedStops, options: parsedOptions, notes };
+  return { areaName, startsNearUser, stops: parsedStops, options: parsedOptions, notes };
 }
 
 export function parseChatbotEvent(type: string, value: unknown): ChatbotEvent | null {
   if (!isRecord(value)) return null;
   switch (type) {
     case "status": return typeof value.message === "string" ? { type, message: value.message } : null;
+    case "location_required": return Object.keys(value).length === 0 ? { type } : null;
     case "delta": return typeof value.text === "string" ? { type, text: value.text } : null;
     case "error": return typeof value.code === "string" && value.code ? { type, code: value.code } : null;
     case "places":

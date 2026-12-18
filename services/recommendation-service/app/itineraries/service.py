@@ -80,6 +80,7 @@ class ItineraryService:
             id=row.id,
             title=row.title,
             area_name=row.area_name,
+            starts_near_user=row.starts_near_user,
             created_at=row.created_at.astimezone(UTC),
             updated_at=row.updated_at.astimezone(UTC),
             stops=stops,
@@ -103,6 +104,7 @@ class ItineraryService:
             owner_id=owner,
             title=body.title,
             area_name=body.area_name,
+            starts_near_user=body.starts_near_user,
             stops=[stop.model_dump(by_alias=True) for stop in stops],
             created_at=now,
             updated_at=now,
@@ -119,6 +121,7 @@ class ItineraryService:
             stops = self._snapshots(body, places, existing)
             row.title = body.title
             row.area_name = body.area_name
+            row.starts_near_user = body.starts_near_user
             row.stops = [stop.model_dump(by_alias=True) for stop in stops]
             row.updated_at = datetime.now(UTC)
         return self._view(row, places)

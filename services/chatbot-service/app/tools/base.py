@@ -36,7 +36,7 @@ class ToolResult:
     places: list[PlaceFacts] = field(default_factory=list)
     reviews: list[Review] = field(default_factory=list)
     error: str | None = None
-    empty_reason: Literal["NO_FRIENDS", "NO_FRIEND_REVIEWS"] | None = None
+    empty_reason: Literal["NO_FRIENDS", "NO_FRIEND_REVIEWS", "NO_PLACES_NEARBY", "NO_OWN_REVIEWS"] | None = None
     outside_radius: bool = False
 
     def event_payload(self) -> dict[str, Any]:
@@ -81,6 +81,11 @@ class ToolContext:
     # NFR-06 / NFR-15: per-turn location stays outside Command arguments, results and model messages.
     location: Coordinates | None = field(default=None, repr=False)
     vietnamese: bool = True
+    location_denied: bool = False
+
+    @property
+    def missing_location_error(self) -> str:
+        return "LOCATION_UNAVAILABLE" if self.location_denied else "LOCATION_REQUIRED"
 
 
 class Command[A: Arguments]:

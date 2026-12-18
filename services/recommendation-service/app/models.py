@@ -36,6 +36,7 @@ class SavedItinerary(Base):
     owner_id: Mapped[str] = mapped_column(String(255))
     title: Mapped[str] = mapped_column(String(120))
     area_name: Mapped[str] = mapped_column(String(120))
+    starts_near_user: Mapped[bool] = mapped_column(default=False)
     stops: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

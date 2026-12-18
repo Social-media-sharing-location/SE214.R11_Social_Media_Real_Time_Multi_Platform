@@ -46,7 +46,7 @@ function SavedItineraryContent({ id, t, locale }: ReturnType<typeof resolveLocal
 
   function save() {
     if (!data || !draft) return;
-    const body = itineraryInput(draft.title, data.areaName, draft.stops);
+    const body = itineraryInput(draft.title, data.areaName, draft.stops, data.startsNearUser);
     if (!body) {
       setNotice("itinerary.invalid");
       return;
@@ -72,10 +72,10 @@ function SavedItineraryContent({ id, t, locale }: ReturnType<typeof resolveLocal
     {!data && !error && <LoadingPanel label={t("itinerary.load")} />}
     <p className={styles.feedback} aria-live="polite">{notice && t(notice)}</p>
     {data && <div className={styles.panel}>
-      {draft ? <SavedItineraryEditor {...draft} {...tools} busy={busy}
+      {draft ? <SavedItineraryEditor {...draft} {...tools} startsNearUser={data.startsNearUser} busy={busy}
         onTitle={title => setDraft({ ...draft, title })} onStops={stops => setDraft({ ...draft, stops })}
         onSave={save} onCancel={() => { setDraft(null); setNotice(null); }} /> : <>
-        <ItineraryReview stops={savedStops(data)} {...tools} />
+        <ItineraryReview stops={savedStops(data)} startsNearUser={data.startsNearUser} saved {...tools} />
         <div className={styles.actions}>
           <button type="button" className={styles.primary} disabled={busy} onClick={() => {
             setNotice(null);

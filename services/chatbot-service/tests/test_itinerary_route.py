@@ -37,3 +37,13 @@ def test_duplicate_venue_sets_are_dropped_and_empty_slots_are_retained():
     assert options[0].place_ids[1] is None
     assert route_options([[first], [first]]) == []
     assert route_options([[first], [], []]) == []
+
+
+def test_origin_changes_shortest_route():
+    # FR-14: A to food is ~2 km and B to food is ~1 km. From A, reaching B adds ~3 km.
+    first = Candidate((0, 0), 0, "a")
+    second = Candidate((0, 0.027), 0, "b")
+    food = Candidate((0, 0.018), 0, "food")
+    groups = [[first, second], [food]]
+    assert route_options(groups)[0].place_ids == ("b", "food")
+    assert route_options(groups, origin=first.coordinates)[0].place_ids == ("a", "food")

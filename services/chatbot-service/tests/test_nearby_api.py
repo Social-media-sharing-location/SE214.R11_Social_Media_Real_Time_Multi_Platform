@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+from dataclasses import replace
 from unittest.mock import patch
 
 import httpx
@@ -89,15 +90,112 @@ def test_nearby_outside_radius_falls_back_to_six_and_bounds_reads(app_client, se
 
 
 def test_nearby_without_location_asks_for_area(app_client, services):
-    prose = "Bạn muốn tìm quán ở khu vực nào?"
-    model = FakeChat([tool("search_places", {"nearMe": True}), answer(prose)])
+    model = FakeChat([tool("search_places", {"nearMe": True})])
     with app_client(model) as client:
-        response = client.post(PATH, headers={"X-User-Id": "viewer"}, json={"message": QUESTION})
-    assert json.loads(model.requests[1][0][-1].text) == {"error": "LOCATION_UNAVAILABLE"}
-    assert "LOCATION_UNAVAILABLE" in model.requests[0][0][0].text
-    assert payloads(response, "delta") == [{"text": prose}]
+        response = client.post(
+            PATH, headers={"X-User-Id": "viewer"}, json={"message": QUESTION, "locationDenied": True}
+        )
+    # The server explains how to allow the location. No second model call can deny having the feature.
+    text = payloads(response, "delta")[0]["text"]
+    assert "cho phép Vị trí" in text and "tên quận" in text
+    assert len(model.requests) == 1
     assert payloads(response, "done")
     assert not services.calls
+
+
+WHERE = ["vị trí của mình đang ở đâu", "lấy vị trí hiện tại của mình", "where am I right now"]
+
+
+@pytest.mark.parametrize("question", WHERE)
+def test_where_am_i_asks_once_then_names_the_area_without_coordinates(app_client, services, monkeypatch, question):
+    place = {**PLACE, "area": {"id": "hcm-quan-1", "name": "Quận 1"}}
+    catalog(monkeypatch, services, [[located(place, ORIGIN, 0.0027)]])
+    model = FakeChat([tool("my_location", {}), tool("my_location", {})])
+    with app_client(model) as client:
+        headers = {"X-User-Id": "viewer"}
+        first = client.post(PATH, headers=headers, json={"message": question})
+        assert payloads(first, "location_required") == [{}]
+        assert not payloads(first, "delta")
+        resent = client.post(PATH, headers=headers, json={"message": question, "location": ORIGIN})
+    text = payloads(resent, "delta")[0]["text"]
+    assert "Quận 1" in text and "300 m" in text and "/places/cafe-a" in text
+    assert ("not an exact address" if question == WHERE[2] else "không phải địa chỉ chính xác") in text
+    assert payloads(resent, "places")[0]["places"][0]["distanceMeters"] == 300
+    # One model call per request. Only the second one knows that tools have a location, and neither sees it.
+    assert len(model.requests) == 2
+    assert "LƯỢT NÀY" not in model.requests[0][0][0].text
+    assert "LƯỢT NÀY" in model.requests[1][0][0].text
+    for coordinate in ORIGIN.values():
+        assert str(coordinate) not in repr(model.requests)
+
+
+@pytest.mark.parametrize("together", [True, False])
+def test_location_with_a_search_keeps_going_and_shows_only_the_searched_places(
+    app_client, services, monkeypatch, together
+):
+    cafe = {**PLACE, "area": {"id": "hcm-quan-1", "name": "Quận 1"}}
+    store = {**OTHER, "primaryCategoryId": "fashion-store"}
+
+    def handle(request):
+        row = store if request.url.params.get("categoryId") == "fashion-store" else cafe
+        return services.reply({"content": [located(row, ORIGIN, 0.0027)]})
+
+    monkeypatch.setattr(services, "handle", handle)
+    search = tool("search_places", {"nearMe": True, "categoryId": "fashion-store"})
+    locate = tool("my_location", {})
+    both = replace(locate, message=replace(locate.message, calls=locate.message.calls + search.message.calls))
+    final = answer(f"Ứng dụng có cửa hàng thời trang [{OTHER['name']}](/places/{OTHER['id']}) gần bạn.")
+    model = FakeChat([both, final] if together else [locate, search, final])
+    with app_client(model) as client:
+        response = client.post(
+            PATH,
+            headers={"X-User-Id": "viewer"},
+            json={"message": "lấy vị trí hiện tại của mình, tìm 1 vài trung tâm mua sắm", "location": ORIGIN},
+        )
+    shown = [card["placeId"] for event in payloads(response, "places") for card in event["places"]]
+    assert shown == [OTHER["id"]]
+    assert "cửa hàng thời trang" in payloads(response, "delta")[0]["text"]
+
+
+@pytest.mark.parametrize(("offset", "expected"), [(0.09, "chưa xác định được"), (9, "chưa có địa điểm nào")])
+def test_where_am_i_is_honest_when_places_are_far_away(app_client, services, monkeypatch, offset, expected):
+    place = {**PLACE, "area": {"id": "hcm-quan-1", "name": "Quận 1"}}
+    catalog(monkeypatch, services, [[located(place, ORIGIN, offset)]])
+    with app_client(FakeChat([tool("my_location", {})])) as client:
+        response = client.post(PATH, headers={"X-User-Id": "viewer"}, json={"message": WHERE[0], "location": ORIGIN})
+    text = payloads(response, "delta")[0]["text"]
+    assert expected in text
+    assert "Quận 1" not in text
+
+
+@pytest.mark.parametrize(
+    "question",
+    ["lấy vị trí hiện tại của mình, tìm 1 vài trung tâm mua sắm", "Find malls around me"],
+)
+def test_malls_request_location_then_returns_fashion_cards(app_client, services, monkeypatch, redis, question):
+    store = located({**PLACE, "primaryCategoryId": "fashion-store"}, ORIGIN, 0.0027)
+    catalog(monkeypatch, services, [[store]])
+    search = tool("search_places", {"nearMe": True, "categoryId": "fashion-store"})
+    prose = (
+        "Ứng dụng có cửa hàng thời trang [Mây](/places/cafe-a) và chưa có trung tâm mua sắm."
+        if question.startswith("lấy")
+        else "The app has fashion stores like [Mây](/places/cafe-a) and no shopping malls."
+    )
+    model = FakeChat([search, search, answer(prose)])
+    with app_client(model) as client:
+        headers = {"X-User-Id": "viewer"}
+        initial = client.post(PATH, headers=headers, json={"message": question})
+        assert initial.text.count("event: ") == 3
+        assert payloads(initial, "location_required") == [{}]
+        assert payloads(initial, "done")[0]["usage"]["totalTokens"] == 20
+        assert not services.calls
+        assert not redis.active
+        resent = client.post(PATH, headers=headers, json={"message": question, "location": ORIGIN})
+    assert not payloads(resent, "location_required")
+    assert payloads(resent, "places")[0]["places"][0]["distanceMeters"] == 300
+    assert payloads(resent, "delta") == [{"text": prose}]
+    assert services.calls[0].url.params["categoryId"] == "fashion-store"
+    assert sum(redis.values.values()) == 75
 
 
 def test_nearby_with_only_a_place_a_thousand_kilometers_away_returns_no_cards(app_client, services, monkeypatch):

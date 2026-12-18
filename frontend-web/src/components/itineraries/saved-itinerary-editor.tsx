@@ -1,12 +1,13 @@
 import { canRemoveStop, moveStop, removeStop, type RouteStop } from "@/lib/itinerary";
-import { VenueFacts, type ReviewTools } from "./itinerary-review";
+import { StartLocationRow, VenueFacts, type ReviewTools } from "./itinerary-review";
 import styles from "./itinerary.module.css";
 
 const hasVenue = (stop: RouteStop) => stop.venue !== null;
 
-export function SavedItineraryEditor({ stops, title, busy, onTitle, onStops, onSave, onCancel, ...tools }: ReviewTools & {
+export function SavedItineraryEditor({ stops, title, startsNearUser, busy, onTitle, onStops, onSave, onCancel, ...tools }: ReviewTools & {
   stops: RouteStop[];
   title: string;
+  startsNearUser?: boolean;
   busy: boolean;
   onTitle: (title: string) => void;
   onStops: (stops: RouteStop[]) => void;
@@ -22,6 +23,7 @@ export function SavedItineraryEditor({ stops, title, busy, onTitle, onStops, onS
       <input required maxLength={120} value={title} disabled={busy} onChange={event => onTitle(event.target.value)} />
     </label>
     <ol className={styles.stopList}>
+      {startsNearUser && <StartLocationRow t={t} />}
       {stops.map((stop, index) => {
         const name = stop.venue?.name ?? stop.activity;
         return <li key={stop.venue?.placeId ?? index}><div className={styles.stop}>

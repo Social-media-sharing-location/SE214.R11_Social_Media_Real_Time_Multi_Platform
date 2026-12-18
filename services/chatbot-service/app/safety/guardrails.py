@@ -209,6 +209,8 @@ _OUTPUT_LEAK_MARKERS = (
     "search_places",
     "my_recommendations",
     "friends_reviews",
+    "my_reviews",
+    "my_location",
     "compare_places",
     "plan_itinerary",
     "place_details",

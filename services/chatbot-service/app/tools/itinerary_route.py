@@ -47,7 +47,7 @@ def haversine_km(start: Coordinates, end: Coordinates) -> float:
     return 2 * 6371 * asin(sqrt(min(1.0, chord)))
 
 
-def _routes(groups: list[list[Candidate]]) -> list[_Route]:
+def _routes(groups: list[list[Candidate]], origin: Coordinates | None) -> list[_Route]:
     routes = []
     # FR-14: Exhaustive search is bounded at 5^4 = 625 combinations, so each strategy finds its optimum.
     for choices in product(*(group for group in groups if group)):
@@ -57,13 +57,18 @@ def _routes(groups: list[list[Candidate]]) -> list[_Route]:
         # Rank 0 contributes 1.0 and rank 1 contributes 0.8. The 0.2 gain pays for 0.2 / 0.15 ≈ 1.33 km.
         fit = sum(1 - choice.rank / 5 for choice in choices)
         distance = sum(haversine_km(start.coordinates, end.coordinates) for start, end in pairwise(choices))
+        # FR-14: origin → A (1 km) + A → B (2 km) totals 3 km. An area-only route totals 2 km.
+        if origin is not None:
+            distance += haversine_km(origin, choices[0].coordinates)
         routes.append(_Route(ids, fit, distance))
     return routes
 
 
-def route_options(groups: list[list[Candidate]], *, cold_start: bool = False) -> list[Option]:
+def route_options(
+    groups: list[list[Candidate]], *, cold_start: bool = False, origin: Coordinates | None = None
+) -> list[Option]:
     # Bước 1: Empty stops are skipped in route scoring and retained in the payload.
-    if sum(bool(group) for group in groups) < 2 or not (routes := _routes(groups)):
+    if sum(bool(group) for group in groups) < 2 or not (routes := _routes(groups, origin)):
         return []
 
     # Bước 2: Apply the three objectives to the same set of valid routes.

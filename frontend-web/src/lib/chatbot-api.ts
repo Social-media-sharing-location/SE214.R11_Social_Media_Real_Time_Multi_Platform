@@ -1,7 +1,7 @@
 /* Transport · authenticated SSE client · connect one turn to the chatbot API. */
 
 import { ApiError, api, type ApiClient, SessionChangedError } from "./api-client.ts";
-import { parseChatbotEvent, type ChatbotEvent, type ChatbotLocation, type ChatbotRequest } from "./chatbot-contract.ts";
+import { isCoordinate, parseChatbotEvent, type ChatbotEvent, type ChatbotLocation, type ChatbotRequest } from "./chatbot-contract.ts";
 import type { CopyKey } from "./i18n";
 
 export type ChatbotIssue = { key: CopyKey; retryable: boolean };
@@ -27,18 +27,19 @@ export function chatbotFailure(error: unknown): ChatbotFailure {
   return error instanceof ApiError ? { status: error.status, code: error.code } : {};
 }
 
-const LOCATION_TIMEOUT = 5_000;
+// The whole wait includes reading the browser's permission prompt. Giving up early would count as a refusal.
+const LOCATION_TIMEOUT = 30_000;
+const LOCATION_FIX_TIMEOUT = 10_000;
 
 function asksForNearbyPlaces(message: string): boolean {
   const folded = message.toLowerCase().replace(/đ/g, "d").normalize("NFD").replace(/\p{M}/gu, "").replace(/\s+/g, " ");
   // Skip common temporal uses of "gần đây", such as "gần đây mình bận".
   const spatial = folded.replace(/\bgan day,? (?:minh|toi|em) (?:ban|met|hay|thuong|da|dang)\b/g, "");
-  return /\b(?:gan toi|gan day|quanh day|gan cho (?:minh|toi)|near me|nearby)\b/.test(spatial);
+  return /\b(?:gan (?:toi|minh|day)|quanh (?:day|minh|toi)|gan cho (?:minh|toi)|vi tri (?:hien tai(?! cua (?:quan|dia diem)\b)|cua (?:minh|toi))|cho (?:minh|toi) dang dung|near me|nearby|around me|my location|current location)\b/.test(spatial);
 }
 
 function locateForTurn(signal: AbortSignal): Promise<ChatbotLocation | undefined> {
-  const geolocation = globalThis.navigator?.geolocation;
-  if (!geolocation || signal.aborted) return Promise.resolve(undefined);
+  if (signal.aborted) return Promise.resolve(undefined);
 
   return new Promise(resolve => {
     function finish(location?: ChatbotLocation) {
@@ -51,10 +52,17 @@ function locateForTurn(signal: AbortSignal): Promise<ChatbotLocation | undefined
     const timer = setTimeout(abort, LOCATION_TIMEOUT);
     signal.addEventListener("abort", abort, { once: true });
     try {
+      const geolocation = globalThis.navigator?.geolocation;
+      if (!geolocation) {
+        finish();
+        return;
+      }
       geolocation.getCurrentPosition(
-        ({ coords: { latitude, longitude } }) => finish({ latitude, longitude }),
+        ({ coords: { latitude, longitude } }) => finish(
+          isCoordinate(latitude, 90) && isCoordinate(longitude, 180) ? { latitude, longitude } : undefined,
+        ),
         abort,
-        { timeout: LOCATION_TIMEOUT, enableHighAccuracy: false },
+        { timeout: LOCATION_FIX_TIMEOUT, enableHighAccuracy: false },
       );
     } catch {
       finish();
@@ -122,14 +130,15 @@ export async function streamChatbot(
     signal.throwIfAborted();
     if (client.getVersion() !== epoch) throw new SessionChangedError();
   };
-  checkActive();
-  // NFR-15: keep the browser fix in this turn's POST body only.
-  const location = request.location ?? (
-    client.getSession()?.accessToken && asksForNearbyPlaces(request.message) ? await locateForTurn(signal) : undefined
-  );
-  checkActive();
-  const body = JSON.stringify(location ? { ...request, location } : request);
-  const send = async (accessToken: string | undefined) => {
+  const locate = async (): Promise<ChatbotRequest> => {
+    checkActive();
+    onEvent({ type: "location_required" });
+    // NFR-15: keep the browser fix in this turn's POST body only.
+    const location = await locateForTurn(signal);
+    checkActive();
+    return location ? { ...request, location } : { ...request, locationDenied: true };
+  };
+  const send = async (body: string, accessToken: string | undefined) => {
     checkActive();
     if (!accessToken) throw new ApiError("Chatbot session unavailable", 401);
     const response = await fetch(`${client.baseUrl}/api/chatbot/messages`, {
@@ -149,27 +158,47 @@ export async function streamChatbot(
     return response;
   };
 
-  const accessToken = client.getSession()?.accessToken;
-  let response = await send(accessToken);
-  if (response.status === 401 && accessToken) {
-    await response.body?.cancel().catch(() => {});
+  async function read(payload: ChatbotRequest): Promise<boolean> {
+    const body = JSON.stringify(payload);
+    const accessToken = client.getSession()?.accessToken;
+    let response = await send(body, accessToken);
+    if (response.status === 401 && accessToken) {
+      await response.body?.cancel().catch(() => {});
+      checkActive();
+      await client.refreshAfterUnauthorized(accessToken, epoch);
+      response = await send(body, client.getSession()?.accessToken);
+    }
+    const mediaType = response.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
+    if (!response.ok || !response.body || mediaType !== "text/event-stream") {
+      await response.body?.cancel().catch(() => {});
+      throw new ApiError("Chatbot stream unavailable", response.status);
+    }
+
+    // Wait for done so the server has finished accounting for the first request before resending.
+    let needsLocation = false;
+    for await (const event of parseChatbotStream(response.body)) {
+      checkActive();
+      if (event.type === "error") throw new ApiError("Chatbot turn failed", response.status, event.code);
+      if (event.type === "location_required") {
+        needsLocation = true;
+      } else if (event.type === "done") {
+        if (!needsLocation) onEvent(event);
+        return needsLocation;
+      } else if (!needsLocation) {
+        onEvent(event);
+      }
+    }
     checkActive();
-    await client.refreshAfterUnauthorized(accessToken, epoch);
-    response = await send(client.getSession()?.accessToken);
-  }
-  const mediaType = response.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
-  if (!response.ok || !response.body || mediaType !== "text/event-stream") {
-    await response.body?.cancel().catch(() => {});
-    throw new ApiError("Chatbot stream unavailable", response.status);
+    throw new ApiError("Chatbot stream ended early", response.status);
   }
 
-  // A terminal frame ends the request. An early EOF can be retried without sending a partial answer as history.
-  for await (const event of parseChatbotStream(response.body)) {
-    checkActive();
-    if (event.type === "error") throw new ApiError("Chatbot turn failed", response.status, event.code);
-    onEvent(event);
-    if (event.type === "done") return;
-  }
   checkActive();
-  throw new ApiError("Chatbot stream ended early", response.status);
+  const fastPath = !request.location && !request.locationDenied &&
+    Boolean(client.getSession()?.accessToken) && asksForNearbyPlaces(request.message);
+  const first = fastPath ? await locate() : request;
+  if (await read(first)) {
+    if (first.location || first.locationDenied || !client.getSession()?.accessToken || await read(await locate())) {
+      throw new ApiError("Chatbot requested location again", 200);
+    }
+  }
 }

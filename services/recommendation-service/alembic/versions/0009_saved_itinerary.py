@@ -16,6 +16,7 @@ def upgrade() -> None:
         sa.Column("owner_id", sa.String(255), nullable=False),
         sa.Column("title", sa.String(120), nullable=False),
         sa.Column("area_name", sa.String(120), nullable=False),
+        sa.Column("starts_near_user", sa.Boolean(), nullable=False, server_default=sa.false()),
         sa.Column("stops", JSONB(), nullable=False),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False),

@@ -51,7 +51,7 @@ test("SSE accepts prioritized itineraries and rejects invalid routes, times, ven
   } });
   const events = [];
   for await (const event of parseChatbotStream(stream)) events.push(event);
-  assert.deepEqual(events, [{ type: "itinerary", itinerary: plan }]);
+  assert.deepEqual(events, [{ type: "itinerary", itinerary: { ...plan, startsNearUser: false } }]);
   const withFirstStop = change => ({ ...plan, stops: [{ ...plan.stops[0], ...change }, ...plan.stops.slice(1)] });
   for (const bad of [
     { stops: [{ activity: "Học bài", categoryId: "cafe", place: a }] },
@@ -64,7 +64,7 @@ test("SSE accepts prioritized itineraries and rejects invalid routes, times, ven
     withFirstStop({ choices: [{ ...a, link: "https://example.com" }, d, e] }),
   ]) assert.equal(parseChatbotItinerary(bad), null);
   const empty = { ...plan, stops: [stop("Uống cà phê", [])], options: [] };
-  assert.deepEqual(parseChatbotItinerary(empty), empty);
+  assert.deepEqual(parseChatbotItinerary(empty), { ...empty, startsNearUser: false });
 });
 
 test("selected stops enforce unique venues and keep two places through swaps and removals", () => {
@@ -113,7 +113,7 @@ test("straight-line legs skip empty stops and save mapping emits only writable f
   assert.ok(Math.abs(legs[2] - 2.2239) < 0.001);
   assert.equal(total, legs[2]);
   assert.deepEqual(route.itineraryInput(" Cuối tuần ", " Thủ Đức ", stops), {
-    title: "Cuối tuần", areaName: "Thủ Đức", stops: [
+    title: "Cuối tuần", areaName: "Thủ Đức", startsNearUser: false, stops: [
       { activity: "Học bài", time: "14:00", placeId: "a" },
       { activity: "Mua áo", time: null, placeId: "c" },
     ],
@@ -137,6 +137,42 @@ const restView = {
   stops: chosen.map(({ time, activity, venue: { link, reviewCount, area, aspects, attributes, ...details } }) =>
     ({ activity, time, ...details })),
 };
+
+test("near-user itinerary restores rounded distances and recomputes its first leg after swapping or removing", () => {
+  const distances = { a: 1200, b: 300, c: 1700, d: 2000, e: 2500 };
+  const nearby = {
+    ...plan, startsNearUser: true, stops: plan.stops.map(stop => ({
+      ...stop, choices: stop.choices.map(choice => ({ ...choice, distanceMeters: distances[choice.placeId] })),
+    })),
+  };
+  const origin = { latitude: 10.123456789, longitude: 106.123456789 };
+  const restored = parseChatbotItinerary(JSON.parse(JSON.stringify({ ...nearby, location: origin })));
+  assert.deepEqual(restored, nearby);
+  assert.equal(parseChatbotItinerary({ ...plan, startsNearUser: true }), null);
+  assert.equal(parseChatbotItinerary({ ...nearby, startsNearUser: "true" }), null);
+  const stops = route.selectedStops(restored, selection);
+  const result = route.routeDistances(stops, true);
+  assert.equal(result.legs[0], 1.2);
+  assert.equal(result.total, route.routeDistances(stops).total + 1.2);
+  const swapped = route.swapStop(restored, selection, 0, e.placeId);
+  assert.equal(route.routeDistances(route.selectedStops(restored, swapped), true).legs[0], 2.5);
+  const remaining = route.removeStop(swapped, 0, row => row.placeId !== null);
+  assert.equal(route.routeDistances(route.selectedStops(restored, remaining), true).legs[0], 0.3);
+
+  const link = new URL(route.routeMapsLink(stops, true));
+  assert.equal(link.searchParams.has("origin"), false);
+  assert.ok(link.searchParams.get("waypoints").startsWith(a.name));
+  assert.ok(!link.href.includes(String(origin.latitude)));
+  assert.equal(new URL(route.routeMapsLink(stops.slice(0, 1), true)).searchParams.get("destination"),
+    `${a.name}, ${a.address}`);
+  const input = route.itineraryInput("Cuối tuần", restored.areaName, stops, restored.startsNearUser);
+  assert.equal(input.startsNearUser, true);
+  assert.ok(!/latitude|longitude|distanceMeters/.test(JSON.stringify(input)));
+  const saved = { ...restView, startsNearUser: true };
+  assert.equal(route.isSavedItinerary(saved), true);
+  assert.equal(route.routeDistances(route.savedStops(saved), true).total, route.routeDistances(stops).total);
+  assert.ok(!new URL(route.routeMapsLink(route.savedStops(saved), saved.startsNearUser)).searchParams.has("origin"));
+});
 
 test("REST uses the outings envelope for list, create, reopen, update and delete", async context => {
   const client = new ApiClient({ baseUrl: "https://api.example.test", maxStartupWaitMs: 0 });

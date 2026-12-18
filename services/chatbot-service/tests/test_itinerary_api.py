@@ -7,8 +7,12 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
+from app.agent.itinerary_answer import itinerary_answer
 from app.llm.base import ToolCall
 from app.llm.fake import FakeChat
+from app.tools.base import PlaceFacts
+from app.tools.itinerary_result import Choice, ItineraryResult, Stop
+from app.tools.itinerary_route import Option
 from tests.conftest import PLACE
 from tests.helpers import answer, final_text, tool, turn
 
@@ -89,7 +93,8 @@ def test_itinerary_uses_one_model_call_with_usage_quota_and_safe_links(app_clien
     assert not redis.active
 
     plan = dict(events)["itinerary"]
-    assert set(plan) == {"areaName", "stops", "options", "notes"}
+    assert set(plan) == {"areaName", "startsNearUser", "stops", "options", "notes"}
+    assert plan["startsNearUser"] is False
     assert plan["areaName"] == "Quận 1"
     assert plan["notes"] == []
     assert [stop["activity"] for stop in plan["stops"]] == ["học bài", "ăn tối", "mua áo"]
@@ -106,6 +111,74 @@ def test_itinerary_uses_one_model_call_with_usage_quota_and_safe_links(app_clien
     assert all(request.headers["X-User-Id"] == "personal-viewer" for request in services.calls)
     assert r"[Cà phê \[Góc\] (yên tĩnh)](/places/study)" in final_text(events)
     assert "giờ mở cửa" in final_text(events) and "có thể bỏ" not in final_text(events)
+
+
+@pytest.mark.parametrize(
+    ("question", "args", "area_name"),
+    [
+        ("lên lịch quanh đây", {"nearMe": True}, "Gần bạn"),
+        ("lên lịch đi chơi với bạn thân", {"nearMe": True}, "Gần bạn"),
+        ("Plan an outing in District 1 from my location", {"nearMe": True, "areaId": "Q1"}, "Quận 1"),
+    ],
+)
+def test_itinerary_can_start_near_user(app_client, services, catalog, question, args, area_name):
+    origin = {"latitude": 10.00012345, "longitude": 106.00012345}
+    model = FakeChat([tool("plan_itinerary", args)] * 2)
+    with app_client(model) as client:
+        waiting = turn(client, question)
+        assert [name for name, _ in waiting] == ["status", "location_required", "done"]
+        assert not services.calls
+        response = client.post(
+            "/api/chatbot/messages", headers={"X-User-Id": "viewer"}, json={"message": question, "location": origin}
+        )
+    assert response.status_code == 200
+    frames = [frame for frame in response.text.split("\n\n") if frame.startswith("event: itinerary")]
+    (frame,) = frames
+    plan = json.loads(frame.split("\n")[1].removeprefix("data: "))
+    assert plan["startsNearUser"] is True
+    assert plan["areaName"] == area_name
+    assert plan["options"]
+    assert all(choice["distanceMeters"] % 50 == 0 for stop in plan["stops"] for choice in stop["choices"])
+    assert "vị trí hiện tại của bạn" in response.text or "your current location" in response.text
+    if "areaId" in args:
+        assert all(
+            request.url.params.get("areaIds") == "hcm-quan-1"
+            for request in services.calls
+            if request.url.path == "/api/places"
+        )
+    else:
+        assert all("areaIds" not in request.url.params for request in services.calls)
+    for coordinate in origin.values():
+        assert str(coordinate) not in response.text
+        assert str(coordinate) not in repr(model.requests)
+        assert all(str(coordinate) not in str(request.url) for request in services.calls)
+
+
+@pytest.mark.parametrize(("longitude", "expected"), [(105.93, "hơn 5 km"), (104.0, "30 km")])
+def test_itinerary_nearby_fallback_and_empty(app_client, catalog, longitude, expected):
+    model = FakeChat([tool("plan_itinerary", {"nearMe": True})])
+    with app_client(model) as client:
+        response = client.post(
+            "/api/chatbot/messages",
+            headers={"X-User-Id": "viewer"},
+            json={"message": "lên lịch quanh đây", "location": {"latitude": 10.0, "longitude": longitude}},
+        )
+    assert expected in response.text
+    assert ('"options": []' in response.text) is (longitude == 104.0)
+
+
+def test_itinerary_with_denied_location_asks_for_an_area(app_client, services):
+    model = FakeChat([tool("plan_itinerary", {"nearMe": True})])
+    with app_client(model) as client:
+        response = client.post(
+            "/api/chatbot/messages",
+            headers={"X-User-Id": "viewer"},
+            json={"message": "lên lịch đi chơi với bạn thân", "locationDenied": True},
+        )
+    assert len(model.requests) == 1
+    assert "location_required" not in response.text
+    assert "cho phép Vị trí" in response.text and "tên quận" in response.text
+    assert not services.calls
 
 
 @pytest.mark.parametrize(
@@ -353,3 +426,19 @@ def test_invalid_itinerary_arguments_never_query_services(app_client, services, 
     assert [name for name, _ in events] == ["status", "delta", "done"]
     assert json.loads(model.requests[1][0][-1].text) == {"error": "INVALID_TOOL_ARGUMENTS"}
     assert not services.calls
+
+
+@pytest.mark.parametrize(
+    ("area", "near", "vietnamese", "expected"),
+    [
+        ("Gần bạn", True, True, "lựa chọn gần bạn."),
+        ("Near you", True, False, "option near you."),
+        ("Quận 1", True, True, "lựa chọn ở Quận 1."),
+        ("Quận 1", False, False, "option in Quận 1."),
+    ],
+)
+def test_answer_reads_naturally_for_an_area_and_for_the_users_surroundings(area, near, vietnamese, expected):
+    choices = [Choice(PlaceFacts(place_id=key, name=key, rating=None, review_count=0), (10.0, 106.0)) for key in "ab"]
+    stops = [Stop("x", "cafe", False, None, [choice]) for choice in choices]
+    result = ItineraryResult(area, stops, [Option("nearby", ("a", "b"))], [], starts_near_user=near)
+    assert expected in itinerary_answer(result, vietnamese=vietnamese)

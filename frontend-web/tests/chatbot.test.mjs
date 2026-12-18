@@ -248,7 +248,8 @@ test("near-me turns send location only in the POST body and fall back after deni
   t.after(() => { delete navigator.geolocation; });
   const history = [{ role: "user", text: "Xin chào" }];
   const send = (message, signal = new AbortController().signal) => streamChatbot({ message, history }, () => {}, signal, client);
-  for (const message of ["Tìm quán gần Thủ Đức", "Gần đây mình bận, gợi ý quán yên tĩnh", "Tìm quán yên tĩnh"]) {
+  for (const message of ["Tìm quán gần Thủ Đức", "Gần đây mình bận, gợi ý quán yên tĩnh", "Tìm quán yên tĩnh",
+    "Vị trí của quán", "Địa chỉ quán", "Đọc review của mình"]) {
     await send(message);
     assert.deepEqual(calls.at(-1).body, { message, history });
   }
@@ -258,12 +259,14 @@ test("near-me turns send location only in the POST body and fall back after deni
   for (const message of [
     "lấy các quán có vị trí gần tôi", "tim quan gan toi", "quán nào gần đây?", "quán gần đây đang mở cửa", "Quanh đây có quán gì?",
     "quán gần chỗ mình", "Find a cafe near me", "What's nearby?",
+    "lấy vị trí hiện tại của mình, tìm 1 vài trung tâm mua sắm", "vi tri cua toi", "vị trí của mình",
+    "chỗ mình đang đứng", "quanh minh", "use my location", "current location", "around me",
   ]) {
     const count = fixes.length;
     const request = send(message);
     assert.equal(fixes.length, count + 1, message);
     const fix = fixes.at(-1);
-    assert.deepEqual(fix.options, { timeout: 5_000, enableHighAccuracy: false });
+    assert.deepEqual(fix.options, { timeout: 10_000, enableHighAccuracy: false });
     fix.success({ coords: location });
     await request;
     assert.deepEqual(calls.at(-1), { url: "http://gateway.test/api/chatbot/messages", body: { message, history, location } });
@@ -272,12 +275,12 @@ test("near-me turns send location only in the POST body and fall back after deni
   const denied = send("Quán quanh đây");
   fixes.at(-1).fail({ code: 1 });
   await denied;
-  assert.deepEqual(calls.at(-1).body, { message: "Quán quanh đây", history });
+  assert.deepEqual(calls.at(-1).body, { message: "Quán quanh đây", history, locationDenied: true });
 
   const timedOut = send("Coffee nearby");
-  t.mock.timers.tick(5_000);
+  t.mock.timers.tick(30_000);
   await timedOut;
-  assert.deepEqual(calls.at(-1).body, { message: "Coffee nearby", history });
+  assert.deepEqual(calls.at(-1).body, { message: "Coffee nearby", history, locationDenied: true });
 
   const controller = new AbortController();
   const count = calls.length;
@@ -289,7 +292,64 @@ test("near-me turns send location only in the POST body and fall back after deni
 
   delete navigator.geolocation;
   await send("Quán gần tôi");
-  assert.deepEqual(calls.at(-1).body, { message: "Quán gần tôi", history });
+  assert.deepEqual(calls.at(-1).body, { message: "Quán gần tôi", history, locationDenied: true });
+});
+
+test("location_required resends the same request once after done and Stop cancels the resend", async t => {
+  const client = new ApiClient({ baseUrl: "http://gateway.test" });
+  client.setSession({ accountId: "u", email: "u@example.test", accessToken: "tok", refreshToken: "ref" });
+  const location = { latitude: 10.123456789, longitude: 106.123456789 };
+  const body = { message: "lên lịch đi chơi với bạn thân", history: [] };
+  const calls = [];
+  const events = [];
+  let repeat = false;
+  let signalLocation;
+  let fix;
+  Object.defineProperty(navigator, "geolocation", {
+    configurable: true,
+    value: { getCurrentPosition: (success, fail) => { fix = { success, fail }; signalLocation(); } },
+  });
+  t.after(() => { delete navigator.geolocation; });
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    const data = JSON.parse(options.body);
+    calls.push(data);
+    assert.equal(url, "http://gateway.test/api/chatbot/messages");
+    const frame = repeat || (!data.location && !data.locationDenied)
+      ? "event: location_required\ndata: {}\n\n"
+      : `event: places\ndata: ${JSON.stringify({ places: [place] })}\n\n`;
+    return new Response(frame + `event: done\ndata: ${JSON.stringify({ usage })}\n\n`, {
+      headers: { "Content-Type": "text/event-stream" },
+    });
+  });
+  const start = controller => {
+    const locating = new Promise(resolve => { signalLocation = resolve; });
+    const turn = streamChatbot(body, event => events.push(event), controller.signal, client);
+    return { locating, turn };
+  };
+
+  const first = start(new AbortController());
+  await first.locating;
+  assert.deepEqual(events, [{ type: "location_required" }]);
+  fix.success({ coords: location });
+  await first.turn;
+  assert.deepEqual(calls.splice(0), [body, { ...body, location }]);
+  assert.deepEqual(events.splice(0).map(event => event.type), ["location_required", "places", "done"]);
+
+  repeat = true;
+  const denied = start(new AbortController());
+  await denied.locating;
+  fix.fail({ code: 1 });
+  await assert.rejects(denied.turn, /requested location again/);
+  assert.deepEqual(calls.splice(0), [body, { ...body, locationDenied: true }]);
+  assert.deepEqual(events.splice(0), [{ type: "location_required" }]);
+
+  const controller = new AbortController();
+  const stopped = start(controller);
+  await stopped.locating;
+  controller.abort();
+  fix.success({ coords: location });
+  await assert.rejects(stopped.turn, { name: "AbortError" });
+  assert.deepEqual(calls, [body]);
 });
 
 test("nearby place cards preserve distance and format it for both locales", () => {

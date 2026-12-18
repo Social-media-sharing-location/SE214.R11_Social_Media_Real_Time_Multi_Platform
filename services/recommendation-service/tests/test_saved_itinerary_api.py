@@ -87,6 +87,7 @@ def test_crud_pagination_and_ownership(harness):
     second = _create(harness, title="Lịch thứ hai")
     path = f"/{first['id']}"
     assert first["title"] == "Cuối tuần" and first["areaName"] == "Quận 1"
+    assert first["startsNearUser"] is False
     assert first["createdAt"] == first["updatedAt"]
     assert first["stops"][0] == {
         "activity": "Học bài",
@@ -119,6 +120,17 @@ def test_crud_pagination_and_ownership(harness):
     assert "data" not in _request(harness, "DELETE", path)
     _request(harness, "GET", path, status=404)
     _request(harness, "DELETE", path, status=404)
+
+
+def test_saves_location_start_without_location_or_distance(harness):
+    created = _create(harness, startsNearUser=True)
+    path = f"/{created['id']}"
+    assert created["startsNearUser"] is True
+    assert _request(harness, "GET", path)["data"] == created
+    assert all("distanceMeters" not in stop for stop in created["stops"])
+    revised = _request(harness, "PUT", path, body=BODY | {"startsNearUser": True, "stops": BODY["stops"][::-1]})
+    assert revised["data"]["startsNearUser"] is True
+    _request(harness, "POST", body=BODY | {"startsNearUser": True, "location": {"latitude": 10}}, status=400)
 
 
 @pytest.mark.parametrize(
@@ -225,5 +237,10 @@ def test_migration_0009_up_and_down(engine, settings):
     finally:
         command.upgrade(config, "head")
     assert inspect(engine).has_table("saved_itinerary")
+    origin_flag = next(
+        column for column in inspect(engine).get_columns("saved_itinerary") if column["name"] == "starts_near_user"
+    )
+    assert origin_flag["nullable"] is False
+    assert origin_flag["default"] == "false"
     indexes = inspect(engine).get_indexes("saved_itinerary")
     assert any(index["name"] == "ix_saved_itinerary_owner_created" for index in indexes)

@@ -23,6 +23,7 @@ class StopInput(_Body):
 class ItineraryInput(_Body):
     title: str = Field(min_length=1, max_length=120)
     area_name: str = Field(min_length=1, max_length=120)
+    starts_near_user: bool = False
     stops: list[StopInput] = Field(min_length=2, max_length=4)
 
     @model_validator(mode="after")
@@ -57,6 +58,7 @@ class ItineraryView(_View):
     id: UUID
     title: str
     area_name: str
+    starts_near_user: bool = False
     created_at: datetime
     updated_at: datetime
     stops: list[StopView]

@@ -14,7 +14,6 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.encoders import jsonable_encoder
-from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
@@ -47,15 +46,13 @@ class ChatBody(BaseModel):
     message: str
     history: list[Any] = Field(default_factory=list)
     location: ViewerLocation | None = Field(default=None, repr=False)
+    location_denied: bool = Field(default=False, alias="locationDenied")
 
 
 async def chat_validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
-    errors = exc.errors()
-    if any(error["loc"][:2] == ("body", "location") for error in errors):
-        # NFR-15: omit the submitted fix. An overflowing number also cannot be encoded in a JSON response.
-        errors = [{key: value for key, value in error.items() if key != "input"} for error in errors]
-        return JSONResponse(status_code=422, content={"detail": jsonable_encoder(errors)})
-    return await request_validation_exception_handler(request, exc)
+    # NFR-15: even an unrelated validation error can include the entire request body as its input.
+    errors = [{key: value for key, value in error.items() if key != "input"} for error in exc.errors()]
+    return JSONResponse(status_code=422, content={"detail": jsonable_encoder(errors)})
 
 
 async def _stream(caller: str, body: ChatBody, inputs: Chain[Input], agent: Agent | None) -> AsyncIterator[str]:
@@ -69,15 +66,26 @@ async def _stream(caller: str, body: ChatBody, inputs: Chain[Input], agent: Agen
             location = (body.location.latitude, body.location.longitude) if body.location is not None else None
             async with (
                 asyncio.timeout(TURN_TIMEOUT_SECONDS),
-                aclosing(agent.run(caller, turn.message, turn.history, turn.budget, location=location)) as events,
+                aclosing(
+                    agent.run(
+                        caller,
+                        turn.message,
+                        turn.history,
+                        turn.budget,
+                        location=location,
+                        location_denied=body.location_denied,
+                    )
+                ) as events,
             ):
                 async for event in events:
                     if isinstance(event, ProgressEvent):
                         yield encode_event(event.name, event.data)
+                        if event.name == "location_required":
+                            # The UI clears what this turn has shown and sends the message again with a decision.
+                            break
                     else:
                         yield encode_event("delta", {"text": event})
             usage = turn.budget.usage
-
         yield done_event(usage)
     except ChatError as failure:
         yield encode_event("error", {"code": failure.code})

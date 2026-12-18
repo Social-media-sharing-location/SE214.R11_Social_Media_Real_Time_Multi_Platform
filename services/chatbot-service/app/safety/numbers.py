@@ -6,6 +6,7 @@ from decimal import Decimal
 from app.safety.links import BARE_URL, clean_label, place_name_pattern, place_reference
 from app.safety.text import line_body_start, remove_empty_sections, sentences, visible_prose
 from app.tools.base import PlaceFacts
+from app.tools.my_reviews import OwnReview
 
 # Match grouped thousands before ordinary decimals, with an optional decimal part in the other style.
 _NUMBER = re.compile(
@@ -22,6 +23,12 @@ _SCORE_UNIT = r"(?:điểm|sao|lượt|rating|score|stars?|reviews?)"
 # Matches "24/7" and "rating 4/5". Skips "4/5 stars" so it stays a numeric claim.
 _SLASH_NOTATION = re.compile(
     rf"(?P<score>\b{_SCORE_UNIT}\b[: \t]+)?\b\d+/\d+\b(?![ \t]*{_SCORE_UNIT}\b)",
+    re.IGNORECASE,
+)
+# Matches "bạn chấm Mây 5 sao" or "you rated it 5 stars". Skips "Mây có 5 sao" and other reviewers' scores.
+_OWN_SCORE = re.compile(
+    r"\b(?:bạn (?:đã )?(?:chấm|đánh giá|cho)|you (?:rated|gave))\b"
+    r"[^.!?;\n]{0,320}?(?P<score>[+-]?\d+(?:[.,]\d+)?(?:\s*/\s*\d+)?)\s*(?:sao|stars?)\b",
     re.IGNORECASE,
 )
 
@@ -99,10 +106,14 @@ def _filter_numbered_sentences(
     mentions: list[re.Pattern[str]],
     allowed_for_place: list[set[Decimal]],
     distances: dict[int | None, set[int]],
+    own_reviews: list[OwnReview],
 ) -> str:
     body_start = line_body_start(line)
     kept = []
     for sentence in sentences(line[body_start:]):
+        prose = _mask_own_score(sentence, own_reviews, mentions)
+        if prose is None:
+            continue
         # Every segment must pass; one swapped fact drops the whole sentence, like any unverified number.
         if all(
             _check_prose(
@@ -111,13 +122,36 @@ def _filter_numbered_sentences(
                 place_names,
                 distances.get(index),
             )
-            for index, text in _segments(sentence, mentions)
+            for index, text in _segments(prose, mentions)
         ):
             kept.append(sentence)
     content = "".join(kept).strip()
     if not content.strip(" \t*_~`#:"):
         return ""
     return line[:body_start] + content
+
+
+def _mask_own_score(sentence: str, reviews: list[OwnReview], public_mentions: list[re.Pattern[str]]) -> str | None:
+    if not reviews or not (match := _OWN_SCORE.search(sentence)):
+        return sentence
+    # BR-09: An own score only grounds an explicit claim about its review's place.
+    public = sum(bool(pattern.search(sentence)) for pattern in public_mentions)
+    names = [
+        review
+        for review in reviews
+        if review.place_name and place_name_pattern([clean_label(review.place_name)]).search(sentence)
+    ]
+    score = match["score"].replace(",", ".")
+    if "/" in score:
+        score, maximum = (part.strip() for part in score.split("/"))
+        if maximum != "5":
+            return None
+    if public > 1 or len({review.place_id for review in names}) != 1:
+        return None
+    if not any(review.score == Decimal(score) for review in names):
+        return None
+    start, end = match.span("score")
+    return sentence[:start] + " " + sentence[end:]
 
 
 def _format_average(score: float, *, vietnamese: bool = True) -> str:
@@ -191,7 +225,9 @@ def _mention_pattern(place: PlaceFacts) -> re.Pattern[str]:
     return re.compile(f"{name}|{link}", re.IGNORECASE)
 
 
-def verify_numbers(question: str, original_answer: str, places: list[PlaceFacts]) -> tuple[str, bool]:
+def verify_numbers(
+    question: str, original_answer: str, places: list[PlaceFacts], *, own_reviews: list[OwnReview] | None = None
+) -> tuple[str, bool]:
     shared = _shared_numbers(question, places)
     facts = [_place_facts(place) for place in places]
     allowed = shared.union(*facts)
@@ -211,7 +247,9 @@ def verify_numbers(question: str, original_answer: str, places: list[PlaceFacts]
     numbered_names = [clean_label(place.name) for place in places if _NUMBER.search(place.name)]
     place_names = place_name_pattern(numbered_names)
     lines = [
-        _filter_numbered_sentences(line, allowed, place_names, mentions, allowed_for_place, distances)
+        _filter_numbered_sentences(
+            line, allowed, place_names, mentions, allowed_for_place, distances, own_reviews or []
+        )
         for line in original_answer.splitlines()
     ]
     answer = remove_empty_sections(lines)

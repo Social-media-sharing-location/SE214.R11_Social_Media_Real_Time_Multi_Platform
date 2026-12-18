@@ -32,11 +32,20 @@ def itinerary_answer(result: ItineraryResult, *, vietnamese: bool) -> str:
             for key in result.options[0].place_ids
             if key is not None
         )
+        # "Gần bạn" is a card label. In a sentence it reads "gần bạn" and takes no "ở".
+        near_only = result.starts_near_user and result.area_name in ("Gần bạn", "Near you")
+        where = area.lower() if near_only else f"ở {area}" if vietnamese else f"in {area}"
         available = "is 1 option" if count == 1 else f"are {count} options"
         intro = (
-            f"Có {count} lựa chọn ở {area}. Lựa chọn đầu tiên gồm {links}."
+            f"Có {count} lựa chọn {where}. Lựa chọn đầu tiên gồm {links}."
             if vietnamese
-            else f"There {available} in {area}. The first option includes {links}."
+            else f"There {available} {where}. The first option includes {links}."
+        )
+    elif result.starts_near_user and not result.places:
+        intro = (
+            "Mình chưa tìm thấy địa điểm phù hợp trong vòng 30 km từ vị trí hiện tại của bạn."
+            if vietnamese
+            else "I couldn't find any matching places within 30 km of your current location."
         )
     elif vietnamese:
         intro = f"{area} chưa có đủ địa điểm để lên lịch trình. Bạn có thể thử khu vực khác."
@@ -44,6 +53,18 @@ def itinerary_answer(result: ItineraryResult, *, vietnamese: bool) -> str:
         intro = f"{area} does not have enough places for an itinerary yet. Try another area."
 
     sentences = [intro]
+    if result.starts_near_user and result.options:
+        sentences.append(
+            "Lịch trình bắt đầu từ vị trí hiện tại của bạn."
+            if vietnamese
+            else "The itinerary starts from your current location."
+        )
+    if result.outside_radius:
+        sentences.append(
+            "Một số địa điểm tìm được cách vị trí hiện tại của bạn hơn 5 km."
+            if vietnamese
+            else "Some places are more than 5 km from your current location."
+        )
     for note in result.notes:
         # Without any option, the intro already says that places are missing.
         if not result.options and note.code in ("NO_PLACE", "BUDGET_NOT_MET"):

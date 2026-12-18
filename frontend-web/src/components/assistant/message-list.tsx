@@ -32,7 +32,7 @@ export function MessageList({ turns, locale, t, onRetry, onItinerary }: Pick<Loc
     prevTurnCount.current = turns.length;
     const list = transcript.current;
     if (list && followAnswer.current) list.scrollTop = list.scrollHeight;
-  }, [turns.length, latest?.text, latest?.status, latest?.places, latest?.comparison, latest?.itinerary, latest?.phase]);
+  }, [turns.length, latest?.text, latest?.status, latest?.locating, latest?.places, latest?.comparison, latest?.itinerary, latest?.phase]);
 
   return (
     <ol ref={transcript} className={styles.messages} tabIndex={0} aria-label={t("assistant.conversation")}
@@ -48,7 +48,7 @@ export function MessageList({ turns, locale, t, onRetry, onItinerary }: Pick<Loc
             <MessageSquareText className={styles.avatar} size={26} strokeWidth={1.75} aria-hidden="true" />
             <div className={styles.responseBody}>
               {turn.phase === "streaming" && !turn.text && <p className={styles.progress} role="status">
-                <span aria-hidden="true" />{turn.status || t("assistant.waiting")}
+                <span aria-hidden="true" />{turn.locating ? t("assistant.locating") : turn.status || t("assistant.waiting")}
               </p>}
               <div aria-live="polite" aria-relevant="additions text">
                 {turn.text && <div className={styles.answer}><AnswerMarkdown text={turn.text} /></div>}

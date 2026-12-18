@@ -32,7 +32,9 @@ from app.safety.output_filters import GroundedNumbers, PlaceLinks, PlaceMentions
 from app.tools.base import ToolRegistry
 from app.tools.compare_places import ComparePlaces
 from app.tools.friends_reviews import FriendsReviews
+from app.tools.my_location import MyLocation
 from app.tools.my_recommendations import MyRecommendations
+from app.tools.my_reviews import MyReviews
 from app.tools.place_details import PlaceDetails
 from app.tools.plan_itinerary import PlanItinerary
 from app.tools.search_places import SearchPlaces
@@ -89,6 +91,8 @@ def create_app(
                 details,
                 MyRecommendations(recommendations),
                 FriendsReviews(recommendations),
+                MyReviews(post),
+                MyLocation(post),
                 ComparePlaces(details),
                 PlanItinerary(post, recommendations),
             )

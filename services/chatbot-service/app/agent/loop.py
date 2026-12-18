@@ -16,6 +16,7 @@ from anyio import CancelScope
 
 from app.agent.events import ProgressEvent
 from app.agent.itinerary_answer import itinerary_answer
+from app.agent.location_answer import asks_for_more_than_location, location_answer, location_denied_answer
 from app.agent.prompts import system_prompt
 from app.llm.base import ChatModel, Message, ProviderError, Reply, StreamState, ToolCall
 from app.quota.budget import TurnBudget
@@ -26,6 +27,7 @@ from app.safety.streaming import StreamingOutput
 from app.tools.base import ToolContext, ToolRegistry, ToolResult
 from app.tools.itinerary_result import ItineraryResult
 from app.tools.itinerary_route import Coordinates
+from app.tools.my_location import MyLocationResult
 from app.tools.my_recommendations import infer_category_from_question
 
 MAX_STEPS = 4
@@ -35,6 +37,8 @@ _ENGLISH_TOOL_STATUS = {
     "place_details": "Checking place details...",
     "my_recommendations": "Finding recommendations for you...",
     "friends_reviews": "Finding places your friends rated highly...",
+    "my_reviews": "Reading your reviews...",
+    "my_location": "Checking your location...",
     "compare_places": "Comparing places...",
     "plan_itinerary": "Planning your outing...",
 }
@@ -72,6 +76,7 @@ class Agent:
         budget: TurnBudget,
         *,
         location: Coordinates | None = None,
+        location_denied: bool = False,
     ) -> AsyncIterator[ProgressEvent | str]:
         # Bước 1: Apply the existing input guardrails before preparing any model messages.
         if (refusal := check_input_guardrail(question)) is not None:
@@ -79,8 +84,12 @@ class Agent:
             return
         inferred_category = infer_category_from_question(question)
         vietnamese = is_vietnamese(question)
-        context = ToolContext(caller, location, vietnamese=vietnamese)
-        messages = [Message("system", system_prompt(vietnamese=vietnamese)), *history, Message("user", question)]
+        context = ToolContext(caller, location, vietnamese=vietnamese, location_denied=location_denied)
+        messages = [
+            Message("system", system_prompt(vietnamese=vietnamese, has_location=location is not None)),
+            *history,
+            Message("user", question),
+        ]
         specs = self._tools.specs
         results: list[ToolResult] = []
         separator = ""
@@ -128,6 +137,21 @@ class Agent:
                         "status", {"message": status if vietnamese else _ENGLISH_TOOL_STATUS.get(call.name, status)}
                     )
             completed = await self._execute_tools(calls, context, inferred_category)
+            if any(result.error == "LOCATION_REQUIRED" for result in completed):
+                yield ProgressEvent("location_required", {})
+                return
+            if completed and all(result.error == "LOCATION_UNAVAILABLE" for result in completed):
+                # Say how to allow the location instead of letting the model claim it can never read one.
+                yield separator + location_denied_answer(vietnamese=vietnamese)
+                return
+            if (
+                len(message.calls) == 1
+                and isinstance(location_result := completed[0], MyLocationResult)
+                and not asks_for_more_than_location(question)
+            ):
+                yield ProgressEvent("places", location_result.event_payload())
+                yield separator + location_answer(location_result, vietnamese=vietnamese)
+                return
             # Bước 4: Finish a successful standalone itinerary with the verified plan.
             if len(message.calls) == 1 and message.calls[0].name == "plan_itinerary":
                 result = completed[0]
@@ -141,7 +165,9 @@ class Agent:
                 messages.append(Message("tool", result.model_text(), tool_call=call))
                 if result.error is None:
                     results.append(result)
-                    yield ProgressEvent(result.kind, result.event_payload())
+                    # With another search in the turn, the cards must answer that search, not show every place nearby.
+                    if not isinstance(result, MyLocationResult):
+                        yield ProgressEvent(result.kind, result.event_payload())
 
     async def _execute_tools(
         self, calls: tuple[ToolCall, ...], context: ToolContext, inferred_category: str | None

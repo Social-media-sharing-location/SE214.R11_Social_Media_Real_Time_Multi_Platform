@@ -7,7 +7,7 @@ import { itineraryApi } from "@/lib/itinerary-api";
 import {
   itineraryInput, routeDistances, routeMapsLink, selectedStops, selectOption, type CardDraft,
 } from "@/lib/itinerary";
-import { ItineraryReview, type ReviewTools } from "@/components/itineraries/itinerary-review";
+import { ItineraryReview, StartLocationRow, type ReviewTools } from "@/components/itineraries/itinerary-review";
 import { useItineraryAction } from "@/components/itineraries/use-itinerary-action";
 import styles from "@/components/itineraries/itinerary.module.css";
 import { ItineraryAdjust } from "./itinerary-adjust";
@@ -26,10 +26,11 @@ export function ItineraryCard({ itinerary, draft = initialDraft, onDraft, ...too
   const heading = useRef<HTMLHeadingElement>(null);
   const previousStep = useRef(draft.step);
   const { step, selections, savedId } = draft;
+  const { startsNearUser } = itinerary;
   const title = draft.title ?? Array.from(t("itinerary.defaultTitle", { areaName: itinerary.areaName })).slice(0, 120).join("");
   const stops = selectedStops(itinerary, selections);
-  const distance = routeDistances(stops).total;
-  const body = itineraryInput(title, itinerary.areaName, stops);
+  const distance = routeDistances(stops, startsNearUser).total;
+  const body = itineraryInput(title, itinerary.areaName, stops, startsNearUser);
 
   useEffect(() => {
     if (previousStep.current !== step) heading.current?.focus();
@@ -55,9 +56,9 @@ export function ItineraryCard({ itinerary, draft = initialDraft, onDraft, ...too
   }
 
   async function copy() {
-    const lines = [title, ...stops.map(({ activity, time, venue }) =>
+    const lines = [title, ...(startsNearUser ? [t("itinerary.userLocation")] : []), ...stops.map(({ activity, time, venue }) =>
       [time, activity, venue?.name, venue?.address].filter(Boolean).join(" · "))];
-    const routeLink = routeMapsLink(stops);
+    const routeLink = routeMapsLink(stops, startsNearUser);
     if (routeLink) lines.push(routeLink);
     try {
       await navigator.clipboard.writeText(lines.join("\n"));
@@ -77,11 +78,22 @@ export function ItineraryCard({ itinerary, draft = initialDraft, onDraft, ...too
       {itinerary.options.map(option => {
         const selection = selectOption(option);
         const route = selectedStops(itinerary, selection);
-        const km = routeDistances(route).total;
+        const { total: km, legs } = routeDistances(route, startsNearUser);
+        const first = route.findIndex(stop => stop.venue !== null);
         return <li key={option.kind} className={styles.option}>
           <strong>{t(`itinerary.${option.kind}`)}</strong>
-          {km !== null && <p className={styles.meta}>{t("itinerary.distance", { km: numbers.format(km) })}</p>}
-          <p>{route.flatMap(stop => stop.venue ? [stop.venue.name] : []).join(" → ")}</p>
+          {km !== null && <p className={styles.meta}>
+            {t(startsNearUser ? "itinerary.approxDistance" : "itinerary.distance", { km: numbers.format(km) })}
+          </p>}
+          {startsNearUser ? <ol className={styles.stopList}>
+            <StartLocationRow t={t} />
+            {route.map(({ venue }, index) => venue && <li key={venue.placeId}>
+              {venue.name}
+              {index === first && legs[index] !== null && <p className={styles.meta}>
+                {t("itinerary.fromUser", { km: numbers.format(legs[index]) })}
+              </p>}
+            </li>)}
+          </ol> : <p>{route.flatMap(stop => stop.venue ? [stop.venue.name] : []).join(" → ")}</p>}
           <button type="button" className={styles.primary}
             aria-label={`${t("itinerary.pick")} · ${t(`itinerary.${option.kind}`)}`}
             onClick={() => onDraft({ ...draft, step: "adjust", selections: selection })}>{t("itinerary.pick")}</button>
@@ -91,7 +103,9 @@ export function ItineraryCard({ itinerary, draft = initialDraft, onDraft, ...too
     {step === "adjust" && <>
       <ItineraryAdjust itinerary={itinerary} selections={selections} stops={stops}
         onChange={next => onDraft({ ...draft, selections: next })} {...tools} />
-      {distance !== null && <strong aria-live="polite">{t("itinerary.total", { km: numbers.format(distance) })}</strong>}
+      {distance !== null && <strong aria-live="polite">
+        {t(startsNearUser ? "itinerary.approxTotal" : "itinerary.total", { km: numbers.format(distance) })}
+      </strong>}
       <div className={styles.actions}>
         <button type="button" className={styles.button} onClick={() => go("choose")}>{t("itinerary.back")}</button>
         <button type="button" className={styles.primary} onClick={() => go("review")}>{t("itinerary.review")}</button>
@@ -102,7 +116,7 @@ export function ItineraryCard({ itinerary, draft = initialDraft, onDraft, ...too
         <input value={title} maxLength={120} disabled={busy}
           onChange={event => onDraft({ ...draft, title: event.target.value })} />
       </label>
-      <ItineraryReview stops={stops} {...tools} />
+      <ItineraryReview stops={stops} startsNearUser={startsNearUser} {...tools} />
       <div className={styles.actions}>
         <button type="button" className={styles.button} disabled={busy} onClick={() => go("adjust")}>{t("itinerary.edit")}</button>
         <button type="button" className={styles.button} disabled={busy} onClick={() => void copy()}>{t("itinerary.copy")}</button>

@@ -2,21 +2,13 @@
 
 import re
 import unicodedata
-from typing import Any
 
 from pydantic import Field
 
-from app.clients.models import Area, CategoryId, Identifier, Place, Rating
+from app.clients.models import Area, CategoryId, Identifier, Rating
 from app.clients.post_service import PostService
 from app.tools.base import Arguments, Command, PlaceFacts, ToolContext, ToolResult
-from app.tools.itinerary_route import Coordinates, haversine_km
-
-# Each nearby lookup ranks up to 300 filtered catalog rows with at most three catalog reads.
-_NEARBY_PAGES = 3
-_NEARBY_PAGE_SIZE = 100
-_DISTANCE_STEP_METERS = 50
-# Keep outside-radius suggestions local even when the catalog has no closer matches.
-_MAX_FALLBACK_DISTANCE_METERS = 30_000
+from app.tools.nearby import nearby_places
 
 # Matches the separator in "quan-1". Skips the letters in "quan".
 _AREA_SEPARATOR = re.compile(r"[^a-z0-9]+")
@@ -68,7 +60,7 @@ class SearchPlaces(Command[SearchArguments]):
 
     async def run(self, context: ToolContext, arguments: SearchArguments) -> ToolResult:
         if arguments.near_me and context.location is None:
-            return ToolResult(error="LOCATION_UNAVAILABLE")
+            return ToolResult(error=context.missing_location_error)
         caller = context.caller
         params = arguments.model_dump(
             by_alias=True, exclude={"area_id", "attribute_ids", "near_me", "radius_meters"}, exclude_none=True
@@ -81,37 +73,14 @@ class SearchPlaces(Command[SearchArguments]):
         if arguments.attribute_ids:
             params["attributeIds"] = ",".join(arguments.attribute_ids)
         if arguments.near_me and context.location is not None:
-            return await self._nearby(caller, params, context.location, arguments.radius_meters)
+            rows, outside_radius = await nearby_places(
+                self._post, caller, params, context.location, radius_meters=arguments.radius_meters, limit=6
+            )
+            return ToolResult(
+                places=[PlaceFacts(**row.place.model_dump(), distance_meters=row.rounded_meters) for row in rows],
+                empty_reason=None if rows else "NO_PLACES_NEARBY",
+                outside_radius=outside_radius,
+            )
         return ToolResult(
             places=[PlaceFacts(**place.model_dump()) for place in await self._post.search(caller, params)]
-        )
-
-    async def _nearby(self, caller: str, params: dict[str, Any], origin: Coordinates, radius_meters: int) -> ToolResult:
-        candidates: list[tuple[float, Place]] = []
-        for page in range(_NEARBY_PAGES):
-            rows = await self._post.catalog_search(caller, {**params, "page": page}, size=_NEARBY_PAGE_SIZE)
-            for row in rows:
-                point = row.location
-                if point is None or point.latitude is None or point.longitude is None:
-                    continue
-                if (place := row.visible_place()) is not None:
-                    distance = haversine_km(origin, (point.latitude, point.longitude)) * 1000
-                    candidates.append((distance, place))
-            if len(rows) < _NEARBY_PAGE_SIZE:
-                break
-
-        candidates.sort(key=lambda row: row[0])
-        inside = [row for row in candidates if row[0] <= radius_meters]
-        selected = inside or [row for row in candidates if row[0] <= _MAX_FALLBACK_DISTANCE_METERS]
-        if not selected:
-            return ToolResult(empty_reason="NO_PLACES_NEARBY")
-        return ToolResult(
-            places=[
-                PlaceFacts(
-                    **place.model_dump(),
-                    distance_meters=round(distance / _DISTANCE_STEP_METERS) * _DISTANCE_STEP_METERS,
-                )
-                for distance, place in selected[:6]
-            ],
-            outside_radius=not inside,
         )

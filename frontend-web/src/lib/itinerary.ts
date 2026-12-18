@@ -7,14 +7,16 @@ export type Venue = {
   placeId: string; name: string; categoryId: string | null; available: boolean | null;
   address: string | null; latitude: number | null; longitude: number | null;
   priceLevel: string | null; rating: number | null;
+  distanceMeters?: number;
 };
 export type RouteStop = { activity: string; time: string | null; venue: Venue | null };
 export type ItineraryInput = {
-  title: string; areaName: string; stops: { activity: string; time: string | null; placeId: string }[];
+  title: string; areaName: string; startsNearUser: boolean;
+  stops: { activity: string; time: string | null; placeId: string }[];
 };
-type SavedStop = Omit<Venue, "categoryId"> & { categoryId: string; activity: string; time: string | null };
+type SavedStop = Omit<Venue, "categoryId" | "distanceMeters"> & { categoryId: string; activity: string; time: string | null };
 export type SavedItinerary = {
-  id: string; title: string; areaName: string; createdAt: string; updatedAt: string; stops: SavedStop[];
+  id: string; title: string; areaName: string; startsNearUser?: boolean; createdAt: string; updatedAt: string; stops: SavedStop[];
 };
 export type Selection = { index: number; placeId: string | null };
 export type CardDraft = {
@@ -53,8 +55,9 @@ function isDate(value: unknown) {
 
 export function isSavedItinerary(value: unknown): value is SavedItinerary {
   if (!record(value)) return false;
-  const { id, title, areaName, createdAt, updatedAt, stops } = value;
+  const { id, title, areaName, startsNearUser, createdAt, updatedAt, stops } = value;
   return isItineraryId(id) && boundedText(title, 120) && boundedText(areaName, 120) &&
+    (startsNearUser === undefined || typeof startsNearUser === "boolean") &&
     isDate(createdAt) && isDate(updatedAt) && Array.isArray(stops) && stops.length >= 2 &&
     stops.length <= 4 && stops.every(isSavedStop) && new Set(stops.map(stop => stop.placeId)).size === stops.length;
 }
@@ -121,17 +124,21 @@ export function selectedStops(itinerary: ChatbotItinerary, selections: Selection
 }
 
 export function savedStops(itinerary: SavedItinerary): RouteStop[] {
-  return itinerary.stops.map(({ activity, time, ...venue }) => ({ activity, time, venue }));
+  // NFR-15: saved routes only have distance inputs for the legs between public venues.
+  return itinerary.stops.map(({ activity, time, placeId, name, categoryId, available, address, latitude, longitude,
+    priceLevel, rating }) => ({
+    activity, time, venue: { placeId, name, categoryId, available, address, latitude, longitude, priceLevel, rating },
+  }));
 }
 
-export function itineraryInput(title: string, areaName: string, stops: RouteStop[]): ItineraryInput | null {
+export function itineraryInput(title: string, areaName: string, stops: RouteStop[], startsNearUser = false): ItineraryInput | null {
   const bodyStops = stops.flatMap(({ activity, time, venue }) => venue ? [{ activity, time, placeId: venue.placeId }] : []);
   if (!boundedText(title, 120) || !boundedText(areaName, 120) || bodyStops.length < 2 || bodyStops.length > 4 ||
       new Set(bodyStops.map(stop => stop.placeId)).size !== bodyStops.length ||
       !bodyStops.every(stop => boundedText(stop.activity, 60) && isStopTime(stop.time) && isItineraryPlaceId(stop.placeId))) {
     return null;
   }
-  return { title: title.trim(), areaName: areaName.trim(), stops: bodyStops };
+  return { title: title.trim(), areaName: areaName.trim(), startsNearUser, stops: bodyStops };
 }
 
 function coordinates(venue: Venue): [number, number] | null {
@@ -150,14 +157,17 @@ function distance(a: Venue, b: Venue): number | null {
   return 2 * 6371 * Math.asin(Math.sqrt(Math.min(1, chord)));
 }
 
-export function routeDistances(stops: RouteStop[]) {
+export function routeDistances(stops: RouteStop[], startsNearUser = false) {
   let previous: Venue | null = null;
   let total: number | null = 0;
   const legs: (number | null)[] = [];
   for (const { venue } of stops) {
-    const leg = previous && venue ? distance(previous, venue) : null;
+    const fromUser = startsNearUser && !previous ? venue?.distanceMeters : undefined;
+    const leg = fromUser === undefined ? (previous && venue ? distance(previous, venue) : null) : fromUser / 1000;
     legs.push(leg);
     if (!venue) continue;
+    // FR-14: A rounded 1,200 m first leg plus 2 km between stops displays as approximately 3.2 km.
+    if (fromUser !== undefined) total = fromUser / 1000;
     if (previous) total = total === null || leg === null ? null : total + leg;
     previous = venue;
   }
@@ -174,7 +184,7 @@ export function placeMapsLink(venue: Venue) {
   return query ? `https://www.google.com/maps/search/?${new URLSearchParams({ api: "1", query })}` : null;
 }
 
-export function routeMapsLink(stops: RouteStop[]) {
+export function routeMapsLink(stops: RouteStop[], startsNearUser = false) {
   const points: string[] = [];
   for (const { venue } of stops) {
     if (!venue) continue;
@@ -182,9 +192,12 @@ export function routeMapsLink(stops: RouteStop[]) {
     if (!point) return null;
     points.push(point);
   }
-  if (points.length < 2) return null;
-  const params = new URLSearchParams({ api: "1", origin: points[0], destination: points[points.length - 1] });
+  if (points.length < (startsNearUser ? 1 : 2)) return null;
+  const params = new URLSearchParams({ api: "1", destination: points[points.length - 1] });
+  // NFR-15: Google Maps can use the device location when origin is omitted.
+  if (!startsNearUser) params.set("origin", points[0]);
+  const waypoints = points.slice(startsNearUser ? 0 : 1, -1);
   // Maps splits the decoded waypoints value on ASCII pipes. Preserve venue words and addresses with a lookalike.
-  if (points.length > 2) params.set("waypoints", points.slice(1, -1).map(point => point.replaceAll("|", "｜")).join("|"));
+  if (waypoints.length) params.set("waypoints", waypoints.map(point => point.replaceAll("|", "｜")).join("|"));
   return `https://www.google.com/maps/dir/?${params}`;
 }

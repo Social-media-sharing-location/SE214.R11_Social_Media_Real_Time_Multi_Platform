@@ -7,6 +7,7 @@ from app.safety.guardrails import is_vietnamese
 from app.safety.links import clean_label
 from app.safety.text import fold
 from app.tools.base import ToolResult
+from app.tools.my_reviews import MyReviewsResult
 
 _VI_REVIEW = r"(?:bai )?(?:review|danh gia|nhan xet)"
 _VI_REVIEW_SUBJECT = rf"{_VI_REVIEW}(?: (?:nay|do|kia))?"
@@ -59,6 +60,8 @@ def review_attribution(raw_question: str, results: list[ToolResult]) -> str | No
         return None
     # BR-09: attribute only a uniquely identified review, and only from the visible author projection.
     reviews = {review.review_id: review for result in results for review in result.reviews}
+    if not reviews and any(isinstance(result, MyReviewsResult) for result in results):
+        return None
     question_words = Counter(question.split())
     matches = []
     for review in reviews.values():

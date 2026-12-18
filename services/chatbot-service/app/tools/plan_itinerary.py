@@ -11,7 +11,7 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import Annotated
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from app.clients.models import CategoryId
 from app.clients.post_service import PostService
@@ -19,8 +19,9 @@ from app.clients.recommendation_service import RecommendationService
 from app.errors import DataUnavailableError
 from app.tools.base import Arguments, Command, PlaceFacts, ToolContext, ToolResult
 from app.tools.itinerary_result import Choice, ItineraryResult, Note, Stop
-from app.tools.itinerary_route import Candidate, route_options
+from app.tools.itinerary_route import Candidate, Coordinates, route_options
 from app.tools.my_recommendations import infer_category_from_question
+from app.tools.nearby import nearby_places
 from app.tools.search_places import resolve_area
 
 _CATALOG_LIMIT = 50
@@ -43,11 +44,18 @@ class StopArguments(Arguments):
 
 
 class ItineraryArguments(Arguments):
-    area_id: str = Field(alias="areaId", min_length=1, max_length=80)
+    area_id: str | None = Field(default=None, alias="areaId", min_length=1, max_length=80)
+    near_me: bool = Field(default=False, alias="nearMe")
     stops: list[StopArguments] = Field(default_factory=list, max_length=4)
     unsupported: list[Label] = Field(default_factory=list, max_length=6)
     left_out: list[Label] = Field(default_factory=list, alias="leftOut", max_length=6)
     budget_per_person: int | None = Field(default=None, alias="budgetPerPerson", gt=0)
+
+    @model_validator(mode="after")
+    def has_start(self) -> "ItineraryArguments":
+        if not self.area_id and not self.near_me:
+            raise ValueError("areaId or nearMe is required")
+        return self
 
 
 @dataclass(frozen=True)
@@ -138,12 +146,15 @@ class _Ranking:
     choices: list[Choice]
     cold_start: bool = False
     budget_not_met: bool = False
+    outside_radius: bool = False
 
 
 class PlanItinerary(Command[ItineraryArguments]):
     name = "plan_itinerary"
     description = (
-        "Plan an outing in areaId (district or catalog area). Send up to four stops in order, "
+        "Plan an outing with areaId (district or catalog area), nearMe=true (from the user's current location), "
+        "or both (start from the user and filter places by area). Use nearMe=true if no area was given. "
+        "Send up to four stops in order, "
         "with categoryId, activity, named (true if explicitly requested) and optional time in HH:MM. "
         "Omit unsupported activities from stops and list them in unsupported. "
         "List activities after the first four in leftOut and pass a stated per-person VND budget as budgetPerPerson."
@@ -157,9 +168,14 @@ class PlanItinerary(Command[ItineraryArguments]):
 
     async def run(self, context: ToolContext, arguments: ItineraryArguments) -> ToolResult:
         # Bước 1: Reuse the area matcher so the display name comes from the catalog.
-        area = await resolve_area(self._post, context.caller, arguments.area_id)
-        if area is None:
-            return ToolResult(error="UNKNOWN_OR_AMBIGUOUS_AREA")
+        origin = context.location if arguments.near_me else None
+        if arguments.near_me and origin is None:
+            return ToolResult(error=context.missing_location_error)
+        area = None
+        if arguments.area_id:
+            area = await resolve_area(self._post, context.caller, arguments.area_id)
+            if area is None:
+                return ToolResult(error="UNKNOWN_OR_AMBIGUOUS_AREA")
         supported, unsupported, misfiled = _split_stops(arguments)
         activities, no_slot = _activities(supported, vietnamese=context.vietnamese)
 
@@ -167,7 +183,10 @@ class PlanItinerary(Command[ItineraryArguments]):
         levels = _affordable_levels(arguments.budget_per_person)
         categories = list(dict.fromkeys(activity.category for activity in activities))
         rankings = await asyncio.gather(
-            *(self._ranked(context.caller, area.id, category, levels) for category in categories)
+            *(
+                self._ranked(context.caller, area.id if area else None, category, levels, origin)
+                for category in categories
+            )
         )
         by_category = dict(zip(categories, rankings, strict=True))
 
@@ -186,6 +205,7 @@ class PlanItinerary(Command[ItineraryArguments]):
                 for stop in stops
             ],
             cold_start=any(ranking.cold_start for ranking in rankings),
+            origin=origin,
         )
         budget_not_met = [stop.activity for stop in stops if by_category[stop.category_id].budget_not_met]
         no_place = [stop.activity for stop in stops if not stop.choices]
@@ -195,20 +215,28 @@ class PlanItinerary(Command[ItineraryArguments]):
             Note("BUDGET_NOT_MET", budget_not_met),
             Note("NO_PLACE", no_place),
         ]
-        return ItineraryResult(area.name, stops, options, [note for note in notes if note.items])
-
-    async def _ranked(self, caller: str, area_id: str, category_id: CategoryId, levels: tuple[str, ...]) -> _Ranking:
-        rows = await self._post.catalog_search(
-            caller, {"areaIds": area_id, "categoryId": category_id}, size=_CATALOG_LIMIT
+        near_name = "Gần bạn" if context.vietnamese else "Near you"
+        return ItineraryResult(
+            area.name if area else near_name,
+            stops,
+            options,
+            [note for note in notes if note.items],
+            starts_near_user=arguments.near_me,
+            outside_radius=any(ranking.outside_radius for ranking in rankings),
         )
-        choices: dict[str, Choice] = {}
-        for row in rows:
-            # BR-37 / BR-40: active, unmerged catalog locations with public coordinates only.
-            place, point = row.visible_place(), row.location
-            if place is None or point is None or point.latitude is None or point.longitude is None:
-                continue
-            if place.category_id == category_id:
-                choices[place.place_id] = Choice(PlaceFacts(**place.model_dump()), (point.latitude, point.longitude))
+
+    async def _ranked(
+        self,
+        caller: str,
+        area_id: str | None,
+        category_id: CategoryId,
+        levels: tuple[str, ...],
+        origin: Coordinates | None,
+    ) -> _Ranking:
+        params: dict[str, str] = {"categoryId": category_id}
+        if area_id is not None:
+            params["areaIds"] = area_id
+        choices, outside_radius = await self._candidates(caller, params, category_id, origin)
         if not choices:
             return _Ranking([])
 
@@ -237,4 +265,36 @@ class PlanItinerary(Command[ItineraryArguments]):
             reverse=True,
         )
         ordered_ids = list(dict.fromkeys([*ranked_ids, *(choice.place.place_id for choice in catalog_order)]))
-        return _Ranking([choices[key] for key in ordered_ids[:_RANKED_LIMIT]], cold_start, budget_not_met)
+        return _Ranking(
+            [choices[key] for key in ordered_ids[:_RANKED_LIMIT]], cold_start, budget_not_met, outside_radius
+        )
+
+    async def _candidates(
+        self,
+        caller: str,
+        params: dict[str, str],
+        category_id: CategoryId,
+        origin: Coordinates | None,
+    ) -> tuple[dict[str, Choice], bool]:
+        if origin is not None:
+            nearby, outside_radius = await nearby_places(
+                self._post, caller, params, origin, radius_meters=5000, limit=20
+            )
+            return {
+                row.place.place_id: Choice(
+                    PlaceFacts(**row.place.model_dump(), distance_meters=row.rounded_meters), row.coordinates
+                )
+                for row in nearby
+                if row.place.category_id == category_id
+            }, outside_radius
+
+        rows = await self._post.catalog_search(caller, params, size=_CATALOG_LIMIT)
+        choices: dict[str, Choice] = {}
+        for row in rows:
+            # BR-37 / BR-40: active, unmerged catalog locations with public coordinates only.
+            place, point = row.visible_place(), row.location
+            if place is None or point is None or point.latitude is None or point.longitude is None:
+                continue
+            if place.category_id == category_id:
+                choices[place.place_id] = Choice(PlaceFacts(**place.model_dump()), (point.latitude, point.longitude))
+        return choices, False

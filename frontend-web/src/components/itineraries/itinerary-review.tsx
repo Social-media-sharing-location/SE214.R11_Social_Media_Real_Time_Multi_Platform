@@ -30,13 +30,24 @@ function MapsLink({ href, label }: { href: string; label: string }) {
   return <a className={styles.link} href={href} target="_blank" rel="noopener noreferrer">{label}</a>;
 }
 
-export function ItineraryReview({ stops, ...tools }: ReviewTools & { stops: RouteStop[] }) {
+export function StartLocationRow({ t }: Pick<ReviewTools, "t">) {
+  return <li><div className={styles.stop}><strong>{t("itinerary.userLocation")}</strong></div></li>;
+}
+
+export function ItineraryReview({ stops, startsNearUser = false, saved = false, ...tools }: ReviewTools & {
+  stops: RouteStop[];
+  startsNearUser?: boolean;
+  saved?: boolean;
+}) {
   const { t, numbers } = tools;
-  const { legs, total } = routeDistances(stops);
-  const routeLink = routeMapsLink(stops);
+  const { legs, total } = routeDistances(stops, startsNearUser);
+  const routeLink = routeMapsLink(stops, startsNearUser);
+  const first = stops.findIndex(stop => stop.venue !== null);
+  const totalKey = startsNearUser ? (saved ? "itinerary.betweenStops" : "itinerary.approxTotal") : "itinerary.total";
 
   return <div className={styles.stack}>
     <ol className={styles.stopList}>
+      {startsNearUser && <StartLocationRow t={t} />}
       {stops.map(({ activity, time, venue }, index) => {
         const href = venue && placeMapsLink(venue);
         const leg = legs[index];
@@ -44,13 +55,15 @@ export function ItineraryReview({ stops, ...tools }: ReviewTools & { stops: Rout
           <div className={styles.stop}>
             <strong>{time && <><time dateTime={time}>{time}</time>{" · "}</>}{activity}</strong>
             <VenueFacts venue={venue} {...tools} />
-            {leg !== null && <p className={styles.meta}>{t("itinerary.leg", { km: numbers.format(leg) })}</p>}
+            {leg !== null && <p className={styles.meta}>
+              {t(startsNearUser && index === first ? "itinerary.fromUser" : "itinerary.leg", { km: numbers.format(leg) })}
+            </p>}
             {href && <MapsLink href={href} label={t("itinerary.placeMaps")} />}
           </div>
         </li>;
       })}
     </ol>
-    {total !== null && <strong>{t("itinerary.total", { km: numbers.format(total) })}</strong>}
+    {total !== null && <strong>{t(totalKey, { km: numbers.format(total) })}</strong>}
     {routeLink && <div><MapsLink href={routeLink} label={t("itinerary.routeMaps")} /></div>}
     <p className={styles.meta}>{t("itinerary.hours")}</p>
   </div>;
