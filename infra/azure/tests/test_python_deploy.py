@@ -54,7 +54,7 @@ class PythonDeploymentTests(unittest.TestCase):
         service = next(s for s in self.services() if s['name'] == 'chatbot-service')
         content = agent.unit(service, Path('/opt/doan/releases/fixture'))
         self.assertIn('WorkingDirectory=/opt/doan/releases/fixture/source/services/chatbot-service', content)
-        self.assertIn('-m uvicorn app.asgi:app --host 127.0.0.1 --port 8097', content)
+        self.assertIn('-m uvicorn app.asgi:app --host 127.0.0.1 --port 8097 --timeout-keep-alive 75', content)
         self.assertIn('EnvironmentFile=/opt/doan/env/native-redis.env', content)
         self.assertIn('After=network-online.target doan-kafka.service', content)
         self.assertIn('Restart=on-failure', content)
