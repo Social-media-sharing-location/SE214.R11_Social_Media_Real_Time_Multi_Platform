@@ -52,6 +52,19 @@ class PlaceControllerPriceAreaTest {
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.capacity").value(30));
         mvc.perform(put("/api/places/p1/outing-facts").contentType(MediaType.APPLICATION_JSON)
                         .content("{\"capacity\":-1}")).andExpect(status().isBadRequest());
+
+        PlaceResponse withFacts = new PlaceResponse(
+                "p1", "Cafe", "cafe", List.of(), "ACTIVE", "ACTIVE",
+                new PlaceResponse.Location("1 Lê Lợi", 10.77, 106.7),
+                new PlaceResponse.Category("cafe", "Café"), List.of(), null, 0,
+                null, null, "MODERATE", new PlaceResponse.Area("hcm-quan-1", "Quận 1", "TP.HCM"),
+                null, facts);
+        when(placeQueryService.getPlace("p1")).thenReturn(withFacts);
+        mvc.perform(get("/api/places/p1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.outingFacts.capacity").value(30))
+                .andExpect(jsonPath("$.data.outingFacts.wheelchairAccessible").value(true))
+                .andExpect(jsonPath("$.data.outingFacts.maxSpendPerPerson").value(70000));
     }
 
     @Test

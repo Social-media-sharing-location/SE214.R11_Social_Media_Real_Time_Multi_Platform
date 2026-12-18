@@ -123,9 +123,11 @@ function OwnerOutingControls({
     void mutate(
       () => outingsApi.addInvitees(outing.id, selectedIds),
       isEn ? "Additional friends invited." : "Đã mời thêm bạn bè vào cuộc hẹn.",
-    ).then(() => {
-      setSelectedIds([]);
-      setInviteOpen(false);
+    ).then((ok) => {
+      if (ok) {
+        setSelectedIds([]);
+        setInviteOpen(false);
+      }
     });
   }
 
@@ -230,7 +232,9 @@ function OwnerOutingControls({
                   void mutate(
                     () => outingsApi.cancel(outing.id),
                     isEn ? "Outing cancelled." : "Đã hủy cuộc hẹn.",
-                  ).then(() => setConfirmCancel(false))
+                  ).then((ok) => {
+                    if (ok) setConfirmCancel(false);
+                  })
                 }
               >
                 {isEn ? "Confirm cancel" : "Xác nhận hủy"}

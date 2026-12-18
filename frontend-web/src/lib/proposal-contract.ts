@@ -121,7 +121,7 @@ function looksLikeGibberishToken(token: string): boolean {
 
 export function isPlausibleProposalAddress(raw: string): boolean {
   if (typeof raw !== "string") return false;
-  const trimmed = raw.trim();
+  const trimmed = raw.normalize("NFC").trim();
   if (trimmed.length < 5 || trimmed.length > 255) return false;
   if (CONTROL_CHAR_RE.test(trimmed)) return false;
 
@@ -153,7 +153,7 @@ export function validateProposalAddress(
   raw: string,
   locale: "vi" | "en" = "vi",
 ): string | null {
-  const trimmed = typeof raw === "string" ? raw.trim() : "";
+  const trimmed = typeof raw === "string" ? raw.normalize("NFC").trim() : "";
   if (!trimmed) return null;
   if (trimmed.length < 5) {
     return locale === "en"
@@ -277,8 +277,9 @@ export function matchesCreatedProposal(proposal: ProposalView, body: CreatePropo
   } else if (proposal.secondaryCategoryIds !== undefined && proposal.secondaryCategoryIds.length > 0) {
     return false;
   }
-  const expectedAddress = body.address !== undefined ? body.address.trim() : undefined;
-  if (proposal.address !== expectedAddress) return false;
+  const expectedAddress = body.address !== undefined ? body.address.normalize("NFC").trim() : undefined;
+  const actualAddress = proposal.address !== undefined ? proposal.address.normalize("NFC") : undefined;
+  if (actualAddress !== expectedAddress) return false;
 
   const bodyHasCoords = body.latitude !== undefined || body.longitude !== undefined;
   const proposalHasCoords = proposal.latitude !== undefined || proposal.longitude !== undefined;

@@ -236,10 +236,10 @@ async def run(browser):
         await input_text(browser, '[data-testid="fanpage-admin-userid-input"]', "user-2")
         await select_option(browser, '[data-testid="fanpage-admin-role-select"]', "EDITOR")
         await submit(browser, '[data-form="fanpage-admins"]')
-        await poll(browser, 'document.querySelector(\'[data-testid="fanpage-admin-row-user-2"]\')?.innerText.includes("EDITOR")', "user-2 added as EDITOR")
+        await poll(browser, 'document.querySelector(\'[data-testid="fanpage-admin-row-user-2"]\')?.dataset.role === "EDITOR"', "user-2 added as EDITOR")
         await select_option(browser, '[data-testid="fanpage-admin-role-select"]', "ADMIN")
         await submit(browser, '[data-form="fanpage-admins"]')
-        await poll(browser, 'document.querySelector(\'[data-testid="fanpage-admin-row-user-2"]\')?.innerText.includes("ADMIN")', "user-2 updated to ADMIN")
+        await poll(browser, 'document.querySelector(\'[data-testid="fanpage-admin-row-user-2"]\')?.dataset.role === "ADMIN"', "user-2 updated to ADMIN")
         await click(browser, '[data-testid="fanpage-admin-remove-user-2"]')
         await poll(browser, 'document.querySelector(\'[data-testid="fanpage-admin-row-user-2"]\') === null', "user-2 removed")
         esc_res = await authed_post(browser, f"/api/pages/{page1_id}/admins", {"userId": "user-2", "role": "OWNER"})
@@ -350,7 +350,7 @@ async def run(browser):
         await input_text(browser, '[data-testid="fanpage-admin-userid-input"]', "user-2")
         await select_option(browser, '[data-testid="fanpage-admin-role-select"]', "ADMIN")
         await submit(browser, '[data-form="fanpage-admins"]')
-        await poll(browser, 'document.querySelector(\'[data-testid="fanpage-admin-row-user-2"]\')?.innerText.includes("ADMIN")', "user-2 assigned ADMIN for Phase 2")
+        await poll(browser, 'document.querySelector(\'[data-testid="fanpage-admin-row-user-2"]\')?.dataset.role === "ADMIN"', "user-2 assigned ADMIN for Phase 2")
 
         rev_res = await authed_post(
             browser,
@@ -558,7 +558,7 @@ async def run(browser):
         await click(browser, '[data-testid="fanpage-owner-transfer-confirm"]')
         await poll(
             browser,
-            'document.querySelector(\'[data-testid="fanpage-owner-row"]\')?.dataset.ownerId === "user-3" && document.querySelector(\'[data-testid="fanpage-admin-row-user-1"]\')?.innerText.includes("EDITOR")',
+            'document.querySelector(\'[data-testid="fanpage-owner-row"]\')?.dataset.ownerId === "user-3" && document.querySelector(\'[data-testid="fanpage-admin-row-user-1"]\')?.dataset.role === "EDITOR"',
             "Owner transfer updated OWNER to user-3 and demoted previous OWNER to EDITOR",
         )
 

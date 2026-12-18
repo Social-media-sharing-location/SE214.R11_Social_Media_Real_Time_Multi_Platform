@@ -1923,3 +1923,111 @@ test('B-08 / C-04 / C-08 / C-10: sendMessage caches conversationId, loadConversa
   assert.equal(feedSeenBodies.length, 1);
   assert.deepEqual(Array.from(feedSeenBodies[0]?.postIds ?? []), ['p-seen-1', 'p-seen-2']);
 });
+
+test('PR #248 Blocker #5: addComment and deleteComment track top-level commentCount only (never counting replies)', async () => {
+  const h = harness();
+  let commentSeq = 0;
+  const serverComments = [
+    { id: 'top-1', authorId: 'self', content: 'Top 1', createdAt: '2026-12-18T01:00:00Z' },
+    { id: 'top-2', authorId: 'friend', content: 'Top 2', createdAt: '2026-12-18T01:01:00Z' },
+    { id: 'rep-1', authorId: 'friend', content: 'Reply 1', parentCommentId: 'top-1', createdAt: '2026-12-18T01:02:00Z' },
+    { id: 'rep-2', authorId: 'self', content: 'Reply 2', parentCommentId: 'top-1', createdAt: '2026-12-18T01:03:00Z' },
+  ];
+  h.setRequest((path, options, previous) => {
+    if (path === '/api/posts/post-top') {
+      return {
+        id: 'post-top',
+        authorId: 'self',
+        content: 'Post with nested replies',
+        privacy: 'PUBLIC',
+        commentCount: 2,
+        reactionCount: 0,
+        createdAt: '2026-12-18T00:00:00Z',
+      };
+    }
+    if (path.startsWith('/api/reactions/me')) return undefined;
+    if (path.startsWith('/api/comments?')) {
+      return { content: serverComments.filter(c => !c.parentCommentId), last: true };
+    }
+    const replyMatch = path.match(/^\/api\/comments\/([^/]+)\/replies/);
+    if (replyMatch) {
+      const parentId = decodeURIComponent(replyMatch[1]);
+      return { content: serverComments.filter(c => c.parentCommentId === parentId), last: true };
+    }
+    if (path === '/api/comments' && options?.method === 'POST') {
+      const created = {
+        id: `new-c-${++commentSeq}`,
+        authorId: 'self',
+        content: options.body.content,
+        ...(options.body.parentCommentId ? { parentCommentId: options.body.parentCommentId } : {}),
+        createdAt: '2026-12-18T02:00:00Z',
+      };
+      serverComments.push(created);
+      return created;
+    }
+    if (path.startsWith('/api/comments/') && options?.method === 'DELETE') {
+      return null;
+    }
+    return previous(path, options);
+  });
+
+  await h.render().loadPost('post-top');
+  await tick();
+  await h.render().loadComments('post-top');
+  await tick();
+  assert.equal(h.render().posts.find(p => p.id === 'post-top')?.commentCount, 2);
+
+  // Adding a reply must NOT increment commentCount
+  await h.render().addComment('post-top', 'Reply 3', 'top-1');
+  await tick();
+  assert.equal(h.render().posts.find(p => p.id === 'post-top')?.commentCount, 2, 'reply does not increment commentCount');
+
+  // Adding a top-level comment increments commentCount by 1
+  await h.render().addComment('post-top', 'Top 3');
+  await tick();
+  assert.equal(h.render().posts.find(p => p.id === 'post-top')?.commentCount, 3, 'top-level comment increments commentCount by 1');
+
+  // Deleting a reply must NOT decrement commentCount
+  await h.render().deleteComment('post-top', 'rep-2');
+  await tick();
+  assert.equal(h.render().posts.find(p => p.id === 'post-top')?.commentCount, 3, 'deleting a reply does not decrement commentCount');
+
+  // Deleting a top-level comment cascades its replies out of post.comments but decrements commentCount by ONLY 1
+  await h.render().deleteComment('post-top', 'top-1');
+  await tick();
+  const afterCascade = h.render().posts.find(p => p.id === 'post-top');
+  assert.equal(afterCascade?.commentCount, 2, 'deleting parent with cascaded replies decrements commentCount by exactly 1');
+  assert.equal(afterCascade?.comments.some(c => c.id === 'top-1' || c.parentId === 'top-1'), false, 'parent and cascaded replies removed');
+});
+
+test('PR #248 Suggestion #9: toggleSave rollback uses functional updater and preserves concurrent toggles', async () => {
+  const h = harness();
+  let rejectPostA;
+  h.setRequest((path, options, previous) => {
+    if (path === '/api/saved' && options?.method === 'PUT' && options?.body?.targetId === 'post-a') {
+      return new Promise((_, reject) => { rejectPostA = reject; });
+    }
+    if (path === '/api/saved' && options?.method === 'PUT' && options?.body?.targetId === 'post-b') {
+      return Promise.resolve({ saved: true });
+    }
+    if (path.startsWith('/api/posts/post-b')) {
+      return { id: 'post-b', authorId: 'friend', content: 'B', privacy: 'PUBLIC', createdAt: '2026-12-18T00:00:00Z' };
+    }
+    if (path.startsWith('/api/reactions/me')) return undefined;
+    return previous(path, options);
+  });
+
+  const saveA = h.render().toggleSave('post-a').catch(() => 'failed');
+  await tick();
+  await h.render().toggleSave('post-b');
+  await tick();
+  assert.ok(h.render().saved.includes('post-a'));
+  assert.ok(h.render().saved.includes('post-b'));
+
+  // Now post-a fails -> rolls back ONLY post-a while keeping post-b saved!
+  rejectPostA(new ApiError('Server error', 500));
+  assert.equal(await saveA, 'failed');
+  await tick();
+  assert.equal(h.render().saved.includes('post-a'), false, 'failed post-a save rolled back');
+  assert.equal(h.render().saved.includes('post-b'), true, 'concurrent post-b save preserved on post-a rollback');
+});

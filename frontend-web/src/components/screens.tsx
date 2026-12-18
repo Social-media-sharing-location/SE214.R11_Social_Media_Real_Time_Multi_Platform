@@ -17,7 +17,12 @@ import { useSocial } from "@/components/social-provider";
 import { motion, useAnimationControls } from "motion/react";
 import { PostCard } from "@/components/post-card";
 import { MediaGrid } from "@/components/viewers";
-import { SecureImage, SecureVideo } from "@/components/secure-media";
+import {
+  SecureAudio,
+  SecureAttachmentLink,
+  SecureImage,
+  SecureVideo,
+} from "@/components/secure-media";
 import { ChatRequestGate } from "@/components/chat-request-gate";
 import { ChatRequestInbox } from "@/components/chat-request-inbox";
 import { Button } from "@/components/ui/button";
@@ -685,12 +690,30 @@ export function MessagesScreen({
     const targetKey = fanpageTarget ? name : person?.id;
     const textToSend = localMessageRef.current;
     if (!targetKey || !textToSend.trim() || threadState.kind !== "active") return;
-    void run("send", async () => {
-      await sendMessage(targetKey, textToSend.slice(0, 2000));
+    const optimisticClear = connectionState === "connected";
+    if (optimisticClear) {
       setLocalMessage("");
       localMessageRef.current = "";
       syncMessageDraftNow(name, "");
       input.current?.focus();
+    }
+    void run("send", async () => {
+      try {
+        await sendMessage(targetKey, textToSend.slice(0, 2000));
+        if (!optimisticClear) {
+          setLocalMessage("");
+          localMessageRef.current = "";
+          syncMessageDraftNow(name, "");
+          input.current?.focus();
+        }
+      } catch (failure) {
+        if (optimisticClear && !localMessageRef.current) {
+          setLocalMessage(textToSend);
+          localMessageRef.current = textToSend;
+          syncMessageDraftNow(name, textToSend);
+        }
+        throw failure;
+      }
     });
   }
 
@@ -1144,7 +1167,12 @@ export function MessagesScreen({
                               ? `${isEn ? "You" : "Bạn"} · ${sentStatus}`
                               : (person?.name || fallbackConversationLabel));
                         const mediaUrl = messageItem.mediaUrl?.trim();
-                        const isVideoAttachment = Boolean(mediaUrl && /\.(mp4|webm|mov)(?:$|[?#])/i.test(mediaUrl));
+                        const isVideoAttachment = Boolean(mediaUrl && /\.(mp4|webm|mov|m4v)(?:$|[?#])/i.test(mediaUrl));
+                        const isAudioAttachment = Boolean(mediaUrl && /\.(mp3|ogg|m4a|wav|aac|flac)(?:$|[?#])/i.test(mediaUrl));
+                        const isImageAttachment = Boolean(mediaUrl && /\.(png|jpe?g|gif|webp|avif|bmp)(?:$|[?#])/i.test(mediaUrl));
+                        const attachmentFileName = mediaUrl
+                          ? decodeURIComponent(mediaUrl.split("/").at(-1)?.split("?")[0] || (isEn ? "Attachment" : "Tệp đính kèm"))
+                          : "";
                         return (
                           <div
                             key={messageItem.id || index}
@@ -1164,11 +1192,25 @@ export function MessagesScreen({
                                     className="max-h-[240px] max-w-[260px] rounded-xl"
                                     aria-label={isEn ? "Chat video attachment" : "Video đính kèm"}
                                   />
-                                ) : (
+                                ) : isAudioAttachment ? (
+                                  <SecureAudio
+                                    src={mediaUrl}
+                                    controls
+                                    preload="metadata"
+                                    className="max-w-[260px]"
+                                    aria-label={isEn ? "Chat audio attachment" : "Âm thanh đính kèm"}
+                                  />
+                                ) : isImageAttachment ? (
                                   <SecureImage
                                     src={mediaUrl}
                                     alt={isEn ? "Chat attachment" : "Ảnh đính kèm"}
                                     className="max-h-[240px] max-w-[260px] rounded-xl object-cover"
+                                  />
+                                ) : (
+                                  <SecureAttachmentLink
+                                    src={mediaUrl}
+                                    fileName={attachmentFileName}
+                                    label={isEn ? "Download" : "Tải xuống"}
                                   />
                                 )}
                               </div>

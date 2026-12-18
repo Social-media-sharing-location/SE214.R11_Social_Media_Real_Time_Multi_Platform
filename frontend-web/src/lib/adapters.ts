@@ -1,5 +1,6 @@
 import type { Person, Post, PostComment, Message } from "./types";
 import type { ProfileDto, PostDto, CommentDto, MessageDto } from "./backend";
+import type { Locale } from "./i18n";
 import { parseFanpageReviewReplies } from "./place-contract.ts";
 import { parseProfileGender } from "./profile-contract.ts";
 
@@ -35,12 +36,14 @@ export function normalizePostDto(value: unknown): PostDto | null {
   if (!id || !authorId) return null;
   return { ...(raw as PostDto), id, authorId };
 }
-function timeOf(value?: string) { return value ? new Date(value).toLocaleString("vi") : ""; }
+function timeOf(value?: string, locale: Locale = "vi") {
+  return value ? new Date(value).toLocaleString(locale === "en" ? "en-US" : "vi-VN") : "";
+}
 /** PB-02 exposes `visibility`; legacy rows expose `privacy`. Both land on the same label. */
 function audienceOf(value?: string) {
   return ({ PUBLIC: "Public", FRIENDS: "Friends", PRIVATE: "Only Me", CUSTOM: "Custom" } as Record<string, string>)[value || "PUBLIC"] || "Public";
 }
-export function toPost(dto: PostDto, people: Person[], currentUserId: string): Post | null {
+export function toPost(dto: PostDto, people: Person[], currentUserId: string, locale: Locale = "vi"): Post | null {
   // AT-06/07 defense in depth: ANONYMOUS_READ_ONLY projections belong to /places/[id] only.
   if (dto.accessMode === "ANONYMOUS_READ_ONLY") return null;
   // Both PB-02 `PostFull` (postId/author.id) and legacy PostDto must hydrate here.
@@ -77,7 +80,7 @@ export function toPost(dto: PostDto, people: Person[], currentUserId: string): P
     ...(dto.accessMode ? { accessMode: dto.accessMode } : {}),
     ...(dto.permissions ? { permissions: { ...dto.permissions } } : {}),
     id, authorId, author: people.find(person => person.id === authorId)?.name || dto.author?.displayName || authorId,
-    text: dto.content || "", theme: "blue", time: timeOf(dto.publishedAt || dto.createdAt),
+    text: dto.content || "", theme: "blue", time: timeOf(dto.publishedAt || dto.createdAt, locale),
     likes: dto.reactionCount || 0, comments: [], commentCount: dto.commentCount || 0,
     own: authorId === currentUserId, sharedPostId: dto.sharedPostId,
     audience: audienceOf(dto.visibility || dto.privacy),

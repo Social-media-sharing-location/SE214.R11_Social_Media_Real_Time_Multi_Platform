@@ -140,3 +140,117 @@ test('Moderation reports, resolve 409/403, audit-logs filters, and admin ban/unb
     ['FAILED', 'SUCCESS', 'DENIED'],
   );
 });
+
+test('PR #248 Suggestion #10: fixture enforces Admin Place Lifecycle (PATCH/RELOCATED/outing-facts) and Outings (cancel/invitees)', async () => {
+  const adminToken = 'Bearer access-admin-1';
+  const userToken = 'Bearer access-user-1';
+
+  await call('/__test/seed-place', {
+    method: 'POST',
+    body: {
+      place: {
+        id: 'place-life-1',
+        name: 'Quán Cà Phê Phố',
+        primaryCategoryId: 'cafe',
+        secondaryCategoryIds: [],
+        businessStatus: 'ACTIVE',
+        recordStatus: 'ACTIVE',
+        location: { address: '12 Lê Lợi, Q.1', latitude: 10.77, longitude: 106.7 },
+      },
+    },
+  });
+
+  // PATCH rejects RELOCATED with 400
+  const badStatus = await call('/api/places/place-life-1', {
+    method: 'PATCH',
+    token: adminToken,
+    body: { businessStatus: 'RELOCATED' },
+  });
+  assert.equal(badStatus.response.status, 400);
+
+  // PUT outing-facts validates and persists onto GET /api/places/{id}
+  const badFacts = await call('/api/places/place-life-1/outing-facts', {
+    method: 'PUT',
+    token: adminToken,
+    body: { capacity: 0, wheelchairAccessible: true, maxSpendPerPerson: 50000 },
+  });
+  assert.equal(badFacts.response.status, 400);
+
+  const savedFacts = await call('/api/places/place-life-1/outing-facts', {
+    method: 'PUT',
+    token: adminToken,
+    body: { capacity: 32, wheelchairAccessible: true, maxSpendPerPerson: 90000 },
+  });
+  assert.equal(savedFacts.response.status, 200);
+  assert.deepEqual(savedFacts.payload.data, { capacity: 32, wheelchairAccessible: true, maxSpendPerPerson: 90000 });
+
+  const readPlace = await call('/api/places/place-life-1');
+  assert.equal(readPlace.response.status, 200);
+  assert.deepEqual(readPlace.payload.data.outingFacts, { capacity: 32, wheelchairAccessible: true, maxSpendPerPerson: 90000 });
+
+  // Relocate place via POST /api/places/{id}/relocate -> subsequent PATCH returns 409 PLACE_STATE_CONFLICT
+  const relocateRes = await fetch(origin + '/api/places/place-life-1/relocate', {
+    method: 'POST',
+    headers: {
+      Authorization: adminToken,
+      'Content-Type': 'application/json',
+      'Idempotency-Key': 'idem-relocate-1',
+    },
+    body: JSON.stringify({
+      location: { address: '99 Nguyễn Huệ, Q.1', latitude: 10.774, longitude: 106.703 },
+      reason: 'Moved to larger branch',
+    }),
+  });
+  assert.equal(relocateRes.status, 200);
+  const patchRelocated = await call('/api/places/place-life-1', {
+    method: 'PATCH',
+    token: adminToken,
+    body: { name: 'Should fail' },
+  });
+  assert.equal(patchRelocated.response.status, 409);
+  assert.equal(patchRelocated.payload.code, 'PLACE_STATE_CONFLICT');
+
+  // Outings create, add invitees, cancel, and reject post-cancel invites
+  const createdOuting = await call('/api/recommendations/outings', {
+    method: 'POST',
+    token: userToken,
+    body: {
+      inviteeIds: ['user-2'],
+      criteria: {
+        purpose: 'Team coffee',
+        area: 'hcm-quan-1',
+        scheduledAt: '2026-12-20T18:00:00Z',
+        budgetPerPerson: 100000,
+        expectedSize: 3,
+        requireCapacity: true,
+        requireWheelchair: false,
+      },
+    },
+  });
+  assert.equal(createdOuting.response.status, 201);
+  const outingId = createdOuting.payload.data.id;
+  assert.equal(createdOuting.payload.data.invitedCount, 1);
+
+  const invited = await call(`/api/recommendations/outings/${encodeURIComponent(outingId)}/invitees`, {
+    method: 'POST',
+    token: userToken,
+    body: { inviteeIds: ['user-3'] },
+  });
+  assert.equal(invited.response.status, 200);
+  assert.equal(invited.payload.data.invitedCount, 2);
+
+  const cancelled = await call(`/api/recommendations/outings/${encodeURIComponent(outingId)}/cancel`, {
+    method: 'POST',
+    token: userToken,
+    body: {},
+  });
+  assert.equal(cancelled.response.status, 200);
+  assert.equal(cancelled.payload.data.cancelled, true);
+
+  const inviteAfterCancel = await call(`/api/recommendations/outings/${encodeURIComponent(outingId)}/invitees`, {
+    method: 'POST',
+    token: userToken,
+    body: { inviteeIds: ['user-4'] },
+  });
+  assert.equal(inviteAfterCancel.response.status, 409);
+});

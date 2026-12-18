@@ -232,10 +232,28 @@ test('concurrent expired media shares one refresh and retries with the refreshed
 test('media rejects HTML fallback and bodies over the existing 50 MB ceiling', async t => {
   const { client } = await fixture(t, c => c.path.endsWith('html.png')
     ? { raw: '<html>proxy fallback</html>', type: 'text/html' }
-    : { raw: Buffer.alloc(50 * 1024 * 1024 + 1), type: 'video/mp4' });
+    : c.path.endsWith('vector.svg')
+      ? { raw: '<svg onload="alert(1)"/>', type: 'image/svg+xml' }
+      : { raw: Buffer.alloc(50 * 1024 * 1024 + 1), type: 'video/mp4' });
   client.setSession(session);
   await assert.rejects(client.requestBlob('/api/media/media-1/content/html.png'), error => error instanceof ApiError && error.status === 200);
+  await assert.rejects(client.requestBlob('/api/media/media-1/content/vector.svg'), error => error instanceof ApiError && error.status === 200);
   await assert.rejects(client.requestBlob('/api/media/media-1/content/large.mp4'), error => error instanceof ApiError && error.status === 200 && /50 MB/.test(error.message));
+});
+test('PR #248 Suggestion #8: requestBlob accepts private CHAT audio and document attachments while keeping 50 MB and HTML checks', async t => {
+  const { client } = await fixture(t, c => {
+    if (c.path.endsWith('voice.mp3')) return { raw: 'audio-bytes', type: 'audio/mpeg' };
+    if (c.path.endsWith('menu.pdf')) return { raw: '%PDF-1.7', type: 'application/pdf' };
+    return { raw: '<!doctype html>', type: 'text/html' };
+  });
+  client.setSession(session);
+  const audio = await client.requestBlob('/api/media/chat-1/content/voice.mp3');
+  assert.equal(audio.type, 'audio/mpeg');
+  assert.equal(await audio.text(), 'audio-bytes');
+  const doc = await client.requestBlob('/api/media/chat-2/content/menu.pdf');
+  assert.equal(doc.type, 'application/pdf');
+  assert.equal(await doc.text(), '%PDF-1.7');
+  await assert.rejects(client.requestBlob('/api/media/chat-3/content/index.html'), error => error instanceof ApiError && error.status === 200);
 });
 test('protected media refuses redirects instead of forwarding the authenticated request', async t => {
   const { client, calls } = await fixture(t, c => c.path.endsWith('redirect.png')

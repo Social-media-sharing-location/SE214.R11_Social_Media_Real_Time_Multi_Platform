@@ -136,7 +136,8 @@ public class PlaceReadRepository {
                              where sc.place_id = p.id order by sc.category_id) as secondary_names,
                        rs.effective_rating, rs.effective_review_count,
                        p.price_level, p.area_id, a.name as area_name, a.city as area_city,
-                       p.cover_image_url
+                       p.cover_image_url,
+                       p.capacity, p.wheelchair_accessible, p.max_spend_per_person
                 """.formatted(categoriesTable, secondaryCategories);
         visiblePlaces = " from " + placesTable + " p where p.record_status = 'ACTIVE'";
         byId = projection + " from " + placesTable + " p" + ratingLateral
@@ -549,13 +550,17 @@ public class PlaceReadRepository {
                 PlaceResponse.Area area = areaId == null
                         ? null
                         : new PlaceResponse.Area(areaId, rs.getString("area_name"), rs.getString("area_city"));
+                OutingVenueFacts outingFacts = new OutingVenueFacts(
+                        rs.getObject("capacity", Integer.class),
+                        rs.getObject("wheelchair_accessible", Boolean.class),
+                        rs.getObject("max_spend_per_person", Integer.class));
                 return new PlaceResponse(rs.getString("id"), rs.getString("name"), primaryId, secondaryIds,
                         rs.getString("business_status"), rs.getString("record_status"),
                         new PlaceResponse.Location(rs.getString("address"), hasPin ? latitude : null, hasPin ? longitude : null),
                         new PlaceResponse.Category(primaryId, rs.getString("primary_category_name")), List.copyOf(secondary),
                         rs.getObject("effective_rating", Double.class), rs.getInt("effective_review_count"),
                         rs.getString("merged_into_place_id"), rs.getString("relocated_to_place_id"),
-                        rs.getString("price_level"), area, rs.getString("cover_image_url"));
+                        rs.getString("price_level"), area, rs.getString("cover_image_url"), outingFacts);
             } finally {
                 categories.free();
                 categoryNames.free();

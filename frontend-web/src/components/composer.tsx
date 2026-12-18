@@ -163,7 +163,7 @@ function EmojiPicker({
       </PopoverTrigger>
       <PopoverContent
         id="emojiMenu"
-        className="emoji-menu z-[70] overflow-y-auto"
+        className="emoji-menu z-[90] overflow-y-auto"
         side="top"
         align="end"
         sideOffset={12}

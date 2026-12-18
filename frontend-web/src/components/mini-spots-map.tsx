@@ -6,6 +6,7 @@ import {
   resolveGoogleMapsApiKey,
   resolveGoogleMapsMapId,
 } from "@/lib/google-maps-loader";
+import { createMultiSpotsMap } from "@/lib/leaflet-map";
 import {
   createGoogleMultiSpotsMap,
   type MapStatus,
@@ -27,12 +28,15 @@ export function MiniSpotsMap({
 }) {
   const apiKey = resolveGoogleMapsApiKey();
   const mapId = resolveGoogleMapsMapId();
+  const useGoogleMaps = apiKey.length > 0;
   const containerRef = useRef<HTMLDivElement>(null);
-  const sessionRef = useRef<ReturnType<typeof createGoogleMultiSpotsMap> | null>(null);
+  const sessionRef = useRef<
+    ReturnType<typeof createGoogleMultiSpotsMap> | ReturnType<typeof createMultiSpotsMap> | null
+  >(null);
   const latestRef = useRef({ spots, activePlaceId, onSelectSpot });
   const [status, setStatus] = useState<MapStatus>({
     phase: "loading",
-    message: "Loading Google Maps…",
+    message: useGoogleMaps ? "Loading Google Maps…" : "Loading map…",
   });
 
   const hasSpots = spots.length > 0;
@@ -48,22 +52,30 @@ export function MiniSpotsMap({
     const currentSpots = latestRef.current.spots;
     if (!el || !hasSpots || currentSpots.length === 0) return;
 
-    const session = createGoogleMultiSpotsMap({
-      element: el,
-      spots: currentSpots,
-      activePlaceId: latestRef.current.activePlaceId,
-      onSelectSpot: id => latestRef.current.onSelectSpot(id),
-      onStatus: next => setStatus(next),
-      apiKey,
-      mapId,
-    });
+    const session = useGoogleMaps
+      ? createGoogleMultiSpotsMap({
+          element: el,
+          spots: currentSpots,
+          activePlaceId: latestRef.current.activePlaceId,
+          onSelectSpot: id => latestRef.current.onSelectSpot(id),
+          onStatus: next => setStatus(next),
+          apiKey,
+          mapId,
+        })
+      : createMultiSpotsMap({
+          element: el,
+          spots: currentSpots,
+          activePlaceId: latestRef.current.activePlaceId,
+          onSelectSpot: id => latestRef.current.onSelectSpot(id),
+          onStatus: next => setStatus(next),
+        });
     sessionRef.current = session;
 
     return () => {
       session.dispose();
       sessionRef.current = null;
     };
-  }, [hasSpots, apiKey, mapId]);
+  }, [hasSpots, apiKey, mapId, useGoogleMaps]);
 
   useEffect(() => {
     sessionRef.current?.setActive(activePlaceId);
@@ -77,7 +89,7 @@ export function MiniSpotsMap({
         role="region"
         aria-label={ariaLabel}
         data-testid="spatial-live-map"
-        data-map-provider="google"
+        data-map-provider={useGoogleMaps ? "google" : "leaflet"}
         className="flex items-center gap-2.5 rounded-xl border px-3.5 py-3 text-xs"
         style={{
           borderColor: "var(--border-subtle)",
@@ -109,7 +121,7 @@ export function MiniSpotsMap({
       aria-label={ariaLabel}
       aria-busy={status.phase === "loading"}
       data-testid="spatial-live-map"
-      data-map-provider="google"
+      data-map-provider={useGoogleMaps ? "google" : "leaflet"}
       className="relative isolate z-0 h-52 w-full overflow-hidden rounded-xl border"
       style={{
         isolation: "isolate",

@@ -246,6 +246,8 @@ jobs:
       API_BASE_URL: https://${{ vars.AZURE_BACKEND_HOST }}
       GATEWAY_UPSTREAM: https://${{ vars.AZURE_BACKEND_HOST }}
       NEXT_PUBLIC_WS_BASE_URL: https://${{ vars.AZURE_BACKEND_HOST }}
+      NEXT_PUBLIC_GOOGLE_MAPS_API_KEY: ${{ secrets.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY || vars.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY }}
+      NEXT_PUBLIC_GOOGLE_MAPS_MAP_ID: ${{ vars.NEXT_PUBLIC_GOOGLE_MAPS_MAP_ID }}
       CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
     steps:
       - uses: actions/checkout@v4

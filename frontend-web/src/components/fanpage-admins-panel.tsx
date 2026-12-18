@@ -468,6 +468,7 @@ export function FanpageAdminsPanel({
                 <div
                   key={admin.userId}
                   data-testid={`fanpage-admin-row-${admin.userId}`}
+                  data-role={admin.role}
                   className="rounded-2xl border p-3 flex flex-wrap items-center justify-between gap-2 min-w-0"
                   style={{
                     backgroundColor: "var(--surface-subtle)",
@@ -479,7 +480,11 @@ export function FanpageAdminsPanel({
                       {resolveMemberLabel(admin.userId)}
                     </span>
                     <span className="fanpage-status-pill" data-status="PENDING">
-                      {admin.role}
+                      {admin.role === "ADMIN"
+                        ? t("fanpage.roleAdmin")
+                        : admin.role === "EDITOR"
+                          ? t("fanpage.roleEditor")
+                          : admin.role}
                     </span>
                   </div>
                   {isOwner && (
@@ -514,7 +519,11 @@ export function FanpageAdminsPanel({
             {!confirmingLeave ? (
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-semibold fanpage-wrap" style={{ color: "var(--text-sub)" }}>
-                  {myAdminEntry?.role}
+                  {myAdminEntry?.role === "ADMIN"
+                    ? t("fanpage.roleAdmin")
+                    : myAdminEntry?.role === "EDITOR"
+                      ? t("fanpage.roleEditor")
+                      : myAdminEntry?.role}
                 </span>
                 <Button
                   type="button"
@@ -665,7 +674,11 @@ export function FanpageAdminsPanel({
                   >
                     {ASSIGNABLE_ADMIN_ROLES.map((assignableRole) => (
                       <option key={assignableRole} value={assignableRole}>
-                        {assignableRole}
+                        {assignableRole === "ADMIN"
+                          ? t("fanpage.roleAdmin")
+                          : assignableRole === "EDITOR"
+                            ? t("fanpage.roleEditor")
+                            : assignableRole}
                       </option>
                     ))}
                   </select>

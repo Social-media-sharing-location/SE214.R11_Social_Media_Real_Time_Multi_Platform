@@ -4,6 +4,7 @@ import { runInNewContext } from 'node:vm';
 import { test as nodeTest } from 'node:test';
 import ts from 'typescript';
 import * as googleLoader from '../src/lib/google-maps-loader.ts';
+import * as leafletMap from '../src/lib/leaflet-map.ts';
 import { createGoogleMultiSpotsMap, createPlaceMap } from '../src/lib/place-map.ts';
 
 const test = (name, run) => nodeTest(name, { timeout: 1500 }, run);
@@ -401,13 +402,15 @@ test('PlaceMap component isolates z-index, shows loading skeleton, and recovers 
                 resolveGoogleMapsApiKey: () => 'test-key',
                 resolveGoogleMapsMapId: () => 'map-id-1',
               }
-              : {
-                createPlaceMap: opts => {
-                  const s = createPlaceMap({ ...opts, host: h.host });
-                  sessions.push(s);
-                  return s;
+              : name.includes('leaflet-map')
+                ? leafletMap
+                : {
+                  createPlaceMap: opts => {
+                    const s = createPlaceMap({ ...opts, host: h.host });
+                    sessions.push(s);
+                    return s;
+                  },
                 },
-              },
     },
   );
   const render = () => {
@@ -452,5 +455,103 @@ test('PlaceMap component isolates z-index, shows loading skeleton, and recovers 
   assert.equal(nodes.find(n => n.props?.['data-testid'] === 'place-map-skeleton'), undefined);
   assert.equal(statusChanges.at(-1)?.phase, 'ready');
   assert.deepEqual(h.markers.at(-1).position, { lat: POINT_A.latitude, lng: POINT_A.longitude });
+  for (const slot of slots) slot?.cleanup?.();
+});
+
+test('Blocker #1: PlaceMap automatically falls back to Leaflet when NEXT_PUBLIC_GOOGLE_MAPS_API_KEY is empty', async () => {
+  const slots = [];
+  const pendingLayout = [];
+  const pendingEffects = [];
+  const sessions = [];
+  let cursor = 0;
+  const jsx = (type, props) => ({ type, props });
+  const flatten = tree => [
+    tree,
+    ...(Array.isArray(tree?.props?.children) ? tree.props.children : [tree?.props?.children])
+      .filter(c => c && typeof c === 'object')
+      .flatMap(flatten),
+  ];
+  const queueEffect = queue => (cb, deps) => {
+    const i = cursor++, prev = slots[i];
+    if (!prev || !deps || deps.some((d, idx) => !Object.is(d, prev.deps[idx]))) {
+      slots[i] = { deps, cleanup: prev?.cleanup };
+      queue.push(() => { slots[i].cleanup?.(); slots[i].cleanup = cb(); });
+    }
+  };
+  const fakeLeaflet = {
+    map: () => ({
+      setView() { return this; },
+      getCenter: () => ({ lat: POINT_A.latitude, lng: POINT_A.longitude }),
+      on() { return this; },
+      off() { return this; },
+      remove() { return this; },
+    }),
+    tileLayer: () => ({ addTo() { return this; }, on() { return this; }, off() { return this; } }),
+    divIcon: opts => opts,
+    marker: () => ({
+      addTo() { return this; },
+      remove() { return this; },
+      setLatLng() { return this; },
+      getLatLng: () => ({ lat: POINT_A.latitude, lng: POINT_A.longitude }),
+      bindTooltip() { return this; },
+      setTooltipContent() { return this; },
+      on() { return this; },
+      off() { return this; },
+    }),
+  };
+  const exports = {};
+  runInNewContext(
+    ts.transpileModule(readFileSync(new URL('../src/components/place-map.tsx', import.meta.url), 'utf8'), {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
+    }).outputText,
+    {
+      exports,
+      process: { env: {} },
+      require: name => name === 'react'
+        ? {
+          useRef: v => (slots[cursor++] ??= { current: v }),
+          useState: v => {
+            const i = cursor++;
+            if (!(i in slots)) slots[i] = v;
+            return [slots[i], x => { slots[i] = typeof x === 'function' ? x(slots[i]) : x; }];
+          },
+          useId: () => 'place-map-status',
+          useLayoutEffect: queueEffect(pendingLayout),
+          useEffect: queueEffect(pendingEffects),
+        }
+        : name === 'react/jsx-runtime' ? { jsx, jsxs: jsx }
+          : name.includes('ui/button') ? { Button: 'button' }
+            : name.includes('google-maps-loader')
+              ? { ...googleLoader, resolveGoogleMapsApiKey: () => '', resolveGoogleMapsMapId: () => 'DEMO_MAP_ID' }
+              : name.includes('leaflet-map')
+                ? {
+                  ...leafletMap,
+                  createLeafletPlaceMap: opts => {
+                    const s = leafletMap.createLeafletPlaceMap({ ...opts, loadLeaflet: async () => fakeLeaflet });
+                    sessions.push(s);
+                    return s;
+                  },
+                }
+                : { createPlaceMap: () => { throw new Error('Google Maps must not run when apiKey is empty'); } },
+    },
+  );
+  const render = () => {
+    cursor = 0;
+    const tree = exports.PlaceMap({ point: POINT_A, placeName: 'Cà phê Góc Sân', locale: 'vi' });
+    const nodes = flatten(tree);
+    for (const node of nodes) {
+      if (node.props?.ref && !node.props.ref.current) {
+        node.props.ref.current = { replaceChildren() {}, focus() {}, setAttribute() {}, removeAttribute() {} };
+      }
+    }
+    for (const q of [pendingLayout, pendingEffects]) for (const fn of q.splice(0)) fn();
+    return nodes;
+  };
+  let nodes = render();
+  assert.equal(nodes.find(n => n.props?.['data-testid'] === 'place-map-canvas')?.props?.['data-map-provider'], 'leaflet');
+  await sessions[0].ready;
+  nodes = render();
+  assert.equal(nodes.find(n => n.props?.role === 'alert'), undefined);
+  assert.equal(nodes.find(n => n.props?.['data-testid'] === 'place-map-canvas')?.props?.['data-map-ready'], 'true');
   for (const slot of slots) slot?.cleanup?.();
 });

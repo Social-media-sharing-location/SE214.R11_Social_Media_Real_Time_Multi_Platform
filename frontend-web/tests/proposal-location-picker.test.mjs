@@ -4,6 +4,7 @@ import { runInNewContext } from 'node:vm';
 import { test as nodeTest } from 'node:test';
 import ts from 'typescript';
 import * as googleLoader from '../src/lib/google-maps-loader.ts';
+import * as leafletMap from '../src/lib/leaflet-map.ts';
 import { createProposalLocationPicker } from '../src/lib/proposal-location-picker.ts';
 
 const test = (name, run) => nodeTest(name, { timeout: 1500 }, run);
@@ -365,19 +366,31 @@ function componentHarness(h) {
               : name.includes('google-maps-loader')
                 ? {
                     ...googleLoader,
-                    resolveGoogleMapsApiKey: () => 'test-key',
+                    resolveGoogleMapsApiKey: () => h.apiKey ?? 'test-key',
                     resolveGoogleMapsMapId: () => 'map-id',
                   }
-                : {
-                    createProposalLocationPicker: options => {
-                      const session = createProposalLocationPicker({
-                        ...options,
-                        host: h.host,
-                      });
-                      sessions.push(session);
-                      return session;
+                : name.includes('leaflet-map')
+                  ? {
+                      ...leafletMap,
+                      createLeafletLocationPicker: options => {
+                        const session = leafletMap.createLeafletLocationPicker({
+                          ...options,
+                          loadLeaflet: h.loadLeaflet,
+                        });
+                        sessions.push(session);
+                        return session;
+                      },
+                    }
+                  : {
+                      createProposalLocationPicker: options => {
+                        const session = createProposalLocationPicker({
+                          ...options,
+                          host: h.host,
+                        });
+                        sessions.push(session);
+                        return session;
+                      },
                     },
-                  },
     },
   );
 
@@ -537,5 +550,43 @@ test('ProposalLocationPicker isolates map stacking context and retries cleanly o
   assert.equal(nodes.find(node => node.props?.role === 'alert'), undefined);
   assert.deepEqual(h.markers.at(-1).position, { lat: B.latitude, lng: B.longitude });
   assert.ok(nodes.some(node => String(node.props?.children).includes('Ghim đã chọn: 10.77, 106.69')));
+  c.close();
+});
+
+test('Blocker #1: ProposalLocationPicker falls back to Leaflet when apiKey is empty and returns unavailable for geocodeAddress', async () => {
+  const fakeLeaflet = {
+    map: () => ({
+      setView() { return this; },
+      getCenter: () => ({ lat: A.latitude, lng: A.longitude }),
+      on() { return this; },
+      off() { return this; },
+      remove() { return this; },
+    }),
+    tileLayer: () => ({ addTo() { return this; }, on() { return this; }, off() { return this; } }),
+    divIcon: opts => opts,
+    marker: () => ({
+      addTo() { return this; },
+      remove() { return this; },
+      setLatLng() { return this; },
+      getLatLng: () => ({ lat: A.latitude, lng: A.longitude }),
+      on() { return this; },
+      off() { return this; },
+      dragging: { enable() {}, disable() {} },
+    }),
+  };
+  const c = componentHarness({ apiKey: '', loadLeaflet: async () => fakeLeaflet });
+  const controlsRef = { current: null };
+  const props = { value: null, onChange() {}, locale: 'vi', controlsRef };
+  let nodes = c.render(props);
+  assert.equal(nodes.find(n => n.props?.['data-testid'] === 'proposal-map-canvas')?.props?.['data-map-provider'], 'leaflet');
+  await c.sessions[0].ready;
+  nodes = c.render(props);
+  assert.equal(nodes.find(n => n.props?.role === 'alert'), undefined);
+  assert.equal(nodes.find(n => n.props?.['data-testid'] === 'proposal-map-canvas')?.props?.['data-map-ready'], 'true');
+  assert.deepEqual(
+    { ...(await controlsRef.current.geocodeAddress('18B Nguyễn Thị Minh Khai')) },
+    { ok: false, reason: 'unavailable' },
+  );
+  assert.deepEqual(Array.from(await controlsRef.current.getSuggestions('18B')), []);
   c.close();
 });

@@ -280,8 +280,9 @@ function useSocialState() {
   const hydratePosts = useCallback(async (data: PostDto[], fromFeed = false) => {
     const incoming = data.map(normalizePostDto).filter((dto): dto is PostDto => dto !== null);
     const version = api.getVersion(), selfId = api.getSession()?.accountId || "", profiles = await ensureProfiles(incoming.map(post => post.authorId));
+    const currentLocale = localeRef.current;
     const mapped = (await Promise.all(incoming.map(async dto => {
-      const post = toPost(dto, profiles, selfId);
+      const post = toPost(dto, profiles, selfId, currentLocale);
       // ANONYMOUS_READ_ONLY belongs to /places/[id]; never hydrate it into Feed/Profile state (AT-06/07).
       if (!post) return null;
       try { const reaction = await api.request<{ type: string } | undefined>(`/api/reactions/me?${query({ targetType: "POST", targetId: dto.id })}`); post.reaction = reaction?.type.toLowerCase(); }
@@ -333,7 +334,8 @@ function useSocialState() {
       level = replies.filter(comment => !seen.has(comment.id)); all.push(...level);
     }
     const profiles = await ensureProfiles(all.map(comment => comment.authorId)), comments = all.map(comment => toComment(comment, profiles));
-    setPosts(current => current.map(post => post.id === postId ? { ...post, comments, commentCount: comments.length } : post));
+    const topLevelCount = comments.filter(comment => !comment.parentId).length;
+    setPosts(current => current.map(post => post.id === postId ? { ...post, comments, commentCount: topLevelCount } : post));
   }), [perform, ensureProfiles]);
   const loadPost = useCallback(async (id: string): Promise<Post | null> => {
     try {
@@ -579,9 +581,10 @@ function useSocialState() {
       const name = fpTarget && item.actorId === fpTarget.fanpageId
         ? (fanpageProfileCache.current.get(fpTarget.fanpageId)?.name || "Fanpage")
         : (profileCache.current.get(item.actorId || "")?.name || "Thông báo");
+      const dateLocale = localeRef.current === "en" ? "en-US" : "vi-VN";
       return {
         id: item.id, actorId: item.actorId ?? undefined, type: item.type, name, href,
-        text: item.message || item.type, detail: new Date(item.createdAt).toLocaleString("vi"), unread: !item.read,
+        text: item.message || item.type, detail: new Date(item.createdAt).toLocaleString(dateLocale), unread: !item.read,
       };
     }));
   }, [ensureProfiles, ensureFanpageProfile]);
@@ -1192,7 +1195,18 @@ function useSocialState() {
     // The backend resolves the post owner and checks access itself; a REVIEW reader never needs the reviewer's ID.
     const dto = await api.request<CommentDto>("/api/comments", { method: "POST", body: { targetType: "POST", targetId: postId, content: text.trim(), parentCommentId: parentId } });
     const comment = toComment(dto, [...profileCache.current.values()]);
-    setPosts(current => current.map(item => item.id === postId ? { ...item, comments: unique([...item.comments, comment]), commentCount: (item.commentCount ?? item.comments.length) + 1 } : item));
+    const isTopLevel = !parentId && !comment.parentId;
+    setPosts(current => current.map(item => {
+      if (item.id !== postId) return item;
+      const baseCount = typeof item.commentCount === "number"
+        ? item.commentCount
+        : item.comments.filter(existing => !existing.parentId).length;
+      return {
+        ...item,
+        comments: unique([...item.comments, comment]),
+        commentCount: isTopLevel ? baseCount + 1 : baseCount,
+      };
+    }));
     // The POST is confirmed. A failed synchronization must not invite a duplicate POST.
     void loadComments(postId).catch(failure => {
       if (!(failure instanceof SessionChangedError)) {
@@ -1210,6 +1224,7 @@ function useSocialState() {
     await api.request(`/api/comments/${encodeURIComponent(commentId)}`, { method: "DELETE" });
     setPosts(current => current.map(post => {
       if (post.id !== postId) return post;
+      const targetComment = post.comments.find(comment => comment.id === commentId);
       const removedIds = new Set<string>([commentId]);
       let expanded = true;
       while (expanded) {
@@ -1222,9 +1237,12 @@ function useSocialState() {
         }
       }
       const nextComments = post.comments.filter(comment => !removedIds.has(comment.id));
-      const removedCount = Math.max(1, post.comments.length - nextComments.length);
-      const baseCount = typeof post.commentCount === "number" ? post.commentCount : post.comments.length;
-      return { ...post, comments: nextComments, commentCount: Math.max(0, baseCount - removedCount) };
+      // Parity with BE CommentService / PostEventListener: Post.commentCount tracks top-level comments only.
+      const decrement = !targetComment?.parentId ? 1 : 0;
+      const baseCount = typeof post.commentCount === "number"
+        ? post.commentCount
+        : post.comments.filter(comment => !comment.parentId).length;
+      return { ...post, comments: nextComments, commentCount: Math.max(0, baseCount - decrement) };
     }));
   }), [perform]);
   const reactToPost = useCallback((id: string, reaction: string) => perform(async () => {
@@ -1291,7 +1309,11 @@ function useSocialState() {
         return { saved: true };
       } catch (mutErr) {
         if (version === api.getVersion()) {
-          updateSaved(prevSaved);
+          updateSaved(current =>
+            wasSaved
+              ? (current.includes(id) ? current : [id, ...current])
+              : current.filter(postId => postId !== id),
+          );
         }
         if (mutErr instanceof ApiError && mutErr.code === "PLACE_CLOSED" && placeId) {
           await refreshPlaceSummary(placeId).catch(() => null);

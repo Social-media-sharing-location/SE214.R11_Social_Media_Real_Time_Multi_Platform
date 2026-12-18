@@ -141,7 +141,7 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
     state = {
       requests: [], wsEvents: [], profiles: [profile(own, 'Thiên Sơn'), profile('user-2', 'Bạn Kiểm Thử'), profile('user-3', 'Người gửi lời mời'), profile('user-4', 'Người Lạ Kiểm Thử'), profile('admin-1', 'Fixture Admin')],
       posts: [post('post-1', 'user-2', 'Bài viết từ backend'), post('post-2', own, 'Bài viết của Thiên Sơn')],
-      comments: [], reactions: [], saved: [], reports: [], auditLogs: [], accountStatuses: Object.fromEntries(accounts.map(account => [account.id, 'ACTIVE'])), uploads: [], placeProposals: [], places: [], placePosts: [], pendingPlacePosts: [], placeRatings: Object.create(null), placeAttributes: Object.create(null), placeAmenities: Object.create(null), reviewRatings: [], reviewRatingVersions: Object.create(null), placeRatingVersions: Object.create(null), proposalIdempotency: Object.create(null), postIdempotency: Object.create(null),
+      comments: [], reactions: [], saved: [], reports: [], auditLogs: [], accountStatuses: Object.fromEntries(accounts.map(account => [account.id, 'ACTIVE'])), uploads: [], placeProposals: [], places: [], placePosts: [], pendingPlacePosts: [], placeRatings: Object.create(null), placeAttributes: Object.create(null), placeAmenities: Object.create(null), reviewRatings: [], reviewRatingVersions: Object.create(null), placeRatingVersions: Object.create(null), proposalIdempotency: Object.create(null), postIdempotency: Object.create(null), placeChangeIdempotency: Object.create(null), outings: [],
       fanpages: [], pageAdmins: [], pageFollowers: [], fanpageVerifications: [],
       fanpagePlaceProfiles: Object.create(null), fanpageReviewReplies: [], fanpageReplyIdempotency: Object.create(null),
       fanpagePromotions: [], fanpagePromotionIdempotency: Object.create(null),
@@ -308,9 +308,18 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
         : { address: p.address ?? null, latitude: p.latitude ?? null, longitude: p.longitude ?? null },
       rating: summary?.rating ?? null,
       reviewCount: summary?.nReview ?? 0,
+      ...(p.mergedIntoPlaceId ? { mergedIntoPlaceId: p.mergedIntoPlaceId } : {}),
+      ...(p.relocatedToPlaceId ? { relocatedToPlaceId: p.relocatedToPlaceId } : {}),
       priceLevel: p.priceLevel ?? null,
       area: p.area ? { ...p.area } : (p.areaId ? FIXTURE_AREA_BY_ID.get(p.areaId) ?? null : null),
       ...(p.coverImageUrl ? { coverImageUrl: p.coverImageUrl } : {}),
+      outingFacts: p.outingFacts
+        ? {
+            capacity: p.outingFacts.capacity ?? null,
+            wheelchairAccessible: p.outingFacts.wheelchairAccessible ?? null,
+            maxSpendPerPerson: p.outingFacts.maxSpendPerPerson ?? null,
+          }
+        : { capacity: null, wheelchairAccessible: null, maxSpendPerPerson: null },
     };
   };
   const repliesForReview = reviewId =>
@@ -2462,6 +2471,182 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
       const verif = find('fanpageVerifications', decodeURIComponent(match[1]));
       valid(isAdmin(actor) || verif.applicantId === actor, 'Forbidden', 403);
       return verif;
+    }
+    if ((match = path.match(/^\/api\/places\/([^/]+)$/)) && method === 'PATCH') {
+      valid(isAdmin(actor), 'Admin role required', 403, 'PERMISSION_DENIED');
+      const placeId = decodeURIComponent(match[1]);
+      const place = state.places.find(item => item.id === placeId && (item.recordStatus || 'ACTIVE') === 'ACTIVE');
+      valid(place, 'Place not found', 404, 'RESOURCE_NOT_FOUND');
+      valid(place.businessStatus !== 'RELOCATED', 'Relocated Place cannot be modified', 409, 'PLACE_STATE_CONFLICT');
+      valid(body && typeof body === 'object' && Object.keys(body).length > 0, 'At least one Place field is required', 400, 'INVALID_REQUEST');
+      if (body.name !== undefined) {
+        valid(typeof body.name === 'string' && body.name.trim().length > 0 && body.name.trim().length <= 255, 'Invalid Place name', 400, 'INVALID_REQUEST');
+      }
+      if (body.businessStatus !== undefined) {
+        valid(
+          ['ACTIVE', 'TEMPORARILY_CLOSED', 'PERMANENTLY_CLOSED'].includes(body.businessStatus),
+          'Invalid business status',
+          400,
+          'INVALID_REQUEST',
+        );
+      }
+      if (body.priceLevel !== undefined && body.priceLevel !== null) {
+        valid(typeof body.priceLevel === 'string' && VALID_PRICE_LEVELS.has(body.priceLevel.toUpperCase()), 'Invalid priceLevel', 400, 'INVALID_REQUEST');
+      }
+      if (body.areaId !== undefined && body.areaId !== null) {
+        valid(typeof body.areaId === 'string' && FIXTURE_AREA_IDS.has(body.areaId.trim().toLowerCase()), 'Unknown area ID', 400, 'INVALID_REQUEST');
+      }
+      if (body.name !== undefined) place.name = body.name.trim();
+      if (body.businessStatus !== undefined) place.businessStatus = body.businessStatus;
+      if (body.priceLevel !== undefined) place.priceLevel = body.priceLevel === null ? null : body.priceLevel.toUpperCase();
+      if (body.areaId !== undefined) {
+        place.areaId = body.areaId === null ? null : body.areaId.trim().toLowerCase();
+        place.area = place.areaId ? FIXTURE_AREA_BY_ID.get(place.areaId) ?? null : null;
+      }
+      return placeView(place);
+    }
+    if ((match = path.match(/^\/api\/places\/([^/]+)\/outing-facts$/)) && method === 'PUT') {
+      valid(isAdmin(actor), 'Admin role required', 403, 'PERMISSION_DENIED');
+      const placeId = decodeURIComponent(match[1]);
+      const place = state.places.find(item => item.id === placeId && (item.recordStatus || 'ACTIVE') === 'ACTIVE' && !item.mergedIntoPlaceId);
+      valid(place, 'Place not found', 404, 'RESOURCE_NOT_FOUND');
+      const cap = body?.capacity ?? null;
+      const wheelchair = body?.wheelchairAccessible ?? null;
+      const maxSpend = body?.maxSpendPerPerson ?? null;
+      valid(cap === null || (typeof cap === 'number' && Number.isSafeInteger(cap) && cap >= 1), 'Invalid capacity', 400, 'INVALID_REQUEST');
+      valid(wheelchair === null || typeof wheelchair === 'boolean', 'Invalid wheelchairAccessible', 400, 'INVALID_REQUEST');
+      valid(maxSpend === null || (typeof maxSpend === 'number' && Number.isSafeInteger(maxSpend) && maxSpend >= 0), 'Invalid maxSpendPerPerson', 400, 'INVALID_REQUEST');
+      place.outingFacts = { capacity: cap, wheelchairAccessible: wheelchair, maxSpendPerPerson: maxSpend };
+      return { ...place.outingFacts };
+    }
+    if ((match = path.match(/^\/api\/places\/([^/]+)\/(relocate|merge)$/)) && method === 'POST') {
+      valid(isAdmin(actor), 'Admin role required', 403, 'PERMISSION_DENIED');
+      const key = requireIdempotencyKey(headers?.idempotencyKey);
+      const placeId = decodeURIComponent(match[1]);
+      const op = match[2];
+      const cacheKey = `${op}:${placeId}:${key}`;
+      if (state.placeChangeIdempotency[cacheKey]) return state.placeChangeIdempotency[cacheKey];
+      const place = state.places.find(item => item.id === placeId && (item.recordStatus || 'ACTIVE') === 'ACTIVE');
+      valid(place, 'Place not found', 404, 'RESOURCE_NOT_FOUND');
+      valid(place.businessStatus !== 'RELOCATED', 'Relocated Place cannot be modified', 409, 'PLACE_STATE_CONFLICT');
+      valid(typeof body?.reason === 'string' && body.reason.trim().length > 0, 'Reason is required', 400, 'INVALID_REQUEST');
+      if (op === 'relocate') {
+        valid(body?.location && typeof body.location.address === 'string' && body.location.address.trim().length > 0, 'New address is required', 400, 'INVALID_REQUEST');
+        valid(validAxis(body.location.latitude, 90) && validAxis(body.location.longitude, 180), 'Valid coordinates required', 400, 'INVALID_REQUEST');
+        const newPlace = {
+          ...place,
+          id: id('place'),
+          businessStatus: 'ACTIVE',
+          recordStatus: 'ACTIVE',
+          location: {
+            address: body.location.address.trim(),
+            latitude: normalizeZero(body.location.latitude),
+            longitude: normalizeZero(body.location.longitude),
+          },
+          relocatedToPlaceId: null,
+          mergedIntoPlaceId: null,
+        };
+        state.places.push(newPlace);
+        place.businessStatus = 'RELOCATED';
+        place.relocatedToPlaceId = newPlace.id;
+        const result = { sourcePlaceId: place.id, targetPlaceId: newPlace.id, status: 'RELOCATED' };
+        state.placeChangeIdempotency[cacheKey] = result;
+        return result;
+      }
+      const targetId = typeof body?.targetPlaceId === 'string' ? body.targetPlaceId.trim() : '';
+      valid(targetId && targetId !== place.id, 'Valid targetPlaceId required', 400, 'INVALID_REQUEST');
+      const targetPlace = state.places.find(item => item.id === targetId && (item.recordStatus || 'ACTIVE') === 'ACTIVE');
+      valid(targetPlace, 'Target place not found', 404, 'RESOURCE_NOT_FOUND');
+      place.recordStatus = 'MERGED';
+      place.mergedIntoPlaceId = targetPlace.id;
+      const result = { sourcePlaceId: place.id, targetPlaceId: targetPlace.id, status: 'MERGED' };
+      state.placeChangeIdempotency[cacheKey] = result;
+      return result;
+    }
+    const outingView = (outing, viewerId) => {
+      const me = outing.participants.find(p => p.userId === viewerId);
+      const joinedCount = outing.participants.filter(p => p.status === 'joined').length;
+      const invitedCount = outing.participants.filter(p => p.status === 'invited').length;
+      return {
+        id: outing.id,
+        creatorId: outing.creatorId,
+        criteria: { ...outing.criteria },
+        createdAt: outing.createdAt,
+        memberStatus: me ? me.status : 'invited',
+        useTasteProfile: false,
+        preferences: [],
+        invitedCount,
+        joinedCount,
+        consentedCount: 0,
+        participants: outing.participants.map(p => ({ ...p })),
+        cancelled: Boolean(outing.cancelled),
+        cancelledAt: outing.cancelledAt ?? null,
+        round: outing.round ?? null,
+        shortage: outing.shortage ?? null,
+      };
+    };
+    if (path === '/api/recommendations/outings' && method === 'GET') {
+      return state.outings
+        .filter(o => o.creatorId === actor || o.participants.some(p => p.userId === actor))
+        .map(o => outingView(o, actor));
+    }
+    if (path === '/api/recommendations/outings' && method === 'POST') {
+      const inviteeIds = Array.isArray(body?.inviteeIds) ? [...new Set(body.inviteeIds.filter(x => typeof x === 'string' && x.trim() && x !== actor))] : [];
+      valid(body?.criteria && typeof body.criteria.purpose === 'string' && body.criteria.purpose.trim().length > 0, 'Criteria purpose required', 400, 'INVALID_REQUEST');
+      const outing = {
+        id: id('outing'),
+        creatorId: actor,
+        criteria: {
+          purpose: body.criteria.purpose.trim(),
+          area: typeof body.criteria.area === 'string' ? body.criteria.area : '',
+          scheduledAt: typeof body.criteria.scheduledAt === 'string' ? body.criteria.scheduledAt : stamp(),
+          budgetPerPerson: body.criteria.budgetPerPerson ?? null,
+          expectedSize: typeof body.criteria.expectedSize === 'number' && body.criteria.expectedSize >= 2 ? body.criteria.expectedSize : Math.max(2, inviteeIds.length + 1),
+          requireCapacity: Boolean(body.criteria.requireCapacity),
+          requireWheelchair: Boolean(body.criteria.requireWheelchair),
+        },
+        createdAt: stamp(),
+        participants: [
+          { userId: actor, status: 'joined' },
+          ...inviteeIds.map(uid => ({ userId: uid, status: 'invited' })),
+        ],
+        cancelled: false,
+        cancelledAt: null,
+        round: null,
+        shortage: null,
+      };
+      state.outings.unshift(outing);
+      const view = outingView(outing, actor);
+      createdResponses.add(view);
+      return view;
+    }
+    if ((match = path.match(/^\/api\/recommendations\/outings\/([^/]+)$/)) && method === 'GET') {
+      const outing = find('outings', decodeURIComponent(match[1]));
+      valid(outing.creatorId === actor || outing.participants.some(p => p.userId === actor), 'Forbidden', 403, 'PERMISSION_DENIED');
+      return outingView(outing, actor);
+    }
+    if ((match = path.match(/^\/api\/recommendations\/outings\/([^/]+)\/cancel$/)) && method === 'POST') {
+      const outing = find('outings', decodeURIComponent(match[1]));
+      valid(outing.creatorId === actor, 'Only organizer can cancel outing', 403, 'PERMISSION_DENIED');
+      valid(!outing.cancelled, 'Outing already cancelled', 409, 'OUTING_ALREADY_CANCELLED');
+      outing.cancelled = true;
+      outing.cancelledAt = stamp();
+      return outingView(outing, actor);
+    }
+    if ((match = path.match(/^\/api\/recommendations\/outings\/([^/]+)\/invitees$/)) && method === 'POST') {
+      const outing = find('outings', decodeURIComponent(match[1]));
+      valid(outing.creatorId === actor, 'Only organizer can invite friends', 403, 'PERMISSION_DENIED');
+      valid(!outing.cancelled, 'Cannot invite friends to a cancelled outing', 409, 'OUTING_CANCELLED');
+      const incomingIds = Array.isArray(body?.inviteeIds) ? body.inviteeIds.filter(x => typeof x === 'string' && x.trim()) : [];
+      valid(incomingIds.length > 0, 'inviteeIds required', 400, 'INVALID_REQUEST');
+      const existing = new Set(outing.participants.map(p => p.userId));
+      for (const uid of incomingIds) {
+        if (!existing.has(uid)) {
+          existing.add(uid);
+          outing.participants.push({ userId: uid, status: 'invited' });
+        }
+      }
+      return outingView(outing, actor);
     }
     throw Object.assign(new Error(`Unexpected fixture endpoint: ${method} ${path}`), { status: 404 });
   }

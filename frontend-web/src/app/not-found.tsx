@@ -18,7 +18,11 @@ export default function NotFound() {
 
   return (
     <div className="empty-state" data-testid="not-found-page">
-      <h2>{isEn ? "Page not found" : "Không tìm thấy trang này"}</h2>
+      {hasSession ? (
+        <h2>{isEn ? "Page not found" : "Không tìm thấy trang này"}</h2>
+      ) : (
+        <h1>{isEn ? "Page not found" : "Không tìm thấy trang này"}</h1>
+      )}
       <p>
         {isEn
           ? "The link may have changed or been removed. Head back to explore places or your feed."

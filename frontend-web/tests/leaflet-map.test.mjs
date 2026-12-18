@@ -394,19 +394,30 @@ test('MiniSpotsMap mounts Google Maps once, updates markers in-place on name/sco
                 : name.includes('google-maps-loader')
                   ? {
                       ...googleLoader,
-                      resolveGoogleMapsApiKey: () => 'test-key',
+                      resolveGoogleMapsApiKey: () => harness.apiKey ?? 'test-key',
                       resolveGoogleMapsMapId: () => 'map-id',
                     }
-                  : {
-                      createGoogleMultiSpotsMap: opts => {
-                        const s = createGoogleMultiSpotsMap({
-                          ...opts,
-                          host: harness.host,
-                        });
-                        sessions.push(s);
-                        return s;
+                  : name.includes('leaflet-map')
+                    ? {
+                        createMultiSpotsMap: opts => {
+                          const s = createMultiSpotsMap({
+                            ...opts,
+                            loadLeaflet: harness.loadLeaflet,
+                          });
+                          sessions.push(s);
+                          return s;
+                        },
+                      }
+                    : {
+                        createGoogleMultiSpotsMap: opts => {
+                          const s = createGoogleMultiSpotsMap({
+                            ...opts,
+                            host: harness.host,
+                          });
+                          sessions.push(s);
+                          return s;
+                        },
                       },
-                    },
       },
     );
 
@@ -481,6 +492,28 @@ test('MiniSpotsMap mounts Google Maps once, updates markers in-place on name/sco
   assert.ok(JSON.stringify(errNodes).includes('Cà phê Góc Sân'));
   assert.ok(JSON.stringify(errNodes).includes('10.7735'));
   cErr.close();
+
+  // Blocker #1: Zero-key production fallback uses Leaflet cleanly instead of failing with missing key
+  const lh = multiSpotHarness();
+  const cZeroKey = mountMiniSpots({ apiKey: '', loadLeaflet: async () => lh.L });
+  let zeroNodes = cZeroKey.render({
+    spots: SPOTS,
+    activePlaceId: 'spot-1',
+    onSelectSpot: () => {},
+    ariaLabel: 'Places map',
+  });
+  assert.equal(zeroNodes.find(n => n.props?.['data-testid'] === 'spatial-live-map')?.props?.['data-map-provider'], 'leaflet');
+  await cZeroKey.sessions[0].ready;
+  zeroNodes = cZeroKey.render({
+    spots: SPOTS,
+    activePlaceId: 'spot-1',
+    onSelectSpot: () => {},
+    ariaLabel: 'Places map',
+  });
+  assert.equal(zeroNodes.find(n => n.props?.['data-testid'] === 'mini-spots-map-skeleton'), undefined);
+  assert.equal(lh.maps.length, 1);
+  assert.equal(lh.markers.length, 3);
+  cZeroKey.close();
 });
 
 test('watchTileLayerAvailability reports error only when all visible tiles fail and detaches listeners on cleanup', async () => {

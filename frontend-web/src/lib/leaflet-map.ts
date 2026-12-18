@@ -514,7 +514,7 @@ export function createMultiSpotsMap({
   onStatus?: (status: MapStatus) => void;
   loadLeaflet?: LeafletLoader;
 }) {
-  const validSpots = spots.filter(spot =>
+  let validSpots = spots.filter(spot =>
     isValidGeoPoint({ latitude: spot.latitude, longitude: spot.longitude }),
   );
   let active = true;
@@ -528,6 +528,50 @@ export function createMultiSpotsMap({
     marker: LeafletMarkerLike;
     onClick: () => void;
   }> = [];
+
+  const renderMarkers = (shouldFit: boolean) => {
+    if (!active || !map || !leafletRef) return;
+    for (const entry of markerEntries.splice(0)) {
+      entry.marker.off("click", entry.onClick);
+      entry.marker.remove();
+    }
+    const activeIcon = createEditorialPinIcon(leafletRef, "active");
+    const mutedIcon = createEditorialPinIcon(leafletRef, "muted");
+    for (const spot of validSpots) {
+      const isSelected = spot.id === currentActiveId;
+      const marker = leafletRef
+        .marker([spot.latitude, spot.longitude], {
+          icon: isSelected ? activeIcon : mutedIcon,
+          draggable: false,
+          title: spot.name,
+          alt: spot.name,
+          keyboard: true,
+          zIndexOffset: isSelected ? 500 : 100,
+        })
+        .addTo(map);
+
+      marker.bindTooltip?.(buildSpotTooltipHtml(spot), {
+        direction: "top",
+        offset: [0, -6],
+        className: "vs-leaflet-tooltip",
+        opacity: 0.98,
+      });
+
+      const spotId = spot.id;
+      const onClick = () => {
+        if (!active) return;
+        onSelectSpot(spotId);
+      };
+      marker.on("click", onClick);
+      markerEntries.push({ spot, marker, onClick });
+    }
+    if (shouldFit && validSpots.length > 1 && typeof map.fitBounds === "function") {
+      map.fitBounds(
+        validSpots.map(spot => [spot.latitude, spot.longitude] as [number, number]),
+        { padding: [28, 28], maxZoom: 15, animate: false },
+      );
+    }
+  };
 
   const cleanup = () => {
     cancelResize?.();
@@ -546,6 +590,7 @@ export function createMultiSpotsMap({
     return {
       ready: Promise.resolve(),
       setActive() {},
+      syncSpots() {},
       dispose() {
         active = false;
         cleanup();
@@ -575,42 +620,7 @@ export function createMultiSpotsMap({
       map = mapInstance;
 
       createVoyagerTileLayer(L).addTo(mapInstance);
-
-      const activeIcon = createEditorialPinIcon(L, "active");
-      const mutedIcon = createEditorialPinIcon(L, "muted");
-
-      for (const spot of validSpots) {
-        const isSelected = spot.id === currentActiveId;
-        const marker = L.marker([spot.latitude, spot.longitude], {
-          icon: isSelected ? activeIcon : mutedIcon,
-          draggable: false,
-          title: spot.name,
-          alt: spot.name,
-          keyboard: true,
-          zIndexOffset: isSelected ? 500 : 100,
-        }).addTo(mapInstance);
-
-        marker.bindTooltip?.(buildSpotTooltipHtml(spot), {
-          direction: "top",
-          offset: [0, -6],
-          className: "vs-leaflet-tooltip",
-          opacity: 0.98,
-        });
-
-        const onClick = () => {
-          if (!active) return;
-          onSelectSpot(spot.id);
-        };
-        marker.on("click", onClick);
-        markerEntries.push({ spot, marker, onClick });
-      }
-
-      if (validSpots.length > 1 && typeof mapInstance.fitBounds === "function") {
-        mapInstance.fitBounds(
-          validSpots.map(spot => [spot.latitude, spot.longitude] as [number, number]),
-          { padding: [28, 28], maxZoom: 15, animate: false },
-        );
-      }
+      renderMarkers(true);
 
       cancelResize = scheduleMapResize(mapInstance);
       onStatus?.({ phase: "ready", message: "Interactive map ready." });
@@ -643,6 +653,177 @@ export function createMultiSpotsMap({
         entry.marker.setZIndexOffset?.(isSelected ? 500 : 100);
       }
       moveMapView(map, { latitude: target.latitude, longitude: target.longitude });
+    },
+    syncSpots(nextSpots: readonly MultiSpotEntry[]) {
+      const filtered = nextSpots.filter(spot =>
+        isValidGeoPoint({ latitude: spot.latitude, longitude: spot.longitude }),
+      );
+      const prevKey = validSpots.map(s => `${s.id}:${s.latitude}:${s.longitude}`).join("|");
+      const nextKey = filtered.map(s => `${s.id}:${s.latitude}:${s.longitude}`).join("|");
+      validSpots = filtered;
+      currentActiveId =
+        validSpots.find(s => s.id === currentActiveId)?.id ?? validSpots[0]?.id ?? null;
+      if (!active || !map || !leafletRef) return;
+      if (prevKey !== nextKey) {
+        renderMarkers(true);
+      } else {
+        for (const entry of markerEntries) {
+          const updated = validSpots.find(s => s.id === entry.spot.id);
+          if (updated) {
+            entry.spot = updated;
+            entry.marker.setTooltipContent?.(buildSpotTooltipHtml(updated));
+          }
+        }
+      }
+    },
+    dispose() {
+      active = false;
+      cleanup();
+    },
+  };
+}
+
+export function createLeafletPlaceMap({
+  element,
+  point,
+  title,
+  locale = "vi",
+  onStatus,
+  loadLeaflet = loadLeafletClient,
+}: {
+  element: HTMLElement;
+  point: GeoPoint;
+  title: string;
+  locale?: MapLocale;
+  onStatus: (status: MapStatus) => void;
+  loadLeaflet?: LeafletLoader;
+}) {
+  const isEn = locale === "en";
+  let active = true;
+  let failed = false;
+  let currentPoint: GeoPoint = {
+    latitude: normalizeCoordinate(point.latitude),
+    longitude: normalizeCoordinate(point.longitude),
+  };
+  let currentTitle = title;
+  let map: LeafletMapLike | null = null;
+  let marker: LeafletMarkerLike | null = null;
+  let cancelResize: (() => void) | null = null;
+  let unwatchTiles: (() => void) | null = null;
+
+  const syncMarkerAttributes = () => {
+    if (!marker) {
+      element.removeAttribute?.("data-marker-lat");
+      element.removeAttribute?.("data-marker-lng");
+      return;
+    }
+    element.setAttribute?.("data-marker-lat", String(currentPoint.latitude));
+    element.setAttribute?.("data-marker-lng", String(currentPoint.longitude));
+  };
+
+  const cleanup = () => {
+    cancelResize?.();
+    cancelResize = null;
+    unwatchTiles?.();
+    unwatchTiles = null;
+    marker?.remove();
+    marker = null;
+    map?.remove();
+    map = null;
+    syncMarkerAttributes();
+    element.replaceChildren?.();
+  };
+
+  const fail = () => {
+    if (!active || failed) return;
+    failed = true;
+    cleanup();
+    onStatus({
+      phase: "error",
+      message: isEn
+        ? "Unable to load interactive map. You can still view the address, use Directions, or retry."
+        : "Không thể tải bản đồ tương tác. Bạn vẫn có thể xem địa chỉ, dùng nút Chỉ đường hoặc thử tải lại bản đồ.",
+      retryable: true,
+    });
+  };
+
+  onStatus({
+    phase: "loading",
+    message: isEn ? "Loading map…" : "Đang tải bản đồ…",
+  });
+
+  const ready = (async () => {
+    try {
+      if (!isValidGeoPoint(currentPoint)) {
+        throw new Error("Invalid place coordinates.");
+      }
+      const L = await loadLeaflet();
+      if (!active || failed) return;
+      element.replaceChildren?.();
+
+      const mapInstance = L.map(element, {
+        center: [currentPoint.latitude, currentPoint.longitude],
+        zoom: 15,
+        zoomControl: true,
+        attributionControl: true,
+        scrollWheelZoom: false,
+        keyboard: true,
+      });
+      map = mapInstance;
+
+      const tileLayer = createVoyagerTileLayer(L).addTo(mapInstance);
+      unwatchTiles = watchTileLayerAvailability(tileLayer, fail);
+
+      marker = L.marker([currentPoint.latitude, currentPoint.longitude], {
+        icon: createEditorialPinIcon(L, "primary"),
+        draggable: false,
+        title: currentTitle,
+        alt: currentTitle,
+        keyboard: true,
+      }).addTo(mapInstance);
+      marker.bindTooltip?.(escapeMapHtml(currentTitle.trim() || "Place"), {
+        direction: "top",
+        offset: [0, -6],
+        className: "vs-leaflet-tooltip",
+        opacity: 0.98,
+      });
+      syncMarkerAttributes();
+
+      cancelResize = scheduleMapResize(mapInstance);
+      onStatus({
+        phase: "ready",
+        message: isEn
+          ? "Place location pin displayed on map."
+          : "Đã hiển thị ghim vị trí trên bản đồ.",
+      });
+    } catch {
+      fail();
+    }
+  })();
+
+  return {
+    ready,
+    update(nextPoint: GeoPoint, nextTitle: string) {
+      if (!isValidGeoPoint(nextPoint)) return;
+      const normalizedPoint: GeoPoint = {
+        latitude: normalizeCoordinate(nextPoint.latitude),
+        longitude: normalizeCoordinate(nextPoint.longitude),
+      };
+      const samePosition =
+        currentPoint.latitude === normalizedPoint.latitude &&
+        currentPoint.longitude === normalizedPoint.longitude;
+      const sameTitle = currentTitle === nextTitle;
+      currentPoint = normalizedPoint;
+      currentTitle = nextTitle;
+      if (!active || failed || !map || !marker) return;
+      if (!samePosition) {
+        marker.setLatLng([currentPoint.latitude, currentPoint.longitude]);
+        moveMapView(map, currentPoint);
+        syncMarkerAttributes();
+      }
+      if (!sameTitle) {
+        marker.setTooltipContent?.(escapeMapHtml(currentTitle.trim() || "Place"));
+      }
     },
     dispose() {
       active = false;

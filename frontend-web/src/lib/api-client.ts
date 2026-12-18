@@ -40,6 +40,29 @@ export class SessionChangedError extends Error {
   constructor() { super("Phiên đăng nhập đã thay đổi. Vui lòng thử lại."); this.name = "SessionChangedError"; }
 }
 
+const ALLOWED_BLOB_DOCUMENT_TYPES = new Set([
+  "application/pdf",
+  "application/msword",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  "application/vnd.ms-excel",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  "application/vnd.ms-powerpoint",
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  "application/zip",
+  "application/x-zip-compressed",
+  "application/octet-stream",
+  "text/plain",
+]);
+
+function isAllowedMediaBlobType(rawType: string): boolean {
+  const normalized = rawType.toLowerCase();
+  if (!normalized || normalized === "image/svg+xml" || normalized.includes("html") || normalized.includes("javascript")) {
+    return false;
+  }
+  if (/^(image|video|audio)\//.test(normalized)) return true;
+  return ALLOWED_BLOB_DOCUMENT_TYPES.has(normalized);
+}
+
 export class ApiClient {
   readonly baseUrl: string;
   private session: Session | null = null;
@@ -208,7 +231,9 @@ export class ApiClient {
     const signal = options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(20_000)]) : AbortSignal.timeout(20_000);
     try {
       const fetchMedia = () => {
-        const headers: Record<string, string> = { Accept: "image/*, video/*" };
+        const headers: Record<string, string> = {
+          Accept: "image/*, video/*, audio/*, application/pdf, application/msword, application/vnd.openxmlformats-officedocument.wordprocessingml.document, application/vnd.ms-excel, application/vnd.openxmlformats-officedocument.spreadsheetml.sheet, application/vnd.ms-powerpoint, application/vnd.openxmlformats-officedocument.presentationml.presentation, application/zip, application/octet-stream, */*;q=0.1",
+        };
         if (!anonymous && this.session) headers.Authorization = `Bearer ${this.session.accessToken}`;
         return fetch(`${this.baseUrl}${path}`, {
           headers,
@@ -236,7 +261,7 @@ export class ApiClient {
       if (!response.ok) { await response.body?.cancel(); throw new ApiError(`Không tải được media (HTTP ${response.status}).`, response.status); }
       const type = response.headers.get("Content-Type")?.split(";")[0].trim() || "";
       const limit = 50 * 1024 * 1024;
-      if (!/^(image|video)\//.test(type) || Number(response.headers.get("Content-Length")) > limit) {
+      if (!isAllowedMediaBlobType(type) || Number(response.headers.get("Content-Length")) > limit) {
         await response.body?.cancel();
         throw new ApiError("Media không đúng định dạng hoặc vượt quá 50 MB.", response.status);
       }

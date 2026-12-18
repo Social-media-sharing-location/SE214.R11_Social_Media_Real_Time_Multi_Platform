@@ -1847,18 +1847,6 @@ a:focus-visible {
   }
 }
 
-@media (max-width: 420px) {
-  .post-actions-footer {
-    gap: 4px;
-  }
-
-  .post-actions-footer .action-btn {
-    padding-inline: 5px;
-    gap: 3px;
-    font-size: 11.5px;
-  }
-}
-
 @media (max-width: 360px) {
   .share-actions-bar,
   .share-tools-group {

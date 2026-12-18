@@ -120,7 +120,7 @@ function parseFrozenRequest(raw: string | null): FrozenProposalRequest | null {
       name: name.trim(),
       primaryCategoryId,
       imageIds: [...imageIds],
-      ...(address !== undefined ? { address: address.trim() } : {}),
+      ...(address !== undefined ? { address: address.normalize("NFC").trim() } : {}),
       ...(hasLat ? { latitude: latitude as number, longitude: longitude as number } : {}),
     };
     return { key, body: normalizedBody };
@@ -284,6 +284,9 @@ export function PlaceProposalForm() {
     latestCoordinates.current = point;
     setCoordinates(point);
     if (!point) {
+      verifiedAddressRef.current = null;
+      setVerifiedAddress(null);
+      setGeocodeHint("");
       setReverseSuggestion(null);
     }
   }
@@ -330,7 +333,7 @@ export function PlaceProposalForm() {
 
   async function geocodeCurrentAddress() {
     if (submitting.current || pendingRequest.current || geocoding) return;
-    const query = addressRef.current.trim();
+    const query = addressRef.current.normalize("NFC").trim();
     setGeocodeError("");
     setGeocodeHint("");
     setSuggestions([]);
@@ -354,7 +357,7 @@ export function PlaceProposalForm() {
       if (outcome.ok) {
         latestCoordinates.current = outcome.point;
         setCoordinates(outcome.point);
-        const finalAddress = outcome.formattedAddress || query;
+        const finalAddress = (outcome.formattedAddress || query).normalize("NFC");
         updateAddressField(finalAddress, "geocode");
         verifiedAddressRef.current = finalAddress;
         setVerifiedAddress(finalAddress);
@@ -372,10 +375,10 @@ export function PlaceProposalForm() {
             : "Không tìm thấy địa chỉ này trên Google Maps. Kiểm tra lại địa chỉ hoặc nhấp trực tiếp lên bản đồ để đặt ghim.",
         );
       } else {
-        setGeocodeError(
+        setGeocodeHint(
           isEn
-            ? "Address lookup is temporarily unavailable. Drop a pin directly on the map."
-            : "Tạm thời không tra cứu được địa chỉ. Bạn có thể đặt ghim trực tiếp trên bản đồ.",
+            ? "Automatic address lookup is unavailable. You can drop a pin on the map or submit your street address manually."
+            : "Tạm thời không tra cứu được địa chỉ tự động. Bạn có thể đặt ghim trên bản đồ hoặc gửi trực tiếp với địa chỉ đã nhập.",
         );
       }
     } finally {
@@ -580,7 +583,7 @@ export function PlaceProposalForm() {
     if (submitting.current) return;
     const existingFrozen = pendingRequest.current;
     let resolvedPoint = latestCoordinates.current;
-    let placeAddress = address.trim();
+    let placeAddress = address.normalize("NFC").trim();
 
     if (!existingFrozen) {
       if (imageValidating.current) {
@@ -638,6 +641,7 @@ export function PlaceProposalForm() {
       if (!activeRequest) {
         // When Google Maps is ready and the user typed an address without dropping a pin,
         // verify & geocode the address so non-existent gibberish addresses are blocked.
+        // If Geocoding is unavailable (e.g. zero-key Leaflet fallback or disabled API), allow manual street-address submit.
         if (
           placeAddress &&
           !resolvedPoint &&
@@ -650,23 +654,22 @@ export function PlaceProposalForm() {
             : ({ ok: false, reason: "unavailable" } as const);
           if (!current()) return;
           if (!outcome.ok) {
-            setError(
-              outcome.reason === "zero_results"
-                ? isEn
+            if (outcome.reason === "zero_results") {
+              setError(
+                isEn
                   ? "Could not verify this address on Google Maps. Pick a suggestion, enter a real address, or drop a pin on the map."
-                  : "Không tìm thấy địa chỉ này trên Google Maps. Vui lòng chọn từ gợi ý, nhập địa chỉ có thật hoặc đặt ghim trực tiếp trên bản đồ."
-                : isEn
-                  ? "Could not verify the street address automatically. Please place a pin on the map to confirm the location."
-                  : "Chưa thể tự động xác minh địa chỉ. Vui lòng đặt ghim trực tiếp trên bản đồ để xác nhận vị trí.",
-            );
-            return;
+                  : "Không tìm thấy địa chỉ này trên Google Maps. Vui lòng chọn từ gợi ý, nhập địa chỉ có thật hoặc đặt ghim trực tiếp trên bản đồ.",
+              );
+              return;
+            }
+          } else {
+            resolvedPoint = outcome.point;
+            latestCoordinates.current = outcome.point;
+            setCoordinates(outcome.point);
+            verifiedAddressRef.current = placeAddress;
+            setVerifiedAddress(placeAddress);
+            placeAddress = addressRef.current.normalize("NFC").trim() || placeAddress;
           }
-          resolvedPoint = outcome.point;
-          latestCoordinates.current = outcome.point;
-          setCoordinates(outcome.point);
-          verifiedAddressRef.current = placeAddress;
-          setVerifiedAddress(placeAddress);
-          placeAddress = addressRef.current.trim() || placeAddress;
         }
 
         const placeName = name.trim(), placeCategory = primaryCategoryId.trim();

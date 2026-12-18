@@ -770,6 +770,35 @@ test('#227: rejects gibberish addresses locally and requires Google Maps geocodi
   hGeo.pin(A);
   hGeo.reverseGeocode('227 Nguyễn Văn Cừ, Quận 5', A);
   assert.equal(hGeo.node(n => n.props?.name === 'address').props.value, '227 Nguyễn Văn Cừ, Quận 5');
+
+  // Suggestion #7: Vietnamese NFD combining marks normalize to NFC cleanly before validation & submit
+  const nfdAddress = '18B Nguyễn Thị Minh Khai, Quận 1'.normalize('NFD');
+  assert.equal(proposalContract.validateProposalAddress(nfdAddress, 'vi'), null);
+
+  // Suggestion #7: Removing pin clears verifiedAddressRef so subsequent submit re-checks address
+  const removePinBtn = hGeo.node(n => n.props?.['data-action'] === 'remove-proposal-pin');
+  assert.ok(removePinBtn, 'Remove pin button visible while pin is selected');
+  removePinBtn.props.onClick();
+  hGeo.render();
+  assert.equal(hGeo.node(n => n.props?.['data-testid'] === 'address-verified-hint'), undefined);
+
+  // Blocker #1 / Suggestion #7: Geocoder returning unavailable allows manual street-address submission fallback
+  const hUnavailable = formHarness(undefined, undefined, {
+    locale: 'vi',
+    pickerControls: {
+      async geocodeAddress() { return { ok: false, reason: 'unavailable' }; },
+      async selectPrediction() { return { ok: false, reason: 'unavailable' }; },
+      async getSuggestions() { return []; },
+      panTo() {},
+    },
+  });
+  hUnavailable.setPickerReady();
+  await hUnavailable.fill({ address: nfdAddress });
+  await hUnavailable.submit(); hUnavailable.render();
+  const manualCreated = hUnavailable.calls.find(c => c.path === '/api/place-proposals' && c.method === 'POST');
+  assert.ok(manualCreated, 'manual address submit succeeds when Geocoder is unavailable');
+  assert.equal(manualCreated.body.address, '18B Nguyễn Thị Minh Khai, Quận 1');
+  assert.equal('latitude' in manualCreated.body, false);
 });
 
 test('#228: /proposals fetches GET /api/place-proposals/me, renders My Proposals statuses, links, rejection reason, and composer CTA without raw UUIDs', async () => {

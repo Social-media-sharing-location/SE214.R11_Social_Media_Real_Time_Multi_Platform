@@ -6,6 +6,7 @@ import {
   resolveGoogleMapsApiKey,
   resolveGoogleMapsMapId,
 } from "@/lib/google-maps-loader";
+import { createLeafletLocationPicker } from "@/lib/leaflet-map";
 import {
   createProposalLocationPicker,
   type GeocodeOutcome,
@@ -45,6 +46,7 @@ export function ProposalLocationPicker({
   const isVi = locale === "vi";
   const apiKey = resolveGoogleMapsApiKey();
   const mapId = resolveGoogleMapsMapId();
+  const useGoogleMaps = apiKey.length > 0;
   const mapElement = useRef<HTMLDivElement>(null);
   const statusElement = useRef<HTMLParagraphElement>(null);
   const picker = useRef<ProposalLocationPickerSession | null>(null);
@@ -53,7 +55,13 @@ export function ProposalLocationPicker({
   const [attempt, setAttempt] = useState(0);
   const [status, setStatus] = useState<PickerStatus>({
     phase: "loading",
-    message: isVi ? "Đang tải bản đồ Google Maps…" : "Loading Google Maps…",
+    message: useGoogleMaps
+      ? isVi
+        ? "Đang tải bản đồ Google Maps…"
+        : "Loading Google Maps…"
+      : isVi
+        ? "Đang tải bản đồ…"
+        : "Loading map…",
   });
   const descriptionId = useId();
   const coordsKey = value ? `${value.latitude},${value.longitude}` : null;
@@ -69,24 +77,47 @@ export function ProposalLocationPicker({
 
   useEffect(() => {
     if (!mapElement.current) return;
-    const session = createProposalLocationPicker({
-      element: mapElement.current,
-      value: latest.current.value,
-      disabled: latest.current.disabled,
-      locale: latest.current.locale,
-      apiKey,
-      mapId,
-      onChange: point => {
-        if (!latest.current.disabled) latest.current.onChange(point);
-      },
-      onStatus: next => {
-        setStatus(next);
-        latest.current.onStatusChange?.(next);
-      },
-      onReverseGeocode: (address, point) => {
-        if (!latest.current.disabled) latest.current.onReverseGeocode?.(address, point);
-      },
-    });
+    const onPointChange = (point: ProposalPoint) => {
+      if (!latest.current.disabled) latest.current.onChange(point);
+    };
+    const onStatus = (next: PickerStatus) => {
+      setStatus(next);
+      latest.current.onStatusChange?.(next);
+    };
+    const session: ProposalLocationPickerSession = useGoogleMaps
+      ? createProposalLocationPicker({
+          element: mapElement.current,
+          value: latest.current.value,
+          disabled: latest.current.disabled,
+          locale: latest.current.locale,
+          apiKey,
+          mapId,
+          onChange: onPointChange,
+          onStatus,
+          onReverseGeocode: (address, point) => {
+            if (!latest.current.disabled) latest.current.onReverseGeocode?.(address, point);
+          },
+        })
+      : (() => {
+          const leaflet = createLeafletLocationPicker({
+            element: mapElement.current,
+            value: latest.current.value,
+            disabled: latest.current.disabled,
+            locale: latest.current.locale,
+            onChange: onPointChange,
+            onStatus,
+          });
+          return {
+            ready: leaflet.ready,
+            setValue: point => leaflet.setValue(point),
+            setDisabled: nextDisabled => leaflet.setDisabled(nextDisabled),
+            placeAtCenter: () => leaflet.placeAtCenter(),
+            geocodeAddress: async () => ({ ok: false as const, reason: "unavailable" as const }),
+            selectPrediction: async () => ({ ok: false as const, reason: "unavailable" as const }),
+            getSuggestions: async () => [],
+            dispose: () => leaflet.dispose(),
+          };
+        })();
     picker.current = session;
     if (controlsRef) {
       controlsRef.current = {
@@ -103,7 +134,7 @@ export function ProposalLocationPicker({
       session.dispose();
       picker.current = null;
     };
-  }, [attempt, locale, apiKey, mapId, controlsRef]);
+  }, [attempt, locale, apiKey, mapId, controlsRef, useGoogleMaps]);
 
   return (
     <section
@@ -140,7 +171,7 @@ export function ProposalLocationPicker({
       >
         <div
           data-testid="proposal-map-canvas"
-          data-map-provider="google"
+          data-map-provider={useGoogleMaps ? "google" : "leaflet"}
           data-map-ready={status.phase === "ready" ? "true" : "false"}
           data-map-lat={value ? String(value.latitude) : undefined}
           data-map-lng={value ? String(value.longitude) : undefined}

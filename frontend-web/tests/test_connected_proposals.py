@@ -116,7 +116,15 @@ async def block_maps(browser):
 
 async def unblock_maps(browser):
     await browser.send("Network.enable")
-    await browser.send("Network.setBlockedURLs", {"urls": []})
+    await browser.send(
+        "Network.setBlockedURLs",
+        {
+            "urls": [
+                "*://maps.googleapis.com/*",
+                "*://maps.gstatic.com/*",
+            ]
+        },
+    )
     await browser.send("Network.setCacheDisabled", {"cacheDisabled": False})
     await browser.evaluate("if (typeof window.__installFakeGoogleMaps === 'function') window.__installFakeGoogleMaps();")
 

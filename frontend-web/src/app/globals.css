@@ -309,10 +309,10 @@ select:focus-visible {
   overflow: hidden;
 }
 .platform-dialog.comment-side-sheet[data-slot="dialog-content"][data-state="open"] {
-  animation: commentSheetSlideInRight 240ms var(--ease-spring) both !important;
+  animation: commentSheetSlideInRight 240ms var(--ease-spring) both;
 }
 .platform-dialog.comment-side-sheet[data-slot="dialog-content"][data-state="closed"] {
-  animation: commentSheetSlideOutRight 180ms ease-in both !important;
+  animation: commentSheetSlideOutRight 180ms ease-in both;
 }
 .comment-side-sheet [data-slot="dialog-close"] {
   position: absolute;
@@ -362,10 +362,10 @@ select:focus-visible {
     border-top: 1px solid var(--border-strong);
   }
   .platform-dialog.comment-side-sheet[data-slot="dialog-content"][data-state="open"] {
-    animation: commentSheetSlideInUp 240ms var(--ease-spring) both !important;
+    animation: commentSheetSlideInUp 240ms var(--ease-spring) both;
   }
   .platform-dialog.comment-side-sheet[data-slot="dialog-content"][data-state="closed"] {
-    animation: commentSheetSlideOutDown 180ms ease-in both !important;
+    animation: commentSheetSlideOutDown 180ms ease-in both;
   }
 }
 .story-dialog[data-slot="dialog-content"] {

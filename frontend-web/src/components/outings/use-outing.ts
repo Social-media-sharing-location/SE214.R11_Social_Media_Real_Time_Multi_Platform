@@ -5,7 +5,7 @@ import { outingsApi } from "@/lib/outings-api";
 import type { Outing } from "@/lib/outings-contract";
 import { errorMessage } from "./outing-shared";
 
-export type MutateOuting = (action: () => Promise<Outing>, success?: string) => Promise<void>;
+export type MutateOuting = (action: () => Promise<Outing>, success?: string) => Promise<boolean>;
 
 export function useOuting(id: string, locale: Locale = "vi") {
   const [outing, setOuting] = useState<Outing | null>(null);
@@ -68,21 +68,23 @@ export function useOuting(id: string, locale: Locale = "vi") {
   }, [refresh]);
 
   const mutate: MutateOuting = async (action, success) => {
-    if (writing.current) return;
+    if (writing.current) return false;
     writing.current = true;
     request.current?.abort();
     request.current = null;
     setBusy(true);
     setNotice(null);
     let shouldRefresh = false;
+    let succeeded = false;
     try {
       const next = await action();
-      if (!mounted.current) return;
+      if (!mounted.current) return true;
       setOuting(next);
       setLoadError("");
       if (success) setNotice({ text: success, error: false });
+      succeeded = true;
     } catch (error) {
-      if (!mounted.current) return;
+      if (!mounted.current) return false;
       const loc = localeRef.current;
       setNotice({
         text: errorMessage(
@@ -100,6 +102,7 @@ export function useOuting(id: string, locale: Locale = "vi") {
         if (shouldRefresh) void refresh();
       }
     }
+    return succeeded;
   };
 
   return { outing, loadError, notice, busy, refresh, mutate };

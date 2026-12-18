@@ -289,3 +289,86 @@ test("B-10: Assistant MessageList resets followAnswer and scrolls to bottom when
   effectCb();
   assert.equal(fakeList.scrollTop, 720, "new turn resets followAnswer and scrolls into view");
 });
+
+test("PR #248 Blocker #2: #privacyMenu, DropdownMenu, Popover, and EmojiPicker sit above AntModal (70) & Dialog (80) and below ShareFlight (120) & Toast (9999)", () => {
+  const appShellTsx = read("../src/components/app-shell.tsx");
+  const dialogTsx = read("../src/components/ui/dialog.tsx");
+  const dropdownTsx = read("../src/components/ui/dropdown-menu.tsx");
+  const popoverTsx = read("../src/components/ui/popover.tsx");
+  const composerTsx = read("../src/components/composer.tsx");
+  const legacyCss = read("../src/app/legacy-layout.css");
+
+  const antModalMatch = appShellTsx.match(/zIndex=\{(\d+)\}/);
+  assert.ok(antModalMatch, "AntModal defines explicit zIndex");
+  const antModalZ = Number(antModalMatch[1]);
+
+  const dialogZs = [...dialogTsx.matchAll(/z-\[(\d+)\]/g)].map(m => Number(m[1]));
+  assert.ok(dialogZs.length >= 2, "Dialog overlay and content define z-[N]");
+  const dialogZ = Math.max(...dialogZs);
+
+  const dropdownContentMatch = dropdownTsx.match(/data-slot="dropdown-menu-content"[\s\S]*?z-\[(\d+)\]/);
+  const dropdownSubMatch = dropdownTsx.match(/data-slot="dropdown-menu-sub-content"[\s\S]*?z-\[(\d+)\]/);
+  const popoverMatch = popoverTsx.match(/data-slot="popover-content"[\s\S]*?z-\[(\d+)\]/);
+  const emojiMatch = composerTsx.match(/id="emojiMenu"[\s\S]*?z-\[(\d+)\]/);
+  assert.ok(dropdownContentMatch, "DropdownMenuContent defines z-[N]");
+  assert.ok(dropdownSubMatch, "DropdownMenuSubContent defines z-[N]");
+  assert.ok(popoverMatch, "PopoverContent defines z-[N]");
+  assert.ok(emojiMatch, "EmojiPicker #emojiMenu defines z-[N]");
+  assert.doesNotMatch(dropdownTsx, /\bz-50\b/, "DropdownMenu must not fall back to z-50");
+  assert.doesNotMatch(popoverTsx, /\bz-50\b/, "Popover must not fall back to z-50");
+  assert.match(composerTsx, /<DropdownMenuContent[\s\S]*?id="privacyMenu"/, "#privacyMenu renders via DropdownMenuContent");
+  assert.doesNotMatch(composerTsx, /id="privacyMenu"[^>]*z-(?:50|\[70\]|\[80\])/, "#privacyMenu must not lower z-index below z-[90]");
+
+  const shareFlightMatch = legacyCss.match(/\.share-flight\s*\{[^}]*z-index:\s*(\d+)/s);
+  const toastMatch = legacyCss.match(/\.toast-container\s*\{[^}]*z-index:\s*(\d+)/s);
+  assert.ok(shareFlightMatch, ".share-flight defines z-index");
+  assert.ok(toastMatch, ".toast-container defines z-index");
+
+  const shareFlightZ = Number(shareFlightMatch[1]);
+  const toastZ = Number(toastMatch[1]);
+  const overlayZs = [
+    Number(dropdownContentMatch[1]),
+    Number(dropdownSubMatch[1]),
+    Number(popoverMatch[1]),
+    Number(emojiMatch[1]),
+  ];
+
+  assert.equal(antModalZ, 70);
+  assert.equal(dialogZ, 80);
+  assert.equal(shareFlightZ, 120);
+  assert.equal(toastZ, 9999);
+  for (const z of overlayZs) {
+    assert.ok(z > antModalZ, `overlay z-index ${z} must exceed AntModal (${antModalZ})`);
+    assert.ok(z > dialogZ, `overlay z-index ${z} must exceed Dialog (${dialogZ})`);
+    assert.ok(z < shareFlightZ, `overlay z-index ${z} must sit below ShareFlightOverlay (${shareFlightZ})`);
+    assert.ok(z < toastZ, `overlay z-index ${z} must sit below .toast-container (${toastZ})`);
+  }
+});
+
+test("PR #248 Suggestions #6, #9, #10: reduced-motion comment sheet, Guest 404 h1, locale-aware formatting, and CSS/dead-code hygiene", () => {
+  const globals = read("../src/app/globals.css");
+  const legacy = read("../src/app/legacy-layout.css");
+  const notFound = read("../src/app/not-found.tsx");
+  const socialProvider = read("../src/components/social-provider.tsx");
+  const adaptersTs = read("../src/lib/adapters.ts");
+  const fanpageApiTs = read("../src/lib/fanpage-api.ts");
+  const fanpageAdminsTsx = read("../src/components/fanpage-admins-panel.tsx");
+
+  // Suggestion #6: .comment-side-sheet animation rules do not use !important so prefers-reduced-motion overrides cleanly
+  assert.doesNotMatch(globals, /commentSheetSlide(?:In|Out)(?:Right|Up|Down)[^;]*!important/);
+
+  // Suggestion #9: Guest 404 renders <h1>
+  assert.match(notFound, /<h1>\{isEn \? "Page not found" : "Không tìm thấy trang này"\}<\/h1>/);
+
+  // Suggestion #10: duplicate 420px post-actions-footer rule removed from legacy-layout.css
+  assert.doesNotMatch(legacy, /@media\s*\(max-width:\s*420px\)\s*\{\s*\.post-actions-footer/);
+
+  // Suggestion #10: no hardcoded toLocaleString("vi") in social-provider.tsx or adapters.ts
+  assert.doesNotMatch(socialProvider, /toLocaleString\(\s*["']vi["']\s*\)/);
+  assert.doesNotMatch(adaptersTs, /toLocaleString\(\s*["']vi["']\s*\)/);
+
+  // Suggestion #10: dead fanpage exports removed & fanpage role labels localized
+  assert.doesNotMatch(fanpageApiTs, /function\s+(?:updateFanpage|deleteFanpage)\s*\(/);
+  assert.match(fanpageAdminsTsx, /t\("fanpage\.roleAdmin"\)/);
+  assert.match(fanpageAdminsTsx, /t\("fanpage\.roleEditor"\)/);
+});

@@ -313,3 +313,99 @@ export function SecureVideo({
     </>
   );
 }
+
+export function SecureAudio({
+  src,
+  allowAnonymous = false,
+  ...props
+}: Omit<ComponentProps<"audio">, "src"> & { src: string; allowAnonymous?: boolean }) {
+  const source = useMediaSource(src, allowAnonymous, "Không tải được tệp âm thanh.");
+  return (
+    <>
+      <audio {...props} src={source.url} aria-busy={(!source.url && !source.error) || undefined} />
+      {source.error && (
+        <span className="media-error text-xs" role="status">
+          {source.error}
+        </span>
+      )}
+    </>
+  );
+}
+
+export function SecureAttachmentLink({
+  src,
+  fileName,
+  label,
+  allowAnonymous = false,
+  className,
+}: {
+  src: string;
+  fileName: string;
+  label: string;
+  allowAnonymous?: boolean;
+  className?: string;
+}) {
+  const [downloading, setDownloading] = useState(false);
+  const [error, setError] = useState("");
+  const protectedMedia = src.startsWith("/api/media/");
+
+  async function handleDownload() {
+    if (downloading) return;
+    setError("");
+    if (!protectedMedia) {
+      if (typeof document !== "undefined") {
+        const anchor = document.createElement("a");
+        anchor.href = src;
+        anchor.download = fileName;
+        anchor.rel = "noopener noreferrer";
+        anchor.target = "_blank";
+        anchor.click();
+      }
+      return;
+    }
+    setDownloading(true);
+    try {
+      const blob = await api.requestBlob(src, {
+        anonymous: allowAnonymous && !api.getSession(),
+      });
+      const objectUrl = URL.createObjectURL(blob);
+      try {
+        const anchor = document.createElement("a");
+        anchor.href = objectUrl;
+        anchor.download = fileName;
+        document.body.appendChild(anchor);
+        anchor.click();
+        anchor.remove();
+      } finally {
+        setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+      }
+    } catch (cause) {
+      setError(sanitizeUiError(cause, "Không thể tải tệp đính kèm."));
+    } finally {
+      setDownloading(false);
+    }
+  }
+
+  return (
+    <div className="inline-flex flex-col gap-1" data-testid="chat-document-attachment">
+      <button
+        type="button"
+        onClick={() => void handleDownload()}
+        disabled={downloading}
+        className={
+          className ??
+          "inline-flex items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-3 py-2 text-xs font-semibold text-[var(--text-main)] hover:border-[var(--border-accent)] cursor-pointer disabled:opacity-60"
+        }
+        aria-busy={downloading || undefined}
+      >
+        <span className="truncate max-w-[200px]">{fileName}</span>
+        <span className="shrink-0 opacity-75">{downloading ? "…" : label}</span>
+      </button>
+      {error && (
+        <span className="media-error text-xs" role="status">
+          {error}
+        </span>
+      )}
+    </div>
+  );
+}
