@@ -31,6 +31,7 @@ class Output:
     question: str
     answer: str
     results: list[ToolResult]
+    tool_names: tuple[str, ...] = ()
     blocked: bool = False
     stable_answer: str | None = None
 
@@ -41,7 +42,7 @@ class Output:
 
 class ScopeAndLeakGuard(Handler[Output]):
     async def handle(self, context: Output) -> None:
-        if (refusal := check_output_guardrail(context.question, context.answer)) is not None:
+        if (refusal := check_output_guardrail(context.question, context.answer, context.tool_names)) is not None:
             context.answer = refusal
             context.blocked = True
 

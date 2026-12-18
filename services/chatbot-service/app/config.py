@@ -33,9 +33,14 @@ class Settings(BaseSettings):
 
     gemini_api_key: SecretStr = SecretStr("")
     gemini_chat_model: str = "gemini-3.5-flash-lite"
+    gemini_fallback_model: str = "gemini-3.1-flash-lite"
     openai_api_key: SecretStr = SecretStr("")
     openai_chat_model: str = "gpt-4.1-mini"
     # USD per million prompt/completion tokens. Override for deployments using another model.
     chatbot_model_prices: dict[str, tuple[Price, Price]] = Field(
-        default_factory=lambda: {"gemini-3.5-flash-lite": (0.30, 2.50), "gpt-4.1-mini": (0.40, 1.60)}
+        default_factory=lambda: {
+            "gemini-3.5-flash-lite": (0.30, 2.50),
+            "gemini-3.1-flash-lite": (0.25, 1.50),
+            "gpt-4.1-mini": (0.40, 1.60),
+        }
     )

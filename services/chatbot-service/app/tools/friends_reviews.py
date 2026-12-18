@@ -18,7 +18,12 @@ class FriendsReviews(Command[FriendsReviewsArguments]):
         "Find places rated 4-5 stars by the caller's friends using only visible reviews. "
         "Use for questions about places friends liked or reviewed well. No area is required."
     )
-    status = "Đang tìm quán được bạn bè đánh giá cao..."
+    status = ("Đang tìm quán được bạn bè đánh giá cao...", "Finding places your friends rated highly...")
+    guidance = (
+        "Gọi ngay khi hỏi bạn bè đánh giá cao quán nào dù chưa có khu vực. NO_FRIENDS: người dùng chưa có bạn bè. "
+        "NO_FRIEND_REVIEWS: bạn bè chưa có đánh giá phù hợp. Được nêu số bạn đánh giá cao từ friendReviews.count. "
+        "Ví dụ: Bạn bè mình chấm cao quán nào? Where do my friends like to eat?"
+    )
     arguments = FriendsReviewsArguments
 
     def __init__(self, recommendations: RecommendationService) -> None:

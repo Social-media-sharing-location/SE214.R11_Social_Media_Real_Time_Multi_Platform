@@ -1,15 +1,18 @@
 """Write the location answers on the server, so the model cannot claim that it has no access to the location."""
 
 import re
+from typing import TYPE_CHECKING
 
 from app.safety.links import clean_label, place_reference
 from app.safety.text import fold
-from app.tools.my_location import MyLocationResult
+
+if TYPE_CHECKING:
+    from app.tools.my_location import MyLocationResult
 
 # Matches the folded "tim 1 vai trung tam mua sam" and "len lich". Skips "minh dang dung o quan nao".
 _WANTS_PLACES = re.compile(
     r"\b(tim|goi y|len lich|lap lich|lich trinh|an|uong|mua|ca phe|cafe|coffee|nha hang|cua hang|shop|"
-    r"find|search|suggest|plan|eat|drink|buy|restaurants?|stores?|malls?)\b"
+    r"find (?!my (?:current )?location)|search|suggest|plan|eat|drink|buy|restaurants?|stores?|malls?)\b"
 )
 
 
@@ -26,7 +29,7 @@ def _distance(meters: int, *, vietnamese: bool) -> str:
     return f"{kilometers.replace('.', ',') if vietnamese else kilometers} km"
 
 
-def location_answer(result: MyLocationResult, *, vietnamese: bool) -> str:
+def location_answer(result: "MyLocationResult", *, vietnamese: bool) -> str:
     if not result.places:
         return (
             "Mình đã lấy được vị trí của bạn, nhưng ứng dụng chưa có địa điểm nào trong vòng 30 km quanh đó."
@@ -51,14 +54,4 @@ def location_answer(result: MyLocationResult, *, vietnamese: bool) -> str:
         if vietnamese
         else f"You are around {area}, about {distance} from {place}. I estimate the area from the nearest place in the "
         "app, so it is not an exact address. Would you like places nearby or an outing starting from here?"
-    )
-
-
-def location_denied_answer(*, vietnamese: bool) -> str:
-    return (
-        "Mình chưa lấy được vị trí, vì trình duyệt đang chặn hoặc trả lời quá lâu. Bạn bấm biểu tượng ở đầu thanh "
-        "địa chỉ, cho phép Vị trí rồi hỏi lại nhé. Hoặc bạn cho mình biết tên quận, mình tìm ở đó luôn."
-        if vietnamese
-        else "I couldn't get your location, because the browser blocked it or took too long. Select the icon at the "
-        "start of the address bar, allow Location and ask again. Or tell me a district and I'll search there."
     )

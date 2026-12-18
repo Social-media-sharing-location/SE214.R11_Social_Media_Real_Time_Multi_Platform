@@ -7,16 +7,18 @@ Bước 3: Build options and report omissions.
 
 import asyncio
 import re
+import unicodedata
 from collections import Counter
 from dataclasses import dataclass
 from typing import Annotated
 
-from pydantic import Field, model_validator
+from pydantic import Field
 
 from app.clients.models import CategoryId
 from app.clients.post_service import PostService
 from app.clients.recommendation_service import RecommendationService
 from app.errors import DataUnavailableError
+from app.safety.text import fold
 from app.tools.base import Arguments, Command, PlaceFacts, ToolContext, ToolResult
 from app.tools.itinerary_result import Choice, ItineraryResult, Note, Stop
 from app.tools.itinerary_route import Candidate, Coordinates, route_options
@@ -51,12 +53,6 @@ class ItineraryArguments(Arguments):
     left_out: list[Label] = Field(default_factory=list, alias="leftOut", max_length=6)
     budget_per_person: int | None = Field(default=None, alias="budgetPerPerson", gt=0)
 
-    @model_validator(mode="after")
-    def has_start(self) -> "ItineraryArguments":
-        if not self.area_id and not self.near_me:
-            raise ValueError("areaId or nearMe is required")
-        return self
-
 
 @dataclass(frozen=True)
 class _Activity:
@@ -72,6 +68,14 @@ class _Activity:
 _UNSUPPORTED = re.compile(
     r"\b(xem phim|rạp|karaoke|hát|công viên|đá bóng|đá banh|bơi|bowling|bida|bi-a|gym|bảo tàng|sở thú|cầu lông|"
     r"movie|cinema|park|football|soccer|swim|swimming|museum|zoo)\b"
+)
+_MOVIE_ACTIVITY = re.compile(r"\b(?:xem phim|watch (?:a |the )?movie|go to (?:the )?cinema)\b")
+# FR-14: explicit action phrases let us recover a dropped stop without guessing from a place name.
+_EXPLICIT_ACTIVITY = re.compile(
+    r"\b(?:xem phim|hat karaoke|da bong|da banh|di boi|watch (?:a |the )?movie|"
+    r"hoc bai|uong (?:ca phe|tra(?: sua)?)|di ca phe|ca phe(?: sang| toi)?|"
+    r"an (?:sang|trua|toi|vat)|mua (?:quan ao|ao|vay|sam)|"
+    r"(?:get|drink|have) coffee|(?:eat|have) (?:breakfast|lunch|dinner)|shop for clothes)\b"
 )
 # Eating and drinking belong to the app's own categories: "uống trà" that found no slot is left out, not unsupported.
 _FOOD_OR_DRINK = re.compile(r"\b(ăn|uống|trà|eat|drink|tea)\b")
@@ -92,9 +96,9 @@ def _split_stops(arguments: ItineraryArguments) -> tuple[list[StopArguments], li
     listed = {label.casefold() for label in unsupported}
     for stop in arguments.stops:
         label = stop.activity.casefold()
-        if infer_category_from_question(label) == stop.category_id:
+        if _activity_category(label) == stop.category_id and not _MOVIE_ACTIVITY.search(fold(label)):
             stops.append(stop.model_copy(update={"named": True}))
-        elif label in listed or _UNSUPPORTED.search(label):
+        elif label in listed or _UNSUPPORTED.search(label) or _MOVIE_ACTIVITY.search(fold(label)):
             # "ra công viên" repeats the listed "công viên".
             if not any(known in label or label in known for known in listed):
                 unsupported.append(stop.activity)
@@ -102,6 +106,64 @@ def _split_stops(arguments: ItineraryArguments) -> tuple[list[StopArguments], li
         else:
             stops.append(stop)
     return stops, unsupported, left_out
+
+
+def _activity_category(label: str) -> CategoryId | None:
+    if category := infer_category_from_question(label):
+        return category
+    phrase = fold(label)
+    if phrase in {"hoc bai", "uong tra"}:
+        return "cafe"
+    if phrase == "shop for clothes":
+        return "fashion-store"
+    return "restaurant-food" if phrase in {"have breakfast", "eat breakfast"} else None
+
+
+def _restore_activities(
+    stops: list[StopArguments], unsupported: list[str], question: str
+) -> tuple[list[StopArguments], list[str], list[str]]:
+    # Folding preserves offsets for Vietnamese composed text, so keep the user's spelling in the plan.
+    normalized = unicodedata.normalize("NFC", question)
+    text = "".join(fold(char) if not char.isspace() else char for char in normalized)
+    if len(text) != len(normalized):
+        return stops, unsupported, []
+    matches = list(_EXPLICIT_ACTIVITY.finditer(text))
+    if not matches:
+        return stops, unsupported, []
+    # Match by category in user order, preserving a mapped stop's label and time. A repeated category uses a new slot.
+    remaining = list(stops)
+    ordered: list[StopArguments] = []
+    missing_slots: list[str] = []
+    for index, match in enumerate(matches):
+        label = normalized[match.start() : match.end()]
+        phrase = match[0]
+        if _MOVIE_ACTIVITY.search(phrase) or phrase in {"hat karaoke", "da bong", "da banh", "di boi"}:
+            if not any(phrase in fold(item) or fold(item) in phrase for item in unsupported):
+                unsupported.append(label)
+            continue
+        category = _activity_category(label)
+        if category is None:
+            continue
+        if index >= 4:
+            missing_slots.append(label)
+            continue
+        # Keep a later "cà phê tối" stop for that phrase when "cà phê sáng" was omitted.
+        later = [activity[0] for activity in matches[index + 1 :]]
+        same_category = [stop for stop in remaining if stop.category_id == category]
+        candidate = next((stop for stop in same_category if phrase in fold(stop.activity)), None)
+        if candidate is None:
+            candidate = next(
+                (stop for stop in same_category if not any(item in fold(stop.activity) for item in later)), None
+            )
+        if candidate is not None:
+            remaining.remove(candidate)
+        ordered.append(candidate or StopArguments(categoryId=category, activity=label, named=True))
+    # Keep the model's ordering for intact plans. Reorder only where an explicit stop had to be restored.
+    repaired = len(ordered) + len(remaining) > len(stops)
+    if not repaired:
+        return stops, unsupported, missing_slots
+    merged = ordered + remaining
+    return merged[:4], unsupported, [*missing_slots, *(stop.activity for stop in merged[4:])]
 
 
 def _activities(stops: list[StopArguments], *, vietnamese: bool) -> tuple[list[_Activity], list[str]]:
@@ -159,12 +221,41 @@ class PlanItinerary(Command[ItineraryArguments]):
         "Omit unsupported activities from stops and list them in unsupported. "
         "List activities after the first four in leftOut and pass a stated per-person VND budget as budgetPerPerson."
     )
-    status = "Đang lên lịch đi chơi..."
+    status = ("Đang lên lịch đi chơi...", "Planning your outing...")
+    guidance = (
+        "Gọi ngay khi cần lên lịch đi chơi, kể cả khi chưa có hoạt động (stops=[]). "
+        "Dùng nearMe=true nếu người dùng muốn xuất phát từ vị trí hiện tại hoặc chưa nêu khu vực "
+        '(ví dụ "lên lịch đi chơi với bạn thân"). Dùng areaId nếu có khu vực, và gửi cả hai nếu có cả hai ý. '
+        "Nếu nhận UNKNOWN_OR_AMBIGUOUS_AREA, hỏi lại khu vực bằng một câu ngắn.\n"
+        "- Giữ thứ tự người dùng nêu. Trong bốn hoạt động đầu, ánh xạ học bài, cà phê hoặc uống trà thành cafe, "
+        "ăn uống thành restaurant-food, mua quần áo thành fashion-store. "
+        "Đặt named=true nếu người dùng nêu rõ loại địa điểm hoặc hoạt động, "
+        "named=false cho mong muốn chung như thư giãn ở chỗ mát. Liệt kê hoạt động ngoài ba nhóm "
+        "(xem phim, karaoke, công viên, đá bóng, bơi) trong unsupported và không ánh xạ chúng vào stops. "
+        "Nếu có hơn bốn hoạt động, liệt kê phần còn lại trong leftOut. Mỗi danh sách ghi tối đa sáu nhãn ngắn.\n"
+        "- Truyền time theo HH:MM khi người dùng nêu giờ và budgetPerPerson bằng số nguyên VND khi có ngân sách "
+        "mỗi người cho cả buổi. Giữ nguyên các lựa chọn và lưu ý do công cụ trả về.\n"
+        "Ví dụ: Lập lịch đi cà phê rồi xem phim; Plan an outing in District 1."
+    )
+    intent = re.compile(
+        r"\b(?:(?:len|lap|xep|sap xep|tao|goi y) (?:giup minh )?(?:mot )?lich (?:trinh|di choi)|"
+        r"(?:len|lap|xep|sap|sap xep|tao) (?:\w+ ){0,3}?(?:lich|ke hoach|plan|keo) "
+        r"(?:\w+ ){0,2}?di (?:choi|an|uong|ca phe)|"
+        r"(?:plan|make|build|suggest) (?:me |us )?(?:an? |the |my |our )?(?:(?:half|full)[- ]day )?"
+        r"(?:outing|itinerary|day out))\b"
+    )
     arguments = ItineraryArguments
 
     def __init__(self, post: PostService, recommendations: RecommendationService) -> None:
         self._post = post
         self._recommendations = recommendations
+
+    def prepare_arguments(self, raw: object, question: str) -> object:
+        if not isinstance(raw, dict):
+            return raw
+        if raw.get("areaId") is None and ("nearMe" not in raw or raw["nearMe"] is False):
+            return {**raw, "nearMe": True}
+        return raw
 
     async def run(self, context: ToolContext, arguments: ItineraryArguments) -> ToolResult:
         # Bước 1: Reuse the area matcher so the display name comes from the catalog.
@@ -177,6 +268,9 @@ class PlanItinerary(Command[ItineraryArguments]):
             if area is None:
                 return ToolResult(error="UNKNOWN_OR_AMBIGUOUS_AREA")
         supported, unsupported, misfiled = _split_stops(arguments)
+        supported, unsupported, missing_slots = _restore_activities(
+            supported, unsupported, context.question if self.intent.search(fold(context.question)) else ""
+        )
         activities, no_slot = _activities(supported, vietnamese=context.vietnamese)
 
         # Bước 2: Fetch each category once, even for repeated named stops.
@@ -210,8 +304,8 @@ class PlanItinerary(Command[ItineraryArguments]):
         budget_not_met = [stop.activity for stop in stops if by_category[stop.category_id].budget_not_met]
         no_place = [stop.activity for stop in stops if not stop.choices]
         notes = [
-            Note("UNSUPPORTED_ACTIVITY", unsupported),
-            Note("LEFT_OUT", [*no_slot, *misfiled, *arguments.left_out]),
+            Note("UNSUPPORTED_ACTIVITY", unsupported[:6]),
+            Note("LEFT_OUT", list(dict.fromkeys([*no_slot, *misfiled, *arguments.left_out, *missing_slots]))[:6]),
             Note("BUDGET_NOT_MET", budget_not_met),
             Note("NO_PLACE", no_place),
         ]

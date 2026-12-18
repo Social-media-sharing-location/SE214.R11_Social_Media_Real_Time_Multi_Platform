@@ -69,6 +69,7 @@ def frame(event, data):
 
 class ParallelTools(ToolRegistry):
     def __init__(self):
+        super().__init__()
         self.first_started = asyncio.Event()
         self.second_finished = asyncio.Event()
         self.finished = []
@@ -77,7 +78,7 @@ class ParallelTools(ToolRegistry):
     def specs(self):
         return [ToolSpec("first", "", {}), ToolSpec("second", "", {})]
 
-    def status(self, name):
+    def status(self, name, vietnamese=True):
         return name
 
     async def execute(self, call, caller):
@@ -312,7 +313,7 @@ class StreamFake(FakeChat):
         self.chunks = chunks
         self.terminal = terminal
 
-    async def stream(self, messages, tools, state):
+    async def stream(self, messages, tools, state, choice=None):
         self.requests.append((list(messages), list(tools)))
         for chunk in self.chunks:
             yield chunk
@@ -351,7 +352,7 @@ def test_open_link_holds_its_sentence_and_closed_unknown_link_streams_as_plain_t
         chunks = ["Quán yên tĩnh. Thử [Mây. ", "Học nhóm](/places/unknown). "]
 
         class ControlledLink(StreamFake):
-            async def stream(self, messages, tools, state):
+            async def stream(self, messages, tools, state, choice=None):
                 for chunk in self.chunks:
                     yield chunk
                 await finish.wait()
@@ -369,7 +370,7 @@ def test_open_link_holds_its_sentence_and_closed_unknown_link_streams_as_plain_t
 
 def test_table_waits_for_the_final_validation():
     class BufferedMarkup(StreamFake):
-        async def stream(self, messages, tools, state):
+        async def stream(self, messages, tools, state, choice=None):
             for chunk in self.chunks:
                 yield chunk
                 assert not state.released

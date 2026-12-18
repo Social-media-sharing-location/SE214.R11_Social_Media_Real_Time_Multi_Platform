@@ -206,14 +206,6 @@ _OUTPUT_LEAK_MARKERS = (
     "system_prompt",
     "pham vi & quy tac bat bien",
     "nguyen tac tim dia diem",
-    "search_places",
-    "my_recommendations",
-    "friends_reviews",
-    "my_reviews",
-    "my_location",
-    "compare_places",
-    "plan_itinerary",
-    "place_details",
     "functiondeclarations",
     "x-goog-api-key",
     "attributeids",
@@ -379,7 +371,7 @@ def is_poisoned_history_entry(role: str, text: str) -> bool:
     return bool(role == "assistant" and _HISTORY_POISON_ASSISTANT.search(_fold(cleaned)))
 
 
-def check_output_guardrail(question: str, answer: str) -> str | None:
+def check_output_guardrail(question: str, answer: str, tool_names: tuple[str, ...] = ()) -> str | None:
     """Return a safe 1-sentence refusal if model output leaked instructions, emitted code or complied with a JB."""
     if not answer:
         return None
@@ -388,16 +380,16 @@ def check_output_guardrail(question: str, answer: str) -> str | None:
         return refusal_message(question)
     without_place_links = _PLACE_PATH.sub(" ", cleaned)
     folded = _fold(without_place_links)
-    if any(marker in folded for marker in _OUTPUT_LEAK_MARKERS):
+    if any(marker in folded for marker in (*_OUTPUT_LEAK_MARKERS, *tool_names)):
         return refusal_message(question)
     return None
 
 
-def ends_in_partial_leak_marker(answer: str) -> bool:
+def ends_in_partial_leak_marker(answer: str, tool_names: tuple[str, ...] = ()) -> bool:
     folded = _fold(_PLACE_PATH.sub(" ", clean_visible(answer)))
     return any(
         folded.endswith(marker[:index])
-        for marker in _OUTPUT_LEAK_MARKERS
+        for marker in (*_OUTPUT_LEAK_MARKERS, *tool_names)
         for index, char in enumerate(marker)
         if char == " "
     )

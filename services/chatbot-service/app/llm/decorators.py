@@ -1,12 +1,18 @@
-"""LLM · Decorators · wrap each chat call with retry, fallback and usage logging."""
+"""LLM · Decorators · wrap each provider step.
+
+Bước 1: Retry transient failures while no text has been released.
+Bước 2: Fall back to the next provider when needed and remember primary outages.
+Bước 3: Log token usage and estimated cost.
+"""
 
 import asyncio
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import aclosing
 from dataclasses import replace
+from time import monotonic
 
-from app.llm.base import ChatModel, Message, ProviderError, Reply, StreamEvent, StreamState, ToolSpec
+from app.llm.base import ChatModel, Message, ProviderError, Reply, StreamEvent, StreamState, ToolChoice, ToolSpec
 
 log = logging.getLogger(__name__)
 MAX_RETRY_WAIT = 8
@@ -20,16 +26,18 @@ class Retry:
         *,
         attempts: int = 3,
         delay: float = 1,
+        retry_timeouts: bool = True,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         self._model = model
         self._attempts = max(1, attempts)
         self._delay = delay
+        self._retry_timeouts = retry_timeouts
         self._sleep = sleep
 
-    async def chat(self, messages: list[Message], tools: list[ToolSpec]) -> Reply:
+    async def chat(self, messages: list[Message], tools: list[ToolSpec], choice: ToolChoice = None) -> Reply:
         async def once():
-            yield await self._model.chat(messages, tools)
+            yield await self._model.chat(messages, tools, choice=choice)
 
         async with aclosing(self._retry(once, StreamState())) as events:
             async for event in events:
@@ -37,8 +45,10 @@ class Retry:
                     return event
         raise ProviderError()
 
-    def stream(self, messages: list[Message], tools: list[ToolSpec], state: StreamState) -> AsyncIterator[StreamEvent]:
-        return self._retry(lambda: self._model.stream(messages, tools, state), state)
+    def stream(
+        self, messages: list[Message], tools: list[ToolSpec], state: StreamState, choice: ToolChoice = None
+    ) -> AsyncIterator[StreamEvent]:
+        return self._retry(lambda: self._model.stream(messages, tools, state, choice=choice), state)
 
     async def _retry(
         self, run: Callable[[], AsyncIterator[StreamEvent]], state: StreamState
@@ -51,7 +61,14 @@ class Retry:
                         yield event
                 return
             except ProviderError as failure:
-                if state.released or not failure.transient or remaining_wait <= 0 or attempt + 1 == self._attempts:
+                if (
+                    state.released
+                    or failure.daily_quota
+                    or (failure.timed_out and not self._retry_timeouts)
+                    or not failure.transient
+                    or remaining_wait <= 0
+                    or attempt + 1 == self._attempts
+                ):
                     raise
                 delay = failure.retry_after
                 if delay is None:
@@ -64,38 +81,56 @@ class Retry:
 
 
 class Fallback:
-    def __init__(self, primary: ChatModel, secondary: ChatModel) -> None:
-        self._primary = primary
-        self._secondary = secondary
+    def __init__(
+        self,
+        primary: ChatModel,
+        secondary: ChatModel,
+        *alternatives: ChatModel,
+        cooldown: float = 0,
+        clock: Callable[[], float] = monotonic,
+    ) -> None:
+        self._models = (primary, secondary, *alternatives)
+        self._cooldown = cooldown
+        self._clock = clock
+        self._skip_primary_until = float("-inf")
 
-    async def chat(self, messages: list[Message], tools: list[ToolSpec]) -> Reply:
-        # Stay with the secondary if it already issued a tool call. The primary may require its own signed calls.
-        if not any(message.from_fallback for message in messages):
+    def _start(self, messages: list[Message]) -> int:
+        # Keep a turn on the provider that issued its signed tool call whenever that provider is available.
+        previous = max((message.provider_index for message in messages if message.calls), default=0)
+        return max(previous, int(self._clock() < self._skip_primary_until))
+
+    def _failed(self, index: int, failure: ProviderError) -> None:
+        status = failure.status_code or 0
+        if index == 0 and (status == 429 or 500 <= status < 600 or failure.timed_out):
+            self._skip_primary_until = self._clock() + self._cooldown
+
+    async def chat(self, messages: list[Message], tools: list[ToolSpec], choice: ToolChoice = None) -> Reply:
+        for index in range(self._start(messages), len(self._models)):
             try:
-                return await self._primary.chat(messages, tools)
-            except ProviderError:
-                pass
-        reply = await self._secondary.chat(messages, tools)
-        return replace(reply, message=replace(reply.message, from_fallback=True))
+                reply = await self._models[index].chat(messages, tools, choice=choice)
+                return replace(reply, message=replace(reply.message, provider_index=index))
+            except ProviderError as failure:
+                self._failed(index, failure)
+                if index == len(self._models) - 1:
+                    raise
+        raise ProviderError()
 
     async def stream(
-        self, messages: list[Message], tools: list[ToolSpec], state: StreamState
+        self, messages: list[Message], tools: list[ToolSpec], state: StreamState, choice: ToolChoice = None
     ) -> AsyncIterator[StreamEvent]:
-        if not any(message.from_fallback for message in messages):
+        for index in range(self._start(messages), len(self._models)):
             try:
-                async with aclosing(self._primary.stream(messages, tools, state)) as events:
+                async with aclosing(self._models[index].stream(messages, tools, state, choice=choice)) as events:
                     async for event in events:
+                        if isinstance(event, Reply):
+                            event = replace(event, message=replace(event.message, provider_index=index))
                         yield event
                 return
-            except ProviderError:
-                if state.released:
+            except ProviderError as failure:
+                self._failed(index, failure)
+                if state.released or index == len(self._models) - 1:
                     raise
                 yield None
-        async with aclosing(self._secondary.stream(messages, tools, state)) as events:
-            async for event in events:
-                if isinstance(event, Reply):
-                    event = replace(event, message=replace(event.message, from_fallback=True))
-                yield event
 
 
 class CostTracking:
@@ -103,15 +138,15 @@ class CostTracking:
         self._model = model
         self._prices = prices
 
-    async def chat(self, messages: list[Message], tools: list[ToolSpec]) -> Reply:
-        reply = await self._model.chat(messages, tools)
+    async def chat(self, messages: list[Message], tools: list[ToolSpec], choice: ToolChoice = None) -> Reply:
+        reply = await self._model.chat(messages, tools, choice=choice)
         self._record(reply)
         return reply
 
     async def stream(
-        self, messages: list[Message], tools: list[ToolSpec], state: StreamState
+        self, messages: list[Message], tools: list[ToolSpec], state: StreamState, choice: ToolChoice = None
     ) -> AsyncIterator[StreamEvent]:
-        async with aclosing(self._model.stream(messages, tools, state)) as events:
+        async with aclosing(self._model.stream(messages, tools, state, choice=choice)) as events:
             async for event in events:
                 if isinstance(event, Reply):
                     self._record(event)

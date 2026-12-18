@@ -6,6 +6,7 @@ from typing import Any, Literal
 
 from app.clients.models import CategoryId
 from app.tools.base import PlaceFacts, ToolResult
+from app.tools.itinerary_answer import itinerary_answer
 from app.tools.itinerary_route import Coordinates, Option
 
 type NoteCode = Literal["UNSUPPORTED_ACTIVITY", "LEFT_OUT", "BUDGET_NOT_MET", "NO_PLACE"]
@@ -76,6 +77,9 @@ class ItineraryResult(ToolResult):
             "options": [{"kind": option.kind, "placeIds": list(option.place_ids)} for option in self.options],
             "notes": [{"code": note.code, "items": note.items} for note in self.notes],
         }
+
+    def final_answer(self, vietnamese: bool, question: str) -> str:
+        return itinerary_answer(self, vietnamese=vietnamese)
 
     def model_text(self) -> str:
         return json.dumps({"itinerary": self._payload(for_model=True)}, ensure_ascii=False)

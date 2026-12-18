@@ -5,7 +5,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from app.clients.http import ServiceReader
-from app.clients.models import CategoryId, Count, Place, Rating, Review, ServiceData, parse
+from app.clients.models import CategoryId, Count, Identifier, Place, Rating, Review, ServiceData, parse
 
 Intent = Literal["study", "date", "quick", "chill"]
 
@@ -16,9 +16,29 @@ class Aspect(ServiceData):
     complaint_count: Count
 
 
+class RecommendedPlace(Place):
+    short_reason: str = Field(default="", max_length=500)
+    reasons: list[str] = Field(default_factory=list)
+
+
 class RecommendationReply(ServiceData):
-    items: list[Place]
+    items: list[RecommendedPlace]
     cold_start: bool = False
+
+
+class CategoryShare(ServiceData):
+    category_id: Identifier
+    share: float = Field(ge=0, le=1)
+
+
+class TasteReply(ServiceData):
+    total_reviews: Count
+    category_mix: list[CategoryShare]
+    aspects: list["_TasteAspect"]
+
+
+class _TasteAspect(ServiceData):
+    label: str = Field(max_length=255)
 
 
 class _Aspects(BaseModel):
@@ -45,18 +65,6 @@ class RecommendationService:
     def __init__(self, reader: ServiceReader) -> None:
         self._reader = reader
 
-    async def recommendations(
-        self,
-        caller: str,
-        intent: Intent | None = None,
-        *,
-        category_id: CategoryId | None = None,
-        place_ids: list[str] | None = None,
-        limit: int = 6,
-    ) -> list[Place]:
-        reply = await self.ranked_places(caller, intent, category_id=category_id, place_ids=place_ids, limit=limit)
-        return reply.items
-
     async def ranked_places(
         self,
         caller: str,
@@ -65,9 +73,12 @@ class RecommendationService:
         category_id: CategoryId | None = None,
         place_ids: list[str] | None = None,
         limit: int = 6,
+        locale: Literal["vi", "en"] = "vi",
     ) -> RecommendationReply:
         # Rank with stored evidence: analysing new reviews here would make the user wait and spend the chat's AI quota.
         params = {"storedOnly": "true"}
+        if locale != "vi":
+            params["locale"] = locale
         if intent:
             params["intent"] = intent
         if category_id is not None:
@@ -77,6 +88,10 @@ class RecommendationService:
         data = await self._reader.get("/api/recommendations", caller, limit=limit, **params)
         reply = parse(RecommendationReply, data)
         return reply.model_copy(update={"items": reply.items[:limit]})
+
+    async def taste(self, caller: str) -> TasteReply:
+        data = await self._reader.get("/api/recommendations/me/taste", caller, storedOnly="true")
+        return parse(TasteReply, data)
 
     async def aspects(self, caller: str, place_id: str) -> list[Aspect]:
         data = await self._reader.get(f"/internal/recommendations/places/{place_id}/aspects", caller)

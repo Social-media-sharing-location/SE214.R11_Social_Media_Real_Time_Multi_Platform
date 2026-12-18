@@ -8,6 +8,8 @@ from dataclasses import dataclass
 
 from app.clients.post_service import PostService
 from app.tools.base import Arguments, Command, PlaceFacts, ToolContext, ToolResult
+from app.tools.intents import current_location_intent
+from app.tools.location_answer import asks_for_more_than_location, location_answer
 from app.tools.nearby import nearby_places
 
 # Beyond this distance the nearest place says little about the user's own area, so no area is named.
@@ -24,6 +26,14 @@ class MyLocationResult(ToolResult):
     # Set only when the nearest place is within 3 km: 150 m from a café in Quận 1 gives "Quận 1", 9 km gives None.
     area_name: str | None = None
 
+    def final_answer(self, vietnamese: bool, question: str) -> str | None:
+        if asks_for_more_than_location(question):
+            return None
+        return location_answer(self, vietnamese=vietnamese)
+
+    def emits_event(self, *, standalone: bool) -> bool:
+        return standalone
+
 
 class MyLocation(Command[MyLocationArguments]):
     name = "my_location"
@@ -32,7 +42,12 @@ class MyLocation(Command[MyLocationArguments]):
         "Use when they ask where they are, which district they are in, or ask you to get or check their location "
         "without asking for a kind of place. The app asks for permission by itself."
     )
-    status = "Đang xem vị trí của bạn..."
+    status = ("Đang xem vị trí của bạn...", "Checking your location...")
+    guidance = (
+        "Dùng khi hỏi đang ở đâu, quận nào hoặc yêu cầu xem vị trí mà không tìm quán. Ứng dụng tự xin quyền, "
+        "nên luôn gọi trước khi kết luận về quyền truy cập. Ví dụ: ktra giùm mình đang ở đâu; Get my location."
+    )
+    intent = current_location_intent()
     arguments = MyLocationArguments
 
     def __init__(self, post: PostService) -> None:

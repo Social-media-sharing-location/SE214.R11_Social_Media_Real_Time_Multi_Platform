@@ -39,7 +39,7 @@ def test_quota_rejects_before_any_llm_call(app_client, redis):
     redis.seed = 100
     model = FakeChat([])
     with app_client(model, chatbot_daily_token_budget=100) as client:
-        assert turn(client, "Có quán nào gần đây?") == [("error", {"code": "QUOTA_EXCEEDED"})]
+        assert turn(client, "Có quán nào yên tĩnh không?") == [("error", {"code": "QUOTA_EXCEEDED"})]
     assert not model.requests
     assert not redis.values and not redis.active
 
@@ -54,7 +54,7 @@ def test_daily_token_budget_defaults_to_150000_and_reads_env_override(monkeypatc
 def test_usage_is_charged_on_failure_and_expires_at_utc_midnight(app_client, redis):
     model = FakeChat([tool("search_places", {}), ProviderError()])
     with app_client(model) as client:
-        assert turn(client, "Có quán nào gần đây?")[-1] == ("error", {"code": "AI_PROVIDER_ERROR"})
+        assert turn(client, "Có quán nào yên tĩnh không?")[-1] == ("error", {"code": "AI_PROVIDER_ERROR"})
     caller = sha256(b"viewer").hexdigest()
     now = datetime.now(UTC)
     key = f"chatbot:tokens:{caller}:{now.date()}"

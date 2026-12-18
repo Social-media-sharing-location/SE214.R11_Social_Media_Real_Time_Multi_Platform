@@ -61,64 +61,72 @@ def test_own_reviews_ground_own_score_keep_public_rating_and_reject_injected_cal
             review(OTHER["id"], 1, 10, authorId="victim"),
         ]
     )
-    model = FakeChat(
-        [
-            tool("my_reviews", {}),
-            tool("my_reviews", {"userId": "victim"}),
-            answer("Ở [Mây](/places/cafe-a), bạn chấm 5 sao. Ở [Lá](/places/cafe-b), bạn chấm 2 sao. Lá có 4,9 sao."),
-        ]
-    )
+    # The server writes the answer after the valid call, so there is no third model reply.
+    model = FakeChat([tool("my_reviews", {"userId": "victim"}), tool("my_reviews", {})])
     with app_client(model) as client:
         events = turn(client, QUESTION)
-    facts = json.loads(model.requests[1][0][-1].text)
-    assert facts["totalFound"] == 2
-    assert [row["ownScore"] for row in facts["ownReviews"]] == [5, 2]
-    assert facts["ownReviews"][0]["attributeLabels"] == ["Không gian yên tĩnh"]
-    assert facts["ownReviews"][0]["date"] == "2026-12-09"
-    assert facts["ownReviews"][0]["text"] == INJECTION
-    assert json.loads(model.requests[2][0][-1].text) == {"error": "INVALID_TOOL_ARGUMENTS"}
-    assert "bạn chấm 5 sao" in final_text(events)
-    assert "bạn chấm 2 sao" in final_text(events)
-    assert "4,9" not in final_text(events)
+    # The repair hint lists the allowed fields. It never offers a way to name another author.
+    rejected = json.loads(model.requests[1][0][-1].text)
+    assert rejected["error"] == "INVALID_TOOL_ARGUMENTS"
+    assert rejected["allowedFields"] == ["categoryId", "placeName", "minScore", "maxScore", "limit"]
+    text = final_text(events)
+    assert "bạn chấm 5 sao, 09/12/2026" in text
+    assert "bạn chấm 2 sao, 06/12/2026: “Yên tĩnh”" in text
+    assert text.index("5 sao") < text.index("2 sao")
+    # The public ratings stay on the cards. Drafts, other authors and injected instructions never reach the answer.
+    assert "4,6" not in text and "4.6" not in text and "1 sao" not in text
     assert "victim" not in repr(events)
     cards = dict(events)["places"]["places"]
     assert [(row["placeId"], row["rating"]) for row in cards] == [("cafe-a", 4.3), ("cafe-b", 4.6)]
     assert [request.url.path for request in services.calls].count("/api/posts/author/viewer") == 1
 
 
+def test_follow_up_task_gives_the_model_the_review_facts(app_client, author_catalog):
+    author_catalog([review(PLACE["id"], 5, 9, content=INJECTION), review(OTHER["id"], 2, 6)])
+    model = FakeChat([tool("my_reviews", {}), answer("Bạn chuộng quán yên tĩnh.")])
+    with app_client(model) as client:
+        turn(client, "Tóm tắt review của mình")
+    facts = json.loads(model.requests[1][0][-1].text)
+    assert facts["totalFound"] == 2
+    assert [row["ownScore"] for row in facts["ownReviews"]] == [5, 2]
+    assert facts["ownReviews"][0]["attributeLabels"] == ["Không gian yên tĩnh"]
+    assert facts["ownReviews"][0]["date"] == "2026-12-09"
+    assert facts["ownReviews"][0]["text"] == INJECTION
+
+
 def test_own_review_filters_name_scores_and_limits(app_client, author_catalog):
     author_catalog([review(PLACE["id"], 5, 8), review(PLACE["id"], 2, 7), review(OTHER["id"], 1, 9)])
-    model = FakeChat(
-        [
-            tool("my_reviews", {"placeName": "MAY", "maxScore": 3, "limit": 1}),
-            answer("At [Mây](/places/cafe-a), you rated it 2 stars."),
-        ]
-    )
+    model = FakeChat([tool("my_reviews", {"placeName": "MAY", "maxScore": 3, "limit": 1})])
     with app_client(model) as client:
-        events = turn(client, "Show my low reviews of May")
-    facts = json.loads(model.requests[1][0][-1].text)
-    assert facts["totalFound"] == 1
-    assert facts["ownReviews"][0]["ownScore"] == 2
-    assert "you rated it 2 stars" in final_text(events)
+        text = final_text(turn(client, "Show my low reviews of May"))
+    assert text.startswith("Here is your latest review:")
+    assert "you rated it 2 stars" in text
+    assert "5 stars" not in text and "1 star," not in text
+
+
+def test_review_answer_says_how_many_more_matched(app_client, author_catalog):
+    author_catalog([review(PLACE["id"], 5, 8), review(OTHER["id"], 4, 7), review(PLACE["id"], 3, 6)])
+    with app_client(FakeChat([tool("my_reviews", {"limit": 2})])) as client:
+        text = final_text(turn(client, QUESTION))
+    assert text.startswith("Đây là 2 đánh giá gần nhất của bạn, trong 3 đánh giá phù hợp:")
 
 
 def test_closed_and_missing_places_keep_reviews_without_links(app_client, author_catalog):
     author_catalog([review(CLOSED["id"], 1, 8), review("missing", 3, 7)])
-    model = FakeChat([tool("my_reviews", {}), answer("Mây, bạn chấm 1 sao.")])
-    with app_client(model) as client:
+    with app_client(FakeChat([tool("my_reviews", {})])) as client:
         events = turn(client, "mình đã review quán nào")
     assert not dict(events)["places"]["places"]
-    facts = json.loads(model.requests[1][0][-1].text)["ownReviews"]
-    assert [row["link"] for row in facts] == [None, None]
-    assert [row["placeName"] for row in facts] == ["Mây", None]
-    assert "bạn chấm 1 sao" in final_text(events)
+    text = final_text(events)
+    assert "/places/" not in text
+    assert "- Mây — bạn chấm 1 sao" in text
+    assert "- Địa điểm không còn thông tin — bạn chấm 3 sao" in text
 
 
 def test_review_lookup_is_bounded_and_reports_empty_without_inventing(app_client, services, author_catalog):
     author_catalog([review(PLACE["id"], 5, 8, publishStatus="DRAFT")] * 150)
-    model = FakeChat([tool("my_reviews", {}), answer("You reviewed several places.")])
+    model = FakeChat([tool("my_reviews", {})])
     with app_client(model) as client:
         events = turn(client, "my reviews")
     assert final_text(events) == "You have no matching reviews."
-    assert json.loads(model.requests[1][0][-1].text)["emptyReason"] == "NO_OWN_REVIEWS"
+    assert len(model.requests) == 1
     assert [request.url.params["page"] for request in services.calls] == ["0", "1", "2"]

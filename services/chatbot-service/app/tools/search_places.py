@@ -2,12 +2,15 @@
 
 import re
 import unicodedata
+from typing import Any
 
 from pydantic import Field
 
 from app.clients.models import Area, CategoryId, Identifier, Rating
 from app.clients.post_service import PostService
+from app.safety.text import fold
 from app.tools.base import Arguments, Command, PlaceFacts, ToolContext, ToolResult
+from app.tools.intents import mentions_surroundings, nearby_search_intent
 from app.tools.nearby import nearby_places
 
 # Matches the separator in "quan-1". Skips the letters in "quan".
@@ -52,11 +55,28 @@ class SearchPlaces(Command[SearchArguments]):
         "For a quiet café or group study use categoryId=cafe and attributeIds=['quiet-space']; "
         "put the district in areaId and omit q unless searching for a name or address."
     )
-    status = "Đang tìm quán..."
+    status = ("Đang tìm quán...", "Finding places...")
+    guidance = (
+        "Tìm quán hoặc gợi ý chung thì gọi ngay, KHÔNG hỏi lại khu vực trước. Chỉ hỏi khu vực nếu không có kết quả. "
+        "Dùng nearMe=true khi tìm quanh người dùng, kể cả khi lịch sử nói chưa có quyền. Dùng areaId nếu có khu vực. "
+        'q chỉ là tên hoặc địa chỉ. Với quán yên tĩnh để học, dùng cafe và attributeIds=["quiet-space"]. '
+        "Với trung tâm mua sắm, dùng fashion-store, bỏ q nếu không có tên riêng, nói ứng dụng có cửa hàng thời trang "
+        "và chưa có trung tâm mua sắm. outsideRadius=true: nói kết quả ngoài bán kính. NO_PLACES_NEARBY: nói "
+        "chưa có dữ liệu quanh đây và hỏi khu vực. Dùng distanceMeters hoặc đổi sang km. "
+        "Ví dụ: Tìm quán gần vị trí của mình; Find a quiet café in Thủ Đức; Gợi ý chỗ nào chill chill."
+    )
+    intent = nearby_search_intent()
     arguments = SearchArguments
 
     def __init__(self, post: PostService) -> None:
         self._post = post
+
+    def prepare_arguments(self, raw: Any, question: str) -> Any:
+        # "tìm chỗ ăn gần mình" always searches around the user. A named area or venue keeps its own search.
+        unfiltered = isinstance(raw, dict) and not raw.get("areaId") and not raw.get("q")
+        if unfiltered and mentions_surroundings(fold(question)):
+            return {**raw, "nearMe": True}
+        return raw
 
     async def run(self, context: ToolContext, arguments: SearchArguments) -> ToolResult:
         if arguments.near_me and context.location is None:

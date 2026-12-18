@@ -20,7 +20,11 @@ class PlaceDetails(Command[DetailArguments]):
     description = (
         "Read a place by ID, its official rating and attributes, public AI aspects and recent visible reviews."
     )
-    status = "Đang xem thông tin quán..."
+    status = ("Đang xem thông tin quán...", "Checking place details...")
+    guidance = (
+        "Dùng cho thông tin hoặc đánh giá của một quán cụ thể. Không đoán danh tính người viết. "
+        "Ví dụ: Quán Mây ở đâu? What do people say about Lá?"
+    )
     arguments = DetailArguments
 
     def __init__(self, post: PostService, recommendations: RecommendationService) -> None:

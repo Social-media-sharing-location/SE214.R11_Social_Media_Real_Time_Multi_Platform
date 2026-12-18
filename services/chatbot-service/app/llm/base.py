@@ -40,7 +40,7 @@ class Message:
     calls: tuple[ToolCall, ...] = ()
     tool_call: ToolCall | None = None
     gemini_parts: tuple[dict[str, Any], ...] = ()
-    from_fallback: bool = False
+    provider_index: int = 0
 
 
 @dataclass(frozen=True)
@@ -61,13 +61,16 @@ class StreamState:
 type StreamEvent = str | Reply | None
 
 
+type ToolChoice = tuple[str, ...] | None
+
+
 class ChatModel(Protocol):
     """Strategy so the loop can use any provider with the same tool-message semantics."""
 
-    async def chat(self, messages: list[Message], tools: list[ToolSpec]) -> Reply: ...
+    async def chat(self, messages: list[Message], tools: list[ToolSpec], choice: ToolChoice = None) -> Reply: ...
 
     def stream(
-        self, messages: list[Message], tools: list[ToolSpec], state: StreamState
+        self, messages: list[Message], tools: list[ToolSpec], state: StreamState, choice: ToolChoice = None
     ) -> AsyncIterator[StreamEvent]: ...
 
 
@@ -82,9 +85,11 @@ class ProviderError(Exception):
         status_code: int | None = None,
         retry_after: float | None = None,
         timed_out: bool = False,
+        daily_quota: bool = False,
     ) -> None:
         self.transient = transient
         self.status_code = status_code
         self.retry_after = retry_after
         self.timed_out = timed_out
+        self.daily_quota = daily_quota
         super().__init__(message)

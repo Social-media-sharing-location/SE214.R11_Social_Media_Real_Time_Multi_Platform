@@ -20,14 +20,17 @@ For local direct calls, set `EUREKA_ENABLED=false` and supply
 `POST_SERVICE_URL`, `RECOMMENDATION_SERVICE_URL` and `USER_SERVICE_URL`.
 Health is available at `/actuator/health`.
 
-Gemini uses `GEMINI_CHAT_MODEL` (default `gemini-3.5-flash-lite`). Set
-`OPENAI_API_KEY` to enable fallback with `OPENAI_CHAT_MODEL` (default
-`gpt-4.1-mini`). `CHATBOT_MODEL_PRICES` maps model names to
+Gemini uses `GEMINI_CHAT_MODEL` (default `gemini-3.5-flash-lite`). On failure before text is released,
+`GEMINI_FALLBACK_MODEL` (default `gemini-3.1-flash-lite`) uses the same key, followed by OpenAI when
+`OPENAI_API_KEY` is configured. Set `GEMINI_FALLBACK_MODEL` to an empty value to disable that model.
+A daily quota error moves on immediately. When a primary rate limit, server error or timeout reaches fallback,
+the process skips the primary for five minutes. `OPENAI_CHAT_MODEL` defaults to `gpt-4.1-mini`.
+`CHATBOT_MODEL_PRICES` maps model names to
 `[prompt, completion]` USD per million tokens. Estimated cost uses the
 standard token rates. `CHATBOT_DAILY_TOKEN_BUDGET` defaults to 150,000 actual
 tokens per caller per UTC day. Each admitted call can finish before its
 reported token usage is available. Subsequent calls check the updated budget.
-[Gemini pricing](https://ai.google.dev/gemini-api/docs/pricing#gemini-3.5-flash-lite) ·
+[Gemini pricing](https://ai.google.dev/gemini-api/docs/pricing) ·
 [OpenAI GPT-4.1 mini pricing](https://developers.openai.com/api/docs/models/gpt-4.1-mini)
 
 ## Request and events
@@ -63,10 +66,10 @@ Modules can import peers and lower layers, including shared modules.
 
 - Bước 1. The gateway supplies the authenticated caller ID. The chat route validates the request envelope and checks model configuration.
 - Bước 2. The input chain checks message length, acquires the caller's Redis turn lease, checks quota and admits only recent, capped user and assistant text.
-- Bước 3. The agent checks the budget before each model step. If all four tool-enabled steps request tools, the agent makes a final call with tools disabled.
+- Bước 3. The agent checks budget before each model step. A clear intent can require a tool on the first call. If the first reply denies access, the agent holds that text and retries once with tools required. Later steps choose automatically. After four tool-enabled steps, the final call has tools disabled.
 - Bước 4. Tool Commands in a step run concurrently. The route sends their statuses before execution and forwards results in call order. Untrusted review text reaches the model only as bounded tool-result JSON, with author identity kept server-side (NFR-10).
 - Bước 5. The output chain verifies caller-visible place links and numeric claims, restores place references when needed and answers author questions from the BR-09 projection. Structured cards and tables carry ratings and review counts.
-- Bước 6. While location is unresolved, the route buffers progress and prose so a later tool can request location without emitting a partial answer. Requests with a location decision stream validated deltas as they become available. Redis records reported usage and releases the lease before `done`. A failed turn ends with an `error` code.
+- Bước 6. Statuses, cards and validated prose stream as they become available. If a tool requests location, the browser clears interim output and resubmits with the location decision. Redis records reported usage and releases the lease before `done`. A failed turn ends with an `error` code.
 
 | Pattern | Where | Why |
 | --- | --- | --- |
@@ -81,12 +84,26 @@ Modules can import peers and lower layers, including shared modules.
 | --- | --- |
 | `search_places` | Search caller-visible catalog places by area, category and other filters. |
 | `place_details` | Read verified facts and caller-visible reviews for one place. |
-| `my_recommendations` | Read the caller's personalized recommendations. |
+| `my_recommendations` | Suggest places the caller has not reviewed, with reasons and optional nearby or district filtering. |
+| `my_taste` | Explain the caller's preferences, category mix and review count using the stored profile. |
 | `friends_reviews` | Find places rated highly by the caller's friends. |
 | `my_location` | Estimate the caller's area from the nearest catalog place and show places nearby. The server writes the answer. |
 | `my_reviews` | Read the caller's published reviews by newest first, up to 3 pages of 50 and up to 10 returned matches. |
 | `compare_places` | Compare two to four places using verified facts. |
 | `plan_itinerary` | Rank catalog places and offer up to three routes by area or from the caller's current location. |
+
+A tool defines its schema, model guidance, bilingual status and optional intent in its Command. Register it in
+`app/main.py`. The registry supplies the guidance and leak markers. A `ToolResult` can write a standalone
+answer from verified facts or permission state. Invalid arguments report the schema field and allowed values.
+
+Nearby personalized recommendations use up to 50 catalog IDs within 5 km, or within 30 km when the inner radius
+is empty. Cards carry distances rounded to 50 m. With no reviews to learn from, the assistant explains that it
+uses community ratings. `my_taste` calls `GET /api/recommendations/me/taste?storedOnly=true` to use existing analyses.
+
+The server writes the answers of `my_location`, `my_taste`, `my_reviews`, `my_recommendations` and `plan_itinerary`
+from the stored facts, so stars, dates and reasons are never left out and the turn needs one model call. A question that
+also asks for a summary, a comparison or a plan goes back to the model with the same facts. `nearMe` follows the user's
+own words in `my_recommendations`, because a forced call makes the model guess it.
 
 `my_reviews` accepts `categoryId`, accent- and case-insensitive `placeName`,
 `minScore`, `maxScore` and `limit`. `totalFound` counts matches in the bounded
@@ -166,3 +183,27 @@ python -m pytest -q -m live
 Unit tests use scripted models, HTTP mock transports and an in-memory Redis
 fake. The optional live test calls Gemini with fake app data and requires
 `GEMINI_API_KEY`.
+
+
+## Demo accuracy / Độ chính xác khi demo
+
+From `services/chatbot-service` with test dependencies available and `GEMINI_API_KEY` in the environment:
+
+```sh
+python -m evaluation.run
+python -m evaluation.run --group itinerary --model gemini-3.1-flash-lite --repeat 2 --pause 4
+```
+
+The 71 cases run the actual agent and Gemini with fixed app-service and Redis fakes in process. No server is needed.
+The runner reenacts the browser location flow, checks tools, arguments, events and visible text, and writes
+`evaluation/REPORT.md`. It spaces Gemini requests by four seconds by default and stops on HTTP 429.
+A case usually uses one request for a server-written answer or two for a tool plus model prose. The location handshake
+typically adds one call. The bound is six per HTTP turn including the access retry, or twelve per case with a
+handshake. The expected run is roughly 113–124 requests if all tool choices succeed on their first try.
+Local scope refusals can use zero. Multiply by `--repeat` and the selected cases to budget the run.
+CI runs the checker offline. A bug reported by a user becomes a case.
+
+Chạy từ thư mục dịch vụ với các thư viện kiểm thử có sẵn và khóa Gemini trong biến môi trường. Bộ 71 ca chạy qua
+agent thật với dữ liệu giả cố định, mô phỏng cấp hoặc từ chối quyền vị trí và ghi tỷ lệ đạt vào báo cáo. Một ca
+thường dùng một đến hai yêu cầu Gemini, thêm một yêu cầu nếu cần xin vị trí. Mặc định chờ bốn giây giữa các yêu cầu
+và dừng khi nhận HTTP 429. CI kiểm thử ngoại tuyến. Mỗi lỗi người dùng báo trở thành một ca kiểm thử.

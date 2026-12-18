@@ -260,7 +260,7 @@ def test_concurrent_locations_stay_out_of_model_events_logs_and_redis(app_client
     ready = asyncio.Event()
 
     class ParallelChat(FakeChat):
-        async def chat(self, messages, tools):
+        async def chat(self, messages, tools, choice=None):
             self.requests.append((list(messages), list(tools)))
             if messages[-1].role == "user":
                 # Both turns enter the same model before either executes the command.

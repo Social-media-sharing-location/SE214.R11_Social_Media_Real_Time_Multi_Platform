@@ -20,15 +20,12 @@ def test_live_gemini_tool_turn(app_client, services):
 
 @pytest.mark.live
 @pytest.mark.skipif(not os.environ.get("GEMINI_API_KEY", "").strip(), reason="GEMINI_API_KEY is not set")
-def test_live_gemini_asks_for_missing_itinerary_area(app_client, services):
+def test_live_gemini_asks_for_the_location_when_an_itinerary_has_no_area(app_client, services):
     with app_client(gemini_api_key=os.environ["GEMINI_API_KEY"]) as client:
         events = turn(client, "Lên lịch đi chơi chiều nay: học bài, ăn tối")
 
-    assert events[-1][0] == "done"
+    assert [name for name, _ in events][-2:] == ["location_required", "done"]
     assert not services.calls
-    text = final_text(events)
-    assert "/places/" not in text
-    assert "?" in text
 
 
 @pytest.mark.live

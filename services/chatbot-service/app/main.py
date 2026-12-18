@@ -35,6 +35,7 @@ from app.tools.friends_reviews import FriendsReviews
 from app.tools.my_location import MyLocation
 from app.tools.my_recommendations import MyRecommendations
 from app.tools.my_reviews import MyReviews
+from app.tools.my_taste import MyTaste
 from app.tools.place_details import PlaceDetails
 from app.tools.plan_itinerary import PlanItinerary
 from app.tools.search_places import SearchPlaces
@@ -44,9 +45,18 @@ def _model(settings: Settings, http: httpx.AsyncClient) -> ChatModel | None:
     gemini_key = settings.gemini_api_key.get_secret_value().strip()
     if not gemini_key:
         return None
-    model: ChatModel = Retry(GeminiChat(http, gemini_key, settings.gemini_chat_model))
+    primary = GeminiChat(http, gemini_key, settings.gemini_chat_model)
+    alternatives: list[ChatModel] = []
+    fallback = settings.gemini_fallback_model.strip()
+    if fallback and fallback != settings.gemini_chat_model:
+        alternatives.append(GeminiChat(http, gemini_key, fallback))
     if key := settings.openai_api_key.get_secret_value().strip():
-        model = Fallback(model, Retry(OpenAIChat(http, key, settings.openai_chat_model)))
+        alternatives.append(OpenAIChat(http, key, settings.openai_chat_model))
+    model: ChatModel = Retry(primary, retry_timeouts=not alternatives)
+    if alternatives:
+        # NFR-06: fail over on timeout within the turn deadline, without logging request content.
+        backups = [Retry(item, retry_timeouts=False) for item in alternatives]
+        model = Fallback(model, backups[0], *backups[1:], cooldown=300)
     return CostTracking(model, settings.chatbot_model_prices)
 
 
@@ -89,7 +99,8 @@ def create_app(
             tools = ToolRegistry(
                 SearchPlaces(post),
                 details,
-                MyRecommendations(recommendations),
+                MyRecommendations(recommendations, post),
+                MyTaste(recommendations),
                 FriendsReviews(recommendations),
                 MyReviews(post),
                 MyLocation(post),

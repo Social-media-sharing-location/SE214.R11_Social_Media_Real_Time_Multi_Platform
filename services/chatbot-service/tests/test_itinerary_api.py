@@ -408,23 +408,30 @@ def test_unresolved_area_prompts_for_clarification(app_client, catalog):
 
 
 @pytest.mark.parametrize(
-    "args",
+    ("args", "field"),
     [
-        {"stops": ARGS["stops"]},
-        ARGS | {"stops": ARGS["stops"] + ARGS["stops"]},
-        ARGS | {"stops": [CAFE | {"categoryId": "pool"}]},
-        ARGS | {"stops": [CAFE | {"activity": "a" * 61}]},
-        ARGS | {"stops": [CAFE | {"time": "24:00"}]},
-        ARGS | {"budgetPerPerson": 0},
-        ARGS | {"viewerLatitude": 10},
+        (ARGS | {"stops": ARGS["stops"] + ARGS["stops"]}, "stops"),
+        (ARGS | {"stops": [CAFE | {"categoryId": "pool"}]}, "stops.0.categoryId"),
+        (ARGS | {"stops": [CAFE | {"activity": "a" * 61}]}, "stops.0.activity"),
+        (ARGS | {"stops": [CAFE | {"time": "24:00"}]}, "stops.0.time"),
+        (ARGS | {"budgetPerPerson": 0}, "budgetPerPerson"),
+        (ARGS | {"viewerLatitude": 10}, "arguments"),
     ],
 )
-def test_invalid_itinerary_arguments_never_query_services(app_client, services, args):
+def test_invalid_itinerary_arguments_never_query_services(app_client, services, args, field):
     model = FakeChat([tool("plan_itinerary", args), answer("Bạn muốn đi ở khu vực nào?")])
     with app_client(model) as client:
         events = turn(client, "Giúp mình lên lịch đi chơi.")
     assert [name for name, _ in events] == ["status", "delta", "done"]
-    assert json.loads(model.requests[1][0][-1].text) == {"error": "INVALID_TOOL_ARGUMENTS"}
+    rejected = json.loads(model.requests[1][0][-1].text)
+    assert (rejected["error"], rejected["field"]) == ("INVALID_TOOL_ARGUMENTS", field)
+    assert not services.calls
+
+
+def test_itinerary_without_an_area_asks_for_the_location(app_client, services):
+    with app_client(FakeChat([tool("plan_itinerary", {"stops": ARGS["stops"]})])) as client:
+        events = turn(client, "Giúp mình lên lịch đi chơi.")
+    assert [name for name, _ in events] == ["status", "location_required", "done"]
     assert not services.calls
 
 

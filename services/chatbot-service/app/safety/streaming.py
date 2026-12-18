@@ -1,7 +1,7 @@
 """Safety · release complete, stable prose through the same chain as a final answer."""
 
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 
 from app.errors import ChatError, ErrorCode
 from app.safety.chain import Chain
@@ -39,7 +39,7 @@ def _boundaries(text: str) -> Iterator[int]:
             yield match.end()
 
 
-def _complete_end(raw: str, after: int = 0) -> int:
+def _complete_end(raw: str, after: int = 0, tool_names: tuple[str, ...] = ()) -> int:
     visible = clean_visible(raw)
     for end in reversed([end for end in _boundaries(raw) if after < end <= _ANSWER_LIMIT]):
         if visible != raw:
@@ -47,16 +47,26 @@ def _complete_end(raw: str, after: int = 0) -> int:
             prefix = clean_visible(raw[:end])
             if max(_boundaries(prefix + " "), default=0) != len(prefix):
                 continue
-        if raw[end - 1] != "\n" or not ends_in_partial_leak_marker(raw[:end]):
+        if raw[end - 1] != "\n" or not ends_in_partial_leak_marker(raw[:end], tool_names):
             return end
     return after
 
 
 class StreamingOutput:
-    def __init__(self, question: str, results: list[ToolResult], safety: Chain[Output]) -> None:
+    def __init__(
+        self,
+        question: str,
+        results: list[ToolResult],
+        safety: Chain[Output],
+        *,
+        tool_names: tuple[str, ...] = (),
+        hold: Callable[[str], bool] | None = None,
+    ) -> None:
         self._question = question
         self._results = results
         self._safety = safety
+        self._tool_names = tool_names
+        self._hold = hold
         self._raw = ""
         self._checked = 0
         self._invalidated = False
@@ -71,8 +81,10 @@ class StreamingOutput:
             return ""
         self._raw += text
         raw = self._raw.lstrip()
-        end = _complete_end(raw, self._checked)
+        end = _complete_end(raw, self._checked, self._tool_names)
         if end == self._checked:
+            return ""
+        if not self.released and self._hold and self._hold(raw[:end]):
             return ""
         self._checked = end
         output = await self._validate(raw[:end])
@@ -90,7 +102,7 @@ class StreamingOutput:
             output = await self._validate(output.answer[: open_link.start()])
         if not output.blocked and (truncated or len(output.answer) > _ANSWER_LIMIT):
             raw = text.lstrip()
-            end = _complete_end(raw)
+            end = _complete_end(raw, tool_names=self._tool_names)
             output = await self._validate(raw[:end])
         answer = output.answer
         if preamble and output.stable_answer is not None:
@@ -100,7 +112,7 @@ class StreamingOutput:
         return self._release(answer)
 
     async def _validate(self, text: str) -> Output:
-        output = Output(self._question, text, self._results)
+        output = Output(self._question, text, self._results, tool_names=self._tool_names)
         await self._safety.run(output)
         return output
 

@@ -7,15 +7,18 @@ Bước 3: Attach attribute labels and project the review facts for the model.
 
 import asyncio
 import json
+import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Annotated
 
-from pydantic import Field, model_validator
+from pydantic import Field, ValidationInfo, field_validator
 
 from app.clients.models import CatalogPlace, CategoryId
 from app.clients.post_service import PostService
 from app.errors import DataUnavailableError
+from app.safety.guardrails import check_input_guardrail, clean_visible
+from app.safety.links import clean_label, place_reference
 from app.safety.text import fold
 from app.tools.base import Arguments, Command, PlaceFacts, ToolContext, ToolResult
 
@@ -29,14 +32,16 @@ class MyReviewsArguments(Arguments):
     category_id: CategoryId | None = Field(default=None, alias="categoryId")
     place_name: str | None = Field(default=None, alias="placeName", min_length=1, max_length=160)
     min_score: Score | None = Field(default=None, alias="minScore")
-    max_score: Score | None = Field(default=None, alias="maxScore")
+    max_score: Score | None = Field(default=None, alias="maxScore", description="At least minScore if both are set.")
     limit: int = Field(default=5, ge=1, le=10)
 
-    @model_validator(mode="after")
-    def ordered_scores(self) -> "MyReviewsArguments":
-        if self.min_score is not None and self.max_score is not None and self.min_score > self.max_score:
-            raise ValueError("minScore must be at most maxScore")
-        return self
+    @field_validator("max_score")
+    @classmethod
+    def ordered_scores(cls, maximum: int | None, info: ValidationInfo) -> int | None:
+        minimum = info.data.get("min_score")
+        if minimum is not None and maximum is not None and minimum > maximum:
+            raise ValueError("maxScore must be at least minScore")
+        return maximum
 
 
 @dataclass(frozen=True)
@@ -49,10 +54,53 @@ class OwnReview:
     attribute_labels: list[str]
 
 
+# Matches a task beyond listing, such as "tóm tắt review của mình" or "dựa vào review của mình gợi ý quán".
+_NEEDS_MORE = re.compile(
+    r"\b(?:so sanh|goi y|de xuat|tim|len lich|lich trinh|tom tat|tong ket|nhan xet chung|"
+    r"compare|suggest|recommend|find|plan|summari[sz]e|summary)\b"
+)
+
+
 @dataclass
 class MyReviewsResult(ToolResult):
     own_reviews: list[OwnReview] = field(default_factory=list)
     total_found: int = 0
+
+    def final_answer(self, vietnamese: bool, question: str) -> str | None:
+        """List the stored facts directly: the model found the right reviews but often forgot the stars."""
+        if self.error is not None or _NEEDS_MORE.search(fold(question)):
+            return super().final_answer(vietnamese, question)
+        if not self.own_reviews:
+            return "Bạn chưa có đánh giá nào phù hợp." if vietnamese else "You have no matching reviews."
+        shown = len(self.own_reviews)
+        if vietnamese:
+            intro = "Đây là đánh giá gần nhất của bạn:" if shown == 1 else f"Đây là {shown} đánh giá gần nhất của bạn:"
+        else:
+            intro = "Here is your latest review:" if shown == 1 else f"Here are your {shown} latest reviews:"
+        if self.total_found > shown:
+            # 12 matches and 5 shown: "Đây là 5 đánh giá gần nhất của bạn, trong 12 đánh giá phù hợp:".
+            more = f", trong {self.total_found} đánh giá phù hợp:" if vietnamese else f", out of {self.total_found}:"
+            intro = intro.removesuffix(":") + more
+        links = {place.place_id: place.link for place in self.places}
+        return "\n".join([intro, *(self._row(review, links, vietnamese) for review in self.own_reviews)])
+
+    @staticmethod
+    def _row(review: OwnReview, links: dict[str, str], vietnamese: bool) -> str:
+        name = clean_label(review.place_name or "") or (
+            "Địa điểm không còn thông tin" if vietnamese else "Unavailable place"
+        )
+        if review.place_id in links:
+            name = place_reference(links[review.place_id], name)
+        if review.score is None:
+            score = "bạn chưa chấm sao" if vietnamese else "no star rating"
+        elif vietnamese:
+            score = f"bạn chấm {review.score} sao"
+        else:
+            score = f"you rated it {review.score} star{'' if review.score == 1 else 's'}"
+        row = f"- {name} — {score}, {review.created_at:%d/%m/%Y}"
+        # Review text is untrusted: show plain text only, and leave out anything that reads like an instruction.
+        text = re.sub(r"[\x60*_\[\]<>~]", "", clean_label(clean_visible(review.text)))
+        return f"{row}: “{text}”" if text and check_input_guardrail(text) is None else f"{row}."
 
     def model_text(self) -> str:
         visible_ids = {place.place_id for place in self.places}
@@ -82,7 +130,24 @@ class MyReviews(Command[MyReviewsArguments]):
         "Use for my reviews, which places I reviewed, or places I rated low or high. "
         "Optional categoryId, placeName, minScore, maxScore and limit. Never accepts an author or user ID."
     )
-    status = "Đang đọc đánh giá của bạn..."
+    status = ("Đang đọc đánh giá của bạn...", "Reading your reviews...")
+    guidance = (
+        "Chỉ dùng cho đánh giá của chính người đang chat. Dùng maxScore khi hỏi điểm thấp. NO_OWN_REVIEWS nghĩa là "
+        "không có đánh giá phù hợp. Khi muốn đọc review, nêu số sao và trích ngắn text theo thứ tự ownReviews. "
+        "Mỗi câu chỉ nêu ownScore của một quán và nói rõ đó là điểm người dùng chấm. Dùng tên dạng văn bản khi "
+        "không có link. Nếu hỏi review do người khác viết, không gọi công cụ này, nói chưa hỗ trợ và gợi ý "
+        "hỏi quán được bạn bè chấm cao. Ví dụ: Lấy review hiện tại của mình; Which places did I review poorly?"
+    )
+    intent = re.compile(
+        # "dựa vào review của mình gợi ý quán" wants new places, so it belongs to the recommendation tool.
+        r"^(?!.*\b(?:goi y|de xuat|suggest|recommend)\b).*?\b(?:"
+        r"(?:review|danh gia)(?: cu| hien tai| gan day| moi nhat)? cua (?:minh|toi|em|tao)|"
+        r"(?:minh|toi|em|tao) (?:(?:da|tung|moi) )+(?:review|danh gia|cham)|"
+        r"(?:review|danh gia) (?:gan day nhat |moi nhat )?(?:minh|toi|em) (?:da |tung )*viet|"
+        r"(?<!\w )my (?:own |recent |latest |low )?reviews?|"
+        r"(?:show|read|get|list|see|check) (?:me )?my (?:own |recent |latest |low )?reviews|"
+        r"(?:places|which places|what places) (?:did i|i have|i) (?:review|rate))\b"
+    )
     arguments = MyReviewsArguments
 
     def __init__(self, post: PostService) -> None:
