@@ -72,16 +72,16 @@ function placeCategoryVisual(categoryId: string) {
     case "cafe":
       return {
         Icon: Coffee,
-        gradient: "rgba(214, 182, 133, 0.05)",
-        iconBg: "rgba(214, 182, 133, 0.14)",
-        iconColor: "#d6b685",
+        gradient: "var(--accent-soft)",
+        iconBg: "var(--accent-soft)",
+        iconColor: "var(--accent-ink)",
       };
     case "restaurant-food":
       return {
         Icon: UtensilsCrossed,
-        gradient: "rgba(125, 168, 204, 0.05)",
-        iconBg: "rgba(125, 168, 204, 0.14)",
-        iconColor: "#7da8cc",
+        gradient: "var(--status-open-soft)",
+        iconBg: "var(--status-open-soft)",
+        iconColor: "var(--status-open)",
       };
     case "fashion-store":
       return {
@@ -93,7 +93,7 @@ function placeCategoryVisual(categoryId: string) {
     default:
       return {
         Icon: MapPin,
-        gradient: "rgba(255, 255, 255, 0.025)",
+        gradient: "var(--surface-subtle)",
         iconBg: "var(--accent-soft)",
         iconColor: "var(--accent-ink)",
       };
@@ -126,7 +126,7 @@ function renderPlaceCard(
         data-testid={`place-card-${place.id}`}
         className="bento-core overflow-hidden flex flex-col justify-between h-full min-w-0"
       >
-        {showCover && coverUrl && (
+        {showCover && coverUrl ? (
           <Link
             href={`/places/${encodeURIComponent(place.id)}`}
             data-testid={`place-card-cover-${place.id}`}
@@ -149,6 +149,26 @@ function renderPlaceCard(
                 onError={() => onCoverError(coverUrl)}
               />
             )}
+          </Link>
+        ) : (
+          <Link
+            href={`/places/${encodeURIComponent(place.id)}`}
+            data-testid={`place-card-cover-fallback-${place.id}`}
+            aria-hidden="true"
+            tabIndex={-1}
+            className="flex relative h-40 w-full items-center justify-center overflow-hidden border-b no-underline"
+            style={{ backgroundColor: gradient, borderColor: "var(--border-subtle)" }}
+          >
+            <span
+              className="inline-flex h-12 w-12 items-center justify-center rounded-2xl border"
+              style={{
+                backgroundColor: iconBg,
+                borderColor: "var(--border-subtle)",
+                color: iconColor,
+              }}
+            >
+              <CategoryIcon size={24} strokeWidth={1.75} aria-hidden="true" />
+            </span>
           </Link>
         )}
         {/* Warm Category Header Strip */}
@@ -221,7 +241,7 @@ function renderPlaceCard(
                     style={
                       place.businessStatus === "TEMPORARILY_CLOSED"
                         ? { backgroundColor: "var(--score-amber-soft)", color: "var(--score-amber)" }
-                        : { backgroundColor: "rgba(204, 61, 83, 0.14)", color: "var(--danger)" }
+                        : { backgroundColor: "color-mix(in srgb, var(--danger) 12%, transparent)", color: "var(--danger)" }
                     }
                   >
                     {businessStatusLabel(place.businessStatus, locale)}
@@ -291,7 +311,7 @@ function renderPlaceCard(
                 target="_blank"
                 rel="noopener noreferrer"
                 data-testid={`place-card-directions-${place.id}`}
-                className="inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-semibold border border-[var(--border-strong)] bg-[var(--surface-translucent)] backdrop-blur-md text-foreground no-underline hover:bg-[var(--surface-tray)] transition-[background-color,border-color,transform] duration-150"
+                className="inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-semibold border border-[var(--border-strong)] bg-[var(--surface-solid)] text-foreground no-underline hover:bg-[var(--surface-tray)] transition-[background-color,border-color,transform] duration-150"
               >
                 <span>{t("places.directions")}</span>
                 <ExternalLink size={11} aria-hidden="true" />
@@ -319,9 +339,9 @@ export function PlaceDiscovery({
   requestAreas,
 }: {
   initialCategory?: string;
-  requestPlaces?: (path: string, options?: { signal?: AbortSignal }) => Promise<unknown>;
-  requestAmenities?: (options?: { signal?: AbortSignal }) => Promise<unknown>;
-  requestAreas?: (options?: { signal?: AbortSignal }) => Promise<unknown>;
+  requestPlaces?: (path: string, options?: { signal?: AbortSignal; anonymous?: boolean }) => Promise<unknown>;
+  requestAmenities?: (options?: { signal?: AbortSignal; anonymous?: boolean }) => Promise<unknown>;
+  requestAreas?: (options?: { signal?: AbortSignal; anonymous?: boolean }) => Promise<unknown>;
 }) {
   const social = useSocial();
   const { locale, t } = safeLocale(social);
@@ -381,9 +401,12 @@ export function PlaceDiscovery({
     const controller = typeof AbortController === "function" ? new AbortController() : null;
     const call =
       amenitiesFetcherRef.current ??
-      ((options?: { signal?: AbortSignal }) => api.request<unknown>("/api/amenities", options));
+      ((options?: { signal?: AbortSignal; anonymous?: boolean }) => api.request<unknown>("/api/amenities", options));
+    const options = controller
+      ? { signal: controller.signal, anonymous: !authenticated }
+      : { anonymous: !authenticated };
 
-    void call(controller ? { signal: controller.signal } : undefined)
+    void call(options)
       .then(raw => {
         if (!active) return;
         const parsed = parseAmenityList(raw);
@@ -404,16 +427,19 @@ export function PlaceDiscovery({
       active = false;
       controller?.abort();
     };
-  }, [amenitiesReloadToken]);
+  }, [amenitiesReloadToken, authenticated]);
 
   useEffect(() => {
     let active = true;
     const controller = typeof AbortController === "function" ? new AbortController() : null;
     const call =
       areasFetcherRef.current ??
-      ((options?: { signal?: AbortSignal }) => api.request<unknown>("/api/areas", options));
+      ((options?: { signal?: AbortSignal; anonymous?: boolean }) => api.request<unknown>("/api/areas", options));
+    const options = controller
+      ? { signal: controller.signal, anonymous: !authenticated }
+      : { anonymous: !authenticated };
 
-    void call(controller ? { signal: controller.signal } : undefined)
+    void call(options)
       .then(raw => {
         if (!active) return;
         const parsed = parseAreaList(raw);
@@ -434,7 +460,7 @@ export function PlaceDiscovery({
       active = false;
       controller?.abort();
     };
-  }, [areasReloadToken]);
+  }, [areasReloadToken, authenticated]);
 
   const queryValidationError = validatePlaceSearchQuery(searchInput, locale);
 
@@ -448,7 +474,7 @@ export function PlaceDiscovery({
     return () => clearTimeout(timer);
   }, [searchInput, appliedQuery, locale]);
 
-  const requestKey = `${appliedQuery}\0${categoryId}\0${minRating ?? ""}\0${selectedAttributeIds.join(",")}\0${selectedAmenityIds.join(",")}\0${selectedPriceLevels.join(",")}\0${selectedAreaIds.join(",")}\0${page}\0${reloadToken}`;
+  const requestKey = `${appliedQuery}\0${categoryId}\0${minRating ?? ""}\0${selectedAttributeIds.join(",")}\0${selectedAmenityIds.join(",")}\0${selectedPriceLevels.join(",")}\0${selectedAreaIds.join(",")}\0${page}\0${reloadToken}\0${authenticated ? "1" : "0"}`;
   const queryPath = buildPlaceSearchPath(
     {
       q: appliedQuery,
@@ -468,9 +494,14 @@ export function PlaceDiscovery({
     let active = true;
     const seq = ++requestSeq.current;
     const controller = typeof AbortController === "function" ? new AbortController() : null;
-    const call = fetcherRef.current ?? ((path: string, options?: { signal?: AbortSignal }) => api.request<unknown>(path, options));
+    const call =
+      fetcherRef.current ??
+      ((path: string, options?: { signal?: AbortSignal; anonymous?: boolean }) => api.request<unknown>(path, options));
+    const options = controller
+      ? { signal: controller.signal, anonymous: !authenticated }
+      : { anonymous: !authenticated };
 
-    void call(queryPath, controller ? { signal: controller.signal } : undefined)
+    void call(queryPath, options)
       .then(raw => {
         if (!active || seq !== requestSeq.current) return;
         const parsed = parsePlacePage(raw);
@@ -490,7 +521,7 @@ export function PlaceDiscovery({
       active = false;
       controller?.abort();
     };
-  }, [requestKey, queryPath]);
+  }, [requestKey, queryPath, authenticated]);
 
   const loading = resultState === null || resultState.key !== requestKey;
   const filtersActive = hasActivePlaceFilters({

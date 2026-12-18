@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useState, useSyncExternalStore, type ComponentProps } from "react";
 import { api } from "@/lib/api-client";
+import { sanitizeUiError } from "@/lib/ui-error";
 
 const subscribeSession = (listener: () => void) => api.subscribe(listener);
 const sessionVersion = () => api.getVersion();
@@ -13,15 +14,101 @@ interface InflightEntry {
   consumers: number;
 }
 
+interface CachedMediaEntry {
+  url: string;
+  epoch: number;
+  refs: number;
+  evicted: boolean;
+}
+
+export const MEDIA_LRU_LIMIT = 64;
+const MAX_CACHEABLE_IMAGE_BYTES = 5 * 1024 * 1024;
+
 let trackedEpoch = -1;
+let epochWatcherBound = false;
 const inflightBlobs = new Map<string, InflightEntry>();
+const mediaLru = new Map<string, CachedMediaEntry>();
+
+function revokeEntryIfUnused(entry: CachedMediaEntry): void {
+  if (entry.evicted && entry.refs <= 0) {
+    URL.revokeObjectURL(entry.url);
+  }
+}
+
+function evictOverflow(): void {
+  while (mediaLru.size > MEDIA_LRU_LIMIT) {
+    const oldestKey = mediaLru.keys().next().value;
+    if (oldestKey === undefined) break;
+    const oldest = mediaLru.get(oldestKey);
+    mediaLru.delete(oldestKey);
+    if (oldest) {
+      oldest.evicted = true;
+      revokeEntryIfUnused(oldest);
+    }
+  }
+}
+
+function peekCachedEntry(cacheKey: string, epoch: number): CachedMediaEntry | undefined {
+  if (trackedEpoch !== epoch) return undefined;
+  const entry = mediaLru.get(cacheKey);
+  if (!entry || entry.epoch !== epoch || entry.evicted) return undefined;
+  return entry;
+}
+
+function touchCachedEntry(cacheKey: string, entry: CachedMediaEntry): void {
+  if (mediaLru.get(cacheKey) === entry) {
+    mediaLru.delete(cacheKey);
+    mediaLru.set(cacheKey, entry);
+  }
+}
+
+function putCachedImage(cacheKey: string, epoch: number, blob: Blob): CachedMediaEntry | null {
+  if (trackedEpoch !== epoch) return null;
+  if (!blob.type.startsWith("image/") || blob.size > MAX_CACHEABLE_IMAGE_BYTES) {
+    return null;
+  }
+  const existing = peekCachedEntry(cacheKey, epoch);
+  if (existing) {
+    touchCachedEntry(cacheKey, existing);
+    return existing;
+  }
+  const entry: CachedMediaEntry = {
+    url: URL.createObjectURL(blob),
+    epoch,
+    refs: 0,
+    evicted: false,
+  };
+  mediaLru.set(cacheKey, entry);
+  evictOverflow();
+  return entry;
+}
 
 export function clearInflightMedia(nextEpoch = api.getVersion()): void {
   for (const entry of inflightBlobs.values()) {
     entry.controller.abort();
   }
   inflightBlobs.clear();
+  for (const cached of mediaLru.values()) {
+    cached.evicted = true;
+    URL.revokeObjectURL(cached.url);
+  }
+  mediaLru.clear();
   trackedEpoch = nextEpoch;
+}
+
+export function getMediaCacheSize(): number {
+  return mediaLru.size;
+}
+
+function ensureEpochWatcher(): void {
+  if (epochWatcherBound) return;
+  epochWatcherBound = true;
+  api.subscribe(() => {
+    const nextEpoch = api.getVersion();
+    if (trackedEpoch !== -1 && nextEpoch !== trackedEpoch) {
+      clearInflightMedia(nextEpoch);
+    }
+  });
 }
 
 function acquireProtectedBlob(
@@ -68,37 +155,100 @@ function acquireProtectedBlob(
   };
 }
 
-function useMediaSource(path: string, allowAnonymous = false): { url?: string; error?: string } {
+function useMediaSource(
+  path: string,
+  allowAnonymous = false,
+  fallbackError = "Không tải được ảnh.",
+): { url?: string; error?: string } {
   const epoch = useSyncExternalStore(subscribeSession, sessionVersion, serverVersion);
-  const [source, setSource] = useState<Source | null>(null);
   const protectedMedia = path.startsWith("/api/media/");
+  const cacheKey = `${allowAnonymous ? "anon:" : "auth:"}${path}`;
+  const initialCached = protectedMedia && epoch === api.getVersion() ? peekCachedEntry(cacheKey, epoch) : undefined;
+  const [source, setSource] = useState<Source | null>(() =>
+    initialCached ? { path, epoch, url: initialCached.url } : null,
+  );
+
   useEffect(() => {
+    ensureEpochWatcher();
     if (!protectedMedia || (!allowAnonymous && !api.getSession())) return;
-    let active = true, objectUrl: string | undefined;
-    const request = acquireProtectedBlob(path, epoch, allowAnonymous);
+    if (trackedEpoch !== epoch) {
+      clearInflightMedia(epoch);
+    }
+
+    let active = true;
+    let ownedUrl: string | undefined;
+    let retainedEntry: CachedMediaEntry | undefined;
+    let request: { promise: Promise<Blob>; release: () => void } | undefined;
+
     const dispose = () => {
       active = false;
-      request.release();
-      if (objectUrl) { URL.revokeObjectURL(objectUrl); objectUrl = undefined; }
+      request?.release();
+      request = undefined;
+      if (retainedEntry) {
+        retainedEntry.refs = Math.max(0, retainedEntry.refs - 1);
+        revokeEntryIfUnused(retainedEntry);
+        retainedEntry = undefined;
+      }
+      if (ownedUrl) {
+        URL.revokeObjectURL(ownedUrl);
+        ownedUrl = undefined;
+      }
     };
+
     const unsubscribe = api.subscribe(() => {
       if (api.getVersion() !== epoch) {
         clearInflightMedia(api.getVersion());
         dispose();
       }
     });
-    void request.promise.then(blob => {
-      if (!active || api.getVersion() !== epoch) return;
-      objectUrl = URL.createObjectURL(blob);
-      setSource({ path, epoch, url: objectUrl });
-    }).catch(error => {
-      if (active && api.getVersion() === epoch) {
-        setSource({ path, epoch, error: error instanceof Error ? error.message : "Không tải được ảnh." });
-      }
-    });
-    return () => { unsubscribe(); dispose(); };
-  }, [path, epoch, protectedMedia, allowAnonymous]);
+
+    const cached = peekCachedEntry(cacheKey, epoch);
+    if (cached) {
+      touchCachedEntry(cacheKey, cached);
+      cached.refs += 1;
+      retainedEntry = cached;
+      void Promise.resolve().then(() => {
+        if (!active || api.getVersion() !== epoch) return;
+        setSource(prev =>
+          prev?.path === path && prev.epoch === epoch && prev.url === cached.url
+            ? prev
+            : { path, epoch, url: cached.url },
+        );
+      });
+      return () => {
+        unsubscribe();
+        dispose();
+      };
+    }
+
+    request = acquireProtectedBlob(path, epoch, allowAnonymous);
+    void request.promise
+      .then(blob => {
+        if (!active || api.getVersion() !== epoch) return;
+        const stored = putCachedImage(cacheKey, epoch, blob);
+        if (stored) {
+          stored.refs += 1;
+          retainedEntry = stored;
+          setSource({ path, epoch, url: stored.url });
+        } else {
+          ownedUrl = URL.createObjectURL(blob);
+          setSource({ path, epoch, url: ownedUrl });
+        }
+      })
+      .catch(error => {
+        if (active && api.getVersion() === epoch) {
+          setSource({ path, epoch, error: sanitizeUiError(error, fallbackError) });
+        }
+      });
+
+    return () => {
+      unsubscribe();
+      dispose();
+    };
+  }, [path, epoch, protectedMedia, allowAnonymous, cacheKey, fallbackError]);
+
   if (!protectedMedia) return { url: path };
+  if (initialCached) return { url: initialCached.url };
   // Guard the render too: effects may not have cleaned up yet after a URL/account change.
   return source?.path === path && source.epoch === epoch && epoch === api.getVersion() ? source : {};
 }
@@ -111,43 +261,55 @@ export function SecureImage({
   allowAnonymous = false,
   ...props
 }: Omit<ComponentProps<"img">, "src"> & { src: string; allowAnonymous?: boolean }) {
-  const source = useMediaSource(src, allowAnonymous);
-  return <>
-    <img
-      {...props}
-      className={className}
-      style={!source.url ? { ...style, display: "none" } : style}
-      src={source.url}
-      alt={alt}
-      aria-busy={!source.url && !source.error || undefined}
-    />
-    {!source.url && !source.error && (
-      <span
-        aria-hidden="true"
-        className={`block animate-pulse rounded-xl ${className ?? ""}`}
-        style={{ backgroundColor: "var(--surface-subtle)", minHeight: "140px", ...style }}
+  const source = useMediaSource(src, allowAnonymous, "Không tải được ảnh.");
+  return (
+    <>
+      <img
+        {...props}
+        className={className}
+        style={!source.url ? { ...style, display: "none" } : style}
+        src={source.url}
+        alt={alt}
+        aria-busy={(!source.url && !source.error) || undefined}
       />
-    )}
-    {source.error && (
-      <span
-        className={`media-error flex items-center justify-center rounded-xl text-xs font-medium px-3 py-6 text-center ${className ?? ""}`}
-        style={{
-          backgroundColor: "var(--surface-subtle)",
-          color: "var(--text-sub)",
-          ...style,
-        }}
-        role="status"
-      >
-        {source.error}
-      </span>
-    )}
-  </>;
+      {!source.url && !source.error && (
+        <span
+          aria-hidden="true"
+          className={`block animate-pulse motion-reduce:animate-none rounded-xl ${className ?? ""}`}
+          style={{ backgroundColor: "var(--surface-subtle)", ...style }}
+        />
+      )}
+      {source.error && (
+        <span
+          className={`media-error flex items-center justify-center rounded-xl text-xs font-medium p-2 overflow-hidden text-center ${className ?? ""}`}
+          style={{
+            backgroundColor: "var(--surface-subtle)",
+            color: "var(--text-sub)",
+            ...style,
+          }}
+          role="status"
+        >
+          {source.error}
+        </span>
+      )}
+    </>
+  );
 }
 
-export function SecureVideo({ src, ...props }: Omit<ComponentProps<"video">, "src"> & { src: string }) {
-  const source = useMediaSource(src);
-  return <>
-    <video {...props} src={source.url} aria-busy={!source.url && !source.error || undefined} />
-    {source.error && <span className="media-error" role="status">{source.error}</span>}
-  </>;
+export function SecureVideo({
+  src,
+  allowAnonymous = false,
+  ...props
+}: Omit<ComponentProps<"video">, "src"> & { src: string; allowAnonymous?: boolean }) {
+  const source = useMediaSource(src, allowAnonymous, "Không tải được video.");
+  return (
+    <>
+      <video {...props} src={source.url} aria-busy={(!source.url && !source.error) || undefined} />
+      {source.error && (
+        <span className="media-error" role="status">
+          {source.error}
+        </span>
+      )}
+    </>
+  );
 }

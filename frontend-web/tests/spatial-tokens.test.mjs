@@ -19,7 +19,8 @@ test('tokens.css defines Noir Champagne quiet luxury tokens without gradients or
   assert.match(light, /--text-main:\s*#171614/);
   assert.match(light, /--accent:\s*#8c6a3b/);
   assert.match(light, /--status-open:\s*#3b6b94/);
-  assert.match(light, /--score-amber:\s*#9a6d28/);
+  assert.match(light, /--score-amber:\s*#82591b/);
+  assert.match(light, /--danger:\s*#b42c43/);
 
   const dark = block(tokensCss, '[data-theme="dark"],\n.dark');
   assert.match(dark, /--surface-canvas:\s*#0c0d10/);
