@@ -568,3 +568,37 @@ test('Create form reuses Idempotency-Key on retry and regenerates key when paylo
   assert.equal(keys.length, 3);
   assert.notEqual(keys[2], keys[0]);
 });
+
+test('#229: Fanpage OWNER keeps promotion management controls and never sees Report even when isManager prop is false', async () => {
+  const panel = mountPromotionsPanel({
+    page: verifiedPage,
+    isOwner: true,
+    isManager: false,
+    selfId: 'u-owner',
+    apiImpl: {
+      listFanpagePromotions: async () => ({
+        content: [sampleItem({ id: 'pr-owner-1', status: 'ACTIVE', title: 'Owner Promo' })],
+        page: 0,
+        size: 20,
+        totalElements: 1,
+        totalPages: 1,
+        last: true,
+      }),
+    },
+  });
+
+  const view = await panel.render();
+  assert.ok(
+    view.nodes.some(n => n.props?.['data-testid'] === 'fanpage-promo-toggle-composer'),
+    'OWNER retains create-promotion button when isManager is false',
+  );
+  assert.ok(
+    view.nodes.some(n => n.props?.['data-testid'] === 'promo-pause-pr-owner-1'),
+    'OWNER retains lifecycle controls on own promotions',
+  );
+  assert.equal(
+    view.nodes.some(n => n.props?.['data-testid'] === 'promo-report-pr-owner-1'),
+    false,
+    'OWNER must never see Report button on their own page promotion',
+  );
+});

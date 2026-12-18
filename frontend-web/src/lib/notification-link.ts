@@ -7,6 +7,8 @@ export type NotificationLinkInput = {
   actorId?: string | null;
   targetType?: string | null;
   targetId?: string | null;
+  postId?: string | null;
+  message?: string | null;
   restricted?: boolean;
 };
 
@@ -29,7 +31,21 @@ export function notificationHref(
 ): string {
   if (item.restricted) return "/notifications";
   const id = item.targetId ? encodeURIComponent(item.targetId) : "";
-  if (item.type === "FRIEND_REQUEST") return "/friends/requests";
+  if (item.type === "FRIEND_REQUEST_ACCEPTED" || item.type === "FRIEND_ACCEPTED") {
+    const user = item.targetId || item.actorId;
+    return user ? `/profile/${encodeURIComponent(user)}` : "/friends";
+  }
+  if (item.type === "FRIEND_REQUEST") {
+    const acceptedHint =
+      item.targetType === "USER" ||
+      (typeof item.message === "string" && /\baccepted\b|chấp nhận/i.test(item.message));
+    if (acceptedHint) {
+      const user = item.targetId || item.actorId;
+      return user ? `/profile/${encodeURIComponent(user)}` : "/friends";
+    }
+    return "/friends/requests";
+  }
+  if (item.type === "POST_DISCARDED") return "/proposals";
   if (item.type === "CHAT_REQUEST") return "/messages?tab=requests";
   if (item.type === "CHAT_REQUEST_ACCEPTED") {
     const fanpageHref = fanpageConversationHref(item.targetId, selfId);
@@ -40,9 +56,14 @@ export function notificationHref(
   if (item.type === "MESSAGE") {
     const fanpageHref = fanpageConversationHref(item.targetId, selfId);
     if (fanpageHref) return fanpageHref;
-    return conversationPeer ? `/messages/${encodeURIComponent(conversationPeer)}` : "/messages";
+    const peer = conversationPeer || item.actorId;
+    return peer ? `/messages/${encodeURIComponent(peer)}` : "/messages";
   }
   if (item.targetType === "OUTING") return id ? `/outings/${id}` : "/outings";
+  if (item.targetType === "COMMENT") {
+    const parentPostId = item.postId ? encodeURIComponent(item.postId) : "";
+    return parentPostId ? `/post/${parentPostId}` : "/notifications";
+  }
   if (item.targetType === "POST") return id ? `/post/${id}` : "/notifications";
   if (item.targetType === "PLACE") return id ? `/places/${id}` : "/notifications";
   if (item.targetType === "PROPOSAL") return "/proposals";

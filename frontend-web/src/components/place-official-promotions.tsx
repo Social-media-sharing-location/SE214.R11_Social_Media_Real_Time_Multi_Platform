@@ -155,7 +155,7 @@ export function PlaceOfficialPromotionsSection({
             <Link
               href={`/pages/${encodeURIComponent(items[0].fanpageId)}`}
               className="text-xs font-semibold no-underline hover:underline"
-              style={{ color: "var(--accent)" }}
+              style={{ color: "var(--accent-ink)" }}
             >
               {t("place.officialFanpageViewPage")}
             </Link>
@@ -273,7 +273,7 @@ export function PlaceOfficialPromotionsSection({
                       target="_blank"
                       rel="noopener noreferrer"
                       className="inline-flex items-center gap-1 text-xs font-semibold hover:underline"
-                      style={{ color: "var(--accent)" }}
+                      style={{ color: "var(--accent-ink)" }}
                     >
                       <span>{item.ctaLabel || item.ctaUrl}</span>
                       <ExternalLink size={12} aria-hidden="true" />
@@ -285,7 +285,7 @@ export function PlaceOfficialPromotionsSection({
                   {authenticated && (
                     <div className="flex items-center gap-2">
                       {reportSentId === item.id && (
-                        <span className="text-xs" style={{ color: "var(--accent)" }}>
+                        <span className="text-xs" style={{ color: "var(--accent-ink)" }}>
                           {t("fanpage.promoReportSent")}
                         </span>
                       )}

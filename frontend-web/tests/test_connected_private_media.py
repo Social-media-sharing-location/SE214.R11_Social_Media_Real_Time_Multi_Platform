@@ -51,7 +51,9 @@ async def run(browser):
     await poll(browser, "document.querySelector('.attachment-viewer img')?.src.startsWith('blob:') && document.querySelector('.attachment-viewer img').naturalWidth > 0", 'protected preview image loads')
     preview_url = await browser.evaluate("document.querySelector('.attachment-viewer img').src")
     await escape(browser)
-    await poll(browser, f'window.mediaObjects.revoked.includes({json.dumps(preview_url)})', 'closing preview revokes its Blob URL')
+    await poll(browser, "document.querySelector('.attachment-viewer') === null", 'preview modal closes cleanly')
+    if preview_url != owner_url:
+        await poll(browser, f'window.mediaObjects.revoked.includes({json.dumps(preview_url)})', 'closing uncached preview revokes its Blob URL')
     assert not await browser.evaluate(f'window.mediaObjects.revoked.includes({json.dumps(owner_url)})'), 'mounted card must retain its own live URL'
     print('PASS protected card and preview image, Bearer header, no URL secrets, preview cleanup', flush=True)
 
@@ -61,8 +63,8 @@ async def run(browser):
     await login(browser, 'friend@example.test')
     # AT-08 hides a PRIVATE post from a stranger's feed, so the denial path is reached by deep link.
     await browser.send('Page.navigate', {'url': f'{BASE_URL}/post/{post["id"]}'})
-    # Fixture deliberately returns metadata here to exercise denied-byte handling in the UI.
-    await poll(browser, f"document.querySelector('#post{post['id']} [role=status]')?.textContent.includes('403')", 'new account sees the denied media status')
+    # Fixture deliberately returns metadata here to exercise denied-byte handling in the UI (sanitized, no raw HTTP 403 leak).
+    await poll(browser, f"Boolean(document.querySelector('#post{post['id']} [role=status]')?.textContent?.trim()) && !/\\bhttp\\s*403\\b/i.test(document.querySelector('#post{post['id']} [role=status]')?.textContent || '')", 'new account sees the sanitized denied media status')
     assert await browser.evaluate(f"!document.querySelector({json.dumps(selector)}).getAttribute('src')"), 'old account blob must never survive into the new session'
     assert await browser.evaluate("Boolean(sessionStorage.getItem('vibesocial.session.v1'))"), 'media ACL denial must preserve the second login'
     assert await browser.evaluate(f"[...document.querySelectorAll('img,video')].every(el => el.src !== {json.dumps(owner_url)})")

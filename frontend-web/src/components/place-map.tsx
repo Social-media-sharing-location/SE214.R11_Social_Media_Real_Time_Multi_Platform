@@ -2,6 +2,11 @@
 
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
+import {
+  resolveGoogleMapsApiKey,
+  resolveGoogleMapsMapId,
+} from "@/lib/google-maps-loader";
+import { createLeafletPlaceMap } from "@/lib/leaflet-map";
 import { createPlaceMap, type GeoPoint, type MapStatus } from "@/lib/place-map";
 import type { Locale } from "@/lib/i18n";
 
@@ -17,14 +22,25 @@ export function PlaceMap({
   onStatusChange?: (status: MapStatus) => void;
 }) {
   const isEn = locale === "en";
+  const apiKey = resolveGoogleMapsApiKey();
+  const mapId = resolveGoogleMapsMapId();
+  const useGoogleMaps = apiKey.length > 0;
   const mapElement = useRef<HTMLDivElement>(null);
   const statusElement = useRef<HTMLParagraphElement>(null);
-  const mapSession = useRef<ReturnType<typeof createPlaceMap> | null>(null);
+  const mapSession = useRef<
+    ReturnType<typeof createPlaceMap> | ReturnType<typeof createLeafletPlaceMap> | null
+  >(null);
   const latest = useRef({ point, placeName, locale, onStatusChange });
   const [attempt, setAttempt] = useState(0);
   const [status, setStatus] = useState<MapStatus>({
     phase: "loading",
-    message: isEn ? "Loading map…" : "Đang tải bản đồ…",
+    message: useGoogleMaps
+      ? isEn
+        ? "Loading Google Maps…"
+        : "Đang tải bản đồ Google Maps…"
+      : isEn
+        ? "Loading map…"
+        : "Đang tải bản đồ…",
   });
   const descriptionId = useId();
   const hasPoint = point !== null;
@@ -42,22 +58,33 @@ export function PlaceMap({
 
   useEffect(() => {
     if (!hasPoint || !latest.current.point || !mapElement.current) return;
-    const session = createPlaceMap({
-      element: mapElement.current,
-      point: latest.current.point,
-      title: latest.current.placeName,
-      locale: latest.current.locale,
-      onStatus: next => {
-        setStatus(next);
-        latest.current.onStatusChange?.(next);
-      },
-    });
+    const onStatus = (next: MapStatus) => {
+      setStatus(next);
+      latest.current.onStatusChange?.(next);
+    };
+    const session = useGoogleMaps
+      ? createPlaceMap({
+          element: mapElement.current,
+          point: latest.current.point,
+          title: latest.current.placeName,
+          locale: latest.current.locale,
+          apiKey,
+          mapId,
+          onStatus,
+        })
+      : createLeafletPlaceMap({
+          element: mapElement.current,
+          point: latest.current.point,
+          title: latest.current.placeName,
+          locale: latest.current.locale,
+          onStatus,
+        });
     mapSession.current = session;
     return () => {
       session.dispose();
       mapSession.current = null;
     };
-  }, [attempt, hasPoint, locale]);
+  }, [attempt, hasPoint, locale, apiKey, mapId, useGoogleMaps]);
 
   if (!point) {
     return (
@@ -90,6 +117,9 @@ export function PlaceMap({
       <div
         className="relative isolate z-0 overflow-hidden rounded-xl border"
         style={{
+          isolation: "isolate",
+          position: "relative",
+          zIndex: 0,
           borderColor: "var(--border-subtle)",
           backgroundColor: "var(--map-land)",
         }}
@@ -98,11 +128,12 @@ export function PlaceMap({
         <div
           ref={mapElement}
           data-testid="place-map-canvas"
+          data-map-provider={useGoogleMaps ? "google" : "leaflet"}
           data-map-ready={status.phase === "ready" ? "true" : "false"}
           data-map-lat={status.phase === "ready" ? String(point.latitude) : undefined}
           data-map-lng={status.phase === "ready" ? String(point.longitude) : undefined}
           data-map-draggable="false"
-          className="vs-leaflet-map h-72 w-full"
+          className="h-72 w-full"
           role="region"
           aria-label={
             isEn ? `Map location for ${placeName}` : `Vị trí bản đồ của ${placeName}`

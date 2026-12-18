@@ -80,7 +80,7 @@ test('FanpageAdminNavItem renders null for non-admin and nav link with aria-curr
   assert.match(String(adminActive.props.className), /\bactive\b/);
 });
 
-function renderShell(pathname, locale = 'vi') {
+function renderShell(pathname, locale = 'vi', authorized = true) {
   const social = {
     self: { id: 'u1', name: 'Nguyễn Thiên Sơn', avatar: 'a.png' },
     people: [],
@@ -123,7 +123,8 @@ function renderShell(pathname, locale = 'vi') {
     '@/lib/i18n': i18n,
     '@/lib/adapters': { assetUrl: v => v },
     '@/lib/route': { decodeRoute: v => decodeURIComponent(v) },
-    './proposal-admin-access': { useProposalAdminAccess: () => ({ authorized: false }) },
+    './proposal-admin-access': { useProposalAdminAccess: () => ({ authorized }) },
+    './system-admin-access': { useSystemAdminAccess: () => ({ authorized, loading: false, error: '' }) },
     './fanpage-admin-nav': { FanpageAdminNavItem: FanpageAdminNavMarker },
     './ui/button': { Button: 'button' },
     './spatial-map-rail': { SpatialMapRail: 'spatial-map-rail' },
@@ -158,6 +159,9 @@ test('AppShell mounts /pages nav, isolated FanpageAdminNavItem, localized titles
 
   const adminEn = renderShell('/pages/verifications/admin', 'en');
   assert.equal(adminEn.nodes.find(n => n.type === 'h1')?.props?.children, 'Fanpage Verification Admin');
+
+  const unauthAdmin = renderShell('/pages/verifications/admin', 'vi', false);
+  assert.equal(unauthAdmin.nodes.find(n => n.type === 'h1'), undefined, 'unauthorized user does not see admin h1');
 });
 
 test('F6: useSystemAdminAccess deduplicates concurrent /api/auth/me calls, caches per session version, and aborts when all consumers unmount', async () => {

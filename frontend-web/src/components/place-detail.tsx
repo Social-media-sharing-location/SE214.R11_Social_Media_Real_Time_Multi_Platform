@@ -7,7 +7,7 @@ import { api, ApiError, SessionChangedError } from "@/lib/api-client";
 import { useSocial } from "@/components/social-provider";
 import { PlaceMap } from "@/components/place-map";
 import type { MapStatus } from "@/lib/place-map";
-import { SecureImage } from "@/components/secure-media";
+import { SecureImage, SecureVideo } from "@/components/secure-media";
 import { PlaceAttributesSummary } from "@/components/place-attributes-summary";
 import { ReviewCommunityRating } from "@/components/review-community-rating";
 import {
@@ -66,6 +66,12 @@ function formatPublishedAt(value?: string, locale: Locale = "vi"): string | null
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
   return date.toLocaleString(locale === "en" ? "en-US" : "vi-VN");
+}
+
+const VIDEO_MEDIA_PATTERN = /\.(mp4|webm|mov)(?:[?#]|$)/i;
+
+function isVideoMediaUrl(url: string): boolean {
+  return VIDEO_MEDIA_PATTERN.test(url);
 }
 
 function isAbortError(error: unknown): boolean {
@@ -237,17 +243,47 @@ function renderPlacePostCard(
 
         {visibleMedia.length > 0 && (
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-            {visibleMedia.map((url, index) =>
-              url.startsWith("/api/media/") ? (
+            {visibleMedia.map((url, index) => {
+              const mediaKey = `${post.postId}-media-${index}`;
+              if (isVideoMediaUrl(url)) {
+                const videoLabel = isEn
+                  ? `Video in post by ${authorLabel}`
+                  : `Video trong bài viết của ${authorLabel}`;
+                return url.startsWith("/api/media/") ? (
+                  <SecureVideo
+                    key={mediaKey}
+                    src={url}
+                    controls
+                    playsInline
+                    preload="metadata"
+                    aria-label={videoLabel}
+                    className="h-36 w-full rounded-xl border border-border object-cover bg-black/80"
+                  />
+                ) : (
+                  <video
+                    key={mediaKey}
+                    src={url}
+                    controls
+                    playsInline
+                    preload="metadata"
+                    aria-label={videoLabel}
+                    className="h-36 w-full rounded-xl border border-border object-cover bg-black/80"
+                  />
+                );
+              }
+              const photoAlt = isEn
+                ? `Photo in post by ${authorLabel}`
+                : `Ảnh bài viết của ${authorLabel}`;
+              return url.startsWith("/api/media/") ? (
                 <SecureImage
-                  key={`${post.postId}-media-${index}`}
+                  key={mediaKey}
                   src={url}
-                  alt={`Ảnh bài viết của ${authorLabel}`}
+                  alt={photoAlt}
                   className="h-36 w-full rounded-xl border border-border object-cover"
                 />
               ) : failedImageUrls?.has(url) ? (
                 <div
-                  key={`${post.postId}-media-${index}`}
+                  key={mediaKey}
                   data-testid="place-post-media-fallback"
                   role="img"
                   aria-label={isEn ? "Image unavailable" : "Không hiển thị được ảnh"}
@@ -258,14 +294,14 @@ function renderPlacePostCard(
                 </div>
               ) : (
                 <img
-                  key={`${post.postId}-media-${index}`}
+                  key={mediaKey}
                   src={url}
-                  alt={`Ảnh bài viết của ${authorLabel}`}
+                  alt={photoAlt}
                   className="h-36 w-full rounded-xl border border-border object-cover"
                   onError={() => onImageError?.(url)}
                 />
-              ),
-            )}
+              );
+            })}
           </div>
         )}
 
@@ -466,6 +502,12 @@ export function PlaceDetail({
   const [rawPlaceState, setPlaceState] = useState<PrimaryState | null>(null);
   const [rawRatingState, setRatingState] = useState<SubSectionState<PlaceRating> | null>(null);
   const [rawPostsState, setPostsState] = useState<SubSectionState<PlacePostPage> | null>(null);
+  const [rawLoadMoreState, setRawLoadMoreState] = useState<{
+    key: string;
+    loading: boolean;
+    error: string;
+  } | null>(null);
+  const loadingMoreRef = useRef(false);
 
   const placeState: PrimaryState =
     rawPlaceState && rawPlaceState.key === primaryKey
@@ -742,6 +784,76 @@ export function PlaceDetail({
     mapPlace && mapPlace.location.latitude !== null && mapPlace.location.longitude !== null,
   );
 
+  const loadingMorePosts = Boolean(
+    rawLoadMoreState && rawLoadMoreState.key === postsKey && rawLoadMoreState.loading,
+  );
+  const loadMorePostsError =
+    rawLoadMoreState && rawLoadMoreState.key === postsKey ? rawLoadMoreState.error : "";
+
+  async function handleLoadMorePosts() {
+    if (loadingMoreRef.current) return;
+    if (postsState.status !== "ready" || postsState.data.last) return;
+    loadingMoreRef.current = true;
+    const expectedKey = postsKey;
+    const expectedSeq = postsSeq.current;
+    const expectedEpoch = api.getVersion();
+    const nextPage = postsState.data.page + 1;
+    const pageSize = postsState.data.size || 20;
+    const encodedId = encodeURIComponent(id);
+    const targetFanpageId = activeFanpageId;
+    const fanpageQuery = targetFanpageId
+      ? `&actingFanpageId=${encodeURIComponent(targetFanpageId)}`
+      : "";
+    setRawLoadMoreState({ key: expectedKey, loading: true, error: "" });
+    try {
+      const raw = await api.request<unknown>(
+        `/api/places/${encodedId}/posts?page=${nextPage}&size=${pageSize}${fanpageQuery}`,
+        { anonymous: !authenticated && !targetFanpageId },
+      );
+      if (expectedSeq !== postsSeq.current || expectedEpoch !== api.getVersion()) return;
+      const parsed = parsePlacePostPage(raw);
+      if (!parsed || parsed.content.some(item => item.placeId !== id)) {
+        setRawLoadMoreState({
+          key: expectedKey,
+          loading: false,
+          error: isEn
+            ? "Could not load more posts at this place."
+            : "Không thể tải thêm bài viết tại địa điểm.",
+        });
+        return;
+      }
+      setPostsState(prev => {
+        if (!prev || prev.key !== expectedKey || prev.status !== "ready") return prev;
+        const existingIds = new Set(prev.data.content.map(item => item.postId));
+        const appended = parsed.content.filter(item => !existingIds.has(item.postId));
+        return {
+          ...prev,
+          data: {
+            ...parsed,
+            content: [...prev.data.content, ...appended],
+          },
+        };
+      });
+      setRawLoadMoreState({ key: expectedKey, loading: false, error: "" });
+    } catch (cause) {
+      if (expectedSeq !== postsSeq.current || expectedEpoch !== api.getVersion()) return;
+      if (cause instanceof SessionChangedError || isAbortError(cause)) return;
+      setRawLoadMoreState({
+        key: expectedKey,
+        loading: false,
+        error: sanitizeUiError(
+          cause,
+          isEn
+            ? "Could not load more posts at this place."
+            : "Không thể tải thêm bài viết tại địa điểm.",
+          locale,
+        ),
+      });
+    } finally {
+      loadingMoreRef.current = false;
+    }
+  }
+
   function handleMapStatusChange(status: MapStatus) {
     const nextPhase: "loading" | "ready" | "unconfigured" | "error" =
       status.phase === "ready"
@@ -840,9 +952,9 @@ export function PlaceDetail({
             </div>
           )}
           <div className="relative space-y-4 p-6">
-          <div className="relative flex flex-wrap items-start justify-between gap-4">
+          <div className="relative flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3 sm:gap-4">
             <div className="flex flex-col gap-3 min-w-0 flex-1">
-              <h2 className="font-editorial text-3xl sm:text-[34px] font-semibold tracking-[-0.025em] leading-[1.28] text-foreground break-words m-0">{place.name}</h2>
+              <h1 className="font-editorial text-2xl sm:text-[34px] font-semibold tracking-[-0.025em] leading-[1.28] text-foreground break-words m-0">{place.name}</h1>
               <div className="flex flex-wrap items-center gap-2">
                 <span
                   className="rounded-full border px-3 py-0.5 text-xs font-medium backdrop-blur-md"
@@ -918,7 +1030,7 @@ export function PlaceDetail({
             </div>
 
             <div
-              className="rounded-2xl border px-4 py-3 text-sm shrink-0 backdrop-blur-xl"
+              className="rounded-2xl border px-4 py-3 text-sm shrink-0 self-start sm:self-auto backdrop-blur-xl"
               style={{
                 backgroundColor: "var(--surface-translucent)",
                 borderColor: "var(--border-subtle)",
@@ -1136,9 +1248,9 @@ export function PlaceDetail({
         <div className="bento-core space-y-4 p-5">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="space-y-1 min-w-0 flex-1">
-              <h3 className="text-base font-bold text-foreground m-0">{isEn ? "Location" : "Vị trí"}</h3>
+              <h2 className="text-base font-bold text-foreground m-0">{isEn ? "Location" : "Vị trí"}</h2>
               <p className="flex items-start gap-2 text-sm text-foreground break-words m-0">
-                <MapPin size={16} className="mt-0.5 shrink-0" style={{ color: "var(--accent)" }} aria-hidden="true" />
+                <MapPin size={16} className="mt-0.5 shrink-0" style={{ color: "var(--accent-ink)" }} aria-hidden="true" />
                 <span>{place.location.address}</span>
               </p>
               {hasCoords && (
@@ -1185,20 +1297,13 @@ export function PlaceDetail({
             data-map-status={hasCoords ? mapPhase : "no-coordinates"}
             className="space-y-3"
           >
-            {hasCoords && mapPhase === "loading" && (
-              <Skeleton
-                data-testid="place-map-loading-skeleton"
-                aria-label={isEn ? "Loading map…" : "Đang tải bản đồ…"}
-                className="h-56 w-full rounded-xl"
-              />
-            )}
             <PlaceMap key={place.id} point={mapPoint} placeName={place.name} locale={locale} onStatusChange={handleMapStatusChange} />
           </div>
         </div>
       </section>
 
       <section className="space-y-3" aria-label={t("places.reviewsHeading")}>
-        <h3 className="text-base font-bold text-foreground">{t("places.reviewsHeading")}</h3>
+        <h2 className="text-base font-bold text-foreground">{t("places.reviewsHeading")}</h2>
         {postsState.status === "loading" && (
           <div role="status" aria-label={isEn ? "Loading posts…" : "Đang tải bài viết…"}>
             <PostCardSkeleton count={2} />
@@ -1310,6 +1415,31 @@ export function PlaceDetail({
                 },
                 onPlaceClosed: () => setPrimaryReload(c => c + 1),
               }),
+            )}
+            {loadMorePostsError && (
+              <p
+                role="alert"
+                data-testid="place-posts-load-more-error"
+                className="m-0 rounded-xl border border-destructive/25 bg-destructive/10 px-3.5 py-2 text-xs text-destructive"
+              >
+                {loadMorePostsError}
+              </p>
+            )}
+            {!postsState.data.last && (
+              <div className="flex justify-center pt-1">
+                <Button
+                  type="button"
+                  variant="outline"
+                  data-testid="place-posts-load-more"
+                  disabled={loadingMorePosts}
+                  onClick={() => void handleLoadMorePosts()}
+                  className="rounded-full px-5 text-xs font-semibold"
+                >
+                  {loadingMorePosts
+                    ? isEn ? "Loading more posts…" : "Đang tải thêm bài viết…"
+                    : isEn ? "Load more posts" : "Tải thêm bài viết"}
+                </Button>
+              </div>
             )}
           </div>
           );

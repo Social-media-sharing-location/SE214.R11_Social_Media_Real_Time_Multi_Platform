@@ -232,10 +232,28 @@ test('concurrent expired media shares one refresh and retries with the refreshed
 test('media rejects HTML fallback and bodies over the existing 50 MB ceiling', async t => {
   const { client } = await fixture(t, c => c.path.endsWith('html.png')
     ? { raw: '<html>proxy fallback</html>', type: 'text/html' }
-    : { raw: Buffer.alloc(50 * 1024 * 1024 + 1), type: 'video/mp4' });
+    : c.path.endsWith('vector.svg')
+      ? { raw: '<svg onload="alert(1)"/>', type: 'image/svg+xml' }
+      : { raw: Buffer.alloc(50 * 1024 * 1024 + 1), type: 'video/mp4' });
   client.setSession(session);
   await assert.rejects(client.requestBlob('/api/media/media-1/content/html.png'), error => error instanceof ApiError && error.status === 200);
+  await assert.rejects(client.requestBlob('/api/media/media-1/content/vector.svg'), error => error instanceof ApiError && error.status === 200);
   await assert.rejects(client.requestBlob('/api/media/media-1/content/large.mp4'), error => error instanceof ApiError && error.status === 200 && /50 MB/.test(error.message));
+});
+test('PR #248 Suggestion #8: requestBlob accepts private CHAT audio and document attachments while keeping 50 MB and HTML checks', async t => {
+  const { client } = await fixture(t, c => {
+    if (c.path.endsWith('voice.mp3')) return { raw: 'audio-bytes', type: 'audio/mpeg' };
+    if (c.path.endsWith('menu.pdf')) return { raw: '%PDF-1.7', type: 'application/pdf' };
+    return { raw: '<!doctype html>', type: 'text/html' };
+  });
+  client.setSession(session);
+  const audio = await client.requestBlob('/api/media/chat-1/content/voice.mp3');
+  assert.equal(audio.type, 'audio/mpeg');
+  assert.equal(await audio.text(), 'audio-bytes');
+  const doc = await client.requestBlob('/api/media/chat-2/content/menu.pdf');
+  assert.equal(doc.type, 'application/pdf');
+  assert.equal(await doc.text(), '%PDF-1.7');
+  await assert.rejects(client.requestBlob('/api/media/chat-3/content/index.html'), error => error instanceof ApiError && error.status === 200);
 });
 test('protected media refuses redirects instead of forwarding the authenticated request', async t => {
   const { client, calls } = await fixture(t, c => c.path.endsWith('redirect.png')
@@ -624,4 +642,80 @@ test('deduped /api/auth/me shares one HTTP request across callers with and witho
   const result = await withoutSignal;
   assert.deepEqual(result, { id: 'u-1', roles: ['ADMIN'] });
   assert.equal(meCalls, 1, 'callers with and without AbortSignal share a single HTTP request');
+});
+
+test('deduped /api/auth/me clears aborted entry synchronously so next caller starts a fresh request', async t => {
+  let meCalls = 0;
+  let notifyFirstArrived;
+  const firstArrived = new Promise(resolve => { notifyFirstArrived = resolve; });
+  let releaseFirst;
+  const firstGate = new Promise(resolve => { releaseFirst = resolve; });
+  const { client } = await fixture(t, async c => {
+    if (c.path === '/api/auth/me') {
+      const callNum = ++meCalls;
+      if (callNum === 1) {
+        notifyFirstArrived();
+        await firstGate;
+      }
+      return { body: { success: true, data: { id: 'u-1', roles: ['ADMIN'], callNum } } };
+    }
+    return { body: { success: true, data: null } };
+  });
+  client.setSession({ accountId: 'u-1', email: 'admin@example.test', accessToken: 'tok-1', refreshToken: 'r-1' });
+
+  const abortController = new AbortController();
+  const firstCall = client.request('/api/auth/me', { signal: abortController.signal });
+  await firstArrived;
+  // Abort the lone in-flight caller, then synchronously start a second caller before first settles.
+  abortController.abort(new DOMException('Aborted', 'AbortError'));
+  const secondCall = client.request('/api/auth/me');
+
+  await assert.rejects(firstCall, { name: 'AbortError' });
+  const secondResult = await secondCall;
+  assert.equal(secondResult.id, 'u-1');
+  assert.equal(meCalls, 2, 'second caller must not reuse the aborted in-flight /api/auth/me promise');
+  releaseFirst();
+});
+
+test('logout clears vibesocial.recentProposals.* keys from storage (#228)', async t => {
+  const store = new Map([
+    ['vibesocial.recentProposals.u-1', '[{"id":"prop-1"}]'],
+    ['vibesocial.recentProposals.legacy', '[{"id":"prop-2"}]'],
+    ['vibesocial.theme.mode', 'dark'],
+  ]);
+  const storage = {
+    get length() { return store.size; },
+    key: i => Array.from(store.keys())[i] ?? null,
+    getItem: k => store.get(k) ?? null,
+    setItem: (k, v) => { store.set(k, String(v)); },
+    removeItem: k => { store.delete(k); },
+  };
+  const prevWin = globalThis.window;
+  globalThis.window = { localStorage: storage, sessionStorage: storage };
+  try {
+    const { client } = await fixture(t, () => ({ body: { success: true, data: null } }));
+    client.setSession({ accountId: 'u-1', email: 'u1@example.test', accessToken: 'tok-1', refreshToken: 'r-1' });
+    await client.logout();
+    assert.equal(store.has('vibesocial.recentProposals.u-1'), false);
+    assert.equal(store.has('vibesocial.recentProposals.legacy'), false);
+    assert.equal(store.get('vibesocial.theme.mode'), 'dark');
+  } finally {
+    if (prevWin === undefined) delete globalThis.window;
+    else globalThis.window = prevWin;
+  }
+});
+
+test('adapters.toPost preserves pageId for Fanpage-authored posts (C-13)', () => {
+  const post = adapters.toPost(
+    {
+      id: 'post-fp-1',
+      authorId: 'u-owner',
+      pageId: 'fp-roastery',
+      content: 'Hello from our official page',
+      privacy: 'PUBLIC',
+      createdAt: '2026-12-18T00:00:00Z',
+    },
+    [],
+  );
+  assert.equal(post.pageId, 'fp-roastery');
 });

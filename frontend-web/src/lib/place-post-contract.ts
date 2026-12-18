@@ -322,6 +322,25 @@ export function openComposerDraftForPlace<T extends TypedPostDraft>(current: T, 
   return next;
 }
 
+/** Merge a caller's own PENDING proposal (e.g. from `/proposals` "My proposals") into the composer draft. */
+export function openComposerDraftForProposal<
+  T extends {
+    postType?: PostType;
+    target?: PlaceTarget | null;
+    authorScore?: number | null;
+    attributes?: readonly DeepReviewDraftRow[];
+  },
+>(current: T, proposal: ProposalView): T {
+  const nextTarget: PlaceTarget = { kind: "proposal", proposal };
+  const categoryChanged = targetCategoryId(current.target) !== targetCategoryId(nextTarget);
+  return {
+    ...current,
+    postType: current.postType === "REVIEW" ? "REVIEW" : "SHARE",
+    target: nextTarget,
+    ...(categoryChanged ? { attributes: [], authorScore: null } : {}),
+  };
+}
+
 export function createIdempotencyKey(): string {
   try {
     if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") return crypto.randomUUID();
@@ -683,4 +702,32 @@ export function rememberPendingProposal(accountId: string, proposal: ProposalVie
     const next = [proposal, ...existing].slice(0, RECENT_PROPOSALS_LIMIT);
     store.setItem(recentProposalsKey(accountId), JSON.stringify(next));
   } catch { /* Memory draft still works when browser storage is unavailable. */ }
+}
+
+/** Reconcile cached PENDING proposals with authoritative `GET /api/place-proposals/me` results. */
+export function syncRecentPendingProposals(
+  accountId: string,
+  proposals: readonly ProposalView[],
+  storage?: Storage,
+): void {
+  if (!accountId) return;
+  const store = resolveStorage(storage);
+  if (!store) return;
+  try {
+    const seen = new Set<string>();
+    const pending: ProposalView[] = [];
+    for (const item of proposals) {
+      if (!item || item.status !== "PENDING" || !PROPOSAL_STATUSES.has(item.status) || seen.has(item.id)) {
+        continue;
+      }
+      seen.add(item.id);
+      pending.push(item);
+      if (pending.length >= RECENT_PROPOSALS_LIMIT) break;
+    }
+    if (pending.length === 0) {
+      store.removeItem(recentProposalsKey(accountId));
+    } else {
+      store.setItem(recentProposalsKey(accountId), JSON.stringify(pending));
+    }
+  } catch { /* Best-effort cache sync. */ }
 }

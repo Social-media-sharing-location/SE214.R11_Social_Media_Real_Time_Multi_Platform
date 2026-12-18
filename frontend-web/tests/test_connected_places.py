@@ -22,6 +22,36 @@ GEO_COUNTER_SCRIPT = r'''(() => {
   }
 })();'''
 
+FAKE_PLACE_MAPS_SCRIPT = r'''(() => {
+  class FakeMap {
+    constructor(element, options) {
+      this.element = element;
+      this.options = options;
+      this.center = options.center;
+      window.__placeFakeMap = this;
+    }
+    setCenter(center) { this.center = center; }
+    panTo(center) { this.center = center; }
+    getCenter() { return { lat: () => this.center.lat, lng: () => this.center.lng }; }
+    addListener() { return { remove() {} }; }
+  }
+  class FakeMarker {
+    constructor(options) {
+      Object.assign(this, options);
+      window.__placeFakeMarker = this;
+    }
+    addListener() { return { remove() {} }; }
+  }
+  window.google = {
+    maps: {
+      event: { trigger() {} },
+      importLibrary: async name =>
+        name === 'maps' ? { Map: FakeMap } : name === 'marker' ? { AdvancedMarkerElement: FakeMarker } : {},
+    },
+  };
+})();'''
+
+
 async def block_maps(browser):
     await browser.send("Network.enable")
     await browser.send("Network.setCacheDisabled", {"cacheDisabled": True})
@@ -29,9 +59,6 @@ async def block_maps(browser):
         "Network.setBlockedURLs",
         {
             "urls": [
-                "*://*.tile.openstreetmap.fr/*",
-                "*://*.tile.openstreetmap.org/*",
-                "*://*.basemaps.cartocdn.com/*",
                 "*://maps.googleapis.com/*",
                 "*://maps.gstatic.com/*",
             ]
@@ -99,18 +126,21 @@ async def run(browser):
         },
     )
 
-    # Scenario 1: Guest AT-46 + AT-42 + AT-43
-    await browser.send("Page.addScriptToEvaluateOnNewDocument", {"source": GEO_COUNTER_SCRIPT})
+    # Scenario 1: Guest AT-46 + AT-42 + AT-43 (Google Maps)
+    await browser.send(
+        "Page.addScriptToEvaluateOnNewDocument",
+        {"source": GEO_COUNTER_SCRIPT + "\n" + FAKE_PLACE_MAPS_SCRIPT},
+    )
     await navigate(browser, "/places/place-1", '[data-testid="place-directions-link"]')
     await poll(
         browser,
         '''(() => {
           const canvas = document.querySelector('[data-testid="place-map-canvas"]');
           return canvas?.dataset.mapReady === 'true'
-            && canvas.classList.contains('leaflet-container')
-            && canvas.querySelector('.leaflet-marker-icon.vs-leaflet-pin--primary svg.vs-leaflet-pin-svg') !== null;
+            && canvas?.dataset.mapProvider === 'google'
+            && window.__placeFakeMarker !== undefined;
         })()''',
-        "AT-42 read-only Leaflet marker rendered",
+        "AT-42 read-only Google Maps marker rendered",
     )
     await check(browser, "location.pathname === '/places/place-1'", "AT-46 guest stays on /places/place-1 without login redirect")
     await check(browser, "window.__geoCalls === 0", "AT-46 zero navigator.geolocation calls for guest")
@@ -123,11 +153,11 @@ async def run(browser):
             && canvas?.dataset.markerLat === '10.7735'
             && canvas?.dataset.markerLng === '106.659'
             && canvas?.dataset.mapDraggable === 'false'
-            && canvas.querySelector('.leaflet-marker-draggable') === null
-            && Boolean(canvas.querySelector('.leaflet-control-attribution')?.textContent.includes('OpenStreetMap'))
-            && document.querySelectorAll('script[src*="maps.googleapis.com"]').length === 0;
+            && window.__placeFakeMarker?.position?.lat === 10.7735
+            && window.__placeFakeMarker?.position?.lng === 106.659
+            && window.__placeFakeMarker?.gmpDraggable === false;
         })()''',
-        "AT-42 non-draggable Leaflet marker placed at exact saved coordinates",
+        "AT-42 non-draggable Google Maps marker placed at exact saved coordinates",
     )
     await check(
         browser,
@@ -166,7 +196,7 @@ async def run(browser):
         await poll(
             fallback_browser,
             "document.querySelector('[aria-label=\"Bản đồ địa điểm\"] [role=\"alert\"]') !== null",
-            "AT-45 accessible map error alert rendered when Maps fails",
+            "AT-45 accessible map error alert rendered when Google Maps fails",
         )
         await poll(
             fallback_browser,
@@ -176,12 +206,15 @@ async def run(browser):
         await check(
             fallback_browser,
             "document.body.innerText.includes('Cà phê Góc Sân') && document.body.innerText.includes('227 Nguyễn Văn Cừ, Q.5, TP.HCM') && document.querySelector('[data-testid=\"place-directions-link\"]')?.getAttribute('href') === 'https://www.google.com/maps/dir/?api=1&destination=10.7735%2C106.659' && window.__geoCalls === 0",
-            "AT-45 place info and directions link remain usable when Maps fails",
+            "AT-45 place info and directions link remain usable when Google Maps fails",
         )
 
     # Scenario 3: Authenticated Friend view
     async with chrome() as friend_browser:
-        await friend_browser.send("Page.addScriptToEvaluateOnNewDocument", {"source": GEO_COUNTER_SCRIPT})
+        await friend_browser.send(
+            "Page.addScriptToEvaluateOnNewDocument",
+            {"source": GEO_COUNTER_SCRIPT + "\n" + FAKE_PLACE_MAPS_SCRIPT},
+        )
         await login(friend_browser, "son@example.test")
         await navigate(friend_browser, "/places/place-1", '[data-testid="place-directions-link"]')
         await poll(

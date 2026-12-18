@@ -66,6 +66,7 @@ type Props = {
   officialPlace: PlaceDetail | null;
   isOwner: boolean;
   isManager: boolean;
+  followingNonce?: number;
   onOpenVerification?: () => void;
 };
 
@@ -134,11 +135,13 @@ export function FanpagePromotionsPanel({
   officialPlace,
   isOwner,
   isManager,
+  followingNonce = 0,
   onOpenVerification,
 }: Props) {
   const social = useSocial();
   const { locale, t } = safeLocale(social);
   const authenticated = Boolean(social?.self?.id);
+  const canManage = isOwner || isManager;
   const isOfficialVerified = Boolean(page.verified && page.officialPlaceId?.trim());
   const placeClosed =
     officialPlace?.businessStatus === "PERMANENTLY_CLOSED" ||
@@ -150,7 +153,7 @@ export function FanpagePromotionsPanel({
   const [typeFilter, setTypeFilter] = useState<PromotionType | "ALL">("ALL");
   const [statusFilter, setStatusFilter] = useState<PromotionStatus | "ALL">("ALL");
   const [reloadNonce, setReloadNonce] = useState(0);
-  const queryKey = `${page.id}:${typeFilter}:${isManager ? statusFilter : "ACTIVE"}:${authenticated}:${reloadNonce}`;
+  const queryKey = `${page.id}:${typeFilter}:${canManage ? statusFilter : "ACTIVE"}:${authenticated}:${reloadNonce}:${followingNonce}`;
   const loading = isOfficialVerified && resolvedKey !== queryKey;
 
   // Composer / Editor state
@@ -191,7 +194,7 @@ export function FanpagePromotionsPanel({
     let cancelled = false;
     listFanpagePromotions(page.id, {
       type: typeFilter === "ALL" ? undefined : typeFilter,
-      status: isManager && statusFilter !== "ALL" ? statusFilter : undefined,
+      status: canManage && statusFilter !== "ALL" ? statusFilter : undefined,
       page: 0,
       size: 20,
       anonymous: !authenticated,
@@ -212,7 +215,7 @@ export function FanpagePromotionsPanel({
     return () => {
       cancelled = true;
     };
-  }, [page.id, isOfficialVerified, isManager, authenticated, typeFilter, statusFilter, reloadNonce, locale, queryKey]);
+  }, [page.id, isOfficialVerified, canManage, authenticated, typeFilter, statusFilter, reloadNonce, followingNonce, locale, queryKey]);
 
   function resetForm() {
     setEditingId(null);
@@ -290,7 +293,7 @@ export function FanpagePromotionsPanel({
   function matchesActiveFilters(item: FanpagePromotionDto): boolean {
     return (
       (typeFilter === "ALL" || item.type === typeFilter) &&
-      (!isManager || statusFilter === "ALL" || item.status === statusFilter)
+      (!canManage || statusFilter === "ALL" || item.status === statusFilter)
     );
   }
 
@@ -458,7 +461,7 @@ export function FanpagePromotionsPanel({
               ))}
             </div>
 
-            {isManager && !placeClosed && (
+            {canManage && !placeClosed && (
               <Button
                 type="button"
                 size="sm"
@@ -481,7 +484,7 @@ export function FanpagePromotionsPanel({
             )}
           </div>
 
-          {isManager && (
+          {canManage && (
             <div className="flex flex-wrap items-center gap-1.5">
               {(["ALL", ...PROMOTION_STATUSES] as const).map((st) => (
                 <button
@@ -511,7 +514,7 @@ export function FanpagePromotionsPanel({
       </div>
 
       {/* Composer / Editor */}
-      {isManager && composerOpen && (
+      {canManage && composerOpen && (
         <div className="bento-shell" data-testid="fanpage-promo-composer">
           <form onSubmit={(e) => void submitForm(true, e)} className="bento-core p-4 sm:p-5 flex flex-col gap-3">
             <h3 className="m-0 text-sm font-bold" style={{ color: "var(--text-main)" }}>
@@ -875,7 +878,7 @@ export function FanpagePromotionsPanel({
                   </div>
                 )}
 
-                {isManager && item.status !== "REMOVED" && (
+                {canManage && item.status !== "REMOVED" && (
                   <div className="flex flex-wrap items-center gap-2 pt-1">
                     {item.status === "DRAFT" && (
                       <Button
@@ -950,7 +953,7 @@ export function FanpagePromotionsPanel({
                   </div>
                 )}
 
-                {!isManager && authenticated && item.status === "ACTIVE" && (
+                {!canManage && authenticated && item.status === "ACTIVE" && (
                   <div className="flex flex-col gap-2 pt-1">
                     <div className="flex items-center gap-2">
                       <Button

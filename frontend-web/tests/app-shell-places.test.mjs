@@ -305,3 +305,34 @@ test('F1 & F6: AppShell suppresses global partial-boot error banner on /pages, s
   assert.match(String(avatarImg.props.className), /\bh-full\b/);
   assert.equal(avatarImg.props.width, undefined, 'no hardcoded 36px mismatch inside concentric ring');
 });
+
+test('C-17 / A-03 / A-12 / #228: guest unknown route renders 404 without /login redirect, global nav includes for-you/outings/assistant, and opaque mobile nav', () => {
+  const unknownGuest = renderShell({ pathname: '/does-not-exist', session: null, ready: true, locale: 'vi' });
+  assert.deepEqual(unknownGuest.redirects, [], 'guest on unknown route must not redirect to /login');
+  assert.ok(unknownGuest.nodes.some(n => n.props?.['data-testid'] === 'place-child'), 'guest unknown route renders child 404 page directly');
+
+  const unknownAuth = renderShell({
+    pathname: '/does-not-exist',
+    session: { accountId: 'u1', accessToken: 'tok' },
+    ready: true,
+    selfId: 'u1',
+    locale: 'vi',
+  });
+  assert.equal(unknownAuth.nodes.find(n => n.type === 'h1')?.props?.children, 'Không tìm thấy trang');
+
+  const auth = renderShell({
+    pathname: '/',
+    session: { accountId: 'u1', accessToken: 'tok' },
+    ready: true,
+    selfId: 'u1',
+  });
+  for (const href of ['/for-you', '/outings', '/assistant']) {
+    assert.ok(
+      auth.nodes.some(n => n.props?.href === href && String(n.props?.className ?? '').includes('nav-item')),
+      `#navMenu includes ${href}`,
+    );
+  }
+  const mobileNav = auth.nodes.find(n => n.props?.['data-testid'] === 'mobile-bottom-nav');
+  assert.ok(mobileNav, 'mobile bottom nav present');
+  assert.equal(mobileNav.props?.style?.backgroundColor, 'var(--surface-solid)', 'mobile nav uses opaque surface');
+});

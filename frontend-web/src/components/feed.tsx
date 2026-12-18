@@ -11,6 +11,7 @@ import { PostCard } from "./post-card";
 import { useSocial } from "./social-provider";
 import { useSpatialFocus } from "./app-shell";
 import { DEFAULT_LOCALE, resolveLocaleTools, translate, type CopyKey, type Locale } from "@/lib/i18n";
+import { sanitizeUiError } from "@/lib/ui-error";
 import type { Post } from "@/lib/types";
 
 function safeLocale(social: unknown): {
@@ -95,8 +96,8 @@ export function computeBentoSpans(posts: readonly Post[]): string[] {
 
 export function Feed() {
   const social = useSocial();
-  const { t } = safeLocale(social);
-  const { feedPosts: posts, friends = [], placesById = {}, loading, hasMoreFeed, loadMoreFeed, setToast } = social;
+  const { locale, t } = safeLocale(social);
+  const { feedPosts: posts, friends = [], placesById = {}, loading, hasMoreFeed, loadMoreFeed, setToast, markFeedSeen } = social;
   const { activePlaceId, setActivePlaceId } = useSpatialFocus();
   const [loadingMore, setLoadingMore] = useState(false);
   const loadingMoreRef = useRef(false);
@@ -104,6 +105,8 @@ export function Feed() {
   const [category, setCategory] = useState<CategoryFilter>("all");
   const contentMotion = useAnimationControls();
   const previousFilter = useRef(filter);
+  const feedContainerRef = useRef<HTMLDivElement>(null);
+  const seenPostIdsRef = useRef(new Set<string>());
 
   async function loadMore() {
     if (loadingMoreRef.current) return;
@@ -112,10 +115,9 @@ export function Feed() {
     try {
       await loadMoreFeed();
     } catch (cause) {
-      setToast(
-        cause instanceof Error ? cause.message : t("shell.loadFailed"),
-        true,
-      );
+      const raw = cause instanceof Error ? cause.message : t("shell.loadFailed");
+      const safe = typeof sanitizeUiError === "function" ? sanitizeUiError(raw, t("shell.loadFailed"), locale) : raw;
+      setToast(safe, true);
     } finally {
       loadingMoreRef.current = false;
       setLoadingMore(false);
@@ -141,6 +143,32 @@ export function Feed() {
         : byCategory;
 
   const displayList = list;
+  const displayIdsKey = displayList.map((post) => post.id).join(",");
+
+  useEffect(() => {
+    if (typeof markFeedSeen !== "function" || typeof IntersectionObserver === "undefined") return;
+    const container = feedContainerRef.current;
+    if (!container) return;
+    const targets = Array.from(container.querySelectorAll<HTMLElement>("[data-feed-post-id]"));
+    if (!targets.length) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const newlySeen: string[] = [];
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          const postId = (entry.target as HTMLElement).dataset.feedPostId;
+          if (postId && !seenPostIdsRef.current.has(postId)) {
+            seenPostIdsRef.current.add(postId);
+            newlySeen.push(postId);
+          }
+        }
+        if (newlySeen.length) markFeedSeen(newlySeen);
+      },
+      { threshold: 0.45 },
+    );
+    for (const el of targets) observer.observe(el);
+    return () => observer.disconnect();
+  }, [displayIdsKey, markFeedSeen]);
 
   const filterTabs: readonly (readonly ["recents" | "friends" | "popular", CopyKey])[] = [
     ["recents", "feed.filterRecents"],
@@ -177,7 +205,7 @@ export function Feed() {
           </Tag>
         </div>
 
-        <nav className="feed-filter-tabs" aria-label="Feed filters">
+        <nav className="feed-filter-tabs" aria-label={locale === "en" ? "Feed filters" : "Bộ lọc bảng tin"}>
           <Segmented<"recents" | "friends" | "popular">
             shape="round"
             value={filter}
@@ -214,6 +242,7 @@ export function Feed() {
 
       <div id="feedStream" className="w-full min-w-0 flex flex-col gap-5">
         <motion.div
+          ref={feedContainerRef}
           id="dynamicPostsFeed"
           className="flex flex-col gap-5 min-w-0"
           animate={contentMotion}
@@ -222,6 +251,7 @@ export function Feed() {
             displayList.map((post, idx) => (
               <motion.div
                 key={post.id}
+                data-feed-post-id={post.id}
                 className="min-w-0 w-full"
                 initial={{ opacity: 0, y: 12 }}
                 animate={{ opacity: 1, y: 0 }}
@@ -260,7 +290,9 @@ export function Feed() {
                     {t("feed.empty")}
                   </h2>
                   <p className="text-xs leading-relaxed m-0" style={{ color: "var(--text-sub)" }}>
-                    Khám phá những quán cà phê, quán ăn hay cửa hàng quanh bạn, hoặc chia sẻ trải nghiệm đầu tiên cho bạn bè.
+                    {locale === "en"
+                      ? "Explore cafés, restaurants, and shops around you, or share your first experience with friends."
+                      : "Khám phá những quán cà phê, quán ăn hay cửa hàng quanh bạn, hoặc chia sẻ trải nghiệm đầu tiên cho bạn bè."}
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
@@ -296,7 +328,7 @@ export function Feed() {
                         }}
                       >
                         <Plus size={14} aria-hidden="true" />
-                        <span>Đề xuất địa điểm</span>
+                        <span>{locale === "en" ? "Propose a place" : "Đề xuất địa điểm"}</span>
                       </Link>
                       <Link
                         href="/friends/suggestions"
@@ -308,7 +340,7 @@ export function Feed() {
                         }}
                       >
                         <Users size={14} aria-hidden="true" />
-                        <span>Tìm bạn bè</span>
+                        <span>{locale === "en" ? "Find friends" : "Tìm bạn bè"}</span>
                       </Link>
                     </>
                   )}

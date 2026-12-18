@@ -1,4 +1,5 @@
 import { api, ApiError, type RequestOptions } from "./api-client.ts";
+import { sanitizeUiError } from "./ui-error.ts";
 import type { PageDto, PostDto, ProfileDto } from "./backend.ts";
 import {
   OPENING_HOURS_KEYS,
@@ -62,7 +63,10 @@ export type FanpageRequestClient = {
 
 function requireParsed<T>(parsed: T | null, label: string): T {
   if (parsed === null) {
-    throw new ApiError(`Invalid ${label} response from server.`, 502);
+    throw new ApiError(
+      sanitizeUiError({ status: 502, message: `Invalid ${label} response from server.` }, "Dữ liệu máy chủ không hợp lệ. Vui lòng thử lại."),
+      502,
+    );
   }
   return parsed;
 }
@@ -679,6 +683,25 @@ export function createFanpageApi(client: FanpageRequestClient) {
     });
   }
 
+  async function reportFanpage(
+    pageId: string,
+    reason: ReportReason,
+    description?: string,
+  ): Promise<unknown> {
+    const body: Record<string, unknown> = {
+      targetType: "FANPAGE",
+      targetId: pageId.trim(),
+      reason,
+    };
+    if (description?.trim()) {
+      body.description = description.trim();
+    }
+    return client.request<unknown>("/api/moderation/reports", {
+      method: "POST",
+      body,
+    });
+  }
+
   return {
     createFanpage,
     listFanpages,
@@ -720,6 +743,7 @@ export function createFanpageApi(client: FanpageRequestClient) {
     transitionFanpagePromotionStatus,
     deleteFanpagePromotion,
     reportFanpagePromotion,
+    reportFanpage,
   };
 }
 
@@ -766,4 +790,5 @@ export const {
   transitionFanpagePromotionStatus,
   deleteFanpagePromotion,
   reportFanpagePromotion,
+  reportFanpage,
 } = defaultApi;

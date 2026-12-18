@@ -1,5 +1,16 @@
 import type { Locale } from "./i18n.ts";
 import type { PlaceBusinessStatus, PlaceDetail } from "./place-contract.ts";
+import { sanitizeUiError } from "./ui-error.ts";
+
+export function pageInitials(name?: string | null): string {
+  const cleaned = (name ?? "").trim();
+  if (!cleaned) return "FP";
+  const words = cleaned.split(/\s+/).filter(Boolean);
+  const raw = words.length >= 2
+    ? `${Array.from(words[0])[0] ?? ""}${Array.from(words[1])[0] ?? ""}`
+    : Array.from(cleaned).slice(0, 2).join("");
+  return (raw || "FP").toLocaleUpperCase("vi");
+}
 
 export type PageAdminRole = "OWNER" | "ADMIN" | "EDITOR";
 export type AssignableAdminRole = "ADMIN" | "EDITOR";
@@ -815,9 +826,18 @@ export function validateVerificationDraft(
   const present = new Set(draft.evidence.map((item) => item.type));
   const missing = required.filter((type) => !present.has(type));
   if (missing.length > 0) {
+    const labels: Record<EvidenceType, { vi: string; en: string }> = {
+      SPACE: { vi: "Không gian", en: "Space (SPACE)" },
+      MENU: { vi: "Thực đơn", en: "Menu (MENU)" },
+      CATALOG: { vi: "Danh mục", en: "Catalog (CATALOG)" },
+      LICENSE: { vi: "Giấy phép kinh doanh", en: "License" },
+      LEASE: { vi: "Hợp đồng thuê", en: "Lease" },
+      OTHER: { vi: "Khác", en: "Other" },
+    };
+    const formatted = missing.map((type) => labels[type]?.[locale] ?? type).join(", ");
     return locale === "en"
-      ? `Missing required BR-15 evidence types: ${missing.join(", ")}.`
-      : `Thiếu loại ảnh minh chứng bắt buộc theo BR-15: ${missing.join(", ")}.`;
+      ? `Missing required evidence types: ${formatted}.`
+      : `Thiếu loại ảnh minh chứng bắt buộc: ${formatted}.`;
   }
   if (draft.contactEmail && draft.contactEmail.trim().length > 0) {
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(draft.contactEmail.trim())) {
@@ -1088,8 +1108,8 @@ export function mapFanpageError(
 
   if (isFanpagePlaceConflictError(err)) {
     return locale === "en"
-      ? "Conflict (FANPAGE_PLACE_CONFLICT): This Place already has an active Official Fanpage. The request status has been updated to CONFLICT."
-      : "Xung đột (FANPAGE_PLACE_CONFLICT): Địa điểm này đã có Official Fanpage đang hoạt động. Trạng thái hồ sơ đã chuyển sang CONFLICT.";
+      ? "Conflict: This Place already has an active Official Fanpage. The request status has been updated to Conflict."
+      : "Xung đột: Địa điểm này đã có Official Fanpage đang hoạt động. Trạng thái hồ sơ đã được cập nhật.";
   }
 
     if (status === 409 && (code === "PLACE_CLOSED" || /PLACE_CLOSED/i.test(rawMessage))) {
@@ -1128,8 +1148,8 @@ export function mapFanpageError(
 
   if (status === 409 && (code === "IDEMPOTENCY_KEY_REUSED" || /IDEMPOTENCY_KEY_REUSED/i.test(rawMessage))) {
     return locale === "en"
-      ? "Idempotency-Key was already used for different content. Please retry."
-      : "Khóa chống trùng lặp (Idempotency-Key) đã được dùng cho nội dung khác. Vui lòng thử lại.";
+      ? "This request conflicted with a previous submission. Please retry."
+      : "Yêu cầu gửi trùng lặp với nội dung trước đó. Vui lòng thử lại.";
   }
 
   if (status === 409) {
@@ -1250,17 +1270,20 @@ export function mapFanpageError(
       : "Không tìm thấy tài nguyên Fanpage được yêu cầu.");
   }
 
+  const fallback =
+    locale === "en"
+      ? "Action failed. Please check your input and try again."
+      : "Thao tác thất bại. Vui lòng kiểm tra lại thông tin và thử lại.";
+
   if (status === 400 && rawMessage) {
-    return rawMessage;
+    return sanitizeUiError({ status, message: rawMessage }, fallback, locale);
   }
 
   if (rawMessage) {
-    return rawMessage;
+    return sanitizeUiError({ status, message: rawMessage }, fallback, locale);
   }
 
-  return locale === "en"
-    ? "Action failed. Please check your input and try again."
-    : "Thao tác thất bại. Vui lòng kiểm tra lại thông tin và thử lại.";
+  return fallback;
 }
 
 export const PROMOTION_TYPES = ["PROMOTION", "OFFER", "EVENT"] as const;

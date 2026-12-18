@@ -6,6 +6,7 @@ import {
   ArrowRight,
   BadgeCheck,
   Crown,
+  Flag,
   Globe,
   ImagePlus,
   Mail,
@@ -33,6 +34,7 @@ import {
   isManagedFanpage,
   listFanpageFollowers,
   listPagePosts,
+  reportFanpage,
   unfollowFanpage,
   uploadFanpageMedia,
 } from "@/lib/fanpage-api";
@@ -40,6 +42,7 @@ import {
   FANPAGE_IMAGE_TYPES,
   isSafeMediaUrl,
   mapFanpageError,
+  pageInitials,
   validateFanpageImageFile,
   type FanpageDto,
   type FanpageErrorContext,
@@ -109,7 +112,22 @@ export function FanpageDetail({ id }: { id: string }) {
   const [postMediaUrls, setPostMediaUrls] = useState<string[]>([]);
   const [postPending, setPostPending] = useState(false);
   const [postError, setPostError] = useState("");
+  // Keep slots 0..14 intact for unit test harnesses; append new state below.
+  const [followErrorCause, setFollowErrorCause] = useState<DetailError | null>(null);
+  const [followNonce, setFollowNonce] = useState(0);
+  const [followerPage, setFollowerPage] = useState(0);
+  const [hasMoreFollowers, setHasMoreFollowers] = useState(false);
+  const [loadingMoreFollowers, setLoadingMoreFollowers] = useState(false);
+  const [reportOpen, setReportOpen] = useState(false);
+  const [reportReason, setReportReason] = useState<
+    "SPAM" | "HARASSMENT" | "HATE_SPEECH" | "NUDITY" | "VIOLENCE" | "MISINFORMATION" | "OTHER"
+  >("MISINFORMATION");
+  const [reportNote, setReportNote] = useState("");
+  const [reportPending, setReportPending] = useState(false);
+  const [reportStatus, setReportStatus] = useState<"" | "sent" | "error">("");
+  const [reportErrorText, setReportErrorText] = useState("");
   const systemAdmin = useSystemAdminAccess();
+  const ensureProfiles = social?.ensureProfiles;
 
   useEffect(() => {
     let alive = true;
@@ -139,7 +157,13 @@ export function FanpageDetail({ id }: { id: string }) {
         if (managedRes.status === "fulfilled") setIsManager(managedRes.value);
         if (postsRes.status === "fulfilled") setPosts(postsRes.value.content ?? []);
         if (followersRes.status === "fulfilled") {
-          setFollowers(followersRes.value.content ?? []);
+          const list = followersRes.value.content ?? [];
+          setFollowers(list);
+          setFollowerPage(0);
+          setHasMoreFollowers(followersRes.value.last === false);
+          if (list.length > 0 && typeof ensureProfiles === "function") {
+            void ensureProfiles(list.map((f) => f.userId)).catch(() => {});
+          }
         }
         if (placeRes.status === "fulfilled") setOfficialPlace(placeRes.value);
       } catch (cause) {
@@ -151,10 +175,13 @@ export function FanpageDetail({ id }: { id: string }) {
     return () => {
       alive = false;
     };
-  }, [id]);
+  }, [id, ensureProfiles]);
 
   const error = errorCause
     ? mapFanpageError(errorCause.cause, errorCause.context, locale)
+    : "";
+  const followError = followErrorCause
+    ? mapFanpageError(followErrorCause.cause, followErrorCause.context, locale)
     : "";
 
   if (loading) {
@@ -185,7 +212,7 @@ export function FanpageDetail({ id }: { id: string }) {
   async function handleToggleFollow() {
     if (!page || followPending) return;
     setFollowPending(true);
-    setErrorCause(null);
+    setFollowErrorCause(null);
     try {
       if (following) {
         await unfollowFanpage(page.id);
@@ -207,13 +234,56 @@ export function FanpageDetail({ id }: { id: string }) {
           ...prev.filter((item) => item.userId !== created.userId),
         ]);
       }
+      setFollowNonce((n) => n + 1);
     } catch (cause) {
-      setErrorCause({
+      setFollowErrorCause({
         cause,
         context: following ? "unfollow_fanpage" : "follow_fanpage",
       });
     } finally {
       setFollowPending(false);
+    }
+  }
+
+  async function handleLoadMoreFollowers() {
+    if (!page || loadingMoreFollowers || !hasMoreFollowers) return;
+    const nextPage = followerPage + 1;
+    setLoadingMoreFollowers(true);
+    try {
+      const res = await listFanpageFollowers(page.id, nextPage, 50);
+      const added = res.content ?? [];
+      setFollowers((prev) => {
+        const seen = new Set(prev.map((item) => item.userId));
+        return [...prev, ...added.filter((item) => !seen.has(item.userId))];
+      });
+      setFollowerPage(nextPage);
+      setHasMoreFollowers(res.last === false);
+      if (added.length > 0 && typeof ensureProfiles === "function") {
+        void ensureProfiles(added.map((f) => f.userId)).catch(() => {});
+      }
+    } catch {
+      // Keep current follower list intact on transient pagination error.
+    } finally {
+      setLoadingMoreFollowers(false);
+    }
+  }
+
+  async function handleReportFanpage(event: FormEvent) {
+    event.preventDefault();
+    if (!page || reportPending) return;
+    setReportPending(true);
+    setReportStatus("");
+    setReportErrorText("");
+    try {
+      await reportFanpage(page.id, reportReason, reportNote);
+      setReportStatus("sent");
+      setReportOpen(false);
+      setReportNote("");
+    } catch (cause) {
+      setReportStatus("error");
+      setReportErrorText(mapFanpageError(cause, "general", locale));
+    } finally {
+      setReportPending(false);
     }
   }
 
@@ -314,7 +384,10 @@ export function FanpageDetail({ id }: { id: string }) {
     };
   }
 
-  const initials = page.name.trim().slice(0, 2).toUpperCase() || "FP";
+  const initials =
+    typeof pageInitials === "function"
+      ? pageInitials(page.name)
+      : page.name.trim().slice(0, 2).toUpperCase() || "FP";
 
   return (
     <div className="flex flex-col gap-5 min-w-0 pb-8">
@@ -323,7 +396,7 @@ export function FanpageDetail({ id }: { id: string }) {
         <div
           className="relative h-36 sm:h-44 w-full overflow-hidden border-b"
           style={{
-            backgroundColor: "#14151b",
+            background: "linear-gradient(135deg, var(--surface-tray), var(--accent-soft))",
             borderColor: "var(--border-subtle)",
           }}
         >
@@ -337,11 +410,11 @@ export function FanpageDetail({ id }: { id: string }) {
             <svg
               aria-hidden="true"
               viewBox="0 0 880 176"
-              preserveAspectRatio="none"
-              className="absolute inset-0 w-full h-full opacity-25 pointer-events-none"
+              preserveAspectRatio="xMidYMid slice"
+              className="absolute inset-0 w-full h-full opacity-30 pointer-events-none"
             >
-              <path d="M0 132 Q 240 84, 460 116 T 880 72" fill="none" stroke="#d6b685" strokeWidth="1.25" />
-              <circle cx="710" cy="52" r="24" fill="none" stroke="#d6b685" strokeWidth="1" opacity="0.6" />
+              <path d="M0 132 Q 240 84, 460 116 T 880 72" fill="none" stroke="var(--accent)" strokeWidth="1.25" />
+              <circle cx="710" cy="52" r="24" fill="none" stroke="var(--accent)" strokeWidth="1" opacity="0.6" />
             </svg>
           )}
         </div>
@@ -362,7 +435,7 @@ export function FanpageDetail({ id }: { id: string }) {
                     aria-hidden="true"
                     className="w-20 h-20 rounded-2xl flex items-center justify-center shrink-0 font-bold text-xl border-4"
                     style={{
-                      backgroundColor: "#1b1c24",
+                      backgroundColor: "var(--accent-soft)",
                       borderColor: "var(--surface-canvas)",
                       color: "var(--accent-ink)",
                     }}
@@ -472,37 +545,130 @@ export function FanpageDetail({ id }: { id: string }) {
                   <span>{locale === "en" ? "Page owner" : "Chủ trang"}</span>
                 </span>
               ) : (
-                <Button
-                  type="button"
-                  data-testid="fanpage-follow-toggle"
-                  className="rounded-full shrink-0"
-                  disabled={followPending}
-                  variant={following ? "outline" : "default"}
-                  onClick={() => void handleToggleFollow()}
-                  style={
-                    following
-                      ? {
-                          borderColor: "var(--border-accent)",
-                          color: "var(--accent-ink)",
-                        }
-                      : {
-                          backgroundColor: "var(--accent)",
-                          color: "var(--accent-fg)",
-                        }
-                  }
-                >
-                  {following ? (
-                    <UserCheck size={14} aria-hidden="true" />
-                  ) : (
-                    <UserPlus size={14} aria-hidden="true" />
+                <>
+                  <Button
+                    type="button"
+                    data-testid="fanpage-follow-toggle"
+                    className="rounded-full shrink-0"
+                    disabled={followPending}
+                    variant={following ? "outline" : "default"}
+                    onClick={() => void handleToggleFollow()}
+                    style={
+                      following
+                        ? {
+                            borderColor: "var(--border-accent)",
+                            color: "var(--accent-ink)",
+                          }
+                        : {
+                            backgroundColor: "var(--accent)",
+                            color: "var(--accent-fg)",
+                          }
+                    }
+                  >
+                    {following ? (
+                      <UserCheck size={14} aria-hidden="true" />
+                    ) : (
+                      <UserPlus size={14} aria-hidden="true" />
+                    )}
+                    <span>
+                      {following ? t("fanpage.following") : t("fanpage.follow")}
+                    </span>
+                  </Button>
+                  {!canPost && Boolean(selfId) && typeof reportFanpage === "function" && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      data-testid="fanpage-report-toggle"
+                      className="rounded-full shrink-0"
+                      onClick={() => {
+                        setReportOpen((open) => !open);
+                        setReportErrorText("");
+                      }}
+                    >
+                      <Flag size={13} aria-hidden="true" />
+                      <span>{t("post.report")}</span>
+                    </Button>
                   )}
-                  <span>
-                    {following ? t("fanpage.following") : t("fanpage.follow")}
-                  </span>
-                </Button>
+                </>
               )}
             </div>
           </div>
+
+          {followError && (
+            <div role="alert" data-testid="fanpage-follow-error" className="fanpage-alert fanpage-wrap">
+              {followError}
+            </div>
+          )}
+
+          {reportStatus === "sent" && (
+            <div role="status" className="fanpage-status-banner fanpage-wrap">
+              {locale === "en" ? "Report submitted to moderation." : "Đã gửi báo cáo Fanpage tới kiểm duyệt."}
+            </div>
+          )}
+
+          {reportOpen && !canPost && Boolean(selfId) && (
+            <form
+              data-testid="fanpage-report-form"
+              onSubmit={(event) => void handleReportFanpage(event)}
+              className="rounded-2xl border p-3.5 flex flex-col gap-2.5"
+              style={{
+                backgroundColor: "var(--surface-subtle)",
+                borderColor: "var(--border-subtle)",
+              }}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <strong className="text-xs font-semibold" style={{ color: "var(--text-main)" }}>
+                  {locale === "en" ? "Report this Fanpage" : "Báo cáo Fanpage này"}
+                </strong>
+                <select
+                  aria-label={locale === "en" ? "Report reason" : "Lý do báo cáo"}
+                  value={reportReason}
+                  disabled={reportPending}
+                  onChange={(event) =>
+                    setReportReason(
+                      event.target.value as
+                        | "SPAM"
+                        | "HARASSMENT"
+                        | "HATE_SPEECH"
+                        | "NUDITY"
+                        | "VIOLENCE"
+                        | "MISINFORMATION"
+                        | "OTHER",
+                    )
+                  }
+                  className="fanpage-select h-8 text-xs"
+                >
+                  <option value="MISINFORMATION">{locale === "en" ? "Misinformation" : "Thông tin sai lệch"}</option>
+                  <option value="SPAM">Spam</option>
+                  <option value="HARASSMENT">{locale === "en" ? "Harassment" : "Quấy rối"}</option>
+                  <option value="OTHER">{locale === "en" ? "Other" : "Khác"}</option>
+                </select>
+              </div>
+              <Textarea
+                rows={2}
+                maxLength={500}
+                value={reportNote}
+                disabled={reportPending}
+                onChange={(event) => setReportNote(event.target.value)}
+                placeholder={locale === "en" ? "Additional details (optional)" : "Mô tả thêm (tùy chọn)"}
+                className="fanpage-textarea"
+              />
+              {reportErrorText && (
+                <p role="alert" className="m-0 text-xs" style={{ color: "var(--danger)" }}>
+                  {reportErrorText}
+                </p>
+              )}
+              <div className="flex justify-end gap-2">
+                <Button type="button" size="sm" variant="ghost" onClick={() => setReportOpen(false)}>
+                  {t("fanpage.cancel")}
+                </Button>
+                <Button type="submit" size="sm" disabled={reportPending} data-testid="fanpage-report-submit">
+                  {t("post.reportSubmit")}
+                </Button>
+              </div>
+            </form>
+          )}
 
           {page.description && (
             <p
@@ -540,7 +706,7 @@ export function FanpageDetail({ id }: { id: string }) {
                 <>
                   <span
                     aria-hidden="true"
-                    className="w-px h-4 mx-1 shrink-0"
+                    className="hidden sm:block w-px h-4 mx-1 shrink-0"
                     style={{ backgroundColor: "var(--border-strong)" }}
                   />
                   {managementTabs.map((tab) => (
@@ -780,6 +946,7 @@ export function FanpageDetail({ id }: { id: string }) {
           officialPlace={officialPlace}
           isOwner={isOwner}
           isManager={isManager}
+          followingNonce={followNonce}
           onOpenVerification={() => setActiveTab("verification")}
         />
       )}
@@ -871,6 +1038,24 @@ export function FanpageDetail({ id }: { id: string }) {
                   );
                 })}
               </ul>
+            )}
+            {hasMoreFollowers && (
+              <div className="flex justify-center pt-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="rounded-full"
+                  disabled={loadingMoreFollowers}
+                  onClick={() => void handleLoadMoreFollowers()}
+                >
+                  {loadingMoreFollowers
+                    ? t("fanpage.loading")
+                    : locale === "en"
+                      ? "Load more followers"
+                      : "Tải thêm người theo dõi"}
+                </Button>
+              </div>
             )}
           </section>
         </AntCard>

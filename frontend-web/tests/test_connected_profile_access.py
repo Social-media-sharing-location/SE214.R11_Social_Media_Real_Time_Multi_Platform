@@ -410,6 +410,12 @@ async def run(browser):
     # =========================================================================
     await login(browser, "son@example.test")
     await navigate(browser, "/profile/user-2", ".profile-heading")
+    await poll(
+        browser,
+        "document.querySelector('[data-action=\"unfriend\"]') !== null && document.querySelector('[data-action=\"block\"]') !== null",
+        "user-2 relationship actions settled before block click",
+        timeout=15,
+    )
     await hit(browser, '[data-action="block"]')
     await poll(browser, "document.querySelector('[data-action=\"confirm-block\"]') !== null", "block confirm dialog opens")
     await hit(browser, '[data-action="confirm-block"]')

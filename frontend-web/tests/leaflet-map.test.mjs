@@ -267,7 +267,76 @@ test('createMultiSpotsMap renders all spots, highlights active pin, selects on c
   assert.equal(h.markers.every(m => m.removed && m.listenerCount() === 0), true);
 });
 
-test('MiniSpotsMap component mounts interactive Leaflet map without API key, shows skeleton while loading, and falls back only on load error', async () => {
+import * as googleLoader from '../src/lib/google-maps-loader.ts';
+import { createGoogleMultiSpotsMap } from '../src/lib/place-map.ts';
+
+test('MiniSpotsMap mounts Google Maps once, updates markers in-place on name/score ticks, and falls back on error', async () => {
+  function googleSpotsHarness({ failLoad = false } = {}) {
+    const maps = [];
+    const markers = [];
+    class FakeMap {
+      constructor(el, options) {
+        this.el = el;
+        this.options = options;
+        this.center = options.center;
+        maps.push(this);
+      }
+      getCenter() { return { lat: () => this.center.lat, lng: () => this.center.lng }; }
+      setCenter(c) { this.center = c; }
+      panTo(c) { this.center = c; }
+      setZoom() {}
+      fitBounds() {}
+      addListener() { return { remove() {} }; }
+    }
+    class FakeMarker {
+      constructor(options) {
+        this.listeners = new Map();
+        Object.assign(this, options);
+        markers.push(this);
+      }
+      addListener(name, cb) {
+        const set = this.listeners.get(name) ?? new Set();
+        this.listeners.set(name, set);
+        set.add(cb);
+        return { remove: () => set.delete(cb) };
+      }
+      emit(name) {
+        for (const cb of [...(this.listeners.get(name) ?? [])]) cb();
+      }
+    }
+    const host = {
+      google: failLoad ? undefined : {
+        maps: {
+          LatLngBounds: class { extend() {} },
+          importLibrary: async name => name === 'maps' ? { Map: FakeMap } : { AdvancedMarkerElement: FakeMarker },
+        },
+      },
+      document: {
+        querySelectorAll: () => [],
+        createElement: tag => {
+          if (tag === 'script') {
+            const listeners = new Map();
+            const el = {
+              src: '',
+              async: false,
+              defer: false,
+              addEventListener(n, fn) { listeners.set(n, fn); },
+              removeEventListener(n) { listeners.delete(n); },
+              remove() {},
+            };
+            queueMicrotask(() => listeners.get('error')?.());
+            return el;
+          }
+          return { style: {}, innerHTML: '', setAttribute() {} };
+        },
+        head: { appendChild() {} },
+      },
+      setTimeout: () => 1,
+      clearTimeout() {},
+    };
+    return { host, maps, markers };
+  }
+
   function mountMiniSpots(harness) {
     const slots = [];
     const pendingLayout = [];
@@ -300,7 +369,7 @@ test('MiniSpotsMap component mounts interactive Leaflet map without API key, sho
       ).outputText,
       {
         exports,
-        process: { env: {} },
+        process: { env: { NEXT_PUBLIC_GOOGLE_MAPS_API_KEY: 'test-key' } },
         require: name =>
           name === 'react'
             ? {
@@ -322,16 +391,33 @@ test('MiniSpotsMap component mounts interactive Leaflet map without API key, sho
               ? { jsx, jsxs: jsx }
               : name === 'lucide-react'
                 ? { MapPin: 'MapPin' }
-                : {
-                    createMultiSpotsMap: opts => {
-                      const s = createMultiSpotsMap({
-                        ...opts,
-                        loadLeaflet: harness.loadLeaflet,
-                      });
-                      sessions.push(s);
-                      return s;
-                    },
-                  },
+                : name.includes('google-maps-loader')
+                  ? {
+                      ...googleLoader,
+                      resolveGoogleMapsApiKey: () => harness.apiKey ?? 'test-key',
+                      resolveGoogleMapsMapId: () => 'map-id',
+                    }
+                  : name.includes('leaflet-map')
+                    ? {
+                        createMultiSpotsMap: opts => {
+                          const s = createMultiSpotsMap({
+                            ...opts,
+                            loadLeaflet: harness.loadLeaflet,
+                          });
+                          sessions.push(s);
+                          return s;
+                        },
+                      }
+                    : {
+                        createGoogleMultiSpotsMap: opts => {
+                          const s = createGoogleMultiSpotsMap({
+                            ...opts,
+                            host: harness.host,
+                          });
+                          sessions.push(s);
+                          return s;
+                        },
+                      },
       },
     );
 
@@ -357,8 +443,8 @@ test('MiniSpotsMap component mounts interactive Leaflet map without API key, sho
     };
   }
 
-  // Happy path (zero Google Maps API key!)
-  const h = multiSpotHarness();
+  // Happy path with Google Maps + in-place update on name/score ticks
+  const h = googleSpotsHarness();
   const c = mountMiniSpots(h);
   const picked = [];
   let nodes = c.render({
@@ -367,22 +453,28 @@ test('MiniSpotsMap component mounts interactive Leaflet map without API key, sho
     onSelectSpot: id => picked.push(id),
     ariaLabel: 'Places map',
   });
-  assert.ok(nodes.find(n => n.props?.['data-testid'] === 'spatial-live-map'));
+  const liveMap = nodes.find(n => n.props?.['data-testid'] === 'spatial-live-map');
+  assert.ok(liveMap);
+  assert.equal(liveMap.props['data-map-provider'], 'google');
+  assert.equal(liveMap.props.style?.isolation, 'isolate');
   assert.ok(nodes.find(n => n.props?.['data-testid'] === 'mini-spots-map-skeleton'));
   await c.sessions[0].ready;
   nodes = c.render({
-    spots: SPOTS,
+    spots: SPOTS.map((s, idx) => (idx === 0 ? { ...s, name: 'Góc Sân Mới', score: 4.9 } : s)),
     activePlaceId: 'spot-1',
     onSelectSpot: id => picked.push(id),
     ariaLabel: 'Places map',
   });
   assert.equal(nodes.find(n => n.props?.['data-testid'] === 'mini-spots-map-skeleton'), undefined);
+  assert.equal(c.sessions.length, 1, 'name/score ticks do not dispose/recreate MiniSpotsMap');
+  assert.equal(h.maps.length, 1);
+  assert.match(h.markers[0].title, /Góc Sân Mới.*4\.9/);
   h.markers[2].emit('click');
   assert.deepEqual(picked, ['spot-3']);
   c.close();
 
   // Error fallback path
-  const hErr = multiSpotHarness({ failLoad: true });
+  const hErr = googleSpotsHarness({ failLoad: true });
   const cErr = mountMiniSpots(hErr);
   cErr.render({
     spots: SPOTS,
@@ -400,6 +492,28 @@ test('MiniSpotsMap component mounts interactive Leaflet map without API key, sho
   assert.ok(JSON.stringify(errNodes).includes('Cà phê Góc Sân'));
   assert.ok(JSON.stringify(errNodes).includes('10.7735'));
   cErr.close();
+
+  // Blocker #1: Zero-key production fallback uses Leaflet cleanly instead of failing with missing key
+  const lh = multiSpotHarness();
+  const cZeroKey = mountMiniSpots({ apiKey: '', loadLeaflet: async () => lh.L });
+  let zeroNodes = cZeroKey.render({
+    spots: SPOTS,
+    activePlaceId: 'spot-1',
+    onSelectSpot: () => {},
+    ariaLabel: 'Places map',
+  });
+  assert.equal(zeroNodes.find(n => n.props?.['data-testid'] === 'spatial-live-map')?.props?.['data-map-provider'], 'leaflet');
+  await cZeroKey.sessions[0].ready;
+  zeroNodes = cZeroKey.render({
+    spots: SPOTS,
+    activePlaceId: 'spot-1',
+    onSelectSpot: () => {},
+    ariaLabel: 'Places map',
+  });
+  assert.equal(zeroNodes.find(n => n.props?.['data-testid'] === 'mini-spots-map-skeleton'), undefined);
+  assert.equal(lh.maps.length, 1);
+  assert.equal(lh.markers.length, 3);
+  cZeroKey.close();
 });
 
 test('watchTileLayerAvailability reports error only when all visible tiles fail and detaches listeners on cleanup', async () => {

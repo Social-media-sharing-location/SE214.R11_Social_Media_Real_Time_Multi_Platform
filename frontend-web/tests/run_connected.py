@@ -120,6 +120,10 @@ async def browser_session(executable, profile, chrome_log):
             browser = ConnectedBrowser(socket)
             await browser.send('Runtime.enable')
             await browser.send('Page.enable')
+            await browser.send('Network.enable')
+            await browser.send('Network.setBlockedURLs', {
+                'urls': ['*://maps.googleapis.com/*', '*://maps.gstatic.com/*'],
+            })
             await browser.send('Emulation.setDeviceMetricsOverride', {'width': 1440, 'height': 900, 'deviceScaleFactor': 1, 'mobile': False})
             try:
                 yield browser

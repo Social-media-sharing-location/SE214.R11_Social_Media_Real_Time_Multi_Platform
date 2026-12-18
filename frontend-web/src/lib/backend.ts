@@ -48,7 +48,7 @@ export type ConversationDto = {
   unreadCount?: number;
   createdAt?: string;
 };
-export type NotificationDto = { id: string; recipientId: string; actorId?: string | null; type: string; targetId?: string | null; targetType?: string | null; message?: string; read?: boolean; createdAt: string; restricted?: boolean };
+export type NotificationDto = { id: string; recipientId: string; actorId?: string | null; type: string; targetId?: string | null; targetType?: string | null; postId?: string | null; message?: string; read?: boolean; createdAt: string; restricted?: boolean };
 export type FriendshipDto = { id: string; requesterId: string; addresseeId: string; status: string };
 /** `FriendshipStatusResponse(RelationshipStatus status, String friendshipId)` from user-service. */
 export type FriendshipStatusDto = { status: string; friendshipId?: string | null };

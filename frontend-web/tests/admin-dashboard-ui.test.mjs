@@ -207,7 +207,7 @@ test('AdminDashboard renders loading and retryable role error states before moun
   assert.equal(errRes.apiCalls.length, 0);
 });
 
-test('AdminDashboardContent renders 4 KPI cards with source/formula badges, quick links, and 3 tabs without refetching on locale toggle', async () => {
+test('AdminDashboardContent renders 4 KPI cards with source/formula badges, quick links, and 4 tabs without refetching on locale toggle', async () => {
   let locale = 'vi';
   const harness = makeHarness();
   const apiCalls = [];
@@ -265,7 +265,7 @@ test('AdminDashboardContent renders 4 KPI cards with source/formula badges, quic
   assert.ok(viNodes.some(n => n.props?.['data-testid'] === 'admin-quicklink-verifications' && n.props?.href === '/pages/verifications/admin'));
   assert.match(viText, /\/api\/moderation\/reports/);
   assert.match(viText, /\/api\/moderation\/audit-logs/);
-  assert.equal(viNodes.filter(n => n.props?.['data-admin-tab']).length, 3);
+  assert.equal(viNodes.filter(n => n.props?.['data-admin-tab']).length, 4);
 
   const callsBeforeLocale = apiCalls.length;
   locale = 'en';
@@ -606,4 +606,229 @@ test('AdminDashboardContent clamps back to previous non-empty page when current 
   await harness.flushEffects();
   assert.equal(reportPagesRequested.at(-1), 0);
   assert.equal(auditPagesRequested.at(-1), 0);
+});
+
+test('C-02 / C-14 / C-07: USER report jumps to prefilled Accounts tab, POST report links to target, and Places lifecycle tab mounts', async () => {
+  const userReport = {
+    ...sampleReport,
+    id: 'rep-user-1',
+    targetType: 'USER',
+    targetId: 'u-suspect-42',
+    status: 'PENDING',
+  };
+  const postReport = {
+    ...sampleReport,
+    id: 'rep-post-1',
+    targetType: 'POST',
+    targetId: 'post-99',
+    status: 'PENDING',
+  };
+  const harness = makeHarness();
+  const { mod } = createAdminMocks(harness, {
+    apiOverrides: {
+      listModerationReports: async () => ({
+        content: [userReport, postReport],
+        page: 0,
+        size: 30,
+        totalElements: 2,
+        totalPages: 1,
+        last: true,
+      }),
+      getModerationReport: async id => (id === 'rep-user-1' ? userReport : postReport),
+      searchAdminPlaces: async () => ({
+        content: [
+          {
+            id: 'pl-1',
+            name: 'Cafe Admin Test',
+            primaryCategoryId: 'cafe',
+            secondaryCategoryIds: [],
+            businessStatus: 'ACTIVE',
+            recordStatus: 'ACTIVE',
+            location: { address: '123 Lê Lợi', latitude: 10.77, longitude: 106.7 },
+          },
+        ],
+        page: 0,
+        size: 20,
+        totalElements: 1,
+        totalPages: 1,
+        last: true,
+      }),
+      listAdminAreas: async () => [{ id: 'q1', name: 'Quận 1' }],
+    },
+  });
+
+  harness.reset();
+  mod.AdminDashboardContent({ version: 1 });
+  await harness.flushEffects();
+
+  // Select USER report -> REMOVE_CONTENT replaced with jump-to-Accounts CTA
+  harness.reset();
+  let nodes = flatten(mod.AdminDashboardContent({ version: 1 }));
+  assert.equal(
+    nodes.some(n => n.props?.['data-testid'] === 'report-resolve-remove'),
+    false,
+    'USER report does not show REMOVE_CONTENT button',
+  );
+  const targetLink = nodes.find(n => n.props?.['data-testid'] === 'report-target-link');
+  assert.equal(targetLink?.props?.href, '/profile/u-suspect-42', 'USER report links to /profile/{targetId}');
+  const jumpBtn = nodes.find(n => n.props?.['data-testid'] === 'report-goto-accounts-btn');
+  assert.ok(jumpBtn, 'USER report shows jump-to-Accounts button');
+  jumpBtn.props.onClick();
+
+  harness.reset();
+  nodes = flatten(mod.AdminDashboardContent({ version: 1 }));
+  const accountIdInput = nodes.find(n => n.props?.['data-testid'] === 'account-id-input');
+  assert.equal(accountIdInput?.props?.value, 'u-suspect-42', 'Accounts tab pre-filled with USER report targetId');
+
+  // Switch to Places Lifecycle tab (C-07)
+  const placesTab = nodes.find(n => n.props?.['data-admin-tab'] === 'places');
+  assert.ok(placesTab, 'Places tab exists');
+  placesTab.props.onClick();
+  harness.reset();
+  nodes = flatten(mod.AdminDashboardContent({ version: 1 }));
+  assert.ok(nodes.some(n => n.props?.['data-testid'] === 'admin-panel-places'), 'Places lifecycle panel mounts');
+});
+
+test('PR #248 Blockers #3 & #4: AdminPlacesLifecyclePanel omits RELOCATED option, sends businessStatus only when changed, locks RELOCATED places, hydrates & validates outingFacts, and confirms null overwrites', async () => {
+  const harness = makeHarness();
+  const patchCalls = [];
+  const factsCalls = [];
+  const activePlace = {
+    id: 'pl-active',
+    name: 'Cafe Sáng',
+    primaryCategoryId: 'cafe',
+    secondaryCategoryIds: [],
+    businessStatus: 'ACTIVE',
+    recordStatus: 'ACTIVE',
+    location: { address: '12 Lê Lợi', latitude: 10.77, longitude: 106.7 },
+    priceLevel: 'MODERATE',
+    area: { id: 'q1', name: 'Quận 1', city: 'TP.HCM' },
+    outingFacts: { capacity: 30, wheelchairAccessible: true, maxSpendPerPerson: 70000 },
+  };
+  const relocatedPlace = {
+    id: 'pl-relocated',
+    name: 'Cafe Cũ',
+    primaryCategoryId: 'cafe',
+    secondaryCategoryIds: [],
+    businessStatus: 'RELOCATED',
+    recordStatus: 'ACTIVE',
+    relocatedToPlaceId: 'pl-active',
+    location: { address: '10 Lê Lợi', latitude: 10.77, longitude: 106.7 },
+    outingFacts: { capacity: 15, wheelchairAccessible: false, maxSpendPerPerson: 50000 },
+  };
+
+  const { mod } = createAdminMocks(harness, {
+    locale: 'en',
+    apiOverrides: {
+      searchAdminPlaces: async () => ({
+        content: [activePlace, relocatedPlace],
+        page: 0,
+        size: 20,
+        totalElements: 2,
+        totalPages: 1,
+        last: true,
+      }),
+      listAdminAreas: async () => [{ id: 'q1', name: 'Quận 1' }],
+      patchAdminPlace: async (id, patch) => {
+        patchCalls.push({ id, patch });
+        return { ...activePlace, ...patch };
+      },
+      updateAdminPlaceOutingFacts: async (id, facts) => {
+        factsCalls.push({ id, facts });
+        return facts;
+      },
+    },
+  });
+
+  // Mount and switch to Places tab
+  harness.reset();
+  mod.AdminDashboardContent({ version: 1 });
+  await harness.flushEffects();
+  harness.reset();
+  let nodes = flatten(mod.AdminDashboardContent({ version: 1 }));
+  nodes.find(n => n.props?.['data-admin-tab'] === 'places').props.onClick();
+
+  harness.reset();
+  nodes = flatten(mod.AdminDashboardContent({ version: 1 }));
+  await harness.flushEffects();
+  harness.reset();
+  nodes = flatten(mod.AdminDashboardContent({ version: 1 }));
+
+  // Blocker #3: RELOCATED option removed from PATCH status dropdown
+  const statusSelect = nodes.find(n => n.props?.['data-testid'] === 'admin-place-status-select');
+  assert.ok(statusSelect, 'status select rendered');
+  const statusOptions = flatten(statusSelect.props.children)
+    .filter(n => n.type === 'option')
+    .map(n => n.props.value);
+  assert.deepEqual(Array.from(statusOptions), ['ACTIVE', 'TEMPORARILY_CLOSED', 'PERMANENTLY_CLOSED']);
+
+  const flushAsync = () => new Promise(resolve => setTimeout(resolve, 15));
+
+  // Blocker #3: PATCH omits businessStatus when unchanged
+  const patchForm = nodes.find(n => n.props?.['data-form'] === 'admin-place-patch');
+  patchForm.props.onSubmit({ preventDefault() {} });
+  await flushAsync();
+  assert.equal(patchCalls.length, 1);
+  assert.equal('businessStatus' in patchCalls[0].patch, false, 'unchanged businessStatus omitted');
+
+  // Changing status sends businessStatus
+  harness.reset();
+  nodes = flatten(mod.AdminDashboardContent({ version: 1 }));
+  nodes.find(n => n.props?.['data-testid'] === 'admin-place-status-select').props.onChange({ target: { value: 'TEMPORARILY_CLOSED' } });
+  harness.reset();
+  nodes = flatten(mod.AdminDashboardContent({ version: 1 }));
+  nodes.find(n => n.props?.['data-form'] === 'admin-place-patch').props.onSubmit({ preventDefault() {} });
+  await flushAsync();
+  assert.equal(patchCalls.length, 2);
+  assert.equal(patchCalls[1].patch.businessStatus, 'TEMPORARILY_CLOSED');
+
+  // Blocker #4: Outing facts hydrated from selected.outingFacts
+  harness.reset();
+  nodes = flatten(mod.AdminDashboardContent({ version: 1 }));
+  assert.equal(nodes.find(n => n.props?.['data-testid'] === 'admin-place-fact-capacity').props.value, '30');
+  assert.equal(nodes.find(n => n.props?.['data-testid'] === 'admin-place-fact-wheelchair').props.value, 'true');
+  assert.equal(nodes.find(n => n.props?.['data-testid'] === 'admin-place-fact-maxspend').props.value, '70000');
+
+  // Invalid decimal capacity rejected before PUT
+  nodes.find(n => n.props?.['data-testid'] === 'admin-place-fact-capacity').props.onChange({ target: { value: '12.5' } });
+  harness.reset();
+  nodes = flatten(mod.AdminDashboardContent({ version: 1 }));
+  nodes.find(n => n.props?.['data-form'] === 'admin-place-facts').props.onSubmit({ preventDefault() {} });
+  await flushAsync();
+  assert.equal(factsCalls.length, 0, 'decimal capacity blocked before PUT');
+  harness.reset();
+  nodes = flatten(mod.AdminDashboardContent({ version: 1 }));
+  assert.ok(nodes.some(n => n.props?.['data-testid'] === 'admin-place-error'), 'validation error shown');
+
+  // Clearing a previously saved field requires explicit confirmation before PUT
+  nodes.find(n => n.props?.['data-testid'] === 'admin-place-fact-capacity').props.onChange({ target: { value: '' } });
+  harness.reset();
+  nodes = flatten(mod.AdminDashboardContent({ version: 1 }));
+  nodes.find(n => n.props?.['data-form'] === 'admin-place-facts').props.onSubmit({ preventDefault() {} });
+  await flushAsync();
+  assert.equal(factsCalls.length, 0, 'clearing saved fact waits for explicit confirmation');
+  harness.reset();
+  nodes = flatten(mod.AdminDashboardContent({ version: 1 }));
+  const confirmBtn = nodes.find(n => n.props?.['data-testid'] === 'admin-place-facts-confirm-btn');
+  assert.ok(confirmBtn, 'confirmation prompt shown before clearing saved fact');
+  confirmBtn.props.onClick();
+  await flushAsync();
+  assert.equal(factsCalls.length, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(factsCalls[0].facts)), { capacity: null, wheelchairAccessible: true, maxSpendPerPerson: 70000 });
+
+  // Blocker #3: Selecting RELOCATED place locks all 4 forms and renders read-only notice
+  harness.reset();
+  nodes = flatten(mod.AdminDashboardContent({ version: 1 }));
+  nodes.find(n => n.props?.['data-testid'] === 'admin-place-row-pl-relocated').props.onClick();
+  harness.reset();
+  nodes = flatten(mod.AdminDashboardContent({ version: 1 }));
+  assert.ok(nodes.find(n => n.props?.['data-testid'] === 'admin-place-relocated-notice'), 'RELOCATED notice rendered');
+  for (const testId of [
+    'admin-place-patch-submit',
+    'admin-place-facts-submit',
+    'admin-place-relocate-submit',
+    'admin-place-merge-submit',
+  ]) {
+    assert.equal(nodes.find(n => n.props?.['data-testid'] === testId)?.props?.disabled, true, `${testId} locked for RELOCATED place`);
+  }
 });

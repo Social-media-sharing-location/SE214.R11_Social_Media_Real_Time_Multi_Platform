@@ -85,8 +85,9 @@ test("feed for-you strip opens the merged screen and legacy taste URLs redirect"
   assert.match(feed, /<FeedForYouStrip \/>/);
   assert.match(strip, /href="\/for-you"/);
   assert.doesNotMatch(shell, /\["taste",/);
-  assert.doesNotMatch(shell, /\["assistant",/);
-  assert.doesNotMatch(shell, /\["outings",/);
+  assert.match(shell, /\["for-you",/);
+  assert.match(shell, /\["assistant",/);
+  assert.match(shell, /\["outings",/);
   assert.match(legacy, /redirect\("\/for-you"\)/);
   assert.match(component, /<TasteDrawer/);
   assert.match(drawer, /<details[\s\S]*opened &&[\s\S]*<TasteProfile/);

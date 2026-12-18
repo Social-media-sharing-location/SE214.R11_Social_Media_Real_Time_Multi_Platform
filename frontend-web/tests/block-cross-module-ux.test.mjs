@@ -305,7 +305,15 @@ test('PostCard scopes interact permission copy away from edit, delete, and repor
   assert.ok(deleteCard.alerts().length > 0);
   assert.equal(deleteCard.alerts().some(text => /bình luận hoặc bày tỏ cảm xúc/i.test(text)), false, 'delete 403 must not emit interact copy');
 
-  const reportCard = postCard({ post: ownPost, addComment: async () => {}, reactToPost: async () => {}, reportPost: async () => { throw forbidden(); } });
+  // Own posts must not offer a self-report menu item (#229/#231).
+  assert.equal(
+    editCard.list(node => node.type === 'dropdown-item').find(node => node.props?.['data-menu-action'] === 'report'),
+    undefined,
+    'own post hides report menu item',
+  );
+
+  const otherPost = { ...blockedPost({ canViewAuthor: true, canReact: true, canComment: true, canRate: true }), authorId: 'user-2', author: 'Minh Anh', own: false };
+  const reportCard = postCard({ post: otherPost, addComment: async () => {}, reactToPost: async () => {}, reportPost: async () => { throw forbidden(); } });
   reportCard.open();
   reportCard.list(node => node.type === 'dropdown-item').find(node => node.props?.['data-menu-action'] === 'report').props.onSelect();
   reportCard.open();

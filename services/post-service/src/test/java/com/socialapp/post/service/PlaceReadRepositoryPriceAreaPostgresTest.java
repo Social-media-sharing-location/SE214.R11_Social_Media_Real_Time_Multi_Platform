@@ -71,12 +71,16 @@ class PlaceReadRepositoryPriceAreaPostgresTest {
         assertThat(place.areaName()).isEqualTo("Quận 1");
         assertThat(place.wheelchairAccessible()).isTrue();
         assertThat(place.maxSpendPerPerson()).isEqualTo(70000);
+        assertThat(repository.findVisibleById(id).orElseThrow().outingFacts())
+                .isEqualTo(new OutingVenueFacts(30, true, 70000));
 
         repository.replaceOutingFacts(id, new OutingVenueFacts(null, null, null));
         var revoked = inputs.page("", 20).places().stream().filter(p -> p.placeId().equals(id)).findFirst().orElseThrow();
         assertThat(revoked.capacity()).isNull();
         assertThat(revoked.wheelchairAccessible()).isNull();
         assertThat(revoked.maxSpendPerPerson()).isNull();
+        assertThat(repository.findVisibleById(id).orElseThrow().outingFacts())
+                .isEqualTo(new OutingVenueFacts(null, null, null));
     }
 
     @Test

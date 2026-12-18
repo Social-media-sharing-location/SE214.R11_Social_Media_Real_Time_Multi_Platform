@@ -15,6 +15,7 @@ import * as route from '../src/lib/route.ts';
 import * as savedContract from '../src/lib/saved-contract.ts';
 import * as socialContract from '../src/lib/social-relationship-contract.ts';
 import * as notificationLink from '../src/lib/notification-link.ts';
+import * as uiError from '../src/lib/ui-error.ts';
 import { ApiError, SessionChangedError } from '../src/lib/api-client.ts';
 
 // Execute the actual hook with controlled HTTP/socket scheduling. Only expose
@@ -61,7 +62,7 @@ function harness(options = {}) {
     + '\nexport { useSocialState };';
   const exports = {};
   runInNewContext(ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText, {
-    exports, require: name => name === 'react' ? hooks : name.includes('api-client') ? { api, ApiError, SessionChangedError } : name.includes('adapters') ? adapters : name.includes('chat-request-contract') ? chatRequestContract : name.includes('chat-request-api') ? chatRequestApi : name.includes('fanpage-contract') ? fanpageContract : name.includes('i18n') ? i18n : name.includes('route') ? route : name.includes('place-contract') ? placeContract : name.includes('place-post-contract') ? postContract : name.includes('profile-contract') ? profileContract : name.includes('saved-contract') ? savedContract : name.includes('social-relationship-contract') ? socialContract : name.includes('realtime') ? { StompConnection: Socket } : name.includes('notification-link') ? notificationLink : {},
+    exports, require: name => name === 'react' ? hooks : name.includes('api-client') ? { api, ApiError, SessionChangedError } : name.includes('adapters') ? adapters : name.includes('chat-request-contract') ? chatRequestContract : name.includes('chat-request-api') ? chatRequestApi : name.includes('fanpage-contract') ? fanpageContract : name.includes('i18n') ? i18n : name.includes('route') ? route : name.includes('place-contract') ? placeContract : name.includes('place-post-contract') ? postContract : name.includes('profile-contract') ? profileContract : name.includes('saved-contract') ? savedContract : name.includes('social-relationship-contract') ? socialContract : name.includes('realtime') ? { StompConnection: Socket } : name.includes('notification-link') ? notificationLink : name.includes('ui-error') ? uiError : {},
     window: { location: { pathname: options.pathname ?? '/messages/friend', origin: 'http://localhost' } }, process: { env: {} }, URL, URLSearchParams,
     setTimeout: (...args) => { const timer = setTimeout(...args); timer.unref(); return timer; }, clearTimeout,
     setInterval: (fn, ms) => { intervals.push({ fn, ms }); return intervals.length; }, clearInterval, FormData, Blob, File,
@@ -1152,11 +1153,12 @@ test('SE214-76: concurrent toggleSave shares in-flight promise, returns { saved 
   assert.deepEqual(Array.from(h.render().saved), []);
 });
 
-test('SE214-76: toggleSave disambiguates 404 on /api/saved/me (revoked unsave vs missing save) and refreshes closed place on 409', async () => {
+test('SE214-76 / B-08: toggleSave uses optimistic mutation without pre-GET, cleans up revoked unsave, rolls back 404, and refreshes closed place on 409', async () => {
   const h = harness();
   let savedMine = [{ id: 's-revoked', targetType: 'POST', targetId: 'post-revoked' }];
   let batchPosts = [privacyPost('post-revoked', 'user-2', 'FRIENDS')];
   let deleteCalled = false;
+  let preGetCalled = false;
   h.setRequest((path, options, previous) => {
     if (path.startsWith('/api/saved/mine')) return authorPage(savedMine);
     if (path.startsWith('/api/posts/batch')) return batchPosts;
@@ -1176,9 +1178,7 @@ test('SE214-76: toggleSave disambiguates 404 on /api/saved/me (revoked unsave vs
     if (path === '/api/places/place-closed') return reviewPlace({ id: 'place-closed', businessStatus: 'PERMANENTLY_CLOSED' });
     if (path === '/api/places/place-closed/rating') return { placeId: 'place-closed', rating: 4.0, nReview: 1, summaryVersion: 1 };
     if (path.startsWith('/api/saved/me?')) {
-      if (path.includes('post-revoked') || path.includes('post-missing')) {
-        return Promise.reject(new ApiError('Post not found', 404));
-      }
+      preGetCalled = true;
       return undefined;
     }
     if (path.startsWith('/api/saved?') && options?.method === 'DELETE') {
@@ -1186,6 +1186,10 @@ test('SE214-76: toggleSave disambiguates 404 on /api/saved/me (revoked unsave vs
       return null;
     }
     if (path === '/api/saved' && options?.method === 'PUT') {
+      const targetId = options?.body?.targetId;
+      if (targetId === 'post-missing') {
+        return Promise.reject(new ApiError('Post not found', 404));
+      }
       return Promise.reject(new ApiError('Place closed', 409, 'PLACE_CLOSED'));
     }
     if (path.startsWith('/api/reactions/me')) return undefined;
@@ -1197,26 +1201,29 @@ test('SE214-76: toggleSave disambiguates 404 on /api/saved/me (revoked unsave vs
   await tick();
   assert.deepEqual(Array.from(h.render().saved), ['post-revoked']);
 
-  // Case A: wasSaved === true and /api/saved/me throws 404 -> clean up via DELETE and resolve { saved: false }
+  // Case A: wasSaved === true -> direct DELETE /api/saved without pre-GET and resolve { saved: false }
   const revokedRes = await h.render().toggleSave('post-revoked');
   await tick();
-  assert.equal(deleteCalled, true, '404 while already saved triggers DELETE /api/saved cleanup');
+  assert.equal(deleteCalled, true, 'already-saved toggle triggers DELETE /api/saved');
+  assert.equal(preGetCalled, false, 'B-08: toggleSave must not issue serial pre-GET /api/saved/me');
   assert.deepEqual({ ...revokedRes }, { saved: false });
   assert.deepEqual(Array.from(h.render().saved), []);
 
-  // Case B: wasSaved === false and /api/saved/me throws 404 -> rethrow 404 without mutating saved
+  // Case B: wasSaved === false and PUT /api/saved throws 404 -> rollback optimistic state & rethrow 404
   await assert.rejects(
     () => h.render().toggleSave('post-missing'),
     err => err instanceof ApiError && err.status === 404,
   );
   assert.deepEqual(Array.from(h.render().saved), []);
 
-  // Case C: 409 PLACE_CLOSED refreshes place summary and rethrows
+  // Case C: 409 PLACE_CLOSED refreshes place summary, rolls back optimistic state, and rethrows
   await assert.rejects(
     () => h.render().toggleSave('post-closed'),
     err => err instanceof ApiError && err.code === 'PLACE_CLOSED',
   );
+  assert.deepEqual(Array.from(h.render().saved), []);
   assert.equal(h.render().placesById['place-closed']?.businessStatus, 'PERMANENTLY_CLOSED');
+  assert.equal(preGetCalled, false, 'B-08: zero pre-GET /api/saved/me calls across all save flows');
 });
 
 test('SE214-76: removeFriend, blockUser, and session reset purge saved posts cleanly', async () => {
@@ -1820,4 +1827,207 @@ test('F6: 15s polling skips refreshNotifications when notificationSocket is conn
     notifCallsBefore + 1,
     'polls notifications when notificationSocket is disconnected',
   );
+});
+
+test('B-08 / C-04 / C-08 / C-10: sendMessage caches conversationId, loadConversations preserves preview, deleteComment decrements count, markFeedSeen posts', async () => {
+  const h = harness({ pathname: '/' });
+  let createConvPosts = 0;
+  let feedSeenBodies = [];
+  h.setRequest((path, options, previous) => {
+    if (path === '/api/chat/conversations' && !options?.method) {
+      return [
+        {
+          id: 'chat-cached',
+          type: 'PRIVATE',
+          participantIds: ['self', 'friend'],
+          unreadCount: 3,
+          lastMessagePreview: 'Last saved preview',
+          lastMessageAt: '2026-12-18T05:00:00Z',
+        },
+      ];
+    }
+    if (path === '/api/chat/conversations' && options?.method === 'POST') {
+      createConvPosts++;
+      return { id: 'chat-cached', type: 'PRIVATE', participantIds: ['self', 'friend'] };
+    }
+    if (path === '/api/feed/seen' && options?.method === 'POST') {
+      feedSeenBodies.push(options.body);
+      return null;
+    }
+    if (path === '/api/posts/p-cnt') {
+      return {
+        id: 'p-cnt',
+        authorId: 'self',
+        content: 'Count post',
+        privacy: 'PUBLIC',
+        createdAt: '2026-12-18T01:00:00Z',
+        commentCount: 2,
+      };
+    }
+    if (path === '/api/comments/c-1' && options?.method === 'DELETE') return null;
+    return previous(path, options);
+  });
+
+  // C-04: loadConversations preserves unreadCount, lastMessagePreview, lastMessageAt
+  h.render().__test.setReady(true);
+  h.render();
+  const socketEffect = h.effects.find(effect => effect.toString().includes('new realtime_1.StompConnection'));
+  assert.ok(socketEffect);
+  socketEffect();
+  await tick();
+
+  await h.render().__test.loadConversations();
+  await tick();
+  const conv = h.render().conversations.friend;
+  assert.equal(conv.unread, 3);
+  assert.equal(conv.lastMessagePreview, 'Last saved preview');
+  assert.equal(conv.lastMessageAt, '2026-12-18T05:00:00Z');
+
+  // B-08: sending two messages reuses cached conversationId without calling POST /api/chat/conversations
+  const send1 = h.render().sendMessage('friend', 'First msg');
+  await tick();
+  const pendingMsg = h.render().conversations.friend.messages.find(m => m.text === 'First msg');
+  assert.equal(pendingMsg?.pending, true, 'renders optimistic pending message bubble');
+  h.render().__test.receiveMessage({
+    id: 'srv-1',
+    conversationId: 'chat-cached',
+    senderId: 'self',
+    content: 'First msg',
+    sentAt: '2026-12-18T05:01:00Z',
+  });
+  await send1;
+
+  const send2 = h.render().sendMessage('friend', 'Second msg');
+  await tick();
+  h.render().__test.receiveMessage({
+    id: 'srv-2',
+    conversationId: 'chat-cached',
+    senderId: 'self',
+    content: 'Second msg',
+    sentAt: '2026-12-18T05:02:00Z',
+  });
+  await send2;
+  assert.equal(createConvPosts, 0, 'B-08: zero redundant POST /api/chat/conversations when conversationId is cached');
+
+  // C-08: deleteComment decrements commentCount
+  await h.render().loadPost('p-cnt');
+  await tick();
+  assert.equal(h.render().posts.find(p => p.id === 'p-cnt')?.commentCount, 2);
+  await h.render().deleteComment('p-cnt', 'c-1');
+  await tick();
+  assert.equal(h.render().posts.find(p => p.id === 'p-cnt')?.commentCount, 1);
+
+  // C-10: markFeedSeen batches seen postIds to POST /api/feed/seen
+  h.render().markFeedSeen(['p-seen-1', 'p-seen-2']);
+  await new Promise(resolve => setTimeout(resolve, 950));
+  assert.equal(feedSeenBodies.length, 1);
+  assert.deepEqual(Array.from(feedSeenBodies[0]?.postIds ?? []), ['p-seen-1', 'p-seen-2']);
+});
+
+test('PR #248 Blocker #5: addComment and deleteComment track top-level commentCount only (never counting replies)', async () => {
+  const h = harness();
+  let commentSeq = 0;
+  const serverComments = [
+    { id: 'top-1', authorId: 'self', content: 'Top 1', createdAt: '2026-12-18T01:00:00Z' },
+    { id: 'top-2', authorId: 'friend', content: 'Top 2', createdAt: '2026-12-18T01:01:00Z' },
+    { id: 'rep-1', authorId: 'friend', content: 'Reply 1', parentCommentId: 'top-1', createdAt: '2026-12-18T01:02:00Z' },
+    { id: 'rep-2', authorId: 'self', content: 'Reply 2', parentCommentId: 'top-1', createdAt: '2026-12-18T01:03:00Z' },
+  ];
+  h.setRequest((path, options, previous) => {
+    if (path === '/api/posts/post-top') {
+      return {
+        id: 'post-top',
+        authorId: 'self',
+        content: 'Post with nested replies',
+        privacy: 'PUBLIC',
+        commentCount: 2,
+        reactionCount: 0,
+        createdAt: '2026-12-18T00:00:00Z',
+      };
+    }
+    if (path.startsWith('/api/reactions/me')) return undefined;
+    if (path.startsWith('/api/comments?')) {
+      return { content: serverComments.filter(c => !c.parentCommentId), last: true };
+    }
+    const replyMatch = path.match(/^\/api\/comments\/([^/]+)\/replies/);
+    if (replyMatch) {
+      const parentId = decodeURIComponent(replyMatch[1]);
+      return { content: serverComments.filter(c => c.parentCommentId === parentId), last: true };
+    }
+    if (path === '/api/comments' && options?.method === 'POST') {
+      const created = {
+        id: `new-c-${++commentSeq}`,
+        authorId: 'self',
+        content: options.body.content,
+        ...(options.body.parentCommentId ? { parentCommentId: options.body.parentCommentId } : {}),
+        createdAt: '2026-12-18T02:00:00Z',
+      };
+      serverComments.push(created);
+      return created;
+    }
+    if (path.startsWith('/api/comments/') && options?.method === 'DELETE') {
+      return null;
+    }
+    return previous(path, options);
+  });
+
+  await h.render().loadPost('post-top');
+  await tick();
+  await h.render().loadComments('post-top');
+  await tick();
+  assert.equal(h.render().posts.find(p => p.id === 'post-top')?.commentCount, 2);
+
+  // Adding a reply must NOT increment commentCount
+  await h.render().addComment('post-top', 'Reply 3', 'top-1');
+  await tick();
+  assert.equal(h.render().posts.find(p => p.id === 'post-top')?.commentCount, 2, 'reply does not increment commentCount');
+
+  // Adding a top-level comment increments commentCount by 1
+  await h.render().addComment('post-top', 'Top 3');
+  await tick();
+  assert.equal(h.render().posts.find(p => p.id === 'post-top')?.commentCount, 3, 'top-level comment increments commentCount by 1');
+
+  // Deleting a reply must NOT decrement commentCount
+  await h.render().deleteComment('post-top', 'rep-2');
+  await tick();
+  assert.equal(h.render().posts.find(p => p.id === 'post-top')?.commentCount, 3, 'deleting a reply does not decrement commentCount');
+
+  // Deleting a top-level comment cascades its replies out of post.comments but decrements commentCount by ONLY 1
+  await h.render().deleteComment('post-top', 'top-1');
+  await tick();
+  const afterCascade = h.render().posts.find(p => p.id === 'post-top');
+  assert.equal(afterCascade?.commentCount, 2, 'deleting parent with cascaded replies decrements commentCount by exactly 1');
+  assert.equal(afterCascade?.comments.some(c => c.id === 'top-1' || c.parentId === 'top-1'), false, 'parent and cascaded replies removed');
+});
+
+test('PR #248 Suggestion #9: toggleSave rollback uses functional updater and preserves concurrent toggles', async () => {
+  const h = harness();
+  let rejectPostA;
+  h.setRequest((path, options, previous) => {
+    if (path === '/api/saved' && options?.method === 'PUT' && options?.body?.targetId === 'post-a') {
+      return new Promise((_, reject) => { rejectPostA = reject; });
+    }
+    if (path === '/api/saved' && options?.method === 'PUT' && options?.body?.targetId === 'post-b') {
+      return Promise.resolve({ saved: true });
+    }
+    if (path.startsWith('/api/posts/post-b')) {
+      return { id: 'post-b', authorId: 'friend', content: 'B', privacy: 'PUBLIC', createdAt: '2026-12-18T00:00:00Z' };
+    }
+    if (path.startsWith('/api/reactions/me')) return undefined;
+    return previous(path, options);
+  });
+
+  const saveA = h.render().toggleSave('post-a').catch(() => 'failed');
+  await tick();
+  await h.render().toggleSave('post-b');
+  await tick();
+  assert.ok(h.render().saved.includes('post-a'));
+  assert.ok(h.render().saved.includes('post-b'));
+
+  // Now post-a fails -> rolls back ONLY post-a while keeping post-b saved!
+  rejectPostA(new ApiError('Server error', 500));
+  assert.equal(await saveA, 'failed');
+  await tick();
+  assert.equal(h.render().saved.includes('post-a'), false, 'failed post-a save rolled back');
+  assert.equal(h.render().saved.includes('post-b'), true, 'concurrent post-b save preserved on post-a rollback');
 });
