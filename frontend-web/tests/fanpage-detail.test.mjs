@@ -779,3 +779,63 @@ test('SE214-43 Task 9: FanpageDetail wires branch review reply link and child ta
   assert.equal(promoPanel.props?.isManager, true);
   assert.equal(promoPanel.props?.page?.id, 'pg-1');
 });
+
+test('#229 / A-02: failed follow keeps FanpageDetail mounted with inline alert and pageInitials generates clean initials', async () => {
+  assert.equal(contract.pageInitials('Sài Gòn Roastery'), 'SG');
+  assert.equal(contract.pageInitials('Vibe'), 'VI');
+  assert.equal(contract.pageInitials(''), 'FP');
+
+  const harness = makeStateHarness([
+    samplePage,
+    null,
+    false,
+    false,
+    [],
+    [],
+    'posts',
+    false,
+    null,
+    false,
+    '',
+    'PUBLIC',
+    [],
+    false,
+    '',
+  ]);
+  const mod = loadTsx('../src/components/fanpage-detail.tsx', {
+    react: harness.react,
+    'next/link': { __esModule: true, default: 'a' },
+    'lucide-react': new Proxy({}, { get: (_, k) => String(k) }),
+    './social-provider': { useSocial: () => ({ self: { id: 'u-viewer' }, people: [], locale: 'en', setLocale() {} }) },
+    './system-admin-access': { useSystemAdminAccess: () => ({ authorized: false, loading: false, error: '' }) },
+    '@/lib/i18n': i18n,
+    '@/lib/fanpage-contract': contract,
+    '@/lib/place-contract': placeContract,
+    '@/lib/fanpage-api': {
+      followFanpage: async () => {
+        throw { status: 429, message: 'Too many requests' };
+      },
+    },
+    './fanpage-info-panel': { FanpageInfoPanel: 'fanpage-info-panel' },
+    './fanpage-promotions-panel': { FanpagePromotionsPanel: 'fanpage-promotions-panel' },
+    './fanpage-verification-panel': { FanpageVerificationPanel: 'fanpage-verification-panel' },
+    './fanpage-admins-panel': { FanpageAdminsPanel: 'fanpage-admins-panel' },
+    './secure-media': { SecureImage: 'img' },
+    '@/components/ui/button': { Button: 'button' },
+    '@/components/ui/textarea': { Textarea: 'textarea' },
+  });
+
+  harness.reset();
+  let tree = mod.FanpageDetail({ id: 'pg-1' });
+  let nodes = flatten(tree);
+  const followBtn = nodes.find(n => n.type === 'button' && n.props?.role !== 'tab' && /^Follow$/i.test(textOf(n)));
+  assert.ok(followBtn, 'Follow button exists');
+  followBtn.props.onClick();
+  await new Promise(resolve => setTimeout(resolve, 15));
+
+  harness.reset();
+  tree = mod.FanpageDetail({ id: 'pg-1' });
+  nodes = flatten(tree);
+  assert.ok(nodes.some(n => n.type === 'h2' && textOf(n).includes('Sài Gòn Roastery')), 'page stays mounted after follow error');
+  assert.ok(nodes.some(n => n.props?.['data-testid'] === 'fanpage-follow-error' && n.props?.role === 'alert'), 'renders dedicated inline follow error alert');
+});

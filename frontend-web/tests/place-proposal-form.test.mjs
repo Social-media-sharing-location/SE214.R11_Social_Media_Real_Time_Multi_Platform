@@ -7,6 +7,7 @@ import { ApiError, SessionChangedError } from '../src/lib/api-client.ts';
 import * as i18n from '../src/lib/i18n.ts';
 import * as proposalContract from '../src/lib/proposal-contract.ts';
 import * as placePostContract from '../src/lib/place-post-contract.ts';
+import * as uiError from '../src/lib/ui-error.ts';
 
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=', 'base64');
 const A = { latitude: 10.75, longitude: 106.66 }, B = { latitude: 10.77, longitude: 106.69 };
@@ -37,13 +38,15 @@ function memoryStorage() {
 function formHarness(
   respond,
   decode = async () => ({ width: 1, height: 1, close() {} }),
-  { accountId = 'user-1', sessionStorage = memoryStorage(), nextUuid, locale = 'en' } = {},
+  { accountId = 'user-1', sessionStorage = memoryStorage(), nextUuid, locale = 'en', pickerControls = null } = {},
 ) {
-  const slots = [], effects = [], calls = [], inputs = new Map(), createdUrls = [];
-  let cursor = 0, nodes = [], uuidSeq = 0, version = 1;
+  const slots = [], effects = [], calls = [], inputs = new Map(), createdUrls = [], openedComposerDrafts = [];
+  let cursor = 0, nodes = [], uuidSeq = 0, version = 1, composerOpened = 0;
+  let composerDraft = { text: '', attachments: [], audience: 'Public' };
   const hooks = {
     useRef: initial => { const i = cursor++; return slots[i] ??= { current: initial }; },
     useState: initial => { const i = cursor++; if (!(i in slots)) slots[i] = initial; return [slots[i], value => { slots[i] = typeof value === 'function' ? value(slots[i]) : value; }]; },
+    useCallback: fn => fn,
     useEffect: (callback, deps) => {
       const i = cursor++, old = slots[i];
       if (!old || deps.some((value, index) => !Object.is(value, old.deps[index]))) {
@@ -58,20 +61,36 @@ function formHarness(
     async request(path, options = {}) {
       calls.push({ path, ...options });
       if (respond) { const result = await respond(path, options); if (result !== undefined) return result; }
+      if (path.startsWith('/api/place-proposals/me')) return [];
       if (path === '/api/media/upload') return { id: 'media-1', url: '/api/media/media-1/content/tiny.png' };
       return proposal(options.body);
     },
   };
   const exports = {}, jsx = (type, props) => ({ type, props });
+  const icon = name => `icon:${name}`;
   runInNewContext(ts.transpileModule(readFileSync(new URL('../src/components/place-proposal-form.tsx', import.meta.url), 'utf8'),
     { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText, {
-    exports, Error, createImageBitmap: decode, URL: { createObjectURL: file => { const url = 'blob:' + file.name; createdUrls.push(url); return url; }, revokeObjectURL() {} }, Uint8Array, FormData,
+    exports, Error, createImageBitmap: decode, setTimeout, clearTimeout,
+    URL: { createObjectURL: file => { const url = 'blob:' + file.name; createdUrls.push(url); return url; }, revokeObjectURL() {} }, Uint8Array, FormData,
     window: { crypto: { randomUUID: nextUuid ?? (() => `draft-${++uuidSeq}`) }, sessionStorage },
     require: name => name === 'react' ? hooks
-      : name === 'react/jsx-runtime' ? { jsx, jsxs: jsx }
+      : name === 'react/jsx-runtime' ? { jsx, jsxs: jsx, Fragment: 'fragment' }
+      : name === 'next/link' ? { default: 'a' }
+      : name === 'lucide-react' ? new Proxy({}, { get: (_, k) => icon(String(k)) })
       : name.includes('api-client') ? { api, ApiError, SessionChangedError }
-      : name.includes('social-provider') ? { useSocial: () => ({ locale, setLocale() {} }) }
+      : name.includes('social-provider') ? {
+          useSocial: () => ({
+            locale,
+            setLocale() {},
+            setComposerDraft(updater) {
+              composerDraft = typeof updater === 'function' ? updater(composerDraft) : updater;
+              openedComposerDrafts.push(composerDraft);
+            },
+            openComposer() { composerOpened += 1; },
+          }),
+        }
       : name.includes('lib/i18n') ? i18n
+      : name.includes('lib/ui-error') ? uiError
       : name.includes('proposal-contract') ? proposalContract
       : name.includes('place-post-contract') ? placePostContract
       : name.includes('ui/button') ? { Button: 'button' }
@@ -80,8 +99,11 @@ function formHarness(
   function flatten(tree) { return Array.isArray(tree) ? tree.flatMap(flatten) : tree && typeof tree === 'object' ? [tree, ...flatten(tree.props?.children)] : []; }
   const h = {
     calls,
+    writeCalls: () => calls.filter(c => c.method === 'POST'),
     createdUrls,
     sessionStorage,
+    openedComposerDrafts,
+    get composerOpened() { return composerOpened; },
     changeIdentity() { version++; },
     close() { for (const slot of slots) slot?.cleanup?.(); },
     render() {
@@ -90,6 +112,10 @@ function formHarness(
         const input = inputs.get(node.props.name) ?? { value: '', files: [] };
         inputs.set(node.props.name, input);
         if (node.props.ref) node.props.ref.current = input;
+      }
+      const pickerNode = nodes.find(node => node.type === 'picker');
+      if (pickerNode?.props?.controlsRef && pickerControls) {
+        pickerNode.props.controlsRef.current = pickerControls;
       }
       for (const run of effects.splice(0)) run();
       return nodes;
@@ -102,6 +128,14 @@ function formHarness(
     },
     select(file) { const input = inputs.get('image'); input.files = file ? [file] : []; input.value = file?.name ?? ''; return nodes.find(node => node.props?.name === 'image').props.onChange({ currentTarget: input }); },
     pin(point) { nodes.find(node => node.type === 'picker').props.onChange(point); },
+    setPickerReady() {
+      nodes.find(node => node.type === 'picker').props.onStatusChange({ phase: 'ready', message: 'Ready' });
+      h.render();
+    },
+    reverseGeocode(addr, point) {
+      nodes.find(node => node.type === 'picker').props.onReverseGeocode(addr, point);
+      h.render();
+    },
     submit() { return nodes.find(node => node.type === 'form').props.onSubmit({ preventDefault() {} }); },
     text(role) { return nodes.filter(node => node.props?.role === role).map(node => node.props.children).join(' '); },
     async fill({ address = 'Street address for B' } = {}) {
@@ -321,7 +355,7 @@ test('selecting a replacement image blocks same-tick submit until validation fin
   const replacement = new File([PNG], 'replacement.png', { type: 'image/png' });
   replacement.slice = () => ({ arrayBuffer: () => gate.promise });
   h.select(replacement); await h.submit();
-  assert.equal(h.calls.length, 0, 'must not upload the old File from the previous render');
+  assert.equal(h.writeCalls().length, 0, 'must not upload the old File from the previous render');
   gate.resolve(PNG.buffer.slice(PNG.byteOffset, PNG.byteOffset + PNG.byteLength)); await tick(); h.render();
   await h.submit();
   assert.equal(h.calls.find(call => call.path === '/api/media/upload').body.get('file').name, 'replacement.png');
@@ -351,7 +385,7 @@ test('closing and reopening the picker retains image, address, and B in the pare
 test('clearing an image cannot submit the old File in the same tick', async () => {
   const h = formHarness(); await h.fill();
   h.select(null); await h.submit();
-  assert.equal(h.calls.length, 0);
+  assert.equal(h.writeCalls().length, 0);
 });
 
 test('unmount cancels a late image validation before allocating a preview URL', async () => {
@@ -371,7 +405,7 @@ test('invalid, unreadable, empty and oversize image selections never reach uploa
   for (const file of [new File(['text'], 'forged.png', { type: 'image/png' }), new File(['GIF8xx'], 'forged.gif', { type: 'image/gif' }), new File([PNG], 'wrong.txt', { type: 'text/plain' }), new File([], 'empty.png', { type: 'image/png' }), unreadable, oversize]) {
     const h = formHarness(); h.set('name', 'Branch'); h.set('primaryCategoryId', 'cafe'); h.set('address', 'Address');
     h.select(file); await tick(); h.render(); assert.match(h.text('alert'), /Select a valid/);
-    await h.submit(); assert.equal(h.calls.length, 0);
+    await h.submit(); assert.equal(h.writeCalls().length, 0);
   }
 });
 
@@ -384,7 +418,7 @@ test('a PNG signature without image data must pass browser decoding before it ca
   h.select(new File([PNG.subarray(0, 8)], 'header-only.png', { type: 'image/png' })); await tick(); h.render();
   assert.match(h.text('alert'), /Select a valid/);
   await h.submit();
-  assert.equal(h.calls.length, 0);
+  assert.equal(h.writeCalls().length, 0);
   assert.equal(decodes, 1, 'production validation invokes the browser decoder');
   assert.deepEqual(h.createdUrls, []);
 });
@@ -616,7 +650,9 @@ test('pending create key/body persists in sessionStorage per account across relo
   assert.equal(reloaded.node(node => node.props?.name === 'primaryCategoryId').props.value, 'cafe');
   assert.equal(reloaded.node(node => node.props?.name === 'address').props.value, 'Street address for B');
   assert.deepEqual(copy(reloaded.node(node => node.type === 'picker').props.value), { latitude: 0, longitude: 0 });
-  assert.equal(reloaded.node(node => node.props?.['data-preserved-media'] === 'media-1') !== undefined, true);
+  const preservedNode = reloaded.node(node => node.props?.['data-preserved-media'] === 'media-1');
+  assert.ok(preservedNode);
+  assert.equal(String(preservedNode.props.children).includes('media-1'), false, '#228: preserved media text never exposes raw media UUID');
   assert.equal(reloaded.node(node => node.props?.name === 'name').props.disabled, true);
   assert.match(reloaded.text('status'), /temporarily locked/);
 
@@ -681,4 +717,139 @@ test('PlaceProposalForm renders Vietnamese labels when locale is vi while preser
   const vi = formHarness(undefined, undefined, { locale: 'vi' });
   const submitBtn = vi.node(n => n.props?.['data-action'] === 'submit-proposal');
   assert.equal(submitBtn?.props?.children, 'Gửi đề xuất');
+});
+
+test('#227: rejects gibberish addresses locally and requires Google Maps geocoding or pin when Maps is ready', async () => {
+  // Contract helper tests
+  for (const bad of ['abc', '123456', 'aaaaa', 'asdfgh', 'qwerty', 'sdfghjkl', 'ababab', '!@#$%^']) {
+    assert.equal(proposalContract.isPlausibleProposalAddress(bad), false, `${bad} must be rejected`);
+    assert.ok(proposalContract.validateProposalAddress(bad, 'vi'));
+  }
+  for (const good of ['18B Nguyễn Thị Minh Khai, Quận 1', '227 Nguyễn Văn Cừ, Q.5, TP.HCM', '42 Sample Road', 'Street address for B']) {
+    assert.equal(proposalContract.isPlausibleProposalAddress(good), true, `${good} must be accepted`);
+    assert.equal(proposalContract.validateProposalAddress(good, 'vi'), null);
+  }
+
+  // Form rejects gibberish before any upload
+  const hBad = formHarness(undefined, undefined, { locale: 'vi' });
+  await hBad.fill({ address: 'asdfgh' });
+  await hBad.submit(); hBad.render();
+  assert.equal(hBad.writeCalls().length, 0);
+  assert.match(hBad.text('alert'), /Địa chỉ không hợp lệ/);
+
+  // When Google Maps is ready, non-existent address returning ZERO_RESULTS blocks submit
+  let geocodeMode = 'zero_results';
+  const controls = {
+    async geocodeAddress(query) {
+      if (geocodeMode === 'zero_results') return { ok: false, reason: 'zero_results' };
+      return { ok: true, point: B, formattedAddress: `${query}, Quận 1, TP.HCM` };
+    },
+    async selectPrediction() {
+      return { ok: true, point: A, formattedAddress: '227 Nguyễn Văn Cừ, Quận 5, TP.HCM' };
+    },
+    async getSuggestions() { return []; },
+    panTo() {},
+  };
+  const hGeo = formHarness(undefined, undefined, { locale: 'vi', pickerControls: controls });
+  hGeo.setPickerReady();
+  await hGeo.fill({ address: '99999 Đường Không Tồn Tại' });
+  await hGeo.submit(); hGeo.render();
+  assert.equal(hGeo.writeCalls().length, 0, 'ZERO_RESULTS blocks fake address when Maps is ready');
+  assert.match(hGeo.text('alert'), /Không tìm thấy địa chỉ này trên Google Maps/);
+
+  // Real geocodable address auto-geocodes, drops pin, and submits with both address and coordinates!
+  geocodeMode = 'ok';
+  await hGeo.submit(); hGeo.render();
+  const created = hGeo.calls.find(c => c.path === '/api/place-proposals' && c.method === 'POST');
+  assert.ok(created);
+  assert.equal(created.body.latitude, B.latitude);
+  assert.equal(created.body.longitude, B.longitude);
+  assert.equal(created.body.address, '99999 Đường Không Tồn Tại');
+
+  // Reverse geocode auto-fills empty address when pin is dropped on map
+  hGeo.pin(A);
+  hGeo.reverseGeocode('227 Nguyễn Văn Cừ, Quận 5', A);
+  assert.equal(hGeo.node(n => n.props?.name === 'address').props.value, '227 Nguyễn Văn Cừ, Quận 5');
+
+  // Suggestion #7: Vietnamese NFD combining marks normalize to NFC cleanly before validation & submit
+  const nfdAddress = '18B Nguyễn Thị Minh Khai, Quận 1'.normalize('NFD');
+  assert.equal(proposalContract.validateProposalAddress(nfdAddress, 'vi'), null);
+
+  // Suggestion #7: Removing pin clears verifiedAddressRef so subsequent submit re-checks address
+  const removePinBtn = hGeo.node(n => n.props?.['data-action'] === 'remove-proposal-pin');
+  assert.ok(removePinBtn, 'Remove pin button visible while pin is selected');
+  removePinBtn.props.onClick();
+  hGeo.render();
+  assert.equal(hGeo.node(n => n.props?.['data-testid'] === 'address-verified-hint'), undefined);
+
+  // Blocker #1 / Suggestion #7: Geocoder returning unavailable allows manual street-address submission fallback
+  const hUnavailable = formHarness(undefined, undefined, {
+    locale: 'vi',
+    pickerControls: {
+      async geocodeAddress() { return { ok: false, reason: 'unavailable' }; },
+      async selectPrediction() { return { ok: false, reason: 'unavailable' }; },
+      async getSuggestions() { return []; },
+      panTo() {},
+    },
+  });
+  hUnavailable.setPickerReady();
+  await hUnavailable.fill({ address: nfdAddress });
+  await hUnavailable.submit(); hUnavailable.render();
+  const manualCreated = hUnavailable.calls.find(c => c.path === '/api/place-proposals' && c.method === 'POST');
+  assert.ok(manualCreated, 'manual address submit succeeds when Geocoder is unavailable');
+  assert.equal(manualCreated.body.address, '18B Nguyễn Thị Minh Khai, Quận 1');
+  assert.equal('latitude' in manualCreated.body, false);
+});
+
+test('#228: /proposals fetches GET /api/place-proposals/me, renders My Proposals statuses, links, rejection reason, and composer CTA without raw UUIDs', async () => {
+  const mine = [
+    proposal({ id: 'prop-pending-uuid-1234', status: 'PENDING', name: 'Quán Mới Chờ Duyệt', address: '12 Lê Lợi, Q.1' }),
+    proposal({
+      id: 'prop-approved-uuid-5678',
+      status: 'APPROVED',
+      name: 'Quán Đã Duyệt',
+      address: '227 Nguyễn Văn Cừ, Q.5',
+      latitude: 10.77,
+      longitude: 106.66,
+      placeId: 'place-approved-99',
+    }),
+    proposal({
+      id: 'prop-rejected-uuid-9012',
+      status: 'REJECTED',
+      name: 'Quán Bị Từ Chối',
+      address: '99 Đường Cũ',
+      rejectionReason: 'Trùng địa điểm đã tồn tại',
+    }),
+  ];
+  const h = formHarness(
+    path => (path.startsWith('/api/place-proposals/me') ? mine : undefined),
+    undefined,
+    { locale: 'vi' },
+  );
+  await tick(); h.render();
+
+  assert.ok(h.calls.some(c => c.path === '/api/place-proposals/me?page=0&size=20'));
+  const section = h.node(n => n.props?.['data-testid'] === 'my-proposals-section');
+  assert.ok(section, 'renders My Proposals section');
+  const renderedText = JSON.stringify(h.nodes(() => true));
+  assert.ok(renderedText.includes('Đề xuất của tôi'));
+  assert.ok(renderedText.includes('Quán Mới Chờ Duyệt'));
+  assert.ok(renderedText.includes('Đang chờ duyệt'));
+  assert.ok(renderedText.includes('Quán Đã Duyệt'));
+  assert.ok(renderedText.includes('Đã duyệt'));
+  assert.ok(renderedText.includes('Quán Bị Từ Chối'));
+  assert.ok(renderedText.includes('Bị từ chối'));
+  assert.ok(renderedText.includes('Trùng địa điểm đã tồn tại'));
+
+  // Approved proposal links to /places/[placeId]
+  const approvedLink = h.node(n => n.props?.['data-testid'] === 'approved-proposal-place-link');
+  assert.equal(approvedLink?.props?.href, '/places/place-approved-99');
+
+  // Pending proposal button opens Composer pre-targeted to the PENDING proposal
+  const writeBtn = h.node(n => n.props?.['data-action'] === 'write-post-for-proposal');
+  assert.ok(writeBtn, 'PENDING proposal exposes Write a post CTA');
+  writeBtn.props.onClick();
+  assert.equal(h.composerOpened, 1);
+  assert.equal(h.openedComposerDrafts.at(-1)?.target?.kind, 'proposal');
+  assert.equal(h.openedComposerDrafts.at(-1)?.target?.proposal?.id, 'prop-pending-uuid-1234');
 });

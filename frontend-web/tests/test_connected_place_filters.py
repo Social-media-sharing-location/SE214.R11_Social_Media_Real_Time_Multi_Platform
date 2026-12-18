@@ -251,7 +251,7 @@ async def run(browser):
     await poll(
         browser,
         '''(() => {
-          const cards = [...document.querySelectorAll('[data-testid^="place-card-"]:not([data-testid^="place-card-view-"]):not([data-testid^="place-card-rating-"]):not([data-testid^="place-card-status-"]):not([data-testid^="place-card-directions-"]):not([data-testid^="place-card-price-"]):not([data-testid^="place-card-area-"])')];
+          const cards = [...document.querySelectorAll('[data-testid^="place-card-"]:not([data-testid^="place-card-view-"]):not([data-testid^="place-card-rating-"]):not([data-testid^="place-card-status-"]):not([data-testid^="place-card-directions-"]):not([data-testid^="place-card-price-"]):not([data-testid^="place-card-area-"]):not([data-testid^="place-card-cover-"])')];
           return cards.length === 4
             && document.querySelector('[data-testid="place-card-hl-loi"]') !== null
             && document.querySelector('[data-testid="place-card-hl-hue"]') !== null

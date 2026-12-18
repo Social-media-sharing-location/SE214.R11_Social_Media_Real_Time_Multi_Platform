@@ -89,7 +89,7 @@ export function ChatRequestInbox({
       if (mode === "fanpage") {
         const customer = people.find((p) => p.id === req.recipientId);
         return {
-          label: customer?.name || req.recipientId,
+          label: customer?.name || (locale === "en" ? "Customer" : "Khách hàng"),
           isFanpage: true,
         };
       }
@@ -99,7 +99,7 @@ export function ChatRequestInbox({
     }
     const peerId = isIncomingRow ? req.senderId || req.recipientId : req.recipientId;
     const peer = people.find((p) => p.id === peerId);
-    return { label: peer?.name || peerId, isFanpage: false };
+    return { label: peer?.name || (locale === "en" ? "User" : "Người dùng"), isFanpage: false };
   }
 
   function resolveOpenKey(req: ChatRequestView, isIncomingRow: boolean): string {

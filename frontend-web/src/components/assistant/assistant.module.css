@@ -151,10 +151,28 @@
 .aspects span { padding: 0.1rem 0.4rem; border-radius: 999px; background: var(--surface-subtle); }
 
 /* Intrinsic table width stays inside the keyboard-scrollable comparison region. */
-.tableScroll { min-width: 0; max-width: 100%; overflow-x: auto; border: 1px solid var(--border-subtle); border-radius: 0.7rem; }
-.table { width: 100%; border-collapse: collapse; font-size: 0.82rem; text-align: start; }
-.table caption { padding: 0.55rem 0.65rem; text-align: start; font-weight: 700; }
-.table th, .table td { min-width: 7.7rem; padding: 0.45rem 0.65rem; border-top: 1px solid var(--border-subtle); text-align: start; vertical-align: top; }
+.tableScroll {
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+  scrollbar-width: thin;
+  border: 1px solid var(--border-subtle);
+  border-radius: 0.7rem;
+  background:
+    linear-gradient(to right, var(--surface-solid, var(--surface-card)) 30%, transparent),
+    linear-gradient(to left, var(--surface-solid, var(--surface-card)) 30%, transparent) 100% 0,
+    radial-gradient(farthest-side at 0 50%, color-mix(in srgb, var(--text-main) 14%, transparent), transparent),
+    radial-gradient(farthest-side at 100% 50%, color-mix(in srgb, var(--text-main) 14%, transparent), transparent) 100% 0;
+  background-repeat: no-repeat;
+  background-size: 28px 100%, 28px 100%, 10px 100%, 10px 100%;
+  background-attachment: local, local, scroll, scroll;
+}
+.table { width: max-content; min-width: 100%; border-collapse: collapse; font-size: 0.82rem; text-align: start; }
+.table caption { padding: 0.55rem 0.75rem; text-align: start; font-weight: 700; }
+.table th, .table td { min-width: 7.7rem; padding: 0.45rem 0.75rem; border-top: 1px solid var(--border-subtle); text-align: start; vertical-align: top; }
+.table th:last-child, .table td:last-child { padding-inline-end: 1.25rem; }
 .table thead { background: var(--surface-subtle); }
 
 .composer { border-top: 1px solid var(--border-subtle); }
@@ -162,14 +180,20 @@
 .composeRow textarea {
   flex: 1;
   min-width: 0;
+  min-height: 0;
   max-height: 9rem;
   padding: 0.6rem 0.72rem;
-  resize: vertical;
+  resize: none;
   border: 1px solid var(--border-strong);
   border-radius: 0.7rem;
   background: var(--surface-card);
   color: var(--text-main);
   font: inherit;
+}
+.composeRow textarea:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
 }
 .composeRow textarea::placeholder { color: var(--text-sub); }
 .footnote { margin: 0.55rem 0 0; color: var(--text-sub); font-size: 0.78rem; }
@@ -190,8 +214,8 @@
   cursor: pointer;
 }
 
-.send { border-color: var(--accent-ink); background: var(--accent-ink); color: var(--surface-card); }
-.send:hover:not(:disabled) { filter: brightness(0.92); }
+.send { border-color: var(--accent); background: var(--accent); color: var(--accent-fg); }
+.send:hover:not(:disabled) { border-color: var(--accent-ink); background: var(--accent-ink); color: var(--accent-fg); }
 .page button:disabled { opacity: 0.55; cursor: default; }
 .page :focus-visible { outline: 2px solid var(--accent-ink); outline-offset: 2px; }
 

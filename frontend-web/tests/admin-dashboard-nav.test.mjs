@@ -56,7 +56,7 @@ test('AdminDashboardNavItem renders null for non-admin and /admin nav pill with 
   assert.match(String(active.props.className), /\bactive\b/);
 });
 
-function renderShell(pathname, locale = 'vi') {
+function renderShell(pathname, locale = 'vi', authorized = true) {
   const social = {
     self: { id: 'u1', name: 'Admin', avatar: 'a.png' },
     people: [],
@@ -100,7 +100,8 @@ function renderShell(pathname, locale = 'vi') {
     '@/lib/i18n': i18n,
     '@/lib/adapters': { assetUrl: v => v },
     '@/lib/route': { decodeRoute: v => decodeURIComponent(v) },
-    './proposal-admin-access': { useProposalAdminAccess: () => ({ authorized: false }) },
+    './proposal-admin-access': { useProposalAdminAccess: () => ({ authorized }) },
+    './system-admin-access': { useSystemAdminAccess: () => ({ authorized, loading: false, error: '' }) },
     './fanpage-admin-nav': { FanpageAdminNavItem: FanpageAdminNavMarker },
     './admin-dashboard-nav': { AdminDashboardNavItem: AdminDashboardNavMarker },
     './ui/button': { Button: 'button' },
@@ -125,4 +126,7 @@ test('AppShell mounts AdminDashboardNavItem next to FanpageAdminNavItem and sets
   const onFeed = renderShell('/', 'vi');
   const feedAdminNav = onFeed.nodes.find(n => n.type === onFeed.AdminDashboardNavMarker);
   assert.equal(feedAdminNav?.props?.active, false);
+
+  const unauthorizedAdmin = renderShell('/admin', 'vi', false);
+  assert.equal(unauthorizedAdmin.nodes.find(n => n.type === 'h1'), undefined, 'unauthorized /admin hides admin heading');
 });

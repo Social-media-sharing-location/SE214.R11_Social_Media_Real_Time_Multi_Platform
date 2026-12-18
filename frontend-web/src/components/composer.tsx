@@ -41,6 +41,7 @@ import { DeepReviewSection } from "@/components/deep-review-section";
 import { ReviewAiAssist } from "@/components/review-ai-assist";
 import { emojiGroups, normalize } from "@/lib/data";
 import { DEFAULT_LOCALE, resolveLocaleTools, translate, type CopyKey, type Locale } from "@/lib/i18n";
+import { sanitizeUiError } from "@/lib/ui-error";
 import type { Attachment } from "@/lib/types";
 import { assetUrl } from "@/lib/adapters";
 import { isPlaceInteractionClosed } from "@/lib/place-contract";
@@ -162,7 +163,7 @@ function EmojiPicker({
       </PopoverTrigger>
       <PopoverContent
         id="emojiMenu"
-        className="emoji-menu z-[70] overflow-y-auto"
+        className="emoji-menu z-[90] overflow-y-auto"
         side="top"
         align="end"
         sideOffset={12}
@@ -174,7 +175,7 @@ function EmojiPicker({
           width: "min(360px, calc(100vw - 32px))",
           maxHeight: "var(--radix-popover-content-available-height)",
         }}
-        aria-label="Emoji picker"
+        aria-label={isEn ? "Emoji picker" : "Bảng chọn biểu tượng"}
         onOpenAutoFocus={(event) => {
           event.preventDefault();
           searchInput.current?.focus();
@@ -203,7 +204,7 @@ function EmojiPicker({
         />
         <nav
           className="emoji-categories"
-          aria-label="Emoji categories"
+          aria-label={isEn ? "Emoji categories" : "Nhóm biểu tượng"}
           style={{
             display: "grid",
             gridTemplateColumns: "repeat(9, minmax(0, 1fr))",
@@ -232,7 +233,9 @@ function EmojiPicker({
         </nav>
         <p className="emoji-group-label" role="status">
           {query
-            ? `${matches.length} results`
+            ? isEn
+              ? `${matches.length} results`
+              : `${matches.length} kết quả`
             : emojiGroups.find((item) => item[0] === group)?.[2]}
         </p>
         <div className="emoji-grid">
@@ -255,7 +258,11 @@ function EmojiPicker({
               {emoji}
             </Button>
           ))}
-          {!matches.length && <p className="emoji-empty">No emoji found.</p>}
+          {!matches.length && (
+            <p className="emoji-empty">
+              {isEn ? "No emoji found." : "Không tìm thấy biểu tượng phù hợp."}
+            </p>
+          )}
         </div>
       </PopoverContent>
     </Popover>
@@ -285,10 +292,12 @@ function targetLabel(target: PlaceTarget | null, locale: Locale): string | null 
 export function Composer({
   visible,
   initialExpanded = false,
+  modal = false,
   onPublished,
 }: {
   visible: boolean;
   initialExpanded?: boolean;
+  modal?: boolean;
   onPublished?: () => void;
 }) {
   const social = useSocial();
@@ -308,12 +317,16 @@ export function Composer({
     setComposerDraft,
     composerSignal,
   } = social;
-  const [expanded, setExpanded] = useState(initialExpanded);
+  const [expanded, setExpanded] = useState(initialExpanded || modal);
   const [publishing, setPublishing] = useState(false);
   const [deepReviewExpanded, setDeepReviewExpanded] = useState(false);
   const [reviewAiUnavailable, setReviewAiUnavailable] = useState(false);
   const publishingRef = useRef(false);
-  const { text, attachments, audience: selectedAudience } = composerDraft;
+  const { text: draftText, attachments, audience: selectedAudience } = composerDraft;
+  const [localText, setLocalText] = useState(draftText ?? "");
+  const lastSyncedTextRef = useRef(draftText ?? "");
+  const localTextRef = useRef(localText);
+  const draftSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const postType: PostType = composerDraft.postType ?? "SHARE";
   const target = composerDraft.target ?? null;
   const authorScore = composerDraft.authorScore ?? null;
@@ -321,7 +334,59 @@ export function Composer({
     () => composerDraft.attributes ?? [],
     [composerDraft.attributes],
   );
-  const setText = (next: string) => setComposerDraft((draft) => ({ ...draft, text: next }));
+  const syncTextNow = (next: string) => {
+    if (draftSyncTimerRef.current && typeof clearTimeout === "function") {
+      clearTimeout(draftSyncTimerRef.current);
+      draftSyncTimerRef.current = null;
+    }
+    localTextRef.current = next;
+    lastSyncedTextRef.current = next;
+    setComposerDraft((draft) => (draft.text === next ? draft : { ...draft, text: next }));
+  };
+  const setText = (next: string) => {
+    setLocalText(next);
+    localTextRef.current = next;
+    if (typeof setTimeout !== "function") {
+      syncTextNow(next);
+      return;
+    }
+    if (draftSyncTimerRef.current && typeof clearTimeout === "function") {
+      clearTimeout(draftSyncTimerRef.current);
+    }
+    draftSyncTimerRef.current = setTimeout(() => {
+      draftSyncTimerRef.current = null;
+      lastSyncedTextRef.current = next;
+      setComposerDraft((draft) => (draft.text === next ? draft : { ...draft, text: next }));
+    }, 300);
+  };
+  useEffect(() => {
+    localTextRef.current = localText;
+  }, [localText]);
+  useEffect(() => {
+    const incoming = draftText ?? "";
+    if (incoming !== lastSyncedTextRef.current) {
+      if (draftSyncTimerRef.current) {
+        clearTimeout(draftSyncTimerRef.current);
+        draftSyncTimerRef.current = null;
+      }
+      lastSyncedTextRef.current = incoming;
+      setLocalText(incoming);
+    }
+  }, [draftText]);
+  useEffect(() => {
+    return () => {
+      if (draftSyncTimerRef.current) {
+        clearTimeout(draftSyncTimerRef.current);
+        draftSyncTimerRef.current = null;
+        const latest = localTextRef.current;
+        if (latest !== lastSyncedTextRef.current) {
+          lastSyncedTextRef.current = latest;
+          setComposerDraft((draft) => (draft.text === latest ? draft : { ...draft, text: latest }));
+        }
+      }
+    };
+  }, [setComposerDraft]);
+  const text = localText;
   const setAttachments = (next: Attachment[]) => setComposerDraft((draft) => ({ ...draft, attachments: next }));
   const setSelectedAudience = (next: string | null) => setComposerDraft((draft) => ({ ...draft, audience: next }));
   const setPostType = (next: PostType) => setComposerDraft((draft) => ({ ...draft, postType: next }));
@@ -390,12 +455,18 @@ export function Composer({
         focusTarget.current = "input";
       }
       setExpanded(true);
-      if (typeof document !== "undefined") {
-        document.getElementById("shareDock")?.scrollIntoView?.({ behavior: "smooth", block: "center" });
+      if (typeof document !== "undefined" && !modal) {
+        const reducedMotion =
+          typeof window !== "undefined" &&
+          typeof window.matchMedia === "function" &&
+          window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        document
+          .getElementById("shareDock")
+          ?.scrollIntoView?.({ behavior: reducedMotion ? "auto" : "smooth", block: "center" });
       }
     }, 0);
     return () => clearTimeout(timer);
-  }, [visible, composerSignal]);
+  }, [visible, composerSignal, modal]);
 
   useEffect(() => {
     // A replaced attachment remains valid for as long as the viewer uses it.
@@ -439,13 +510,23 @@ export function Composer({
     if (!files?.length) return;
     const room = MAX_ATTACHMENTS - attachments.length;
     if (room <= 0) {
-      setToast(`Mỗi bài viết chỉ đính kèm tối đa ${MAX_ATTACHMENTS} tệp`, true);
+      setToast(
+        locale === "en"
+          ? `Each post can attach up to ${MAX_ATTACHMENTS} files.`
+          : `Mỗi bài viết chỉ đính kèm tối đa ${MAX_ATTACHMENTS} tệp.`,
+        true,
+      );
       return;
     }
     const next: Attachment[] = [];
     for (const file of Array.from(files).slice(0, room)) {
       if (!ACCEPTED_FILE_TYPES.includes(file.type) || file.size >= MAX_FILE_BYTES) {
-        setToast("Chọn tệp JPEG, PNG, GIF, WebP, MP4, WebM hoặc MOV dưới 50 MB", true);
+        setToast(
+          locale === "en"
+            ? "Choose a JPEG, PNG, GIF, WebP, MP4, WebM, or MOV file under 50 MB."
+            : "Chọn tệp JPEG, PNG, GIF, WebP, MP4, WebM hoặc MOV dưới 50 MB.",
+          true,
+        );
         continue;
       }
       try {
@@ -458,7 +539,12 @@ export function Composer({
           file,
         });
       } catch {
-        setToast("Không đọc được tệp này. Chọn tệp khác.", true);
+        setToast(
+          locale === "en"
+            ? "Could not read this file. Please choose another."
+            : "Không đọc được tệp này. Chọn tệp khác.",
+          true,
+        );
       }
     }
     if (next.length) setAttachments([...attachments, ...next]);
@@ -473,13 +559,15 @@ export function Composer({
 
   function clearDraft() {
     for (const attachment of attachments) retireAttachment(attachment);
+    setLocalText("");
+    localTextRef.current = "";
+    syncTextNow("");
     setAttachments([]);
-    setText("");
     setPostType("SHARE");
     setAuthorScore(null);
     setAttributes([]);
     setReviewAiUnavailable(false);
-    setComposerDraft((draft) => ({ ...draft, target: null }));
+    setComposerDraft((draft) => ({ ...draft, text: "", target: null }));
     selection.current = { start: 0, end: 0 };
   }
 
@@ -489,10 +577,20 @@ export function Composer({
       if (attachment.mediaId) ids.push(attachment.mediaId);
       else if (attachment.file) {
         const uploaded = await uploadMedia(attachment.file, "POST");
-        if (!uploaded.mediaId) throw new Error("Máy chủ không trả mã tệp đã tải lên.");
+        if (!uploaded.mediaId) {
+          throw new Error(
+            locale === "en"
+              ? "Upload did not complete. Please try again."
+              : "Tải tệp lên chưa hoàn tất. Vui lòng thử lại.",
+          );
+        }
         ids.push(uploaded.mediaId);
       } else if (attachment.url.startsWith("blob:")) {
-        throw new Error("Tệp chưa được tải lên server.");
+        throw new Error(
+          locale === "en"
+            ? "Attachment is not uploaded yet. Please re-attach and try again."
+            : "Tệp chưa được tải lên. Vui lòng chọn lại tệp và thử lại.",
+        );
       }
     }
     return [...new Set(ids)];
@@ -500,11 +598,12 @@ export function Composer({
 
   async function publish() {
     if (publishingRef.current) return;
+    syncTextNow(localTextRef.current);
     const draft = {
       postType,
       target,
       visibility: audience === "Friends" ? "FRIENDS" : "PUBLIC",
-      content: text,
+      content: localTextRef.current,
       mediaIds: attachments.map(attachment => attachment.mediaId).filter((id): id is string => !!id),
       authorScore,
       attributes,
@@ -516,7 +615,12 @@ export function Composer({
       setFieldErrors(errors);
       setSubmitError("");
       setNotice("");
-      setToast("Kiểm tra lại thông tin bài viết trước khi gửi", true);
+      setToast(
+        locale === "en"
+          ? "Please review the post details before publishing."
+          : "Kiểm tra lại thông tin bài viết trước khi gửi.",
+        true,
+      );
       if (errors.contentOrMedia) input.current?.focus({ preventScroll: true });
       return;
     }
@@ -536,15 +640,32 @@ export function Composer({
       const created = await createTypedPost(body, idempotency.current.key);
       idempotency.current = null;
       const skippedAttributes = postType === "REVIEW" ? attributes.filter(row => row.score === null).length : 0;
-      const skippedSuffix = skippedAttributes > 0 ? ` (đã bỏ qua ${skippedAttributes} thuộc tính chưa chấm sao)` : "";
+      const skippedSuffix =
+        skippedAttributes > 0
+          ? locale === "en"
+            ? ` (skipped ${skippedAttributes} unrated attribute${skippedAttributes > 1 ? "s" : ""})`
+            : ` (đã bỏ qua ${skippedAttributes} thuộc tính chưa chấm sao)`
+          : "";
       if (created.publishStatus === "PENDING_PLACE") {
         clearDraft();
-        setNotice(`Bài viết đã được lưu ở trạng thái chờ duyệt địa điểm.${skippedSuffix}`);
-        setToast(`Bài viết đang chờ duyệt địa điểm.${skippedSuffix}`);
+        setNotice(
+          locale === "en"
+            ? `Post saved and awaiting place approval.${skippedSuffix}`
+            : `Bài viết đã được lưu ở trạng thái chờ duyệt địa điểm.${skippedSuffix}`,
+        );
+        setToast(
+          locale === "en"
+            ? `Post is awaiting place approval.${skippedSuffix}`
+            : `Bài viết đang chờ duyệt địa điểm.${skippedSuffix}`,
+        );
         onPublished?.();
       } else {
         clearDraft();
-        setToast(`🎉 Bài viết đã được đăng lên bảng tin.${skippedSuffix}`);
+        setToast(
+          locale === "en"
+            ? `Post published to the feed.${skippedSuffix}`
+            : `Bài viết đã được đăng lên bảng tin.${skippedSuffix}`,
+        );
         onPublished?.();
       }
       input.current?.focus({ preventScroll: true });
@@ -554,7 +675,15 @@ export function Composer({
         // The server saw this key with a different payload; replaying it would deadlock the retry.
         idempotency.current = null;
       }
-      const localizedError = mapTypedPostError(cause, "create", locale);
+      const rawError = mapTypedPostError(cause, "create", locale);
+      const localizedError =
+        typeof sanitizeUiError === "function"
+          ? sanitizeUiError(
+              rawError,
+              locale === "en" ? "Could not publish post. Please try again." : "Không thể đăng bài viết. Vui lòng thử lại.",
+              locale,
+            )
+          : rawError;
       setSubmitError(localizedError);
       setToast(localizedError, true);
     } finally {
@@ -573,18 +702,19 @@ export function Composer({
 
   return (
     <motion.div
-      id="shareDock"
+      id={modal ? "shareDockModal" : "shareDock"}
       role="region"
       aria-label={t("composer.title")}
       hidden={!visible}
-      className={`bento-shell w-full ${expanded ? "is-active" : ""}`}
+      className={modal ? "w-full" : `bento-shell w-full ${expanded ? "is-active" : ""}`}
       initial={false}
       onPointerDownCapture={() => setKeyboardFocus(false)}
       onKeyDownCapture={(event) => {
         if (event.key === "Tab") setKeyboardFocus(true);
       }}
     >
-      <div className="bento-core p-4">
+      <div className={modal ? "p-0" : "bento-core p-4"}>
+        {!modal && (
         <div hidden={expanded} style={{ display: expanded ? "none" : "flex" }} className="flex-col gap-3">
           <Button
             ref={toggle}
@@ -685,6 +815,7 @@ export function Composer({
             </motion.button>
           </div>
         </div>
+        )}
 
         <div id="composerPanel" className="composer-panel flex flex-col gap-3" hidden={!expanded}>
           {visible && expanded && (
@@ -694,16 +825,18 @@ export function Composer({
                   className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 pb-2.5 border-b"
                   style={{ borderColor: "var(--border-subtle)" }}
                 >
-                  <span
-                    className="order-1 flex-1 sm:flex-initial text-sm font-bold truncate min-w-0"
-                    style={{ color: "var(--text-main)" }}
-                  >
-                    {t("composer.title")}
-                  </span>
+                  {!modal && (
+                    <span
+                      className="order-1 flex-1 sm:flex-initial text-sm font-bold truncate min-w-0"
+                      style={{ color: "var(--text-main)" }}
+                    >
+                      {t("composer.title")}
+                    </span>
+                  )}
                   <div
                     role="tablist"
                     aria-label={t("composer.title")}
-                    className="order-3 sm:order-2 flex w-full sm:inline-flex sm:w-auto sm:mr-auto items-center rounded-full p-0.5 border shrink-0"
+                    className={`${modal ? "flex w-full sm:inline-flex sm:w-auto" : "order-3 sm:order-2 flex w-full sm:inline-flex sm:w-auto sm:mr-auto"} items-center rounded-full p-0.5 border shrink-0`}
                     style={{
                       backgroundColor: "var(--surface-subtle)",
                       borderColor: "var(--border-subtle)",
@@ -735,21 +868,23 @@ export function Composer({
                       </Button>
                     ))}
                   </div>
-                  <Button
-                    id="minimizeComposer"
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    className="order-2 sm:order-3 minimize-composer h-8 w-8 rounded-full shrink-0"
-                    aria-label={t("composer.toggleClose")}
-                    onClick={() => {
-                      rememberSelection();
-                      focusTarget.current = "toggle";
-                      setExpanded(false);
-                    }}
-                  >
-                    <Minus aria-hidden="true" size={16} />
-                  </Button>
+                  {!modal && (
+                    <Button
+                      id="minimizeComposer"
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      className="order-2 sm:order-3 minimize-composer h-8 w-8 rounded-full shrink-0"
+                      aria-label={t("composer.toggleClose")}
+                      onClick={() => {
+                        rememberSelection();
+                        focusTarget.current = "toggle";
+                        setExpanded(false);
+                      }}
+                    >
+                      <Minus aria-hidden="true" size={16} />
+                    </Button>
+                  )}
                 </div>
 
                 <div
@@ -823,7 +958,12 @@ export function Composer({
                   {attachments.map((attachment) => (
                     <div key={attachment.url} className="preview-pill" data-type={attachment.type === "document" ? "file" : "image"}>
                       {attachment.type === "document" ? (
-                        <a className="preview-open-btn" href={attachment.url} download={attachment.name} aria-label={`Download ${attachment.name}`}>
+                        <a
+                          className="preview-open-btn"
+                          href={attachment.url}
+                          download={attachment.name}
+                          aria-label={locale === "en" ? `Download ${attachment.name}` : `Tải xuống ${attachment.name}`}
+                        >
                           <FileText aria-hidden="true" size={14} />
                           <span className="truncate">{attachment.name}</span>
                         </a>
@@ -832,7 +972,7 @@ export function Composer({
                           type="button"
                           className="preview-open-btn"
                           transition={{ duration: 0.2 }}
-                          aria-label={`Preview ${attachment.name}`}
+                          aria-label={locale === "en" ? `Preview ${attachment.name}` : `Xem trước ${attachment.name}`}
                           onClick={() => setPreview({ ...attachment })}
                         >
                           {attachment.type === "video" ? (
@@ -957,10 +1097,10 @@ export function Composer({
 
                 {postType === "REVIEW" && (
                   <ReviewAiAssist
-                    key={JSON.stringify([targetPlace?.id, reviewCategoryId, text, audience])}
+                    key={JSON.stringify([targetPlace?.id, reviewCategoryId, localText, audience])}
                     placeId={targetPlace?.id ?? null}
                     categoryId={reviewCategoryId}
-                    content={text}
+                    content={localText}
                     friends={audience === "Friends"}
                     rows={attributes}
                     onChange={setAttributes}

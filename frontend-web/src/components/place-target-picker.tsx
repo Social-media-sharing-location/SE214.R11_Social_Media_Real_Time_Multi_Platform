@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Check, MapPin } from "lucide-react";
 import { api, ApiError, SessionChangedError } from "@/lib/api-client";
@@ -11,10 +12,11 @@ import {
   type PlaceDetail,
 } from "@/lib/place-contract";
 import { sanitizeUiError } from "@/lib/ui-error";
-import { parseProposalView, type ProposalView } from "@/lib/proposal-contract";
+import { parseProposalList, type ProposalView } from "@/lib/proposal-contract";
 import {
   canPostToTarget,
   loadRecentPendingProposals,
+  syncRecentPendingProposals,
   type PlaceTarget,
   type PostType,
 } from "@/lib/place-post-contract";
@@ -33,6 +35,10 @@ const SEARCH_PAGE_SIZE = 20;
 
 type RequestFn = (path: string, options?: { signal?: AbortSignal }) => Promise<unknown>;
 
+type ProposalsLoadState =
+  | { scope: string; status: "ready"; items: ProposalView[]; error: "" }
+  | { scope: string; status: "fallback"; items: ProposalView[]; error: string };
+
 /** Live `GET /api/places` search used by the SHARE/REVIEW target picker (FR-08). */
 export async function searchPlaces(query: string, request: RequestFn, signal?: AbortSignal): Promise<PlaceDetail[]> {
   const term = query.trim();
@@ -45,17 +51,16 @@ export async function searchPlaces(query: string, request: RequestFn, signal?: A
   return parsed.content;
 }
 
-/** Verify a manually entered proposal ID; only `PENDING` proposals may receive new posts. */
-export async function verifyPendingProposal(proposalId: string, request: RequestFn): Promise<ProposalView> {
-  const id = proposalId.trim();
-  if (!id) throw new ApiError("Nhập mã đề xuất cần kiểm tra.", 0);
-  const raw = await request(`/api/place-proposals/${encodeURIComponent(id)}`);
-  const parsed = parseProposalView(raw);
-  if (!parsed || parsed.id !== id) throw new ApiError("Đề xuất không hợp lệ hoặc không thuộc tài khoản này.", 0);
-  if (parsed.status !== "PENDING") {
-    throw new ApiError("Đề xuất này đã được xử lý. Chỉ chọn được đề xuất đang chờ duyệt.", 0);
-  }
-  return parsed;
+/** Live `GET /api/place-proposals/me?status=PENDING` loader for the caller's own pending proposals. */
+export async function loadMyPendingProposals(
+  request: RequestFn,
+  signal?: AbortSignal,
+): Promise<ProposalView[]> {
+  const path = `/api/place-proposals/me?status=PENDING&page=0&size=${SEARCH_PAGE_SIZE}`;
+  const raw = await request(path, signal ? { signal } : {});
+  const parsed = parseProposalList(raw);
+  if (!parsed) throw new ApiError("Dữ liệu đề xuất từ máy chủ không hợp lệ.", 0);
+  return parsed.filter(item => item.status === "PENDING");
 }
 
 function targetId(target: PlaceTarget | null): string | null {
@@ -87,10 +92,10 @@ export function PlaceTargetPicker({
   const [results, setResults] = useState<PlaceDetail[]>([]);
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState("");
-  const [proposalId, setProposalId] = useState("");
-  const [proposalError, setProposalError] = useState("");
-  const [verifying, setVerifying] = useState(false);
+  const [openCycle, setOpenCycle] = useState(0);
+  const [liveProposalsState, setLiveProposalsState] = useState<ProposalsLoadState | null>(null);
   const searchSeq = useRef(0);
+  const proposalsSeq = useRef(0);
   const safeLocRef = useRef(safeLoc);
   useEffect(() => {
     safeLocRef.current = safeLoc;
@@ -104,13 +109,76 @@ export function PlaceTargetPicker({
       return undefined;
     }
   }, []);
-  const recent = useMemo<ProposalView[]>(
+
+  const proposalScope = open && accountId ? `${accountId}:${openCycle}` : "";
+  const cachedPendingProposals = useMemo<ProposalView[]>(
     () => (open && accountId ? loadRecentPendingProposals(accountId, sessionStore) : []),
     [open, accountId, sessionStore],
   );
 
+  // Reconcile the caller's own PENDING proposals against live backend whenever the picker opens.
   useEffect(() => {
-    if (!open || tab !== "place") return;
+    if (!open || !accountId || !proposalScope) {
+      return;
+    }
+    const seq = ++proposalsSeq.current;
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+
+    void loadMyPendingProposals((path, options) => api.request(path, options), controller?.signal)
+      .then(liveProposals => {
+        if (seq !== proposalsSeq.current) return;
+        syncRecentPendingProposals(accountId, liveProposals, sessionStore);
+        setLiveProposalsState({
+          scope: proposalScope,
+          status: "ready",
+          items: liveProposals,
+          error: "",
+        });
+      })
+      .catch(error => {
+        if (seq !== proposalsSeq.current) return;
+        if (error instanceof SessionChangedError || (error instanceof Error && error.name === "AbortError")) return;
+        // Fall back gracefully to session cache when live backend is temporarily unavailable.
+        const fallback = loadRecentPendingProposals(accountId, sessionStore);
+        const currentLocale = safeLocRef.current;
+        const message =
+          error instanceof ApiError && (error.status === 404 || error.status === 501)
+            ? ""
+            : sanitizeUiError(
+                error,
+                currentLocale === "en"
+                  ? "Could not refresh your pending proposals."
+                  : "Không thể cập nhật danh sách đề xuất của bạn.",
+                currentLocale,
+              );
+        setLiveProposalsState({
+          scope: proposalScope,
+          status: "fallback",
+          items: fallback,
+          error: message,
+        });
+      });
+
+    return () => {
+      controller?.abort();
+    };
+  }, [open, accountId, proposalScope, sessionStore]);
+
+  const scopedProposals =
+    liveProposalsState && liveProposalsState.scope === proposalScope ? liveProposalsState : null;
+  const proposalsLoaded = scopedProposals !== null;
+  const proposalsLoading = Boolean(open && accountId && !proposalsLoaded);
+  const myPendingProposals = scopedProposals ? scopedProposals.items : cachedPendingProposals;
+  const proposalError = scopedProposals ? scopedProposals.error : "";
+
+  const showMyProposalsTab = Boolean(
+    accountId && (myPendingProposals.length > 0 || selected?.kind === "proposal"),
+  );
+  const activeTab: "place" | "proposal" =
+    tab === "proposal" && showMyProposalsTab ? "proposal" : "place";
+
+  useEffect(() => {
+    if (!open || activeTab !== "place") return;
     const seq = ++searchSeq.current;
     const controller = typeof AbortController === "function" ? new AbortController() : null;
     const timer = setTimeout(() => {
@@ -144,33 +212,12 @@ export function PlaceTargetPicker({
       clearTimeout(timer);
       controller?.abort();
     };
-  }, [open, tab, query]);
+  }, [open, activeTab, query]);
 
   const choose = useCallback((target: PlaceTarget) => {
     onSelect(target);
     onOpenChange(false);
   }, [onSelect, onOpenChange]);
-
-  async function verifyProposal() {
-    if (verifying) return;
-    setVerifying(true);
-    setProposalError("");
-    try {
-      const proposal = await verifyPendingProposal(proposalId, path => api.request(path));
-      choose({ kind: "proposal", proposal });
-    } catch (error) {
-      if (error instanceof SessionChangedError) return;
-      setProposalError(
-        sanitizeUiError(
-          error,
-          isEn ? "Could not verify proposal." : "Không kiểm tra được đề xuất.",
-          safeLoc,
-        ),
-      );
-    } finally {
-      setVerifying(false);
-    }
-  }
 
   function renderPlaceOption(place: PlaceDetail) {
     const verdict = canPostToTarget({ kind: "place", place }, postType);
@@ -238,10 +285,8 @@ export function PlaceTargetPicker({
     <Dialog
       open={open}
       onOpenChange={(next) => {
-        // A reopened dialog must not show the previous attempt's error or id.
         if (next) {
-          setProposalError("");
-          setProposalId("");
+          setOpenCycle(c => c + 1);
         }
         onOpenChange(next);
       }}
@@ -253,36 +298,48 @@ export function PlaceTargetPicker({
         <DialogHeader>
           <DialogTitle>{isEn ? "Choose a place for your post" : "Chọn địa điểm cho bài viết"}</DialogTitle>
           <DialogDescription>
-            {isEn
-              ? "Every share or review must attach to an approved place or a pending proposal."
-              : "Mỗi bài chia sẻ hoặc đánh giá phải gắn với một địa điểm đã duyệt hoặc một đề xuất đang chờ duyệt."}
+            {showMyProposalsTab
+              ? isEn
+                ? "Attach your share or review to an approved place or one of your own pending proposals."
+                : "Gắn bài chia sẻ hoặc đánh giá với một địa điểm đã duyệt hoặc đề xuất của bạn đang chờ duyệt."
+              : isEn
+                ? "Search and attach your share or review to an approved place."
+                : "Tìm kiếm và gắn bài chia sẻ hoặc đánh giá với một địa điểm đã duyệt."}
           </DialogDescription>
         </DialogHeader>
 
-        <div role="tablist" aria-label={isEn ? "Place source" : "Nguồn địa điểm"} className="flex gap-2">
-          <Button
-            type="button"
-            role="tab"
-            id="placeTargetTabPlace"
-            aria-selected={tab === "place"}
-            variant={tab === "place" ? "default" : "ghost"}
-            onClick={() => setTab("place")}
-          >
-            {isEn ? "Places" : "Địa điểm"}
-          </Button>
-          <Button
-            type="button"
-            role="tab"
-            id="placeTargetTabProposal"
-            aria-selected={tab === "proposal"}
-            variant={tab === "proposal" ? "default" : "ghost"}
-            onClick={() => setTab("proposal")}
-          >
-            {isEn ? "Pending proposals" : "Đề xuất chờ duyệt"}
-          </Button>
-        </div>
+        {showMyProposalsTab && (
+          <div role="tablist" aria-label={isEn ? "Place source" : "Nguồn địa điểm"} className="flex gap-2">
+            <Button
+              type="button"
+              role="tab"
+              id="placeTargetTabPlace"
+              aria-selected={activeTab === "place"}
+              variant={activeTab === "place" ? "default" : "ghost"}
+              onClick={() => setTab("place")}
+            >
+              {isEn ? "Places" : "Địa điểm"}
+            </Button>
+            <Button
+              type="button"
+              role="tab"
+              id="placeTargetTabProposal"
+              aria-selected={activeTab === "proposal"}
+              variant={activeTab === "proposal" ? "default" : "ghost"}
+              onClick={() => setTab("proposal")}
+            >
+              {myPendingProposals.length > 0
+                ? isEn
+                  ? `My proposals (${myPendingProposals.length})`
+                  : `Đề xuất của tôi (${myPendingProposals.length})`
+                : isEn
+                  ? "My proposals"
+                  : "Đề xuất của tôi"}
+            </Button>
+          </div>
+        )}
 
-        {tab === "place" ? (
+        {activeTab === "place" ? (
           <div className="space-y-3">
             <Input
               id="placeTargetSearch"
@@ -308,45 +365,50 @@ export function PlaceTargetPicker({
             <ul id="placeTargetResults" className="space-y-1" aria-busy={searching}>
               {results.map(renderPlaceOption)}
             </ul>
+            {proposalsLoaded && myPendingProposals.length === 0 && (
+              <p className="text-xs text-muted-foreground m-0 pt-1">
+                {isEn ? "Can't find your spot? " : "Chưa thấy địa điểm bạn cần? "}
+                <Link
+                  href="/proposals"
+                  onClick={() => onOpenChange(false)}
+                  className="font-semibold hover:underline"
+                  style={{ color: "var(--accent-ink)" }}
+                >
+                  {isEn ? "Propose a new place" : "Đề xuất địa điểm mới"}
+                </Link>
+              </p>
+            )}
           </div>
         ) : (
           <div className="space-y-3">
-            <div className="space-y-2">
-              <p className="text-sm font-medium">{isEn ? "Recent proposals" : "Đề xuất gần đây"}</p>
-              {recent.length ? (
-                <ul id="proposalTargetRecent" className="space-y-1">
-                  {recent.map(renderProposalOption)}
-                </ul>
-              ) : (
+            <p className="text-sm text-muted-foreground m-0">
+              {isEn
+                ? "Select one of your pending proposals below. Your post will publish automatically once the place is approved."
+                : "Chọn một đề xuất đang chờ duyệt của bạn bên dưới. Bài viết sẽ tự động hiển thị công khai sau khi địa điểm được duyệt."}
+            </p>
+            {proposalsLoading && myPendingProposals.length === 0 && (
+              <p className="text-sm text-muted-foreground" role="status">
+                {isEn ? "Loading your proposals…" : "Đang tải đề xuất của bạn…"}
+              </p>
+            )}
+            {proposalError && (
+              <p role="alert" className="text-sm text-destructive">
+                {proposalError}
+              </p>
+            )}
+            {myPendingProposals.length > 0 ? (
+              <ul id="proposalTargetRecent" className="space-y-1" aria-busy={proposalsLoading}>
+                {myPendingProposals.map(renderProposalOption)}
+              </ul>
+            ) : (
+              !proposalsLoading && (
                 <p className="text-sm text-muted-foreground">
-                  {isEn ? "No pending proposals in this session yet." : "Chưa có đề xuất nào đang chờ duyệt trong phiên này."}
+                  {isEn
+                    ? "You currently have no pending proposals."
+                    : "Bạn hiện chưa có đề xuất nào đang chờ duyệt."}
                 </p>
-              )}
-            </div>
-            <form
-              className="space-y-2"
-              onSubmit={event => {
-                event.preventDefault();
-                void verifyProposal();
-              }}
-            >
-              <Input
-                id="proposalTargetInput"
-                aria-label={isEn ? "Proposal ID" : "Mã đề xuất"}
-                placeholder={isEn ? "Enter a pending proposal ID" : "Nhập mã đề xuất đang chờ duyệt"}
-                autoComplete="off"
-                value={proposalId}
-                onChange={event => setProposalId(event.target.value)}
-              />
-              <Button type="submit" id="proposalTargetVerify" disabled={verifying || !proposalId.trim()}>
-                {verifying ? (isEn ? "Checking…" : "Đang kiểm tra…") : (isEn ? "Verify proposal" : "Kiểm tra đề xuất")}
-              </Button>
-              {proposalError && (
-                <p role="alert" className="text-sm text-destructive">
-                  {proposalError}
-                </p>
-              )}
-            </form>
+              )
+            )}
           </div>
         )}
       </DialogContent>

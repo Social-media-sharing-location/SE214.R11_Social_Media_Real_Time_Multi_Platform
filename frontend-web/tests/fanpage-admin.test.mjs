@@ -221,7 +221,8 @@ test('Review Focus #2 & AT-32: FanpageVerificationQueue filters, validates rejec
   const conflictTree = mod.FanpageVerificationQueue({ version: 1 });
   const conflictAlert = flatten(conflictTree).find(n => n.props?.role === 'alert');
   assert.ok(conflictAlert);
-  assert.match(textOf(conflictAlert), /FANPAGE_PLACE_CONFLICT/i);
+  assert.match(textOf(conflictAlert), /Official Fanpage|Xung đột/i);
+  assert.doesNotMatch(textOf(conflictAlert), /FANPAGE_PLACE_CONFLICT/i);
   assert.equal(harness.states[2].status, 'CONFLICT', 'selected item synced to CONFLICT');
   assert.equal(harness.states[1][0].status, 'CONFLICT', 'list row synced to CONFLICT');
 });

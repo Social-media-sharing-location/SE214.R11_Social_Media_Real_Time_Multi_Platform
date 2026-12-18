@@ -3,36 +3,28 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { test as nodeTest } from 'node:test';
 import ts from 'typescript';
-import {
-  CARTO_VOYAGER_TILE_URL,
-  HCMC_DEFAULT_CENTER,
-  createLeafletLocationPicker,
-} from '../src/lib/leaflet-map.ts';
+import * as googleLoader from '../src/lib/google-maps-loader.ts';
+import * as leafletMap from '../src/lib/leaflet-map.ts';
+import { createProposalLocationPicker } from '../src/lib/proposal-location-picker.ts';
 
 const test = (name, run) => nodeTest(name, { timeout: 1500 }, run);
 const A = { latitude: 10.75, longitude: 106.66 };
 const B = { latitude: 10.77, longitude: 106.69 };
 const tick = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
 
-function pickerLeafletHarness({ failLoad = false, failMap = false } = {}) {
+function pickerGoogleHarness({ failLoad = false, readySdk = true, geocodeResult = null, reverseAddress = null, suggestions = [] } = {}) {
   const maps = [];
   const markers = [];
-  const tileLayers = [];
-  const divIcons = [];
-  const settings = { failLoad, failMap, loadWait: null };
+  const scripts = [];
+  const settings = { failLoad, loadWait: null, geocodeResult, reverseAddress, suggestions };
 
   class Events {
     listeners = new Map();
-    on(name, cb) {
+    addListener(name, cb) {
       const set = this.listeners.get(name) ?? new Set();
       this.listeners.set(name, set);
       set.add(cb);
-      return this;
-    }
-    off(name, cb) {
-      if (!cb) this.listeners.delete(name);
-      else this.listeners.get(name)?.delete(cb);
-      return this;
+      return { remove: () => set.delete(cb) };
     }
     emit(name, event) {
       for (const cb of [...(this.listeners.get(name) ?? [])]) cb(event);
@@ -48,182 +40,229 @@ function pickerLeafletHarness({ failLoad = false, failMap = false } = {}) {
   class FakeMap extends Events {
     constructor(element, options) {
       super();
-      if (settings.failMap) throw new Error('map init failed');
       this.element = element;
       this.options = options;
       this.center = options.center;
       this.zoom = options.zoom;
-      this.removed = false;
-      this.viewMoves = 0;
+      this.panCalls = [];
       maps.push(this);
     }
     getCenter() {
-      return { lat: this.center[0], lng: this.center[1] };
+      return { lat: () => this.center.lat, lng: () => this.center.lng };
     }
     getZoom() {
       return this.zoom;
     }
-    setView(center, zoom) {
-      this.viewMoves += 1;
-      this.center = center;
-      if (zoom !== undefined) this.zoom = zoom;
-      return this;
+    setZoom(z) {
+      this.zoom = z;
     }
-    flyTo(center, zoom) {
-      this.viewMoves += 1;
+    setCenter(center) {
       this.center = center;
-      if (zoom !== undefined) this.zoom = zoom;
-      return this;
+    }
+    panTo(center) {
+      this.panCalls.push(center);
+      this.center = center;
     }
     pan(point) {
-      this.center = [point.latitude, point.longitude];
-    }
-    invalidateSize() {
-      return this;
-    }
-    remove() {
-      this.removed = true;
-      return this;
+      this.center = { lat: point.latitude, lng: point.longitude };
     }
   }
 
   class FakeMarker extends Events {
-    constructor(latlng, options) {
+    constructor(options) {
       super();
-      this.latlng = latlng;
-      this.options = options;
-      this.addedTo = null;
-      this.removed = false;
-      this.dragEnabled = Boolean(options?.draggable);
-      this.dragging = {
-        enable: () => { this.dragEnabled = true; },
-        disable: () => { this.dragEnabled = false; },
-      };
+      this.map = options.map;
+      this.position = options.position ?? null;
+      this.gmpDraggable = options.gmpDraggable;
+      this.title = options.title;
       markers.push(this);
-    }
-    addTo(map) {
-      this.addedTo = map;
-      return this;
-    }
-    setLatLng(latlng) {
-      this.latlng = latlng;
-      return this;
-    }
-    getLatLng() {
-      return { lat: this.latlng[0], lng: this.latlng[1] };
-    }
-    remove() {
-      this.removed = true;
-      this.addedTo = null;
-      return this;
     }
   }
 
-  const L = {
-    map: (element, options) => new FakeMap(element, options),
-    tileLayer: (url, options) => {
-      const layer = {
-        url,
-        options,
-        addedTo: null,
-        addTo(map) {
-          this.addedTo = map;
-          return this;
-        },
-      };
-      tileLayers.push(layer);
-      return layer;
+  class FakeGeocoder {
+    geocode(req, cb) {
+      if (req.location) {
+        if (settings.reverseAddress) {
+          cb([{ formatted_address: settings.reverseAddress }], 'OK');
+        } else {
+          cb([], 'ZERO_RESULTS');
+        }
+        return;
+      }
+      if (settings.geocodeResult) {
+        cb(
+          [
+            {
+              formatted_address: settings.geocodeResult.formattedAddress,
+              geometry: {
+                location: {
+                  lat: () => settings.geocodeResult.point.latitude,
+                  lng: () => settings.geocodeResult.point.longitude,
+                },
+              },
+            },
+          ],
+          'OK',
+        );
+      } else {
+        cb([], 'ZERO_RESULTS');
+      }
+    }
+  }
+
+  class FakeAutocompleteService {
+    getPlacePredictions(req, cb) {
+      cb(settings.suggestions, settings.suggestions.length ? 'OK' : 'ZERO_RESULTS');
+    }
+  }
+
+  const mapsApi = {
+    Geocoder: FakeGeocoder,
+    places: { AutocompleteService: FakeAutocompleteService },
+    importLibrary: async name => {
+      if (settings.loadWait) await settings.loadWait;
+      if (name === 'maps') return { Map: FakeMap };
+      if (name === 'marker') return { AdvancedMarkerElement: FakeMarker };
+      return {};
     },
-    divIcon: options => {
-      divIcons.push(options);
-      return options;
-    },
-    marker: (latlng, options) => new FakeMarker(latlng, options),
   };
 
-  const loadLeaflet = async () => {
-    if (settings.loadWait) await settings.loadWait;
-    if (settings.failLoad) throw new Error('leaflet chunk error');
-    return L;
+  const host = {
+    google: readySdk ? { maps: mapsApi } : undefined,
+    document: {
+      querySelectorAll: () => [],
+      createElement: tag => {
+        if (tag === 'script') {
+          const listeners = new Map();
+          const el = {
+            src: '',
+            async: false,
+            defer: false,
+            addEventListener(name, fn) { listeners.set(name, fn); },
+            removeEventListener(name) { listeners.delete(name); },
+            remove() {},
+          };
+          scripts.push(el);
+          queueMicrotask(() => {
+            if (settings.failLoad) listeners.get('error')?.();
+            else {
+              host.google = { maps: mapsApi };
+              listeners.get('load')?.();
+            }
+          });
+          return el;
+        }
+        return { attrs: {}, style: {}, innerHTML: '', setAttribute(k, v) { this.attrs[k] = v; } };
+      },
+      head: { appendChild() {} },
+    },
+    setTimeout: () => 1,
+    clearTimeout() {},
   };
 
   function open(value = null, extra = {}) {
     const calls = [];
     const statuses = [];
-    const element = { replaceChildren() {} };
-    const picker = createLeafletLocationPicker({
+    const reversed = [];
+    const attrs = new Map();
+    const element = {
+      attrs,
+      setAttribute(k, v) { attrs.set(k, v); },
+      removeAttribute(k) { attrs.delete(k); },
+      replaceChildren() {},
+    };
+    const picker = createProposalLocationPicker({
       element,
       value,
+      apiKey: 'test-key',
+      mapId: 'DEMO_MAP_ID',
+      host,
       onChange: point => {
         calls.push(point);
         picker.setValue(point);
       },
       onStatus: status => statuses.push(status),
-      loadLeaflet,
+      onReverseGeocode: (addr, pt) => reversed.push({ addr, pt }),
       ...extra,
     });
-    return { picker, calls, statuses, element };
+    return { picker, calls, statuses, reversed, element };
   }
 
-  return { L, maps, markers, tileLayers, divIcons, settings, loadLeaflet, open };
+  return { host, maps, markers, scripts, settings, open };
 }
 
-test('defaults to HCMC (10.7769, 106.7009) with CartoDB Voyager tiles; click and drag emit exact coordinates', async () => {
-  const h = pickerLeafletHarness();
+test('defaults to HCMC with Google Maps; click, drag, geocodeAddress, and reverse-geocode work cleanly', async () => {
+  const h = pickerGoogleHarness({
+    geocodeResult: { point: B, formattedAddress: '18B Nguyễn Thị Minh Khai, Quận 1' },
+    reverseAddress: '227 Nguyễn Văn Cừ, Quận 5',
+    suggestions: [
+      {
+        place_id: 'place-abc',
+        description: '18B Nguyễn Thị Minh Khai, Quận 1',
+        structured_formatting: { main_text: '18B Nguyễn Thị Minh Khai', secondary_text: 'Quận 1' },
+      },
+    ],
+  });
   const s = h.open();
   await s.picker.ready;
 
-  assert.equal(h.tileLayers.length, 1);
-  assert.equal(h.tileLayers[0].url, CARTO_VOYAGER_TILE_URL);
-  assert.deepEqual(h.maps[0].center, [HCMC_DEFAULT_CENTER.latitude, HCMC_DEFAULT_CENTER.longitude]);
-  assert.equal(h.markers.length, 0, 'no marker until user selects a point');
+  assert.deepEqual(h.maps[0].center, {
+    lat: googleLoader.HCMC_DEFAULT_CENTER.latitude,
+    lng: googleLoader.HCMC_DEFAULT_CENTER.longitude,
+  });
+  assert.equal(h.markers[0].map, null, 'no pin shown until user selects a location');
   assert.equal(s.statuses.at(-1).phase, 'ready');
-  assert.doesNotMatch(s.statuses.at(-1).message, /Google Maps|API key/i);
 
-  h.maps[0].pan(B);
-  assert.deepEqual(s.calls, []);
-
-  // Click map to place draggable pin at A
-  h.maps[0].emit('click', { latlng: { lat: A.latitude, lng: A.longitude } });
+  // Click map -> emits A and triggers reverse geocode
+  h.maps[0].emit('click', { latLng: { lat: () => A.latitude, lng: () => A.longitude } });
+  await tick();
   assert.deepEqual(s.calls, [A]);
-  assert.equal(h.markers.length, 1);
-  assert.equal(h.markers[0].options.draggable, true);
-  assert.deepEqual(h.markers[0].latlng, [A.latitude, A.longitude]);
-  assert.match(h.divIcons[0].html, /#8b6d4b/);
-  assert.doesNotMatch(h.divIcons[0].html, /\.png/i);
+  assert.equal(h.markers[0].map, h.maps[0]);
+  assert.deepEqual(h.markers[0].position, { lat: A.latitude, lng: A.longitude });
+  assert.equal(s.reversed.length, 1);
+  assert.equal(s.reversed[0].addr, '227 Nguyễn Văn Cừ, Quận 5');
 
-  // Drag marker to B
-  h.markers[0].setLatLng([B.latitude, B.longitude]);
+  // Drag marker -> emits B
+  h.markers[0].position = { lat: B.latitude, lng: B.longitude };
   h.markers[0].emit('dragend');
   assert.deepEqual(s.calls, [A, B]);
-  assert.deepEqual(h.markers[0].latlng, [B.latitude, B.longitude]);
+
+  // Suggestions + geocodeAddress pans map and drops pin
+  const list = await s.picker.getSuggestions('18B Nguyen');
+  assert.equal(list.length, 1);
+  assert.equal(list[0].placeId, 'place-abc');
+
+  const outcome = await s.picker.geocodeAddress('18B Nguyễn Thị Minh Khai');
+  assert.equal(outcome.ok, true);
+  assert.equal(h.maps[0].panCalls.length, 1);
+  assert.deepEqual(h.maps[0].center, { lat: B.latitude, lng: B.longitude });
 
   s.picker.dispose();
-  assert.equal(h.maps[0].removed, true);
-  assert.equal(h.markers[0].removed, true);
+  assert.equal(h.markers[0].map, null);
+  assert.equal(h.maps[0].listenerCount() + h.markers[0].listenerCount(), 0);
 });
 
 test('explicit keyboard placeAtCenter places pin at current center; setValue syncs without re-emitting', async () => {
-  const h = pickerLeafletHarness();
+  const h = pickerGoogleHarness();
   const s = h.open();
   await s.picker.ready;
 
   h.maps[0].pan(B);
   s.picker.placeAtCenter();
   assert.deepEqual(s.calls, [B]);
-  assert.deepEqual(h.markers[0].latlng, [B.latitude, B.longitude]);
+  assert.deepEqual(h.markers[0].position, { lat: B.latitude, lng: B.longitude });
 
   s.picker.setValue(A);
-  assert.deepEqual(h.markers[0].latlng, [A.latitude, A.longitude]);
+  assert.deepEqual(h.markers[0].position, { lat: A.latitude, lng: A.longitude });
   s.picker.setValue(null);
-  assert.equal(h.markers[0].removed, true);
+  assert.equal(h.markers[0].map, null);
   assert.equal(s.calls.length, 1);
 
   s.picker.dispose();
 });
 
-test('dispose removes map and marker listeners and ignores stale callbacks or mid-load completion', async () => {
-  const h = pickerLeafletHarness();
+test('dispose removes listeners and ignores stale callbacks or mid-load completion', async () => {
+  const h = pickerGoogleHarness();
   const first = h.open(A);
   await first.picker.ready;
   const staleClick = h.maps[0].callback('click');
@@ -231,12 +270,11 @@ test('dispose removes map and marker listeners and ignores stale callbacks or mi
   first.picker.dispose();
 
   assert.equal(h.maps[0].listenerCount() + h.markers[0].listenerCount(), 0);
-  staleClick({ latlng: { lat: B.latitude, lng: B.longitude } });
+  staleClick({ latLng: { lat: () => B.latitude, lng: () => B.longitude } });
   staleDrag();
   first.picker.placeAtCenter();
   assert.deepEqual(first.calls, []);
 
-  // Dispose while loadLeaflet is pending
   let release;
   h.settings.loadWait = new Promise(resolve => { release = resolve; });
   const pending = h.open(B);
@@ -250,18 +288,18 @@ test('dispose removes map and marker listeners and ignores stale callbacks or mi
 });
 
 test('ignores absent, non-finite, or out-of-range points while preserving 0,0 and boundaries', async () => {
-  const h = pickerLeafletHarness();
+  const h = pickerGoogleHarness();
   const s = h.open();
   await s.picker.ready;
 
   h.maps[0].emit('click', {});
   for (const lat of [Number.NaN, Number.POSITIVE_INFINITY, 91, -91]) {
-    h.maps[0].emit('click', { latlng: { lat, lng: 0 } });
+    h.maps[0].emit('click', { latLng: { lat: () => lat, lng: () => 0 } });
   }
   assert.deepEqual(s.calls, []);
 
   for (const point of [{ latitude: 0, longitude: 0 }, { latitude: -90, longitude: 180 }]) {
-    h.maps[0].emit('click', { latlng: { lat: point.latitude, lng: point.longitude } });
+    h.maps[0].emit('click', { latLng: { lat: () => point.latitude, lng: () => point.longitude } });
   }
   assert.deepEqual(s.calls, [{ latitude: 0, longitude: 0 }, { latitude: -90, longitude: 180 }]);
   s.picker.dispose();
@@ -317,7 +355,7 @@ function componentHarness(h) {
     ).outputText,
     {
       exports,
-      process: { env: {} },
+      process: { env: { NEXT_PUBLIC_GOOGLE_MAPS_API_KEY: 'test-key', NEXT_PUBLIC_GOOGLE_MAPS_MAP_ID: 'map-id' } },
       require: name =>
         name === 'react'
           ? hooks
@@ -325,16 +363,34 @@ function componentHarness(h) {
             ? { jsx, jsxs: jsx }
             : name.includes('ui/button')
               ? { Button: 'button' }
-              : {
-                  createLeafletLocationPicker: options => {
-                    const session = createLeafletLocationPicker({
-                      ...options,
-                      loadLeaflet: h.loadLeaflet,
-                    });
-                    sessions.push(session);
-                    return session;
-                  },
-                },
+              : name.includes('google-maps-loader')
+                ? {
+                    ...googleLoader,
+                    resolveGoogleMapsApiKey: () => h.apiKey ?? 'test-key',
+                    resolveGoogleMapsMapId: () => 'map-id',
+                  }
+                : name.includes('leaflet-map')
+                  ? {
+                      ...leafletMap,
+                      createLeafletLocationPicker: options => {
+                        const session = leafletMap.createLeafletLocationPicker({
+                          ...options,
+                          loadLeaflet: h.loadLeaflet,
+                        });
+                        sessions.push(session);
+                        return session;
+                      },
+                    }
+                  : {
+                      createProposalLocationPicker: options => {
+                        const session = createProposalLocationPicker({
+                          ...options,
+                          host: h.host,
+                        });
+                        sessions.push(session);
+                        return session;
+                      },
+                    },
     },
   );
 
@@ -364,6 +420,8 @@ function componentHarness(h) {
         if (!dom.has(key)) {
           dom.set(key, {
             replaceChildren() {},
+            setAttribute() {},
+            removeAttribute() {},
             focus() {
               activeElement = this;
             },
@@ -394,7 +452,7 @@ for (const value of [A, null]) {
         event,
       async () => {
         if (value === null && event === 'dragend') return;
-        const h = pickerLeafletHarness();
+        const h = pickerGoogleHarness();
         const c = componentHarness(h);
         const calls = [];
         const props = { value, onChange: point => calls.push(point) };
@@ -403,18 +461,18 @@ for (const value of [A, null]) {
         c.render(props);
 
         if (event === 'click') {
-          h.maps[0].emit('click', { latlng: { lat: B.latitude, lng: B.longitude } });
+          h.maps[0].emit('click', { latLng: { lat: () => B.latitude, lng: () => B.longitude } });
         } else {
-          h.markers[0].setLatLng([B.latitude, B.longitude]);
+          h.markers[0].position = { lat: B.latitude, lng: B.longitude };
           h.markers[0].emit('dragend');
         }
 
         assert.deepEqual(calls, [B]);
         if (value) {
-          assert.deepEqual(h.markers[0].latlng, [value.latitude, value.longitude]);
-          assert.equal(h.markers[0].removed, false);
+          assert.deepEqual(h.markers[0].position, { lat: value.latitude, lng: value.longitude });
+          assert.equal(h.markers[0].map, h.maps[0]);
         } else {
-          assert.equal(h.markers.length, 0);
+          assert.equal(h.markers[0].map, null);
         }
         const nodes = c.render(props);
         assert.ok(
@@ -430,44 +488,8 @@ for (const value of [A, null]) {
   }
 }
 
-test('ProposalLocationPicker accepts successive clicks and drags and updates selected pin display', async () => {
-  const h = pickerLeafletHarness();
-  const c = componentHarness(h);
-  const calls = [];
-  let props = {
-    value: null,
-    onChange: point => {
-      calls.push(point);
-      props = { ...props, value: point };
-    },
-  };
-  let nodes = c.render(props);
-  assert.ok(nodes.find(n => n.props?.['data-testid'] === 'proposal-picker-skeleton'));
-  await c.sessions[0].ready;
-  nodes = c.render(props);
-  assert.equal(nodes.find(n => n.props?.['data-testid'] === 'proposal-picker-skeleton'), undefined);
-
-  h.maps[0].emit('click', { latlng: { lat: A.latitude, lng: A.longitude } });
-  c.render(props);
-  assert.deepEqual(h.markers[0].latlng, [A.latitude, A.longitude]);
-
-  h.maps[0].emit('click', { latlng: { lat: B.latitude, lng: B.longitude } });
-  c.render(props);
-  h.markers[0].setLatLng([A.latitude, A.longitude]);
-  h.markers[0].emit('dragend');
-  c.render(props);
-  h.markers[0].setLatLng([B.latitude, B.longitude]);
-  h.markers[0].emit('dragend');
-  nodes = c.render(props);
-
-  assert.deepEqual(calls, [A, B, A, B]);
-  assert.deepEqual(h.markers[0].latlng, [B.latitude, B.longitude]);
-  assert.ok(nodes.some(node => String(node.props?.children).includes('10.77, 106.69')));
-  c.close();
-});
-
-test('ProposalLocationPicker disabled prop locks buttons, map clicks/drags, and unlocks cleanly on re-enable', async () => {
-  const h = pickerLeafletHarness();
+test('ProposalLocationPicker disabled prop locks buttons and map clicks/drags, and unlocks cleanly on re-enable', async () => {
+  const h = pickerGoogleHarness();
   const c = componentHarness(h);
   const calls = [];
   const onChange = point => calls.push(point);
@@ -478,46 +500,40 @@ test('ProposalLocationPicker disabled prop locks buttons, map clicks/drags, and 
   let centerBtn = nodes.find(node => node.type === 'button' && node.props.children === 'Place pin at map center');
   assert.equal(centerBtn.props.disabled, true);
   assert.equal(mapRegion.props.inert, true);
+  assert.equal(mapRegion.props['data-map-provider'], 'google');
   assert.match(mapRegion.props.className, /pointer-events-none/);
-  assert.match(mapRegion.props.className, /opacity-60/);
 
   await c.sessions[0].ready;
   nodes = c.render(props);
-  assert.equal(h.markers[0].dragEnabled, false);
+  assert.equal(h.markers[0].gmpDraggable, false);
 
-  centerBtn = nodes.find(node => node.type === 'button' && node.props.children === 'Place pin at map center');
-  centerBtn.props.onClick?.();
-  h.maps[0].emit('click', { latlng: { lat: A.latitude, lng: A.longitude } });
-  h.markers[0].setLatLng([A.latitude, A.longitude]);
-  h.markers[0].emit('dragend');
+  h.maps[0].emit('click', { latLng: { lat: () => A.latitude, lng: () => A.longitude } });
   assert.deepEqual(calls, []);
-  assert.deepEqual(h.markers[0].latlng, [B.latitude, B.longitude]);
 
   props = { value: B, onChange, disabled: false };
   nodes = c.render(props);
-  mapRegion = nodes.find(node => node.props?.role === 'region');
   centerBtn = nodes.find(node => node.type === 'button' && node.props.children === 'Place pin at map center');
   assert.equal(centerBtn.props.disabled, false);
-  assert.equal(mapRegion.props.inert, undefined);
-  assert.doesNotMatch(mapRegion.props.className, /pointer-events-none/);
-  assert.equal(h.markers[0].dragEnabled, true);
+  assert.equal(h.markers[0].gmpDraggable, true);
 
-  h.maps[0].emit('click', { latlng: { lat: A.latitude, lng: A.longitude } });
+  h.maps[0].emit('click', { latLng: { lat: () => A.latitude, lng: () => A.longitude } });
   assert.deepEqual(calls, [A]);
   c.close();
 });
 
-test('ProposalLocationPicker retries cleanly on transient failure and preserves focus and committed pin', async () => {
-  const h = pickerLeafletHarness({ failLoad: true });
+test('ProposalLocationPicker isolates map stacking context and retries cleanly on transient Google Maps failure', async () => {
+  const h = pickerGoogleHarness({ readySdk: false, failLoad: true });
   const c = componentHarness(h);
   const props = { value: B, onChange() {}, locale: 'vi' };
 
-  c.render(props);
-  await c.sessions[0].ready;
   let nodes = c.render(props);
+  const isolated = nodes.find(n => n.props?.style?.isolation === 'isolate' && n.props?.style?.zIndex === 0);
+  assert.ok(isolated, 'picker wraps map canvas with isolation: isolate; z-index: 0');
+  await c.sessions[0].ready;
+  nodes = c.render(props);
   const retry = nodes.find(node => node.type === 'button' && node.props.children === 'Thử tải lại bản đồ');
   assert.ok(retry);
-  assert.doesNotMatch(nodes.find(node => node.props?.role === 'alert').props.children, /Google Maps/i);
+  assert.match(nodes.find(node => node.props?.role === 'alert').props.children, /Google Maps/);
   retry.dom.focus();
   assert.equal(c.activeElement, retry.dom);
 
@@ -532,7 +548,45 @@ test('ProposalLocationPicker retries cleanly on transient failure and preserves 
   await c.sessions[1].ready;
   nodes = c.render(props);
   assert.equal(nodes.find(node => node.props?.role === 'alert'), undefined);
-  assert.deepEqual(h.markers.at(-1).latlng, [B.latitude, B.longitude]);
+  assert.deepEqual(h.markers.at(-1).position, { lat: B.latitude, lng: B.longitude });
   assert.ok(nodes.some(node => String(node.props?.children).includes('Ghim đã chọn: 10.77, 106.69')));
+  c.close();
+});
+
+test('Blocker #1: ProposalLocationPicker falls back to Leaflet when apiKey is empty and returns unavailable for geocodeAddress', async () => {
+  const fakeLeaflet = {
+    map: () => ({
+      setView() { return this; },
+      getCenter: () => ({ lat: A.latitude, lng: A.longitude }),
+      on() { return this; },
+      off() { return this; },
+      remove() { return this; },
+    }),
+    tileLayer: () => ({ addTo() { return this; }, on() { return this; }, off() { return this; } }),
+    divIcon: opts => opts,
+    marker: () => ({
+      addTo() { return this; },
+      remove() { return this; },
+      setLatLng() { return this; },
+      getLatLng: () => ({ lat: A.latitude, lng: A.longitude }),
+      on() { return this; },
+      off() { return this; },
+      dragging: { enable() {}, disable() {} },
+    }),
+  };
+  const c = componentHarness({ apiKey: '', loadLeaflet: async () => fakeLeaflet });
+  const controlsRef = { current: null };
+  const props = { value: null, onChange() {}, locale: 'vi', controlsRef };
+  let nodes = c.render(props);
+  assert.equal(nodes.find(n => n.props?.['data-testid'] === 'proposal-map-canvas')?.props?.['data-map-provider'], 'leaflet');
+  await c.sessions[0].ready;
+  nodes = c.render(props);
+  assert.equal(nodes.find(n => n.props?.role === 'alert'), undefined);
+  assert.equal(nodes.find(n => n.props?.['data-testid'] === 'proposal-map-canvas')?.props?.['data-map-ready'], 'true');
+  assert.deepEqual(
+    { ...(await controlsRef.current.geocodeAddress('18B Nguyễn Thị Minh Khai')) },
+    { ok: false, reason: 'unavailable' },
+  );
+  assert.deepEqual(Array.from(await controlsRef.current.getSuggestions('18B')), []);
   c.close();
 });

@@ -9,6 +9,7 @@ import { test } from 'node:test';
  */
 const read = path => readFileSync(new URL(path, import.meta.url), 'utf8').replace(/[\r]/g, '');
 const tokens = read('../src/app/legacy-layout.css');
+const themeTokens = read('../src/app/tokens.css');
 const globals = read('../src/app/globals.css');
 
 const block = (source, selector) => {
@@ -29,19 +30,23 @@ const ratio = (foreground, background) => {
 
 test('AT-37: the danger tokens are declared per theme and clear WCAG AA on their surface', () => {
   const light = block(tokens, ':root,\n[data-theme="light"]');
-  assert.match(light, /--danger: #cc3d53/);
-  assert.match(light, /--danger-hover-bg: #cc3d53/);
+  const themeLight = block(themeTokens, ':root,\n[data-theme="light"]');
+  assert.match(light, /--danger: #b42c43/);
+  assert.match(light, /--danger-hover-bg: #b42c43/);
   assert.match(light, /--danger-hover-text: #ffffff/);
+  assert.match(themeLight, /--danger: #b42c43/);
+  assert.match(themeLight, /--danger-hover-bg: #b42c43/);
 
   const dark = block(tokens, '[data-theme="dark"]');
   const danger = /--danger: (#[0-9a-f]{6})/.exec(dark)?.[1];
   const hoverBackground = /--danger-hover-bg: (#[0-9a-f]{6})/.exec(dark)?.[1];
   const hoverText = /--danger-hover-text: (#[0-9a-f]{6})/.exec(dark)?.[1];
   assert.ok(danger && hoverBackground && hoverText, 'the dark theme overrides all three tokens');
-  assert.notEqual(danger, '#cc3d53', 'the light-theme red is too dark on the dark surface');
+  assert.notEqual(danger, '#b42c43', 'the light-theme red is too dark on the dark surface');
 
   assert.ok(ratio(danger, '#121318') >= 4.5, `dark danger text ${danger} must clear AA on #121318`);
-  assert.ok(ratio('#cc3d53', '#ffffff') >= 4.5, 'light danger text must clear AA on #ffffff');
+  assert.ok(ratio('#b42c43', '#ffffff') >= 4.5, 'light danger text must clear AA on #ffffff');
+  assert.ok(ratio('#b42c43', '#f2f0ec') >= 4.5, 'light danger text must clear AA on #f2f0ec canvas');
   assert.ok(ratio(hoverText, hoverBackground) >= 4.5, `the hover fill ${hoverBackground} must clear AA with its label`);
 });
 

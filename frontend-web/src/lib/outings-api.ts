@@ -43,6 +43,12 @@ export function createOutingsApi(client: RequestClient) {
     extendDeadline(id: string, round: number, deadline: string) {
       return readOuting(`${roundPath(id, round)}/deadline`, { method: "PATCH", body: { deadline } });
     },
+    cancel(id: string) {
+      return readOuting(`${outingPath(id)}/cancel`, { method: "POST", body: {} });
+    },
+    addInvitees(id: string, inviteeIds: string[]) {
+      return readOuting(`${outingPath(id)}/invitees`, { method: "POST", body: { inviteeIds } });
+    },
   };
 }
 

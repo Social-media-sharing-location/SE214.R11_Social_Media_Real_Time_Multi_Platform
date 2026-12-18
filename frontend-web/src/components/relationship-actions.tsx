@@ -49,7 +49,8 @@ export function RelationshipActions({ person }: { person: Person }) {
   } = social;
   const [pending, setPending] = useState("");
   const [error, setError] = useState("");
-  const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const [confirmationKind, setConfirmationKind] = useState<Confirmation>("block");
   const trigger = useRef<HTMLButtonElement | null>(null);
 
   const isBlocked = blocked.includes(person.id);
@@ -68,21 +69,22 @@ export function RelationshipActions({ person }: { person: Person }) {
     setError("");
     try {
       await action();
-      setConfirmation(null);
-      // The Backend just changed what this profile may show (AT-08), so re-read it rather than guess.
+      setConfirmOpen(false);
+      // The server just changed what this profile may show (AT-08), so re-read it rather than guess.
       void loadProfile(person.id).catch(() => { /* the badge already reflects the confirmed action */ });
     }
-    catch (cause) { setError(mapRelationshipError(cause, context)); }
+    catch (cause) { setError(mapRelationshipError(cause, context, locale)); }
     finally { setPending(""); }
   }
 
   function ask(kind: Confirmation, event: React.MouseEvent<HTMLButtonElement>) {
     trigger.current = event.currentTarget;
     setError("");
-    setConfirmation(kind);
+    setConfirmationKind(kind);
+    setConfirmOpen(true);
   }
 
-  const confirmUnfriend = confirmation === "unfriend";
+  const confirmUnfriend = confirmationKind === "unfriend";
   return (
     <div className="relationship-actions" data-relationship={badge.tone}>
       <span className="relationship-badge" data-tone={badge.tone}>
@@ -191,9 +193,9 @@ export function RelationshipActions({ person }: { person: Person }) {
         )}
       </div>
       {/* A rejection while the dialog is open must land inside it: the page copy sits behind the overlay. */}
-      {error && confirmation === null && <p className="relationship-error" role="alert">{error}</p>}
+      {error && !confirmOpen && <p className="relationship-error" role="alert">{error}</p>}
       {!isBlocked && (
-        <Dialog open={confirmation !== null} onOpenChange={(open) => { if (!open) setConfirmation(null); }}>
+        <Dialog open={confirmOpen} onOpenChange={(open) => { if (!open) setConfirmOpen(false); }}>
           <DialogContent
             className="platform-dialog"
             onCloseAutoFocus={(event) => {
@@ -213,19 +215,19 @@ export function RelationshipActions({ person }: { person: Person }) {
             <DialogDescription>
               {confirmUnfriend
                 ? (isEn
-                    ? "Friends-only posts from this person will disappear from their profile as soon as the backend confirms. You can still send a friend request again later."
-                    : "Bài viết ở chế độ Bạn bè của người này sẽ biến mất khỏi trang cá nhân ngay khi backend xác nhận. Bạn vẫn gửi lại lời mời kết bạn được sau đó.")
+                    ? "Friends-only posts from this person will no longer appear on their profile once confirmed. You can still send a friend request again later."
+                    : "Bài viết ở chế độ Bạn bè của người này sẽ không còn hiển thị trên trang cá nhân sau khi xác nhận. Bạn vẫn gửi lại lời mời kết bạn được sau đó.")
                 : (isEn
                     ? "Blocking stops new friend requests, follows, comments, reactions, and messages between you two. Earlier history is preserved: previous messages remain readable and existing comments/reactions are not deleted."
                     : "Chặn sẽ dừng lời mời kết bạn, theo dõi, bình luận, cảm xúc và tin nhắn mới giữa hai bạn. Lịch sử trước đó vẫn được giữ lại: tin nhắn cũ vẫn đọc được, bình luận và cảm xúc đã có không bị xoá.")}
             </DialogDescription>
-            {error && <p className="relationship-error" role="alert">{error}</p>}
+            {error && confirmOpen && <p className="relationship-error" role="alert">{error}</p>}
             <div className="dialog-actions">
               <Button
                 type="button"
                 className="secondary-btn h-auto"
                 disabled={!!pending}
-                onClick={() => setConfirmation(null)}
+                onClick={() => setConfirmOpen(false)}
               >
                 {isEn ? "Cancel" : "Giữ nguyên"}
               </Button>

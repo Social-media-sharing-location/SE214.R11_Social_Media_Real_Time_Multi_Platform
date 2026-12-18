@@ -1,11 +1,12 @@
 import { useEffect, useId, useState } from "react";
 import { api } from "@/lib/api-client";
+import type { Locale } from "@/lib/i18n";
 import { localDateTime, type OutingCriteria } from "@/lib/outings-contract";
 import type { PlaceAreaSummary } from "@/lib/place-contract";
 import { parseAreaList } from "@/lib/place-filter-contract";
 import styles from "./outings.module.css";
 
-const purposes: Record<string, string> = {
+const purposesVi: Record<string, string> = {
   study: "Học bài, làm việc",
   date: "Hẹn hò",
   quick: "Ghé nhanh",
@@ -13,25 +14,45 @@ const purposes: Record<string, string> = {
   hangout: "Gặp mặt, thư giãn",
 };
 
-export function purposeLabel(value: string) {
-  return Object.hasOwn(purposes, value) ? purposes[value] : value;
+const purposesEn: Record<string, string> = {
+  study: "Study / work",
+  date: "Date",
+  quick: "Quick bite",
+  chill: "Hangout & chill",
+  hangout: "Hangout & chill",
+};
+
+export function purposeLabel(value: string, locale: Locale = "vi") {
+  const dict = locale === "en" ? purposesEn : purposesVi;
+  return Object.hasOwn(dict, value) ? dict[value] : value;
 }
 
-export function formatOutingDate(value: string) {
-  return new Intl.DateTimeFormat("vi-VN", {
+export function formatOutingDate(value: string, locale: Locale = "vi") {
+  return new Intl.DateTimeFormat(locale === "en" ? "en-US" : "vi-VN", {
     dateStyle: "medium",
     timeStyle: "short",
   }).format(new Date(value));
 }
 
-export function readCriteria(data: FormData): OutingCriteria {
+export function readCriteria(data: FormData, locale: Locale = "vi"): OutingCriteria {
+  const isEn = locale === "en";
   const selectedPurpose = String(data.get("purpose"));
   const purpose = selectedPurpose === "other" ? String(data.get("customPurpose")).trim() : selectedPurpose;
   const area = String(data.get("area") ?? "");
-  if (!purpose || !area.trim()) throw new Error("Hãy nhập mục đích và chọn khu vực của cuộc hẹn.");
+  if (!purpose || !area.trim()) {
+    throw new Error(
+      isEn
+        ? "Please enter the outing purpose and select an area."
+        : "Hãy nhập mục đích và chọn khu vực của cuộc hẹn.",
+    );
+  }
   const scheduledAt = new Date(String(data.get("scheduledAt")));
   if (!Number.isFinite(scheduledAt.getTime()) || scheduledAt.getTime() <= Date.now()) {
-    throw new Error("Hãy chọn thời gian gặp trong tương lai.");
+    throw new Error(
+      isEn
+        ? "Please choose a meeting time in the future."
+        : "Hãy chọn thời gian gặp trong tương lai.",
+    );
   }
   const budget = String(data.get("budget") ?? "").trim();
   return {
@@ -75,7 +96,15 @@ export function useOutingArea(savedArea = "", enabled = true) {
   };
 }
 
-function AreaField({ areas, savedArea, area, setArea, retry }: ReturnType<typeof useOutingArea>) {
+function AreaField({
+  areas,
+  savedArea,
+  area,
+  setArea,
+  retry,
+  locale = "vi",
+}: ReturnType<typeof useOutingArea> & { locale?: Locale }) {
+  const isEn = locale === "en";
   const id = useId();
   const loading = areas === null;
   const unavailable = areas?.length === 0;
@@ -85,67 +114,98 @@ function AreaField({ areas, savedArea, area, setArea, retry }: ReturnType<typeof
   return (
     <div className={styles.areaField}>
       <label htmlFor={id}>
-        Khu vực
+        {isEn ? "Area" : "Khu vực"}
         <select id={id} name="area" required disabled={loading || unavailable}
           aria-describedby={unavailable ? `${id}-error` : undefined}
           value={loading || unavailable ? "" : area} onChange={event => setArea(event.target.value)}>
-          <option value="" disabled>{loading ? "Đang tải khu vực…" : "Chọn khu vực"}</option>
+          <option value="" disabled>
+            {loading
+              ? (isEn ? "Loading areas…" : "Đang tải khu vực…")
+              : (isEn ? "Select area" : "Chọn khu vực")}
+          </option>
           {showSavedArea && <option value={savedArea}>{savedArea}</option>}
           {areas?.map(option => <option key={option.id} value={option.name}>{option.name}</option>)}
         </select>
       </label>
       {unavailable && (
         <>
-          <p id={`${id}-error`} className={styles.error} role="alert">Không tải được danh sách khu vực.</p>
-          <button className={styles.button} type="button" onClick={retry}>Thử lại</button>
+          <p id={`${id}-error`} className={styles.error} role="alert">
+            {isEn ? "Could not load area list." : "Không tải được danh sách khu vực."}
+          </p>
+          <button className={styles.button} type="button" onClick={retry}>
+            {isEn ? "Retry" : "Thử lại"}
+          </button>
         </>
       )}
     </div>
   );
 }
 
-export function CriteriaFields({ area, initial, minimumSize = 2, suggestedSize = minimumSize, purpose, onPurposeChange }: {
+export function CriteriaFields({
+  area,
+  initial,
+  minimumSize = 2,
+  suggestedSize = minimumSize,
+  purpose,
+  onPurposeChange,
+  locale = "vi",
+}: {
   area: ReturnType<typeof useOutingArea>;
   initial?: OutingCriteria;
   minimumSize?: number;
   suggestedSize?: number;
   purpose: string;
   onPurposeChange: (purpose: string) => void;
+  locale?: Locale;
 }) {
+  const isEn = locale === "en";
+  const dict = isEn ? purposesEn : purposesVi;
   const [editedSize, setEditedSize] = useState<string | null>(null);
   return (
     <div className={styles.formGrid}>
       <label>
-        Mục đích
+        {isEn ? "Purpose" : "Mục đích"}
         <select name="purpose" value={purpose} onChange={event => onPurposeChange(event.target.value)}>
-          {Object.entries(purposes).filter(([key]) => key !== "hangout").map(([key, label]) => (
+          {Object.entries(dict).filter(([key]) => key !== "hangout").map(([key, label]) => (
             <option key={key} value={key}>{label}</option>
           ))}
-          <option value="other">Mục đích khác</option>
+          <option value="other">{isEn ? "Other purpose" : "Mục đích khác"}</option>
         </select>
       </label>
       {purpose === "other" && (
         <label>
-          Mục đích của nhóm
-          <input name="customPurpose" defaultValue={initial && !purposes[initial.purpose] ? initial.purpose : ""} maxLength={120}
-            placeholder="Ví dụ Sinh nhật, liên hoan" required />
+          {isEn ? "Group purpose" : "Mục đích của nhóm"}
+          <input
+            name="customPurpose"
+            defaultValue={initial && !purposesVi[initial.purpose] ? initial.purpose : ""}
+            maxLength={120}
+            placeholder={isEn ? "e.g. Birthday, team dinner" : "Ví dụ Sinh nhật, liên hoan"}
+            required
+          />
         </label>
       )}
-      <AreaField {...area} />
+      <AreaField {...area} locale={locale} />
       <label>
-        Thời gian gặp
+        {isEn ? "Meeting time" : "Thời gian gặp"}
         <input type="datetime-local" name="scheduledAt" defaultValue={initial ? localDateTime(initial.scheduledAt) : undefined} required />
       </label>
       <label>
-        Số người dự kiến
+        {isEn ? "Expected group size" : "Số người dự kiến"}
         <input name="expectedSize" type="number" min={minimumSize} max={2147483647} step={1}
           value={editedSize ?? Math.max(initial?.expectedSize ?? suggestedSize, minimumSize)}
           onChange={event => setEditedSize(event.target.value)} required />
       </label>
       <label className={styles.spanFull}>
-        Ngân sách tối đa mỗi người (₫)
-        <input name="budget" type="number" min={0} max={Number.MAX_SAFE_INTEGER} step={1}
-          defaultValue={initial?.budgetPerPerson ?? undefined} placeholder="Không giới hạn" />
+        {isEn ? "Max budget per person (₫)" : "Ngân sách tối đa mỗi người (₫)"}
+        <input
+          name="budget"
+          type="number"
+          min={0}
+          max={Number.MAX_SAFE_INTEGER}
+          step={1}
+          defaultValue={initial?.budgetPerPerson ?? undefined}
+          placeholder={isEn ? "No limit" : "Không giới hạn"}
+        />
       </label>
     </div>
   );
@@ -153,19 +213,21 @@ export function CriteriaFields({ area, initial, minimumSize = 2, suggestedSize =
 
 export function initialPurpose(initial: OutingCriteria) {
   if (initial.purpose === "hangout") return "chill";
-  return Object.hasOwn(purposes, initial.purpose) ? initial.purpose : "other";
+  return Object.hasOwn(purposesVi, initial.purpose) ? initial.purpose : "other";
 }
 
-export function CriteriaSummary({ criteria }: { criteria: OutingCriteria }) {
-  const budget = criteria.budgetPerPerson == null ? "Không giới hạn" :
-    new Intl.NumberFormat("vi-VN", { style: "currency", currency: "VND" }).format(criteria.budgetPerPerson);
+export function CriteriaSummary({ criteria, locale = "vi" }: { criteria: OutingCriteria; locale?: Locale }) {
+  const isEn = locale === "en";
+  const budget = criteria.budgetPerPerson == null
+    ? (isEn ? "No limit" : "Không giới hạn")
+    : new Intl.NumberFormat(isEn ? "en-US" : "vi-VN", { style: "currency", currency: "VND" }).format(criteria.budgetPerPerson);
   return (
     <dl className={styles.criteriaList}>
-      <div><dt>Mục đích</dt><dd>{purposeLabel(criteria.purpose)}</dd></div>
-      <div><dt>Khu vực</dt><dd>{criteria.area}</dd></div>
-      <div><dt>Thời gian</dt><dd><time dateTime={criteria.scheduledAt}>{formatOutingDate(criteria.scheduledAt)}</time></dd></div>
-      <div><dt>Số người dự kiến</dt><dd>{criteria.expectedSize}</dd></div>
-      <div><dt>Ngân sách mỗi người</dt><dd>{budget}</dd></div>
+      <div><dt>{isEn ? "Purpose" : "Mục đích"}</dt><dd>{purposeLabel(criteria.purpose, locale)}</dd></div>
+      <div><dt>{isEn ? "Area" : "Khu vực"}</dt><dd>{criteria.area}</dd></div>
+      <div><dt>{isEn ? "Time" : "Thời gian"}</dt><dd><time dateTime={criteria.scheduledAt}>{formatOutingDate(criteria.scheduledAt, locale)}</time></dd></div>
+      <div><dt>{isEn ? "Expected size" : "Số người dự kiến"}</dt><dd>{criteria.expectedSize}</dd></div>
+      <div><dt>{isEn ? "Budget per person" : "Ngân sách mỗi người"}</dt><dd>{budget}</dd></div>
     </dl>
   );
 }

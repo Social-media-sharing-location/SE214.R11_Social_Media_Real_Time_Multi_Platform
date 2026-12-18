@@ -176,10 +176,12 @@ test('PlaceOfficialPromotionsSection displays disclaimer badge, uses Tailwind-on
     reportHandler: async (id, reason) => { reported.push({ id, reason }); },
   });
   let authView = await authMounted.render();
-  assert.ok(
-    authView.nodes.some(n => n.type === 'a' && n.props?.href === '/pages/fp-1'),
-    'authenticated viewer renders /pages/{fanpageId} link',
-  );
+  const fanpageLink = authView.nodes.find(n => n.type === 'a' && n.props?.href === '/pages/fp-1');
+  assert.ok(fanpageLink, 'authenticated viewer renders /pages/{fanpageId} link');
+  assert.equal(fanpageLink.props?.style?.color, 'var(--accent-ink)', 'A-13: fanpage link uses var(--accent-ink)');
+  const ctaLink = authView.nodes.find(n => n.type === 'a' && n.props?.href === 'https://example.test/book');
+  assert.equal(ctaLink?.props?.style?.color, 'var(--accent-ink)', 'A-13: promo CTA link uses var(--accent-ink)');
+  assert.equal(/color:\s*["']var\(--accent\)["']/.test(authMounted.source), false, 'A-13: zero var(--accent) text links remain');
   assert.ok(authView.nodes.some(n => n.type === 'secure-img'), 'authenticated viewer renders SecureImage');
   const reportTrigger = authView.nodes.find(n => n.props?.['data-testid'] === 'place-promo-report-pr-offer-1');
   assert.ok(reportTrigger);

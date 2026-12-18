@@ -22,9 +22,14 @@ export function MessageList({ turns, locale, t, onRetry, onItinerary }: Pick<Loc
   const numbers = new Intl.NumberFormat(locale, { maximumFractionDigits: 1 });
   const transcript = useRef<HTMLOListElement>(null);
   const followAnswer = useRef(true);
+  const prevTurnCount = useRef(turns.length);
 
   const latest = turns.at(-1);
   useEffect(() => {
+    if (turns.length > prevTurnCount.current) {
+      followAnswer.current = true;
+    }
+    prevTurnCount.current = turns.length;
     const list = transcript.current;
     if (list && followAnswer.current) list.scrollTop = list.scrollHeight;
   }, [turns.length, latest?.text, latest?.status, latest?.places, latest?.comparison, latest?.itinerary, latest?.phase]);

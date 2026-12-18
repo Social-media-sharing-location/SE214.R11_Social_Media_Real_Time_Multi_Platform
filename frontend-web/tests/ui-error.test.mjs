@@ -40,6 +40,10 @@ test('strips Resilience4j, Feign, Java, SQL, Python, network, and raw JSON/HTML 
     '{"timestamp":"2026-12-17","status":500,"error":"Internal Server Error"}',
     'Unauthorized',
     'Server failure',
+    'com.socialapp.post.exception.PostNotFoundException: post-123',
+    'HTTP 404 Not Found',
+    'HTTP 502 Bad Gateway',
+    'Error from gateway/proxy upstream',
   ];
 
   for (const msg of leakyMessages) {

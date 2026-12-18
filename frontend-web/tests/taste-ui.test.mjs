@@ -45,20 +45,27 @@ function loadTsx(relativePath, mocks) {
 /** Minimal hooks: state lives in an array, effects run when flushed. */
 function makeHarness() {
   let stateIdx = 0;
+  let refIdx = 0;
   const states = [];
+  const refs = [];
   const effects = [];
   const useState = init => {
     const i = stateIdx++;
     if (!(i in states)) states[i] = typeof init === 'function' ? init() : init;
     return [states[i], next => { states[i] = typeof next === 'function' ? next(states[i]) : next; }];
   };
+  const useRef = init => {
+    const i = refIdx++;
+    if (!(i in refs)) refs[i] = { current: init };
+    return refs[i];
+  };
   return {
-    reset() { stateIdx = 0; },
+    reset() { stateIdx = 0; refIdx = 0; },
     async flushEffects() {
       while (effects.length) effects.shift()();
       await new Promise(resolve => setTimeout(resolve, 15));
     },
-    react: { useState, useEffect: cb => { if (!effects.length && !states.effectRan) { states.effectRan = true; effects.push(cb); } } },
+    react: { useState, useRef, useEffect: cb => { if (!effects.length && !states.effectRan) { states.effectRan = true; effects.push(cb); } } },
   };
 }
 
@@ -179,4 +186,41 @@ test('"thường" wording needs at least two supporting reviews, otherwise "từ
   assert.ok(text.includes('Bạn từng phàn nàn về giá'));
   assert.ok(text.includes('Bạn thường khen view'));
   assert.ok(text.includes('Bạn từng khen bàn ghế'));
+});
+
+test('B-12 & A-11: rapid double-click on "Không đúng" sends one request and pills/cards have explicit border styling', async () => {
+  const harness = makeHarness();
+  let hideCalls = 0;
+  let finishHide;
+  const mod = loadTsx('../src/components/taste-profile.tsx', {
+    react: harness.react,
+    'lucide-react': new Proxy({}, { get: (_, k) => String(k) }),
+    '@/components/ui/button': { Button: 'button' },
+    '@/lib/taste-api': {
+      getMyTaste: async () => structuredClone(baseTaste),
+      hideTasteAspect: async () => {
+        hideCalls += 1;
+        await new Promise(resolve => { finishHide = resolve; });
+      },
+    },
+    '@/lib/taste-contract': contract,
+    '@/lib/i18n': i18n,
+    './social-provider': { useSocial: () => ({ locale: 'vi', setLocale() {} }) },
+  });
+  const render = () => { harness.reset(); return mod.TasteProfile(); };
+  render();
+  await harness.flushEffects();
+
+  const tree = render();
+  const card = byTestId(tree, 'taste-aspect-quiet-space');
+  assert.match(String(card.props.className), /\bborder\b/);
+  assert.equal(card.props.style.backgroundColor, 'var(--surface-solid)');
+
+  const hideBtn = byTestId(tree, 'taste-hide-quiet-space');
+  const first = hideBtn.props.onClick();
+  const second = hideBtn.props.onClick();
+  assert.equal(hideCalls, 1, 'synchronous ref lock blocks duplicate concurrent hide requests');
+  finishHide();
+  await Promise.all([first, second]);
+  assert.equal(byTestId(render(), 'taste-aspect-quiet-space'), undefined);
 });

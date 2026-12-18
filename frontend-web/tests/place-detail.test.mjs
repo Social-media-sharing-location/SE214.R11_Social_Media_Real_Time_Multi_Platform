@@ -76,7 +76,7 @@ function mountPlaceDetail({
         if (name === '@/lib/i18n') return i18n;
         if (name === './place-map' || name === '@/components/place-map') return { PlaceMap: 'PlaceMap' };
         if (name === './place-attributes-summary' || name === '@/components/place-attributes-summary') return { PlaceAttributesSummary: 'PlaceAttributesSummary' };
-        if (name === './secure-media' || name === '@/components/secure-media') return { SecureImage: 'SecureImage' };
+        if (name === './secure-media' || name === '@/components/secure-media') return { SecureImage: 'SecureImage', SecureVideo: 'SecureVideo' };
         if (name === './review-community-rating' || name === '@/components/review-community-rating') return { ReviewCommunityRating: 'ReviewCommunityRating' };
         if (name === './place-official-fanpage' || name === '@/components/place-official-fanpage') return { PlaceOfficialFanpageSection: 'PlaceOfficialFanpageSection' };
         if (name === './place-official-promotions' || name === '@/components/place-official-promotions') return { PlaceOfficialPromotionsSection: 'PlaceOfficialPromotionsSection' };
@@ -1207,10 +1207,12 @@ test('F2, F3, F5, F7 & F8: heading spacing, Vietnamese categories, no Saigon SVG
   assert.ok(errJson.includes('Không thể tải bài viết tại địa điểm.'));
   assert.ok(errJson.includes('Cà phê'));
   assert.ok(errJson.includes('Nhà hàng / Ẩm thực'));
-  assert.ok(errNodes.some(n => n.props?.['data-testid'] === 'place-map-loading-skeleton'), 'map loading shows Skeleton');
+  assert.equal(errNodes.some(n => n.props?.['data-testid'] === 'place-map-loading-skeleton'), false, 'B-05: duplicate map skeleton removed from PlaceDetail');
 
-  const h2 = errNodes.find(n => n.type === 'h2');
-  assert.match(String(h2?.props?.className), /(^|\s)leading-\[1\.28\](\s|$)/);
+  const h1 = errNodes.find(n => n.type === 'h1');
+  assert.match(String(h1?.props?.className), /(^|\s)leading-\[1\.28\](\s|$)/);
+  const mobileHeader = errNodes.find(n => String(n.props?.className ?? '').includes('flex flex-col sm:flex-row sm:items-start sm:justify-between'));
+  assert.ok(mobileHeader, 'A-07: PlaceDetail header stacks vertically on mobile');
   const headingContainer = errNodes.find(n => String(n.props?.className ?? '').includes('flex flex-col gap-3'));
   assert.ok(headingContainer, 'heading/pill stack uses flex flex-col gap-3');
 
@@ -1231,4 +1233,83 @@ test('F2, F3, F5, F7 & F8: heading spacing, Vietnamese categories, no Saigon SVG
   coverImg.props.onError();
   const afterErr = brokenCover.render('p-img');
   assert.equal(afterErr.find(n => n.props?.['data-testid'] === 'place-detail-cover'), undefined, 'broken cover hides cleanly onError');
+});
+
+test('C-11: renders SecureVideo/video for .mp4/.webm/.mov media and loads additional pages via Load more posts', async () => {
+  const page0Post = {
+    postId: 'p-video-1', postType: 'SHARE', visibility: 'PUBLIC', placeId: 'place-vid',
+    accessMode: 'FULL', author: { id: 'user-2', displayName: 'Video Author' },
+    content: 'Video trang 1', publishedAt: '2026-11-22T10:00:00Z',
+    mediaUrls: [
+      '/api/media/m-vid/content/tour.mp4',
+      '/api/media/m-webm/content/clip.webm?v=2',
+      'https://cdn.example.test/public.mov',
+      '/api/media/m-img/content/photo.jpg',
+    ],
+    publishStatus: 'PUBLISHED',
+    permissions: { canViewAuthor: true, canReact: true, canComment: true, canRate: false },
+  };
+  const page1Post = {
+    postId: 'p-page-2', postType: 'REVIEW', visibility: 'PUBLIC', placeId: 'place-vid',
+    accessMode: 'FULL', author: { id: 'user-3', displayName: 'Page Two User' },
+    content: 'Review trang 2', publishedAt: '2026-11-21T10:00:00Z',
+    publishStatus: 'PUBLISHED',
+    permissions: { canViewAuthor: true, canReact: true, canComment: true, canRate: true },
+    review: { authorScore: 4 },
+  };
+
+  let failPage1 = false;
+  const m = mountPlaceDetail({
+    session: { accountId: 'user-1', email: 'son@example.test', accessToken: 'tok', refreshToken: 'ref' },
+    responder: async path => {
+      if (path === '/api/places/place-vid') return { ...PLACE_A, id: 'place-vid' };
+      if (path === '/api/places/place-vid/rating') return { placeId: 'place-vid', rating: 4.5, nReview: 2, summaryVersion: 1 };
+      if (path.includes('/posts?page=0')) {
+        return { content: [page0Post], page: 0, size: 20, totalElements: 2, totalPages: 2, last: false };
+      }
+      if (path.includes('/posts?page=1')) {
+        if (failPage1) throw new m.ApiError('Internal server error', 500);
+        return { content: [page1Post], page: 1, size: 20, totalElements: 2, totalPages: 2, last: true };
+      }
+      throw new m.ApiError('Not found', 404);
+    },
+  });
+
+  m.render('place-vid');
+  await tick();
+  let nodes = m.render('place-vid');
+
+  // Video URLs use SecureVideo (protected) / video (public), NEVER SecureImage
+  const secureVideos = nodes.filter(n => n.type === 'SecureVideo');
+  assert.equal(secureVideos.length, 2);
+  assert.deepEqual(secureVideos.map(n => n.props.src), [
+    '/api/media/m-vid/content/tour.mp4',
+    '/api/media/m-webm/content/clip.webm?v=2',
+  ]);
+  const publicVideos = nodes.filter(n => n.type === 'video');
+  assert.equal(publicVideos.length, 1);
+  assert.equal(publicVideos[0].props.src, 'https://cdn.example.test/public.mov');
+  const secureImages = nodes.filter(n => n.type === 'SecureImage');
+  assert.equal(secureImages.length, 1);
+  assert.equal(secureImages[0].props.src, '/api/media/m-img/content/photo.jpg');
+
+  // Load more posts button rendered when last === false; error preserves page 0
+  const loadMoreBtn = nodes.find(n => n.props?.['data-testid'] === 'place-posts-load-more');
+  assert.ok(loadMoreBtn, 'Load more button shown when last is false');
+  failPage1 = true;
+  loadMoreBtn.props.onClick();
+  await tick();
+  nodes = m.render('place-vid');
+  assert.ok(nodes.find(n => n.props?.['data-testid'] === 'place-posts-load-more-error'), 'sanitized load-more error shown');
+  assert.ok(JSON.stringify(nodes).includes('Video trang 1'), 'page 0 posts preserved on page 1 error');
+
+  // Retrying load more appends page 1 and hides button once last === true
+  failPage1 = false;
+  nodes.find(n => n.props?.['data-testid'] === 'place-posts-load-more').props.onClick();
+  await tick();
+  nodes = m.render('place-vid');
+  const finalJson = JSON.stringify(nodes);
+  assert.ok(finalJson.includes('Video trang 1'));
+  assert.ok(finalJson.includes('Review trang 2'));
+  assert.equal(nodes.find(n => n.props?.['data-testid'] === 'place-posts-load-more'), undefined, 'button hidden once last === true');
 });

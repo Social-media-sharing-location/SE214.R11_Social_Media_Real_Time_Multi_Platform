@@ -69,6 +69,7 @@ export class StompConnection {
   private hadConnected = false;
   constructor(options: Options) { this.options = options; }
   isConnected() { return this.connected; }
+  isConnecting() { return this.pending !== null; }
   private resolvedSubscriptions(): StompSubscription[] {
     if (this.options.subscriptions?.length) {
       const seen = new Set<string>();

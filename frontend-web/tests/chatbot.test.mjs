@@ -221,11 +221,11 @@ test("chatbot retries one 401 through the shared session refresh flow", async t 
   assert.deepEqual(events, [{ type: "done", usage }]);
 });
 
-test("the assistant route stays intact with translations while hidden from primary shell navigation", () => {
+test("the assistant route stays intact with translations and global shell navigation", () => {
   const shell = readFileSync(new URL("../src/components/app-shell.tsx", import.meta.url), "utf8");
   const route = readFileSync(new URL("../src/app/assistant/page.tsx", import.meta.url), "utf8");
-  assert.doesNotMatch(shell, /\["assistant",\s*"nav\.assistant"/);
-  assert.doesNotMatch(shell, /\["outings",\s*"nav\.outings"/);
+  assert.match(shell, /\["assistant",\s*"nav\.assistant"/);
+  assert.match(shell, /\["outings",\s*"nav\.outings"/);
   assert.match(route, /title: "Trợ lý AI · VibeSocial"/);
   assert.equal(translate("vi", "nav.assistant"), "Trợ lý AI");
   assert.equal(translate("en", "nav.assistant"), "AI Assistant");

@@ -31,19 +31,26 @@ Gateway được ghi vào rewrites lúc build; thay URL cần build lại. Khôn
 
 | Biến | Ý nghĩa |
 |---|---|
-| `GATEWAY_UPSTREAM` | URL gateway cho Next proxy `/api/*`, `/ws/*`, `/ws-notifications/*`; mặc định8080, máy kiểm tra18080 |
+| `GATEWAY_UPSTREAM` | URL gateway cho Next proxy `/api/*`, `/ws/*`, `/ws-notifications/*`; mặc định 8080, máy kiểm tra 18080 |
 | `NEXT_PUBLIC_API_BASE_URL` | Để trống để dùng cùng origin; chỉ đặt khi API có public origin riêng |
 | `NEXT_PUBLIC_WS_BASE_URL` | Để trống để dùng cùng origin; public origin HTTP(S)/WS(S) riêng nếu cần |
+| `NEXT_PUBLIC_GOOGLE_MAPS_API_KEY` | Browser API key Google Maps (tùy chọn); khi trống, 3 bản đồ tự động fallback sang Leaflet/OpenStreetMap |
+| `NEXT_PUBLIC_GOOGLE_MAPS_MAP_ID` | JavaScript Map ID cho Advanced Markers (mặc định `DEMO_MAP_ID` khi thử nghiệm) |
 
 Các biến public chứa cấu hình trình duyệt (URL, Maps key có giới hạn và map ID), không chứa DB password, token hoặc credential cloud. Session nằm trong sessionStorage theo tab; dữ liệu nghiệp vụ lấy từ server. Tùy chọn/bản nháp lưu local theo account ID; file đang chọn chỉ ở bộ nhớ, không coi blob URL là media đã upload.
 
-## Bộ chọn ghim đề xuất độc lập
+## Bản đồ Google Maps, Places Autocomplete & Fallback không cần key
 
-Đặt `NEXT_PUBLIC_GOOGLE_MAPS_API_KEY` trong `.env.local` trước khi chạy dev/build. Bật **Maps JavaScript API** và billing cho Google Cloud project. Trong Google Cloud Console, giới hạn key theo **Websites (HTTP referrers)** với đúng origin UI local/production (ví dụ `http://localhost:3000/*` và domain HTTPS của nhóm), rồi giới hạn API chỉ cho **Maps JavaScript API**. Key public xuất hiện trong bundle/request trình duyệt; không dùng key server hoặc key không giới hạn. Thay cấu hình `NEXT_PUBLIC_*` cần khởi động lại dev hoặc build lại.
+Đặt `NEXT_PUBLIC_GOOGLE_MAPS_API_KEY` (và `NEXT_PUBLIC_GOOGLE_MAPS_MAP_ID`) trong `.env.local` trước khi chạy dev/build, hoặc cấu hình GitHub Secret/Variable tương ứng cho job `cloudflare-workers-production`. Trong Google Cloud Console:
+- Bật billing và kích hoạt đủ 3 API: **Maps JavaScript API**, **Places API** (cho gợi ý địa chỉ) và **Geocoding API** (cho tìm địa chỉ lên bản đồ & reverse-geocode khi kéo ghim).
+- Giới hạn key theo **Websites (HTTP referrers)** với đúng origin UI local/production (ví dụ `http://localhost:3000/*` và domain HTTPS của nhóm) và giới hạn API restrictions đúng 3 API trên. Key public xuất hiện trong bundle/request trình duyệt; không dùng key server hoặc key không giới hạn. Thay cấu hình `NEXT_PUBLIC_*` cần khởi động lại dev hoặc build lại.
 
-Picker dùng **Advanced Markers**, cần **JavaScript map ID** ở `NEXT_PUBLIC_GOOGLE_MAPS_MAP_ID`. `DEMO_MAP_ID` chỉ dành cho thử nghiệm; đặt map ID của project khi triển khai. Component dùng SDK hoặc Dynamic Library Import bootstrap có sẵn (không cần key riêng cho picker), dùng constructor trả về từ thư viện maps/marker hoặc tải SDK một lần trên trang qua script dùng chung; không nạp Places, không geocode và không xin GPS.
+Cơ chế fallback an toàn:
+- **Khi chưa cấu hình `NEXT_PUBLIC_GOOGLE_MAPS_API_KEY` (key trống):** cả 3 component (`PlaceMap`, `MiniSpotsMap`, `ProposalLocationPicker`) tự động chuyển sang **Leaflet + OpenStreetMap** (`data-map-provider="leaflet"`) thay vì báo lỗi thiếu key, giúp bản demo production không bao giờ bị vỡ bản đồ trước khi gắn key Google Maps.
+- **Khi `NEXT_PUBLIC_GOOGLE_MAPS_API_KEY` đã cấu hình:** kích hoạt đầy đủ Google Maps Advanced Markers (`NEXT_PUBLIC_GOOGLE_MAPS_MAP_ID`), Places Autocomplete, Geocoding và reverse-geocoding mà không xin GPS (`navigator.geolocation`).
+- **Khi Geocoder trả về `unavailable`** (chưa bật Geocoding API, hạn mức hoặc đang chạy Leaflet fallback): form đề xuất địa điểm vẫn cho phép gửi địa chỉ đường hợp lệ theo hình thức nhập tay (chỉ chặn khi Geocoder xác nhận `zero_results` hoặc địa chỉ không hợp lệ).
 
-Dùng `ProposalLocationPicker` từ `src/components/proposal-location-picker.tsx` bên trong Client Component, truyền `value: { latitude: number; longitude: number } | null` và `onChange(point)` để cập nhật state của caller ngay khi click/thả ghim. Mount để mở, unmount để đóng và gỡ listener. Tâm ban đầu và thao tác dịch bản đồ không chọn vị trí; nút **Place pin at map center** cho phép chọn ghim đầu bằng bàn phím. Khi bản đồ lỗi, thông báo được đọc qua alert, có nút thử lại và giá trị caller đã chọn vẫn giữ nguyên. Form địa chỉ/ảnh và endpoint proposal thuộc bước tích hợp riêng.
+Dùng `ProposalLocationPicker` từ `src/components/proposal-location-picker.tsx` bên trong Client Component, truyền `value: { latitude: number; longitude: number } | null` và `onChange(point)` để cập nhật state của caller ngay khi click/thả ghim. Mount để mở, unmount để đóng và gỡ listener. Tâm ban đầu và thao tác dịch bản đồ không chọn vị trí; nút **Place pin at map center** cho phép chọn ghim đầu bằng bàn phím. Khi bản đồ lỗi, thông báo được đọc qua alert, có nút thử lại và giá trị caller đã chọn vẫn giữ nguyên.
 
 Script và bước khởi tạo thư viện đều có giới hạn 15 giây; lỗi mạng/import tạm thời có thể thử lại, giữ giá trị caller đã chọn. Khi caller không chấp nhận `onChange`, ghim vẫn theo `value` đã commit. Nút thử lại đưa focus về thông báo ổn định. Lỗi xác thực của SDK đã chạy không được sửa bằng nạp script lần nữa: kiểm tra key/billing/referrer/API restrictions, lưu bản nháp địa chỉ/ảnh/ghim rồi tự tải lại trang sau khi sửa cấu hình. Picker không tự tải lại hoặc điều hướng và không hứa khôi phục xác thực ngay trong trang.
 

@@ -308,3 +308,10 @@ test("assistant card chooses, reviews, saves and reuses its restored itinerary I
   assert.equal(requests[1].id, id);
   assert.deepEqual(requests[1].body.stops.map(stop => stop.placeId), ["a", "b", "c", "d"]);
 });
+
+test("the app shell knows the itinerary pages, so guests reach sign-in instead of a 404", () => {
+  const shell = readFileSync(new URL("../src/components/app-shell.tsx", import.meta.url), "utf8");
+  const known = shell.match(/KNOWN_APP_SECTIONS = new Set\(\[([\s\S]*?)\]\)/)[1];
+  assert.match(known, /"itineraries"/);
+  assert.match(shell, /section !== "itineraries" && \(/);
+});

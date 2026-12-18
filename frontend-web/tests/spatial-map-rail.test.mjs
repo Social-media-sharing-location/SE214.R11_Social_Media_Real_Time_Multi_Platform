@@ -10,7 +10,7 @@ import * as placePostContract from '../src/lib/place-post-contract.ts';
 const jsx = (type, props) => ({ type, props });
 const flatten = tree => Array.isArray(tree) ? tree.flatMap(flatten) : tree && typeof tree === 'object' ? [tree, ...flatten(tree.props?.children)] : [];
 
-function loadSpatialMapRail({ posts = [], placesById = {}, people = [], following = [], blocked = [], locale = 'vi', activePlaceId = null } = {}) {
+function loadSpatialMapRail({ posts = [], placesById = {}, people = [], friends = [], following = [], blocked = [], locale = 'vi', activePlaceId = null } = {}) {
   let geoCalled = 0;
   let openedPlace = null;
   let selectedPlace = null;
@@ -19,6 +19,7 @@ function loadSpatialMapRail({ posts = [], placesById = {}, people = [], followin
     feedPosts: posts,
     placesById,
     people,
+    friends,
     following,
     blocked,
     locale,
@@ -138,4 +139,54 @@ test('SpatialMapRail respects hydrated PlaceDetail businessStatus and posting gu
   tempBtn.props.onClick();
   assert.deepEqual(tempRail.getOpenedPlace(), tempPlace, 'passes real hydrated PlaceDetail to openComposerForPlace');
   assert.ok(JSON.stringify(tempRail.nodes).includes('Temporarily closed'));
+});
+
+test('C-09: SpatialMapRail prefers authoritative place.rating over feed post average and excludes friends/following from suggestions', () => {
+  const rail = loadSpatialMapRail({
+    posts: [
+      { id: 'p1', placeId: 'pl-auth', location: 'Auth Cafe', authorScore: 2, postType: 'REVIEW', author: 'A', text: 'Ok', theme: 'blue', time: 'now', likes: 1, comments: [] },
+    ],
+    placesById: {
+      'pl-auth': {
+        id: 'pl-auth',
+        name: 'Auth Cafe',
+        primaryCategoryId: 'cafe',
+        secondaryCategoryIds: [],
+        businessStatus: 'ACTIVE',
+        recordStatus: 'ACTIVE',
+        rating: 4.7,
+        location: { address: '1 Nguyễn Huệ', latitude: 10.77, longitude: 106.7 },
+      },
+    },
+    people: [
+      { id: 'u1', name: 'Self', avatar: '', bio: '', location: '' },
+      { id: 'u-friend', name: 'Already Friend', avatar: '', bio: '', location: '' },
+      { id: 'u-followed', name: 'Already Followed', avatar: '', bio: '', location: '' },
+      { id: 'u-stranger', name: 'Fresh Stranger', avatar: '', bio: '', location: '' },
+    ],
+    friends: ['u-friend'],
+    following: ['u-followed'],
+  });
+
+  const spots = rail.exports.deriveSpatialSpots(
+    [{ id: 'p1', placeId: 'pl-auth', location: 'Auth Cafe', authorScore: 2, postType: 'REVIEW', author: 'A', text: 'Ok', theme: 'blue', time: 'now', likes: 1, comments: [] }],
+    'vi',
+    {
+      'pl-auth': {
+        id: 'pl-auth',
+        name: 'Auth Cafe',
+        primaryCategoryId: 'cafe',
+        secondaryCategoryIds: [],
+        businessStatus: 'ACTIVE',
+        recordStatus: 'ACTIVE',
+        rating: 4.7,
+        location: { address: '1 Nguyễn Huệ', latitude: 10.77, longitude: 106.7 },
+      },
+    },
+  );
+  assert.equal(spots[0]?.score, 4.7, 'authoritative PlaceDetail.rating wins over single-post authorScore');
+  const treeJson = JSON.stringify(rail.nodes);
+  assert.equal(treeJson.includes('Already Friend'), false, 'friends excluded from suggestions');
+  assert.equal(treeJson.includes('Already Followed'), false, 'already-followed excluded from suggestions');
+  assert.equal(treeJson.includes('Fresh Stranger'), true, 'unconnected user appears in suggestions');
 });

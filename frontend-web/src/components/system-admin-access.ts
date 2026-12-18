@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { api } from "@/lib/api-client";
+import { sanitizeUiError } from "@/lib/ui-error";
 
 const subscribe = (listener: () => void) => api.subscribe(listener);
 const snapshot = () => api.getVersion();
@@ -94,14 +95,18 @@ function getOrStartAccessRequest(version: number, accountId: string): InflightAc
           ? Number((cause as { status?: unknown }).status)
           : 0;
       const isPermanentDenial = status === 401 || status === 403;
+      const fallbackError = "Không thể kiểm tra quyền quản trị hệ thống. Vui lòng thử lại.";
+      const safeError =
+        typeof sanitizeUiError === "function"
+          ? sanitizeUiError(cause, fallbackError)
+          : cause instanceof Error && cause.message.trim()
+            ? cause.message
+            : fallbackError;
       const next: AccessSnapshot = {
         version,
         accountId,
         authorized: false,
-        error:
-          cause instanceof Error
-            ? cause.message
-            : "Unable to read authenticated roles.",
+        error: safeError,
         transient: !isPermanentDenial,
       };
       if (isPermanentDenial) {
@@ -206,10 +211,10 @@ export function useSystemAdminAccess() {
       }
       entry.consumers = Math.max(0, entry.consumers - 1);
       if (entry.consumers === 0) {
-        entry.controller?.abort();
         if (inflightAccess === entry) {
           inflightAccess = null;
         }
+        entry.controller?.abort();
       }
     };
   }, [version, attempt]);

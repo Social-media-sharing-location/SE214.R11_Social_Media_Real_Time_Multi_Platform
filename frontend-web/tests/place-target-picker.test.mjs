@@ -47,7 +47,12 @@ function pickerHarness({ respond, postType = 'SHARE', selected = null, accountId
   const api = {
     async request(path, options = {}) {
       calls.push({ path, ...options });
-      return respond(path, options);
+      if (respond) {
+        const res = await respond(path, options);
+        if (res !== undefined) return res;
+      }
+      if (path.startsWith('/api/place-proposals/me')) return [];
+      return placePage([]);
     },
   };
   const exports = {}, jsx = (type, props) => ({ type, props });
@@ -57,6 +62,7 @@ function pickerHarness({ respond, postType = 'SHARE', selected = null, accountId
     exports, Error, URL, setTimeout, clearTimeout, AbortController, Promise, queueMicrotask,
     window: { sessionStorage }, require: name => name === 'react' ? hooks
       : name === 'react/jsx-runtime' ? { jsx, jsxs: jsx, Fragment: 'fragment' }
+      : name === 'next/link' ? { default: 'a' }
       : name.includes('api-client') ? { api, ApiError: apiClient.ApiError, SessionChangedError: apiClient.SessionChangedError }
       : name.includes('lib/i18n') ? i18n
       : name.includes('place-contract') ? placeContract
@@ -84,6 +90,7 @@ function pickerHarness({ respond, postType = 'SHARE', selected = null, accountId
     calls,
     chosen,
     postType,
+    sessionStorage,
     render() {
       cursor = 0;
       nodes = flatten(exports.PlaceTargetPicker({
@@ -96,6 +103,9 @@ function pickerHarness({ respond, postType = 'SHARE', selected = null, accountId
     nodes: (predicate = () => true) => nodes.filter(predicate),
     node: predicate => nodes.find(predicate),
     placeButtons() { return nodes.filter(node => node.type === 'button' && node.props?.['data-place-id']); },
+    async flush() {
+      for (let i = 0; i < 6; i++) { await sleep(0); h.render(); }
+    },
     async type(value) {
       nodes.find(node => node.props?.id === 'placeTargetSearch').props.onChange({ target: { value } });
       h.render();
@@ -108,23 +118,18 @@ function pickerHarness({ respond, postType = 'SHARE', selected = null, accountId
       nodes.find(node => node.props?.id === 'placeTargetTabProposal').props.onClick();
       h.render();
     },
-    async verifyProposal(id) {
-      nodes.find(node => node.props?.id === 'proposalTargetInput').props.onChange({ target: { value: id } });
-      h.render();
-      const verify = nodes.find(node => node.props?.id === 'proposalTargetVerify');
-      if (typeof verify.props.onClick === 'function') verify.props.onClick();
-      else nodes.find(node => node.type === 'form').props.onSubmit({ preventDefault() {} });
-      for (let i = 0; i < 5; i++) { await sleep(0); h.render(); }
-    },
     text(role) { return nodes.filter(node => node.props?.role === role).map(textOf).join(' '); },
     alerts() { return nodes.filter(node => node.props?.role === 'alert').map(textOf); },
+    textOf,
   };
   h.render(); h.render();
   return h;
 }
 
-test('AC1 / FR-08: Place search hits the live GET /api/places query and selects an approved place', async () => {
-  const h = pickerHarness({ respond: () => placePage([place()]) });
+test('AC1 / FR-08: Place search hits live GET /api/places query and selects an approved place', async () => {
+  const h = pickerHarness({
+    respond: path => (path.startsWith('/api/places') ? placePage([place()]) : []),
+  });
   await h.type('Góc Sân');
   const search = h.calls.filter(call => call.path.startsWith('/api/places?')).at(-1);
   assert.equal(search.path, '/api/places?q=G%C3%B3c%20S%C3%A2n&page=0&size=20');
@@ -143,16 +148,22 @@ test('AC1 / Review Focus #3: closed places are blocked per business status and p
     place({ id: 'temp', name: 'Quán tạm đóng', businessStatus: 'TEMPORARILY_CLOSED' }),
     place({ id: 'gone', name: 'Quán đóng hẳn', businessStatus: 'PERMANENTLY_CLOSED' }),
   ];
-  const review = pickerHarness({ respond: () => placePage(places), postType: 'REVIEW' });
+  const review = pickerHarness({
+    respond: path => (path.startsWith('/api/places') ? placePage(places) : []),
+    postType: 'REVIEW',
+  });
   await review.type('Quán');
   const byId = id => review.placeButtons().find(node => node.props['data-place-id'] === id);
   assert.equal(byId('open').props.disabled, false);
   assert.equal(byId('temp').props.disabled, true, 'REVIEW cannot post to a temporarily closed place');
   assert.equal(byId('gone').props.disabled, true);
   assert.equal(byId('temp').props['aria-describedby'], 'place-target-hint-temp');
-  assert.ok(review.placeButtons().length === 3);
+  assert.equal(review.placeButtons().length, 3);
 
-  const share = pickerHarness({ respond: () => placePage(places), postType: 'SHARE' });
+  const share = pickerHarness({
+    respond: path => (path.startsWith('/api/places') ? placePage(places) : []),
+    postType: 'SHARE',
+  });
   await share.type('Quán');
   const shareTemp = share.placeButtons().find(node => node.props['data-place-id'] === 'temp');
   const shareGone = share.placeButtons().find(node => node.props['data-place-id'] === 'gone');
@@ -160,70 +171,97 @@ test('AC1 / Review Focus #3: closed places are blocked per business status and p
   assert.equal(shareGone.props.disabled, true);
 });
 
-test('AC1 / Review Focus #3: proposal tab lists recent PENDING proposals and rejects non-PENDING IDs', async () => {
-  const recent = proposal();
-  const storage = memoryStorage({ 'vibesocial.recentProposals.user-1': JSON.stringify([recent]) });
-  const h = pickerHarness({
-    accountId: 'user-1',
-    sessionStorage: storage,
-    respond: path => (path === '/api/place-proposals/proposal-9'
-      ? proposal({ id: 'proposal-9', status: 'APPROVED', placeId: 'place-9', latitude: 10.77, longitude: 106.7 })
-      : proposal({ id: 'proposal-8' })),
+test('#228: loads own PENDING proposals from GET /api/place-proposals/me?status=PENDING, hides tab when empty, and removes manual UUID input', async () => {
+  // 1. User with 0 pending proposals -> tab is hidden & zero manual UUID inputs exist
+  const emptyH = pickerHarness({
+    respond: path => (path.startsWith('/api/place-proposals/me') ? [] : placePage([place()])),
   });
-  h.openProposalTab();
-  const recentButton = h.nodes().find(node => node.props?.['data-proposal-id'] === 'proposal-1');
-  assert.ok(recentButton, 'recent pending proposal is listed from sessionStorage');
-  recentButton.props.onClick();
-  assert.equal(h.chosen.at(-1).kind, 'proposal');
+  await emptyH.flush();
+  assert.ok(
+    emptyH.calls.some(call => call.path === '/api/place-proposals/me?status=PENDING&page=0&size=20'),
+    'fetches live GET /api/place-proposals/me?status=PENDING',
+  );
+  assert.equal(emptyH.node(n => n.props?.id === 'placeTargetTabProposal'), undefined, 'tab hidden when user has 0 pending proposals');
+  assert.equal(emptyH.node(n => n.props?.id === 'proposalTargetInput'), undefined, 'manual UUID input is completely removed');
+  assert.equal(emptyH.node(n => n.props?.id === 'proposalTargetVerify'), undefined, 'manual verify button is completely removed');
 
-  await h.verifyProposal('proposal-9');
-  assert.ok(h.alerts().some(text => /đã được xử lý/.test(text)), 'decided proposal is rejected with an alert');
-  assert.equal(h.chosen.length, 1, 'rejected proposal is never selected');
+  // 2. User with live pending proposals -> tab is named "Đề xuất của tôi" / "My proposals" and reconciles stale cache
+  const stale = proposal({ id: 'proposal-stale', name: 'Đề xuất đã duyệt rồi' });
+  const live = proposal({ id: 'proposal-live', name: 'Quán mới của tôi' });
+  const storage = memoryStorage({ 'vibesocial.recentProposals.user-1': JSON.stringify([stale]) });
+  const liveH = pickerHarness({
+    accountId: 'user-1',
+    locale: 'vi',
+    sessionStorage: storage,
+    respond: path => (path.startsWith('/api/place-proposals/me') ? [live] : placePage([])),
+  });
+  await liveH.flush();
 
-  await h.verifyProposal('proposal-8');
-  assert.equal(h.calls.at(-1).path, '/api/place-proposals/proposal-8');
-  assert.equal(h.chosen.at(-1).proposal.id, 'proposal-8');
+  const tabBtn = liveH.node(n => n.props?.id === 'placeTargetTabProposal');
+  assert.ok(tabBtn, 'tab shown when user has live pending proposals');
+  assert.match(liveH.textOf(tabBtn), /Đề xuất của tôi/);
+  assert.doesNotMatch(liveH.textOf(tabBtn), /Đề xuất chờ duyệt/);
+
+  liveH.openProposalTab();
+  assert.equal(liveH.node(n => n.props?.['data-proposal-id'] === 'proposal-stale'), undefined, 'stale cached proposal evicted by live backend reconciliation');
+  assert.equal(liveH.node(n => n.props?.id === 'proposalTargetInput'), undefined, 'no manual UUID input on proposal tab');
+  assert.equal(liveH.node(n => n.props?.id === 'proposalTargetVerify'), undefined, 'no manual verify button on proposal tab');
+
+  const liveBtn = liveH.node(n => n.props?.['data-proposal-id'] === 'proposal-live');
+  assert.ok(liveBtn);
+  liveBtn.props.onClick();
+  assert.equal(liveH.chosen.at(-1)?.kind, 'proposal');
+  assert.equal(liveH.chosen.at(-1)?.proposal.id, 'proposal-live');
+
+  // Session cache reconciled to live list
+  const synced = JSON.parse(storage.getItem('vibesocial.recentProposals.user-1'));
+  assert.deepEqual(synced.map(item => item.id), ['proposal-live']);
+
+  // 3. Fallback gracefully to sessionStorage when backend fails
+  const fallbackH = pickerHarness({
+    accountId: 'user-1',
+    locale: 'en',
+    sessionStorage: storage,
+    respond: path => {
+      if (path.startsWith('/api/place-proposals/me')) throw new apiClient.ApiError('Unavailable', 503);
+      return placePage([]);
+    },
+  });
+  await fallbackH.flush();
+  const enTab = fallbackH.node(n => n.props?.id === 'placeTargetTabProposal');
+  assert.ok(enTab);
+  assert.match(fallbackH.textOf(enTab), /My proposals/);
+  fallbackH.openProposalTab();
+  assert.ok(fallbackH.node(n => n.props?.['data-proposal-id'] === 'proposal-live'));
 });
 
-test('search failures surface an alert instead of silently dropping the list', async () => {
-  const h = pickerHarness({ respond: () => { throw new apiClient.ApiError('Không tải được danh sách địa điểm.', 500); } });
+test('search failures surface sanitized alert instead of silently dropping the list', async () => {
+  const h = pickerHarness({
+    respond: path => {
+      if (path.startsWith('/api/place-proposals/me')) return [];
+      throw new apiClient.ApiError('Internal error: No fallback available.', 500);
+    },
+  });
   await h.type('lỗi');
   assert.ok(h.alerts().some(text => text.includes('Không tải được danh sách địa điểm.')));
+  assert.equal(h.alerts().some(text => text.includes('No fallback available')), false);
 });
 
-// --- SE214-27 deep review fixes -------------------------------------------------
-
 test('Minor #12: an empty search omits the q parameter entirely', async () => {
-  const h = pickerHarness({ respond: () => placePage([place()]) });
+  const h = pickerHarness({
+    respond: path => (path.startsWith('/api/places') ? placePage([place()]) : []),
+  });
   await h.type('   ');
   const search = h.calls.filter(call => call.path.startsWith('/api/places?')).at(-1);
   assert.ok(search, 'the browse list still loads');
   assert.equal(search.path, '/api/places?page=0&size=20');
 });
 
-test('Minor #12: Enter in the proposal field verifies instead of doing nothing', async () => {
-  const h = pickerHarness({
-    respond: path => path.startsWith('/api/places') ? placePage([]) : { id: 'proposal-9', status: 'PENDING', name: 'Quán', primaryCategoryId: 'cafe', imageIds: ['media-1'], address: 'A', createdAt: '2026-11-23T00:00:00Z' },
-  });
-  h.openProposalTab();
-  const input = h.node(node => node.props?.id === 'proposalTargetInput');
-  input.props.onChange({ target: { value: 'proposal-9' } });
-  h.render();
-  const form = h.node(node => node.type === 'form');
-  assert.ok(form, 'the proposal id field is wrapped in a form');
-  form.props.onSubmit({ preventDefault() {} });
-  for (let i = 0; i < 5; i++) { await sleep(0); h.render(); }
-  assert.equal(h.chosen.length, 1, 'submitting the form verifies and selects the proposal');
-  assert.equal(h.chosen[0].proposal.id, 'proposal-9');
-});
-
-test('F3 & F7: picker rows auto-expand with localized labels and sanitize 5xx server failures', async () => {
-  const recent = proposal({ primaryCategoryId: 'restaurant-food' });
-  const storage = memoryStorage({ 'vibesocial.recentProposals.user-1': JSON.stringify([recent]) });
+test('F3 & F7: picker rows auto-expand with localized labels in vi and en', async () => {
+  const live = proposal({ primaryCategoryId: 'restaurant-food' });
   const vi = pickerHarness({
     locale: 'vi',
-    sessionStorage: storage,
-    respond: () => placePage([place({ primaryCategoryId: 'cafe' })]),
+    respond: path => (path.startsWith('/api/place-proposals/me') ? [live] : placePage([place({ primaryCategoryId: 'cafe' })])),
   });
   await vi.type('Góc');
   const placeBtn = vi.placeButtons()[0];
@@ -242,8 +280,7 @@ test('F3 & F7: picker rows auto-expand with localized labels and sanitize 5xx se
 
   const en = pickerHarness({
     locale: 'en',
-    sessionStorage: storage,
-    respond: () => placePage([place({ primaryCategoryId: 'cafe' })]),
+    respond: path => (path.startsWith('/api/place-proposals/me') ? [live] : placePage([place({ primaryCategoryId: 'cafe' })])),
   });
   await en.type('Góc');
   const placeBtnEn = en.placeButtons()[0];
@@ -252,14 +289,4 @@ test('F3 & F7: picker rows auto-expand with localized labels and sanitize 5xx se
   en.openProposalTab();
   const proposalBtnEn = en.node(node => node.props?.['data-proposal-id'] === 'proposal-1');
   assert.ok(JSON.stringify(proposalBtnEn).includes('Pending review'));
-
-  const leaky = pickerHarness({
-    locale: 'vi',
-    respond: () => {
-      throw new apiClient.ApiError('Internal error: No fallback available.', 500);
-    },
-  });
-  await leaky.type('lỗi');
-  assert.ok(leaky.alerts().some(text => text.includes('Không tải được danh sách địa điểm.')));
-  assert.equal(leaky.alerts().some(text => text.includes('No fallback available')), false);
 });

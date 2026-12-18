@@ -15,10 +15,14 @@ import {
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { useSocial } from "./social-provider";
-import type { Attachment } from "@/lib/types";
+import { resolveLocaleTools } from "@/lib/i18n";
+import type { Attachment, Preview } from "@/lib/types";
 import { SecureImage, SecureVideo } from "./secure-media";
 export function MediaGrid({ items }: { items: Attachment[] }) {
-  const { setPreview } = useSocial();
+  const social = useSocial();
+  const { setPreview } = social;
+  const { locale } = resolveLocaleTools(social);
+  const isEn = locale === "en";
   return (
     <div className="media-grid">
       {items.map((media) => (
@@ -29,7 +33,7 @@ export function MediaGrid({ items }: { items: Attachment[] }) {
           onClick={() =>
             setPreview({ ...media, layoutId: `grid-media-${media.url}` })
           }
-          aria-label={`Open ${media.name}`}
+          aria-label={isEn ? `Open ${media.name}` : `Mở ${media.name}`}
         >
           {media.type === "video" ? (
             <>
@@ -77,22 +81,30 @@ function VideoPreview({
   );
 }
 export function Viewers() {
-  const { preview, setPreview, previewFocus, posts, people } = useSocial();
+  const social = useSocial();
+  const { preview, setPreview, previewFocus, posts, people } = social;
+  const { locale } = resolveLocaleTools(social);
+  const isEn = locale === "en";
   const [failed, setFailed] = useState<string | null>(null);
-  const sourcePost = preview?.postId
-    ? posts.find((post) => post.id === preview.postId)
+  const [lastPreview, setLastPreview] = useState<Preview | null>(preview);
+  if (preview && preview !== lastPreview) {
+    setLastPreview(preview);
+  }
+  const activePreview = preview ?? lastPreview;
+  const sourcePost = activePreview?.postId
+    ? posts.find((post) => post.id === activePreview.postId)
     : undefined;
   const sourceAuthor = sourcePost
-    ? (preview?.author ?? people.find((person) => person.id === sourcePost.authorId))
-    : preview?.author;
+    ? (activePreview?.author ?? people.find((person) => person.id === sourcePost.authorId))
+    : activePreview?.author;
   const postImages =
-    preview?.type === "image" && sourcePost
+    activePreview?.type === "image" && sourcePost
       ? (sourcePost.media ?? [])
           .map((media, index) => ({ media, index }))
           .filter(({ media }) => media.type === "image")
       : [];
   const imageIndex = postImages.findIndex(
-    ({ media }) => media.url === preview?.url,
+    ({ media }) => media.url === activePreview?.url,
   );
   function navigatePostImage(direction: -1 | 1) {
     if (!sourcePost || imageIndex < 0) return;
@@ -104,7 +116,7 @@ export function Viewers() {
       ...next.media,
       postId: sourcePost.id,
       ...(sourceAuthor ? { author: sourceAuthor } : {}),
-      layoutId: preview?.layoutId?.startsWith("grid-media-")
+      layoutId: activePreview?.layoutId?.startsWith("grid-media-")
         ? `grid-media-${next.media.url}`
         : `post-${sourcePost.id}-${next.index}`,
     });
@@ -146,37 +158,41 @@ export function Viewers() {
         >
           <DialogHeader>
             <DialogTitle>
-              {preview?.type === "video"
-                ? "Video attachment"
-                : "Image attachment"}
+              {activePreview?.type === "video"
+                ? (isEn ? "Video attachment" : "Tệp video")
+                : (isEn ? "Image attachment" : "Tệp hình ảnh")}
             </DialogTitle>
-            <DialogDescription>{preview?.name}</DialogDescription>
+            <DialogDescription>{activePreview?.name}</DialogDescription>
           </DialogHeader>
-          {preview && (
+          {activePreview && (
             <div
               className="attachment-viewer"
               data-testid="media-preview-frame"
             >
               <AnimatePresence initial={false} mode="wait">
                 <motion.div
-                  key={preview.url}
-                  layoutId={preview.layoutId}
+                  key={activePreview.url}
+                  layoutId={activePreview.layoutId}
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  transition={{ duration: 0.16 }}
                   className="attachment-viewer-media"
                 >
-                  {preview.type === "video" ? (
+                  {activePreview.type === "video" ? (
                     <VideoPreview
-                      media={preview}
-                      onError={() => setFailed(preview.url)}
+                      media={activePreview}
+                      onError={() => setFailed(activePreview.url)}
                     />
                   ) : (
-                    <SecureImage src={preview.url} alt={preview.name} />
+                    <SecureImage src={activePreview.url} alt={activePreview.name} />
                   )}
                 </motion.div>
               </AnimatePresence>
               {postImages.length > 1 && imageIndex >= 0 && (
                 <div
                   className="media-image-navigation"
-                  aria-label="Images in this post"
+                  aria-label={isEn ? "Images in this post" : "Ảnh trong bài viết này"}
                 >
                   <Button
                     type="button"
@@ -184,7 +200,7 @@ export function Viewers() {
                     size="icon"
                     className="media-image-nav-button"
                     data-testid="media-previous-image"
-                    aria-label="Previous image"
+                    aria-label={isEn ? "Previous image" : "Ảnh trước"}
                     disabled={imageIndex === 0}
                     onClick={() => navigatePostImage(-1)}
                   >
@@ -196,7 +212,7 @@ export function Viewers() {
                     size="icon"
                     className="media-image-nav-button"
                     data-testid="media-next-image"
-                    aria-label="Next image"
+                    aria-label={isEn ? "Next image" : "Ảnh tiếp theo"}
                     disabled={imageIndex === postImages.length - 1}
                     onClick={() => navigatePostImage(1)}
                   >
@@ -206,22 +222,23 @@ export function Viewers() {
               )}
             </div>
           )}
-          {preview && failed === preview.url && (
+          {activePreview && failed === activePreview.url && (
             <p className="media-error" role="status">
-              This video format cannot be played in this browser. Try MP4 or
-              WebM.
+              {isEn
+                ? "This video format cannot be played in this browser. Try MP4 or WebM."
+                : "Trình duyệt không phát được định dạng video này. Hãy thử MP4 hoặc WebM."}
             </p>
           )}
-          {preview && (preview.postId || sourceAuthor) && (
+          {activePreview && (activePreview.postId || sourceAuthor) && (
             <div className="media-source-links">
-              {preview.postId && (
+              {activePreview.postId && (
                 <Button asChild variant="outline">
                   <Link
-                    href={`/post/${encodeURIComponent(preview.postId)}`}
+                    href={`/post/${encodeURIComponent(activePreview.postId)}`}
                     data-testid="media-source-post"
                     onNavigate={() => setPreview(null)}
                   >
-                    View post
+                    {isEn ? "View post" : "Xem bài viết"}
                   </Link>
                 </Button>
               )}
@@ -231,7 +248,7 @@ export function Viewers() {
                     href={`/profile/${encodeURIComponent(sourceAuthor.id)}`}
                     onNavigate={() => setPreview(null)}
                   >
-                    View {sourceAuthor.name}
+                    {isEn ? `View ${sourceAuthor.name}` : `Xem ${sourceAuthor.name}`}
                   </Link>
                 </Button>
               )}

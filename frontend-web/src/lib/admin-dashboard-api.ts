@@ -1,4 +1,5 @@
 import { api, ApiError, type RequestOptions } from "./api-client.ts";
+import { sanitizeUiError } from "./ui-error.ts";
 import {
   ADMIN_AUDIT_MAX_PAGE_SIZE,
   parseAccountStatusResponse,
@@ -14,6 +15,35 @@ import {
   type ReportStatus,
   type ReportTargetType,
 } from "./admin-dashboard-contract.ts";
+import { parsePlaceDetail, parsePlacePage, type PlaceBusinessStatus, type PlaceDetail, type PlacePage } from "./place-contract.ts";
+
+export type AdminPlaceSummary = PlaceDetail;
+
+export type AdminPlacePatchInput = {
+  name?: string;
+  primaryCategoryId?: string;
+  businessStatus?: PlaceBusinessStatus;
+  priceLevel?: string | null;
+  areaId?: string | null;
+};
+
+export type AdminOutingFactsInput = {
+  capacity: number | null;
+  wheelchairAccessible: boolean | null;
+  maxSpendPerPerson: number | null;
+};
+
+export type AdminPlaceMergeInput = {
+  targetPlaceId: string;
+  reason: string;
+};
+
+export type AdminPlaceRelocateInput = {
+  location: { address: string; latitude: number; longitude: number };
+  reason: string;
+};
+
+export type AdminAreaOption = { id: string; name: string };
 
 export type AdminRequestClient = {
   request<T>(path: string, options?: RequestOptions): Promise<T>;
@@ -33,7 +63,10 @@ export type AdminQueueOverview = {
 
 function requireParsed<T>(parsed: T | null, label: string): T {
   if (parsed === null) {
-    throw new ApiError(`Invalid ${label} response from server.`, 502);
+    throw new ApiError(
+      sanitizeUiError({ status: 502, message: `Invalid ${label} response from server.` }, "Dữ liệu máy chủ không hợp lệ. Vui lòng thử lại."),
+      502,
+    );
   }
   return parsed;
 }
@@ -193,6 +226,114 @@ export function createAdminDashboardApi(client: AdminRequestClient) {
     return { pendingProposals, pendingVerifications };
   }
 
+  async function searchAdminPlaces(params: { q?: string; page?: number; size?: number } = {}): Promise<PlacePage> {
+    const query = buildQuery({
+      q: params.q?.trim() || undefined,
+      page: params.page ?? 0,
+      size: params.size ?? 20,
+    });
+    const raw = await client.request<unknown>(`/api/places${query}`);
+    return requireParsed(parsePlacePage(raw), "PlacePage");
+  }
+
+  async function getAdminPlace(placeId: string): Promise<PlaceDetail> {
+    const cleanId = placeId.trim();
+    if (!cleanId) throw new ApiError("Place ID is required.", 400);
+    const raw = await client.request<unknown>(`/api/places/${encodeURIComponent(cleanId)}`);
+    return requireParsed(parsePlaceDetail(raw), "PlaceDetail");
+  }
+
+  async function listAdminAreas(): Promise<AdminAreaOption[]> {
+    const raw = await client.request<unknown>("/api/areas");
+    if (!Array.isArray(raw)) return [];
+    return raw
+      .filter((item): item is Record<string, unknown> => typeof item === "object" && item !== null)
+      .map((item) => ({
+        id: typeof item.id === "string" ? item.id.trim() : "",
+        name: typeof item.name === "string" ? item.name.trim() : "",
+      }))
+      .filter((item) => item.id.length > 0 && item.name.length > 0);
+  }
+
+  async function patchAdminPlace(placeId: string, patch: AdminPlacePatchInput): Promise<PlaceDetail> {
+    const cleanId = placeId.trim();
+    if (!cleanId) throw new ApiError("Place ID is required.", 400);
+    const body: Record<string, unknown> = {};
+    if (patch.name !== undefined && patch.name.trim()) body.name = patch.name.trim();
+    if (patch.primaryCategoryId !== undefined && patch.primaryCategoryId.trim()) {
+      body.primaryCategoryId = patch.primaryCategoryId.trim();
+    }
+    if (patch.businessStatus !== undefined) body.businessStatus = patch.businessStatus;
+    if (patch.priceLevel !== undefined) body.priceLevel = patch.priceLevel;
+    if (patch.areaId !== undefined) body.areaId = patch.areaId;
+    const raw = await client.request<unknown>(`/api/places/${encodeURIComponent(cleanId)}`, {
+      method: "PATCH",
+      body,
+    });
+    return requireParsed(parsePlaceDetail(raw), "PlaceDetail");
+  }
+
+  async function updateAdminPlaceOutingFacts(
+    placeId: string,
+    facts: AdminOutingFactsInput,
+  ): Promise<AdminOutingFactsInput> {
+    const cleanId = placeId.trim();
+    if (!cleanId) throw new ApiError("Place ID is required.", 400);
+    return client.request<AdminOutingFactsInput>(
+      `/api/places/${encodeURIComponent(cleanId)}/outing-facts`,
+      { method: "PUT", body: facts },
+    );
+  }
+
+  async function mergeAdminPlace(
+    sourcePlaceId: string,
+    input: AdminPlaceMergeInput,
+    idempotencyKey: string,
+  ): Promise<Record<string, unknown>> {
+    const cleanSource = sourcePlaceId.trim();
+    const cleanTarget = input.targetPlaceId.trim();
+    const cleanReason = input.reason.trim();
+    if (!cleanSource || !cleanTarget || !cleanReason) {
+      throw new ApiError("Source place, target place, and reason are required.", 400);
+    }
+    return client.request<Record<string, unknown>>(
+      `/api/places/${encodeURIComponent(cleanSource)}/merge`,
+      {
+        method: "POST",
+        headers: { "Idempotency-Key": idempotencyKey.trim() },
+        body: { targetPlaceId: cleanTarget, reason: cleanReason },
+      },
+    );
+  }
+
+  async function relocateAdminPlace(
+    sourcePlaceId: string,
+    input: AdminPlaceRelocateInput,
+    idempotencyKey: string,
+  ): Promise<Record<string, unknown>> {
+    const cleanSource = sourcePlaceId.trim();
+    const cleanAddress = input.location.address.trim();
+    const cleanReason = input.reason.trim();
+    if (!cleanSource || !cleanAddress || !cleanReason) {
+      throw new ApiError("Place, new address, coordinates, and reason are required.", 400);
+    }
+    return client.request<Record<string, unknown>>(
+      `/api/places/${encodeURIComponent(cleanSource)}/relocate`,
+      {
+        method: "POST",
+        headers: { "Idempotency-Key": idempotencyKey.trim() },
+        body: {
+          location: {
+            address: cleanAddress,
+            latitude: input.location.latitude,
+            longitude: input.location.longitude,
+          },
+          reason: cleanReason,
+        },
+      },
+    );
+  }
+
   return {
     listModerationReports,
     getModerationReport,
@@ -201,6 +342,13 @@ export function createAdminDashboardApi(client: AdminRequestClient) {
     banAccount,
     unbanAccount,
     fetchAdminQueueOverview,
+    searchAdminPlaces,
+    getAdminPlace,
+    listAdminAreas,
+    patchAdminPlace,
+    updateAdminPlaceOutingFacts,
+    mergeAdminPlace,
+    relocateAdminPlace,
   };
 }
 
@@ -214,4 +362,11 @@ export const {
   banAccount,
   unbanAccount,
   fetchAdminQueueOverview,
+  searchAdminPlaces,
+  getAdminPlace,
+  listAdminAreas,
+  patchAdminPlace,
+  updateAdminPlaceOutingFacts,
+  mergeAdminPlace,
+  relocateAdminPlace,
 } = defaultApi;
