@@ -566,4 +566,26 @@ class NotificationEventListenerTest {
         assertThat(captor.getValue().getTargetId()).isEqualTo("post-1");
         assertThat(captor.getValue().getMessage()).isEqualTo("Someone replied to your comment");
     }
+
+    @Test
+    void onCommentCreated_withParentAuthorId_notifiesBothPostOwnerAndParentCommentAuthor() {
+        stubSaveEcho();
+        Instant at = Instant.parse("2026-12-01T11:00:00Z");
+
+        // carol replies to bob's comment on alice's post -> alice gets COMMENT, bob gets comment-reply
+        CommentCreatedEvent reply = new CommentCreatedEvent(
+                "c-reply-1", "POST", "post-42", "carol", "alice", "c-parent-1", "bob", at);
+        listener.onCommentCreated(reply);
+
+        ArgumentCaptor<Notification> captor = ArgumentCaptor.forClass(Notification.class);
+        verify(notificationRepository, times(2)).insert(captor.capture());
+        assertThat(captor.getAllValues()).extracting(Notification::getId)
+                .containsExactly("comment:c-reply-1", "comment-reply:c-reply-1:bob");
+        assertThat(captor.getAllValues()).extracting(Notification::getRecipientId)
+                .containsExactly("alice", "bob");
+        assertThat(captor.getAllValues()).extracting(Notification::getActorId)
+                .containsOnly("carol");
+        assertThat(captor.getAllValues()).extracting(Notification::getTargetId)
+                .containsOnly("post-42");
+    }
 }

@@ -33,7 +33,7 @@ import java.util.stream.Collectors;
 public class FollowService {
 
     /** Dedicated topic so unfollow events can trigger feed eviction without emitting follow notifications. */
-    public static final String UNFOLLOW_TOPIC = "unfollow-events";
+    public static final String UNFOLLOW_TOPIC = KafkaTopics.UNFOLLOW;
 
     private final FollowRepository followRepository;
     private final BlockRepository blockRepository;

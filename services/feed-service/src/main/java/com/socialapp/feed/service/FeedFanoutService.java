@@ -109,6 +109,35 @@ public class FeedFanoutService {
         redisTemplate.opsForZSet().removeRange(key, 0, -(MAX_FEED_SIZE + 1));
     }
 
+    /**
+     * C-10: Evicts personal posts authored by {@code event.followeeId()} from {@code event.followerId()}'s
+     * Redis feed when they unfollow, leaving Fanpage posts and other authors' posts intact.
+     */
+    public void evictUnfollow(FollowEvent event) {
+        if (event == null || event.followerId() == null || event.followeeId() == null
+                || event.followerId().equals(event.followeeId())) {
+            return;
+        }
+        String key = FEED_KEY_PREFIX + event.followerId();
+        Set<String> feedIds = redisTemplate.opsForZSet().range(key, 0, -1);
+        if (feedIds == null || feedIds.isEmpty()) {
+            return;
+        }
+        var response = postClient.getBatch(String.join(",", feedIds), event.followerId());
+        if (response == null || response.data() == null || response.data().isEmpty()) {
+            return;
+        }
+        List<String> toRemove = response.data().stream()
+                .filter(post -> post.id() != null
+                        && event.followeeId().equals(post.authorId())
+                        && (post.pageId() == null || post.pageId().isBlank()))
+                .map(PostDto::id)
+                .toList();
+        if (!toRemove.isEmpty()) {
+            redisTemplate.opsForZSet().remove(key, toRemove.toArray());
+        }
+    }
+
     private void pushToFeed(String userId, String postId) {
         if (userId == null || postId == null) {
             return;

@@ -9,6 +9,7 @@ message-events
 content-removed-events
 post-tagged-events
 follow-events
+unfollow-events
 post-discarded-events
 place-moderation-events
 fanpage-place-verified-events

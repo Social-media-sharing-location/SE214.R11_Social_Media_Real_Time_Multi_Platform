@@ -18,7 +18,6 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.stereotype.Component;
 
-import java.lang.reflect.Method;
 import java.time.Instant;
 
 /**
@@ -32,7 +31,6 @@ import java.time.Instant;
 public class NotificationEventListener {
 
     private static final int MESSAGE_PREVIEW_MAX_LENGTH = 60;
-    private static final Method COMMENT_PARENT_AUTHOR_ACCESSOR = findParentAuthorAccessor();
 
     private final NotificationService notificationService;
 
@@ -83,7 +81,7 @@ public class NotificationEventListener {
                     NotificationType.COMMENT, event.targetType(), event.targetId(),
                     "Someone commented on your " + event.targetType().toLowerCase(), event.occurredAt());
         }
-        notifyCommentReply(event, resolveParentAuthorId(event));
+        notifyCommentReply(event, event.parentAuthorId());
     }
 
     /**
@@ -224,26 +222,6 @@ public class NotificationEventListener {
 
     private static boolean isFanpageConversation(String conversationId) {
         return conversationId != null && conversationId.startsWith("dm-page:");
-    }
-
-    private static Method findParentAuthorAccessor() {
-        try {
-            return CommentCreatedEvent.class.getMethod("parentAuthorId");
-        } catch (NoSuchMethodException absent) {
-            return null;
-        }
-    }
-
-    private static String resolveParentAuthorId(CommentCreatedEvent event) {
-        if (event == null || COMMENT_PARENT_AUTHOR_ACCESSOR == null) {
-            return null;
-        }
-        try {
-            Object value = COMMENT_PARENT_AUTHOR_ACCESSOR.invoke(event);
-            return value instanceof String s && !s.isBlank() ? s : null;
-        } catch (ReflectiveOperationException ignored) {
-            return null;
-        }
     }
 
     private static boolean isBlank(String value) {
