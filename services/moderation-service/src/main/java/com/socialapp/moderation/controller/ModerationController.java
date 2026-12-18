@@ -42,7 +42,8 @@ public class ModerationController {
 
     @GetMapping("/reports/mine")
     public ResponseEntity<ApiResponse<PageResponse<Report>>> myReports(@PageableDefault(size = 20) Pageable pageable) {
-        return ResponseEntity.ok(ApiResponse.success(PageResponse.from(moderationService.getMyReports(pageable))));
+        return ResponseEntity.ok(ApiResponse.success(PageResponse.from(
+                moderationService.getMyReports(boundPageable(pageable)))));
     }
 
     /** Admin-only — see ModerationService.requireAdmin(). */

@@ -36,6 +36,15 @@ class CreateOuting(Dto):
     invitee_ids: list[Identifier] = Field(min_length=1)
 
 
+class AddInvitees(Dto):
+    invitee_ids: list[Identifier] = Field(min_length=1)
+
+
+class ParticipantStatus(Dto):
+    user_id: str
+    status: MemberStatus
+
+
 class JoinOuting(Dto):
     status: Literal["joined", "declined", "withdrawn"]
     use_taste_profile: bool | None = None
@@ -111,11 +120,14 @@ class OutingView(Dto):
     creator_id: str
     criteria: Criteria
     created_at: datetime
+    cancelled: bool = False
+    cancelled_at: datetime | None = None
     member_status: MemberStatus
     use_taste_profile: bool
     preferences: list[str]
     invited_count: int
     joined_count: int
     consented_count: int
+    participants: list[ParticipantStatus] = Field(default_factory=list)
     round: RoundView | None
     shortage: str | None

@@ -8,22 +8,27 @@ import com.socialapp.media.dto.MediaFileResponse;
 import com.socialapp.media.dto.UploadResponse;
 import com.socialapp.media.entity.MediaFile;
 import com.socialapp.media.entity.MediaPurpose;
+import com.socialapp.media.privatecontent.ChatMediaAccessClient;
+import com.socialapp.media.privatecontent.PostMediaAccessClient;
 import com.socialapp.media.repository.MediaFileRepository;
 import com.socialapp.media.storage.ObjectStorageClient;
-import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 
+import java.io.IOException;
 import java.io.InputStream;
 import java.time.Instant;
 import java.util.EnumSet;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
+@Slf4j
 @Service
-@RequiredArgsConstructor
 public class MediaService {
 
     // Content-type whitelist — the servlet-level max-file-size config only bounds
@@ -69,7 +74,27 @@ public class MediaService {
 
     private final ObjectStorageClient objectStorageClient;
     private final MediaFileRepository mediaFileRepository;
-    private final com.socialapp.media.privatecontent.PostMediaAccessClient postAccess;
+    private final PostMediaAccessClient postAccess;
+    private final ChatMediaAccessClient chatAccess;
+
+    public MediaService(
+            ObjectStorageClient objectStorageClient,
+            MediaFileRepository mediaFileRepository,
+            PostMediaAccessClient postAccess) {
+        this(objectStorageClient, mediaFileRepository, postAccess, null);
+    }
+
+    @Autowired
+    public MediaService(
+            ObjectStorageClient objectStorageClient,
+            MediaFileRepository mediaFileRepository,
+            PostMediaAccessClient postAccess,
+            ChatMediaAccessClient chatAccess) {
+        this.objectStorageClient = objectStorageClient;
+        this.mediaFileRepository = mediaFileRepository;
+        this.postAccess = postAccess;
+        this.chatAccess = chatAccess;
+    }
 
     @Value("${media.private-bucket:}")
     private String privateBucket = "";
@@ -91,17 +116,23 @@ public class MediaService {
         MediaPurpose purpose = parsePurpose(purposeRaw);
         validateFile(file, purpose);
 
-        boolean protectedPost = purpose == MediaPurpose.POST;
-        if (protectedPost && (privateBucket.isBlank() || privateBucket.equals(bucket))) {
+        boolean protectedMedia = isPrivatePurpose(purpose);
+        if (protectedMedia && (privateBucket.isBlank() || privateBucket.equals(bucket))) {
             throw new com.socialapp.common.exception.ApiException(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,
-                    "Private storage for Post media is not configured");
+                    "Private storage for " + purpose + " media is not configured");
         }
         String id = UUID.randomUUID().toString();
-        String targetBucket = protectedPost ? privateBucket : bucket;
-        // Post media URLs travel with the Post to every reader, so neither the URL nor the
-        // private object key carries the uploader's ID or original filename.
-        String objectKey = protectedPost ? privateObjectKey(id)
-                : "%s/%s/%s-%s".formatted(purpose.name(), currentUserId, UUID.randomUUID(), sanitize(file.getOriginalFilename()));
+        String targetBucket = protectedMedia ? privateBucket : bucket;
+        // Post and Chat media are stored in the private bucket with opaque keys that carry
+        // neither the uploader's ID nor the original filename.
+        String objectKey;
+        if (purpose == MediaPurpose.POST) {
+            objectKey = privateObjectKey(id);
+        } else if (purpose == MediaPurpose.CHAT) {
+            objectKey = privateChatObjectKey(id, file.getContentType());
+        } else {
+            objectKey = "%s/%s/%s-%s".formatted(purpose.name(), currentUserId, UUID.randomUUID(), sanitize(file.getOriginalFilename()));
+        }
 
         try (InputStream inputStream = file.getInputStream()) {
             objectStorageClient.putObject(targetBucket, objectKey, inputStream, file.getSize(), file.getContentType());
@@ -109,12 +140,12 @@ public class MediaService {
             throw new BadRequestException("Failed to upload file");
         }
 
-        String url = protectedPost ? privateContentUrl(id, file.getContentType())
+        String url = protectedMedia ? privateContentUrl(id, file.getContentType())
                 : publicEndpoint + "/" + bucket + "/" + objectKey;
 
         MediaFile mediaFile = MediaFile.builder()
                 .id(id)
-                .storageBucket(protectedPost ? targetBucket : null)
+                .storageBucket(protectedMedia ? targetBucket : null)
                 .ownerId(currentUserId)
                 .objectKey(objectKey)
                 .url(url)
@@ -150,10 +181,10 @@ public class MediaService {
         String viewer = com.socialapp.common.security.CurrentUserContext.getUserId();
         // Existing internal Feign callers read metadata without a viewer on the loopback network.
         // The public gateway always authenticates /api/media and injects viewer identity.
-        // This exception never returns bytes, object keys or a storage URL for new Post media.
-        if (file.getPurpose() != MediaPurpose.POST || viewer == null) return MediaFileResponse.from(file);
+        // This exception never returns bytes, object keys or a storage URL for private media.
+        if (!isPrivatePurpose(file.getPurpose()) || viewer == null) return MediaFileResponse.from(file);
         authorize(file, viewer);
-        // A reader of the Post learns who wrote it from the Post itself, under the Post's own
+        // A reader of the Post/Chat learns who sent it from the Post/Chat itself, under its own
         // rules. Media metadata never adds the uploader's ID on top of that.
         return viewer.equals(file.getOwnerId()) ? MediaFileResponse.from(file) : MediaFileResponse.withoutOwner(file);
     }
@@ -162,11 +193,15 @@ public class MediaService {
 
     public Content content(String id, String viewerId) {
         MediaFile file = mediaFileRepository.findById(id).orElseThrow(MediaService::notFound);
-        if (file.getPurpose() != MediaPurpose.POST || privateBucket.isBlank() || !privateBucket.equals(file.getStorageBucket()))
+        if (!isPrivatePurpose(file.getPurpose()) || privateBucket.isBlank() || !privateBucket.equals(file.getStorageBucket()))
             throw notFound();
         authorize(file, viewerId);
         try { return new Content(objectStorageClient.getObject(file.getStorageBucket(),file.getObjectKey()),file.getContentType(),file.getSizeBytes()); }
         catch (Exception ex) { throw new com.socialapp.common.exception.ApiException(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,"Media is temporarily unavailable"); }
+    }
+
+    private static boolean isPrivatePurpose(MediaPurpose purpose) {
+        return purpose == MediaPurpose.POST || purpose == MediaPurpose.CHAT;
     }
 
     /** Private object key of a Post media file; derived from the media ID only. */
@@ -174,7 +209,12 @@ public class MediaService {
         return MediaPurpose.POST.name() + "/" + mediaId;
     }
 
-    /** Canonical API URL of a Post media file; the file name is fixed by content type, never user input. */
+    /** Opaque private object key of a Chat media file; never carries uploader ID or original filename. */
+    public static String privateChatObjectKey(String mediaId, String contentType) {
+        return MediaPurpose.CHAT.name() + "/" + mediaId + extension(contentType);
+    }
+
+    /** Canonical API URL of a private media file; the file name is fixed by content type, never user input. */
     public static String privateContentUrl(String mediaId, String contentType) {
         return "/api/media/" + mediaId + "/content/media" + extension(contentType);
     }
@@ -188,6 +228,20 @@ public class MediaService {
             case "video/mp4" -> ".mp4";
             case "video/webm" -> ".webm";
             case "video/quicktime" -> ".mov";
+            case "audio/webm" -> ".webm";
+            case "audio/ogg" -> ".ogg";
+            case "audio/mpeg" -> ".mp3";
+            case "audio/mp4" -> ".m4a";
+            case "audio/wav", "audio/x-wav" -> ".wav";
+            case "application/pdf" -> ".pdf";
+            case "application/msword" -> ".doc";
+            case "application/vnd.openxmlformats-officedocument.wordprocessingml.document" -> ".docx";
+            case "application/vnd.ms-excel" -> ".xls";
+            case "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" -> ".xlsx";
+            case "application/vnd.ms-powerpoint" -> ".ppt";
+            case "application/vnd.openxmlformats-officedocument.presentationml.presentation" -> ".pptx";
+            case "application/zip", "application/x-zip-compressed" -> ".zip";
+            case "text/plain" -> ".txt";
             default -> "";
         };
     }
@@ -201,6 +255,21 @@ public class MediaService {
     private void authorize(MediaFile file, String viewerId) {
         String effectiveViewer = viewerId == null ? "" : viewerId.trim();
         if (!effectiveViewer.isEmpty() && effectiveViewer.equals(file.getOwnerId())) return;
+        if (file.getPurpose() == MediaPurpose.CHAT) {
+            if (effectiveViewer.isEmpty() || chatAccess == null) {
+                throw notFound();
+            }
+            boolean allowed;
+            try {
+                Map<String, Object> response = chatAccess.checkAccess(file.getId(), effectiveViewer);
+                allowed = response != null && Boolean.TRUE.equals(response.get("allowed"));
+            } catch (RuntimeException ex) {
+                log.warn("Chat media access verification failed for mediaId={}; failing closed", file.getId(), ex);
+                throw notFound();
+            }
+            if (allowed) return;
+            throw notFound();
+        }
         boolean allowed;
         try {
             allowed = postAccess.canRead(file.getUrl(), file.getOwnerId(), effectiveViewer);
@@ -261,6 +330,53 @@ public class MediaService {
                 throw new BadRequestException(purpose + " image must be 10MB or smaller");
             }
         }
+        if (isImage) {
+            validateImageMagicBytes(file, contentType);
+        }
+    }
+
+    private void validateImageMagicBytes(MultipartFile file, String contentType) {
+        byte[] header = new byte[12];
+        int readTotal = 0;
+        try (InputStream in = file.getInputStream()) {
+            while (readTotal < header.length) {
+                int read = in.read(header, readTotal, header.length - readTotal);
+                if (read < 0) {
+                    break;
+                }
+                readTotal += read;
+            }
+        } catch (IOException ex) {
+            throw new BadRequestException("Could not inspect uploaded image content");
+        }
+        if (!matchesImageMagicBytes(header, readTotal, contentType)) {
+            throw new BadRequestException("File content does not match declared image type: " + contentType);
+        }
+    }
+
+    private static boolean matchesImageMagicBytes(byte[] bytes, int length, String contentType) {
+        return switch (contentType) {
+            case "image/png" -> length >= 8
+                    && (bytes[0] & 0xFF) == 0x89
+                    && bytes[1] == 0x50
+                    && bytes[2] == 0x4E
+                    && bytes[3] == 0x47
+                    && bytes[4] == 0x0D
+                    && bytes[5] == 0x0A
+                    && bytes[6] == 0x1A
+                    && bytes[7] == 0x0A;
+            case "image/jpeg" -> length >= 3
+                    && (bytes[0] & 0xFF) == 0xFF
+                    && (bytes[1] & 0xFF) == 0xD8
+                    && (bytes[2] & 0xFF) == 0xFF;
+            case "image/gif" -> length >= 6
+                    && bytes[0] == 'G' && bytes[1] == 'I' && bytes[2] == 'F' && bytes[3] == '8'
+                    && (bytes[4] == '7' || bytes[4] == '9') && bytes[5] == 'a';
+            case "image/webp" -> length >= 12
+                    && bytes[0] == 'R' && bytes[1] == 'I' && bytes[2] == 'F' && bytes[3] == 'F'
+                    && bytes[8] == 'W' && bytes[9] == 'E' && bytes[10] == 'B' && bytes[11] == 'P';
+            default -> false;
+        };
     }
 
     private String sanitize(String filename) {

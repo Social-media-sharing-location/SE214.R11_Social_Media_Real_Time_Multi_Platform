@@ -38,6 +38,7 @@ class GroupOuting(Base):
     revision: Mapped[int]
     round_number: Mapped[int]
     shortage: Mapped[str | None] = mapped_column(String(600))
+    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, default=None)
 
 
 class OutingMember(Base):

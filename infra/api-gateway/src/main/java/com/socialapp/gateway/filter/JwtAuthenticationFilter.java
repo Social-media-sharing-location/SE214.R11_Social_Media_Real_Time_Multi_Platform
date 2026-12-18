@@ -35,7 +35,8 @@ public class JwtAuthenticationFilter implements GlobalFilter, Ordered {
             "/api/auth/refresh",
             "/api/auth/password-reset/request",
             "/api/auth/password-reset/confirm",
-            "/actuator/**",
+            "/actuator/health",
+            "/actuator/info",
             "/eureka/**",
             // Aggregated Swagger UI (see application.yml's springdoc.swagger-ui.urls)
             // and the per-service /docs/**/v3/api-docs routes it fetches from.
@@ -44,6 +45,13 @@ public class JwtAuthenticationFilter implements GlobalFilter, Ordered {
             "/webjars/**",
             "/v3/api-docs/**",
             "/docs/**"
+    );
+
+    private static final List<String> WEBSOCKET_QUERY_TOKEN_PATTERNS = List.of(
+            "/ws",
+            "/ws/**",
+            "/ws-notifications",
+            "/ws-notifications/**"
     );
 
     private final JwtTokenProvider jwtTokenProvider;
@@ -69,6 +77,12 @@ public class JwtAuthenticationFilter implements GlobalFilter, Ordered {
 
         if (isPublic(path) || HttpMethod.OPTIONS.equals(request.getMethod())) {
             return chain.filter(exchange);
+        }
+
+        // ?token= query parameter is permitted strictly on WebSocket upgrade/SockJS routes.
+        // Reject it on REST endpoints so access tokens never leak via URLs/logs/referers.
+        if (!isWebSocketPath(path) && request.getQueryParams().containsKey("token")) {
+            return unauthorized(exchange);
         }
 
         boolean placeRead = HttpMethod.GET.equals(request.getMethod())
@@ -97,7 +111,7 @@ public class JwtAuthenticationFilter implements GlobalFilter, Ordered {
         }
 
         // Optional reads use the header only, not the WS query-token fallback.
-        String token = optionalRead ? bearerToken(request) : resolveToken(request);
+        String token = optionalRead ? bearerToken(request) : resolveToken(request, path);
         if (token == null || !jwtTokenProvider.validateAccessToken(token)) {
             return unauthorized(exchange);
         }
@@ -120,16 +134,23 @@ public class JwtAuthenticationFilter implements GlobalFilter, Ordered {
         return PUBLIC_PATTERNS.stream().anyMatch(pattern -> pathMatcher.match(pattern, path));
     }
 
+    private boolean isWebSocketPath(String path) {
+        return WEBSOCKET_QUERY_TOKEN_PATTERNS.stream().anyMatch(pattern -> pathMatcher.match(pattern, path));
+    }
+
     private String bearerToken(ServerHttpRequest request) {
         String header = request.getHeaders().getFirst(HttpHeaders.AUTHORIZATION);
         return header != null && header.startsWith("Bearer ") ? header.substring(7) : null;
     }
 
-    private String resolveToken(ServerHttpRequest request) {
+    private String resolveToken(ServerHttpRequest request, String path) {
         String bearer = bearerToken(request);
         if (bearer != null) return bearer;
+        if (!isWebSocketPath(path)) {
+            return null;
+        }
         // WebSocket clients (browser STOMP/SockJS) cannot always set custom headers on
-        // the upgrade request, so allow the token as a query parameter too.
+        // the upgrade request, so allow the token as a query parameter on WS routes only.
         List<String> tokenParam = request.getQueryParams().get("token");
         if (tokenParam != null && !tokenParam.isEmpty()) {
             return tokenParam.get(0);
