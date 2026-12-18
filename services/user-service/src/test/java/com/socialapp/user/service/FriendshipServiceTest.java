@@ -240,6 +240,19 @@ class FriendshipServiceTest {
                 .isInstanceOf(UnauthorizedException.class);
     }
 
+    @Test
+    void accept_alreadyAccepted_throwsConflictAndDoesNotReSaveOrRepublish() {
+        Friendship accepted = friendship("f-1", "user-1", "user-2", FriendshipStatus.ACCEPTED);
+        when(friendshipRepository.findById("f-1")).thenReturn(Optional.of(accepted));
+
+        assertThatThrownBy(() -> friendshipService.accept("user-2", "f-1"))
+                .isInstanceOf(ConflictException.class);
+
+        verify(friendshipRepository, never()).save(any());
+        verify(kafkaTemplate, never()).send(anyString(), any());
+        verify(followService, never()).autoFollowBothDirections(anyString(), anyString());
+    }
+
     // ---- decline ----
 
     @Test
@@ -293,6 +306,18 @@ class FriendshipServiceTest {
     void decline_notAuthenticated_throwsUnauthorized() {
         assertThatThrownBy(() -> friendshipService.decline(null, "f-1"))
                 .isInstanceOf(UnauthorizedException.class);
+    }
+
+    @Test
+    void decline_alreadyAccepted_throwsConflictWithoutDeletingOrPublishing() {
+        Friendship accepted = friendship("f-1", "user-1", "user-2", FriendshipStatus.ACCEPTED);
+        when(friendshipRepository.findById("f-1")).thenReturn(Optional.of(accepted));
+
+        assertThatThrownBy(() -> friendshipService.decline("user-2", "f-1"))
+                .isInstanceOf(ConflictException.class);
+
+        verify(friendshipRepository, never()).delete(any(Friendship.class));
+        verify(kafkaTemplate, never()).send(anyString(), any());
     }
 
     // ---- removeFriend ----

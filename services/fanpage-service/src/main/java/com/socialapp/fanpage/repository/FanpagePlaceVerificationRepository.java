@@ -33,4 +33,6 @@ public interface FanpagePlaceVerificationRepository extends JpaRepository<Fanpag
     Page<FanpagePlaceVerification> findByFanpageId(String fanpageId, Pageable pageable);
 
     Page<FanpagePlaceVerification> findByApplicantId(String applicantId, Pageable pageable);
+
+    void deleteByFanpageId(String fanpageId);
 }

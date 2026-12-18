@@ -15,6 +15,7 @@ import com.socialapp.common.exception.ResourceNotFoundException;
 import com.socialapp.common.exception.ServiceUnavailableException;
 import com.socialapp.common.exception.UnauthorizedException;
 import com.socialapp.common.security.CurrentUserContext;
+import com.socialapp.fanpage.client.FanpageMediaClient;
 import com.socialapp.fanpage.client.PlaceClient;
 import com.socialapp.fanpage.dto.EvidenceItem;
 import com.socialapp.fanpage.dto.FanpagePlaceMergeResult;
@@ -44,14 +45,22 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 
 @Service
 @RequiredArgsConstructor
 @Slf4j
 public class FanpageVerificationService {
+
+    private static final Set<String> IMAGE_CONTENT_TYPES = Set.of(
+            "image/jpeg", "image/png", "image/gif", "image/webp"
+    );
 
     private final FanpageRepository fanpageRepository;
     private final PageAdminRepository pageAdminRepository;
@@ -60,6 +69,7 @@ public class FanpageVerificationService {
     private final FanpageDeclaredAmenityRepository declaredAmenityRepository;
     private final FanpagePromotionRepository promotionRepository;
     private final PlaceClient placeClient;
+    private final FanpageMediaClient mediaClient;
     private final JdbcTemplate jdbcTemplate;
     private final EntityManager entityManager;
     private final KafkaTemplate<String, Object> kafkaTemplate;
@@ -122,17 +132,24 @@ public class FanpageVerificationService {
             throw new ConflictException("A pending verification already exists for this page and place");
         }
 
-        // 6. Check if page is already official for this place
-        if (page.isVerified() && request.placeId().equals(page.getOfficialPlaceId())) {
-            throw new ConflictException("This fanpage is already the official representative of this place");
+        // 6. Enforce 1:1 Official Fanpage <-> Place invariant (#229)
+        if (page.isVerified()) {
+            if (request.placeId().equals(page.getOfficialPlaceId())) {
+                throw new ConflictException("This fanpage is already the official representative of this place");
+            }
+            throw new ConflictException("FANPAGE_ALREADY_VERIFIED",
+                    "This fanpage is already verified as the official representative of another place");
         }
+
+        // 7. Verify each evidence media item exists, is a valid image, and belongs to applicant or a page manager (#229)
+        List<String> verifiedMediaIds = verifyEvidenceMediaIds(mediaIds, page.getId(), userId);
 
         FanpagePlaceVerification verification = FanpagePlaceVerification.builder()
                 .fanpageId(page.getId())
                 .placeId(request.placeId())
                 .applicantId(userId)
                 .status(VerificationStatus.PENDING)
-                .evidenceMediaIds(mediaIds)
+                .evidenceMediaIds(verifiedMediaIds)
                 .businessCategory(request.businessCategory() != null && !request.businessCategory().isBlank() ? request.businessCategory() : effectiveCategory)
                 .businessRegistration(request.businessRegistration())
                 .contactPhone(request.contactPhone())
@@ -211,6 +228,17 @@ public class FanpageVerificationService {
 
             Fanpage page = fanpageRepository.findById(verification.getFanpageId())
                     .orElseThrow(() -> new ResourceNotFoundException("Fanpage not found: " + verification.getFanpageId()));
+
+            // #229: Enforce 1:1 invariant — a Fanpage already verified for another Place cannot be re-verified here.
+            if (page.isVerified() && !verification.getPlaceId().equals(page.getOfficialPlaceId())) {
+                verification.setStatus(VerificationStatus.CONFLICT);
+                verification.setRejectionReason("Fanpage is already verified as the official representative of another place. Conflict flagged.");
+                verification.setReviewedBy(adminId);
+                verification.setReviewedAt(now);
+                verificationRepository.save(verification);
+                throw new ConflictException("FANPAGE_ALREADY_VERIFIED",
+                        "FANPAGE_PLACE_CONFLICT: Fanpage is already verified as the official representative of another place");
+            }
 
             // The takeover moment is taken after the lock and the Place check, so REVIEWs published while
             // those ran still count as earlier than the takeover.
@@ -349,7 +377,75 @@ public class FanpageVerificationService {
         if (placeId == null || placeId.isBlank()) return Optional.empty();
         return verificationRepository.findByPlaceIdAndStatus(placeId, VerificationStatus.APPROVED)
                 .flatMap(v -> fanpageRepository.findById(v.getFanpageId()))
-                .filter(Fanpage::isVerified);
+                .filter(p -> p.isVerified() && placeId.equals(p.getOfficialPlaceId()));
+    }
+
+    private List<String> verifyEvidenceMediaIds(List<String> rawMediaIds, String pageId, String applicantId) {
+        LinkedHashSet<String> normalized = new LinkedHashSet<>();
+        for (String rawId : rawMediaIds) {
+            if (rawId == null || rawId.isBlank()) {
+                throw new BadRequestException("Evidence media ID must not be blank");
+            }
+            normalized.add(rawId.trim());
+        }
+        if (normalized.isEmpty()) {
+            throw new BadRequestException("Evidence media files are required for place verification");
+        }
+        for (String mediaId : normalized) {
+            FanpageMediaClient.Media media = fetchEvidenceMediaOrThrow(mediaId);
+            String mime = normalizeContentType(media.contentType());
+            if (!IMAGE_CONTENT_TYPES.contains(mime)) {
+                throw new BadRequestException("Evidence media must be a valid JPEG, PNG, GIF, or WebP image: " + mediaId);
+            }
+            String ownerId = media.ownerId();
+            if (ownerId == null || ownerId.isBlank()
+                    || (!applicantId.equals(ownerId) && !isPageManager(pageId, ownerId))) {
+                throw new ForbiddenException("Evidence media must belong to the applicant or a manager of this fanpage");
+            }
+        }
+        return new ArrayList<>(normalized);
+    }
+
+    private FanpageMediaClient.Media fetchEvidenceMediaOrThrow(String mediaId) {
+        try {
+            ApiResponse<FanpageMediaClient.Media> response = mediaClient.get(mediaId);
+            FanpageMediaClient.Media media = response != null && response.success() ? response.data() : null;
+            if (media == null || !mediaId.equals(media.id())) {
+                throw new BadRequestException("Evidence media not found: " + mediaId);
+            }
+            return media;
+        } catch (BadRequestException ex) {
+            throw ex;
+        } catch (Exception ex) {
+            var seen = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<Throwable, Boolean>());
+            for (Throwable cause = ex; cause != null && seen.add(cause); cause = cause.getCause()) {
+                if (cause instanceof FeignException.NotFound || (cause instanceof FeignException feign && feign.status() == 404)) {
+                    throw new BadRequestException("Evidence media not found: " + mediaId);
+                }
+            }
+            log.error("Media lookup error for evidence {}: {}", mediaId, ex.getMessage(), ex);
+            throw new ServiceUnavailableException("Cannot verify evidence media: Media service is temporarily unavailable");
+        }
+    }
+
+    private boolean isPageManager(String pageId, String userId) {
+        if (userId == null || userId.isBlank()) {
+            return false;
+        }
+        return pageAdminRepository.findByPageIdAndUserId(pageId, userId)
+                .map(admin -> admin.getRole() == AdminRole.OWNER
+                        || admin.getRole() == AdminRole.ADMIN
+                        || admin.getRole() == AdminRole.EDITOR)
+                .orElse(false);
+    }
+
+    private static String normalizeContentType(String contentType) {
+        if (contentType == null) {
+            return "";
+        }
+        int semi = contentType.indexOf(';');
+        String base = semi >= 0 ? contentType.substring(0, semi) : contentType;
+        return base.trim().toLowerCase(Locale.ROOT);
     }
 
     /**

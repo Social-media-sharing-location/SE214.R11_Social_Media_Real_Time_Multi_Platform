@@ -2,10 +2,12 @@ package com.socialapp.user.controller;
 
 import com.socialapp.user.entity.UserProfile;
 import com.socialapp.user.repository.UserProfileRepository;
+import io.swagger.v3.oas.annotations.Hidden;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
@@ -38,5 +40,23 @@ class InternalUserProfileControllerTest {
         UserProfileRepository repo = mock(UserProfileRepository.class);
         InternalUserProfileController controller = new InternalUserProfileController(repo);
         assertThat(controller.displayNames("  ,  ")).isEmpty();
+    }
+
+    @Test
+    void readReceiptsReturnsStoredPreferenceOrDefaultsToTrue() {
+        UserProfileRepository repo = mock(UserProfileRepository.class);
+        when(repo.findById("u-off")).thenReturn(Optional.of(
+                UserProfile.builder().id("u-off").fullName("Off").readReceiptsEnabled(false).build()));
+        when(repo.findById("u-missing")).thenReturn(Optional.empty());
+
+        InternalUserProfileController controller = new InternalUserProfileController(repo);
+        assertThat(controller.readReceipts("u-off")).containsEntry("readReceiptsEnabled", false);
+        assertThat(controller.readReceipts("u-missing")).containsEntry("readReceiptsEnabled", true);
+    }
+
+    @Test
+    void internalControllersAreHiddenFromOpenApi() {
+        assertThat(InternalUserProfileController.class.isAnnotationPresent(Hidden.class)).isTrue();
+        assertThat(InternalRelationshipController.class.isAnnotationPresent(Hidden.class)).isTrue();
     }
 }

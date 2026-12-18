@@ -158,6 +158,26 @@ class DirectChatAccessTest {
         assertThatThrownBy(() -> access.requireCanSend(group, "s")).isInstanceOf(ServiceUnavailableException.class);
     }
 
+    @Test
+    void presenceBlockCheckFailsClosedAndReadReceiptsCheckFailsSafe() {
+        when(relationships.get("alice", "blocked")).thenReturn(new Relationship(true, false));
+        when(relationships.get("alice", "friend")).thenReturn(new Relationship(false, true));
+        when(relationships.get("alice", "down")).thenThrow(new RuntimeException("user-service down"));
+
+        assertThat(access.isBlockedOrUnavailable("alice", "blocked")).isTrue();
+        assertThat(access.isBlockedOrUnavailable("alice", "friend")).isFalse();
+        assertThat(access.isBlockedOrUnavailable("alice", "down")).isTrue();
+        assertThat(access.isBlockedOrUnavailable("alice", "alice")).isFalse();
+
+        when(relationships.readReceipts("alice-off")).thenReturn(new UserRelationshipClient.ReadReceipts(false));
+        when(relationships.readReceipts("alice-on")).thenReturn(new UserRelationshipClient.ReadReceipts(true));
+        when(relationships.readReceipts("alice-err")).thenThrow(new RuntimeException("user-service down"));
+
+        assertThat(access.isReadReceiptsEnabled("alice-off")).isFalse();
+        assertThat(access.isReadReceiptsEnabled("alice-on")).isTrue();
+        assertThat(access.isReadReceiptsEnabled("alice-err")).isTrue();
+    }
+
     private static Conversation group() {
         return Conversation.builder()
                 .id("g")

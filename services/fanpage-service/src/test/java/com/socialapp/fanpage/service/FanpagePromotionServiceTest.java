@@ -120,7 +120,7 @@ class FanpagePromotionServiceTest {
                 ApiResponse.success(new PlaceClient.PlaceDto("place-1", "Cafe Sai Gon", "cat-cafe", "ACTIVE")));
 
         when(mediaClient.get("img-1")).thenReturn(
-                ApiResponse.success(new FanpageMediaClient.Media("img-1", "owner-1", "/api/media/img-1/content/banner.jpg", "image/jpeg")));
+                ApiResponse.success(new FanpageMediaClient.Media("img-1", "owner-1", "/api/media/img-1/content/banner.jpg", "image/jpeg", "PAGE")));
         when(mediaClient.get("vid-1")).thenReturn(
                 ApiResponse.success(new FanpageMediaClient.Media("vid-1", "owner-1", "/api/media/vid-1/content/clip.mp4", "video/mp4")));
 
@@ -604,5 +604,53 @@ class FanpagePromotionServiceTest {
                 """);
         assertThat(updatedCustom.eventEndAt()).isEqualTo(Instant.parse("2026-12-05T22:00:00Z"));
         assertThat(updatedCustom.endAt()).isEqualTo(Instant.parse("2026-12-10T12:00:00Z"));
+    }
+
+    @Test
+    void createPromotion_colleagueMediaRequiresPagePurpose_ownMediaAlwaysAllowed() {
+        when(mediaClient.get("colleague-page-img")).thenReturn(ApiResponse.success(
+                new FanpageMediaClient.Media("colleague-page-img", "admin-1", "/api/media/colleague-page-img/content/p.jpg", "image/jpeg", "PAGE")));
+        when(mediaClient.get("colleague-chat-img")).thenReturn(ApiResponse.success(
+                new FanpageMediaClient.Media("colleague-chat-img", "admin-1", "/api/media/colleague-chat-img/content/c.jpg", "image/jpeg", "CHAT")));
+        when(mediaClient.get("colleague-null-purpose")).thenReturn(ApiResponse.success(
+                new FanpageMediaClient.Media("colleague-null-purpose", "admin-1", "/api/media/colleague-null-purpose/content/n.jpg", "image/jpeg", null)));
+
+        CurrentUserContext.setForTests("owner-1", List.of("USER"));
+
+        // Colleague manager's CHAT media -> 403 FORBIDDEN
+        assertThatThrownBy(() -> service.createPromotion("fp-1", """
+                {
+                  "type": "PROMOTION",
+                  "title": "Leak Attempt",
+                  "summary": "Trying to attach colleague CHAT photo",
+                  "mediaIds": ["colleague-chat-img"]
+                }
+                """, null))
+                .isInstanceOf(FanpageProfileException.class)
+                .satisfies(ex -> assertThat(((FanpageProfileException) ex).getStatus()).isEqualTo(HttpStatus.FORBIDDEN));
+
+        // Colleague manager's media with null/unknown purpose -> 403 FORBIDDEN
+        assertThatThrownBy(() -> service.createPromotion("fp-1", """
+                {
+                  "type": "PROMOTION",
+                  "title": "Null Purpose",
+                  "summary": "Missing PAGE purpose",
+                  "mediaIds": ["colleague-null-purpose"]
+                }
+                """, null))
+                .isInstanceOf(FanpageProfileException.class)
+                .satisfies(ex -> assertThat(((FanpageProfileException) ex).getStatus()).isEqualTo(HttpStatus.FORBIDDEN));
+
+        // Colleague manager's PAGE-purposed media -> ALLOWED
+        FanpagePromotionResponse ok = service.createPromotion("fp-1", """
+                {
+                  "type": "PROMOTION",
+                  "title": "Shared Banner",
+                  "summary": "Uploaded with PAGE purpose",
+                  "mediaIds": ["colleague-page-img"]
+                }
+                """, null);
+        assertThat(ok.media()).hasSize(1);
+        assertThat(ok.media().get(0).mediaId()).isEqualTo("colleague-page-img");
     }
 }
