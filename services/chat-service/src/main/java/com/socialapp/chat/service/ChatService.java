@@ -3,10 +3,14 @@ package com.socialapp.chat.service;
 import com.socialapp.chat.document.Conversation;
 import com.socialapp.chat.document.ConversationType;
 import com.socialapp.chat.document.Message;
+import com.socialapp.chat.dto.ConversationSummaryDto;
 import com.socialapp.chat.repository.ConversationRepository;
 import com.socialapp.chat.repository.MessageRepository;
+import com.socialapp.common.exception.BadRequestException;
 import com.socialapp.common.exception.ForbiddenException;
 import com.socialapp.common.exception.ResourceNotFoundException;
+import com.socialapp.common.exception.ServiceUnavailableException;
+import com.socialapp.common.exception.UnauthorizedException;
 import com.socialapp.common.security.CurrentUserContext;
 import lombok.RequiredArgsConstructor;
 import org.springframework.dao.DuplicateKeyException;
@@ -29,6 +33,9 @@ import java.util.Set;
 @RequiredArgsConstructor
 public class ChatService {
 
+    public static final int MAX_PRESENCE_BATCH_SIZE = 100;
+    public static final String RECALLED_MESSAGE_PREVIEW = "Tin nhắn đã được thu hồi";
+
     private final ConversationRepository conversationRepository;
     private final MessageRepository messageRepository;
     private final StringRedisTemplate redisTemplate;
@@ -43,11 +50,21 @@ public class ChatService {
      */
     public Conversation createConversation(List<String> participantIds) {
         String currentUserId = CurrentUserContext.getUserId();
+        if (currentUserId == null || currentUserId.isBlank()) {
+            throw new UnauthorizedException("Authentication required");
+        }
         Set<String> distinct = new LinkedHashSet<>();
         if (participantIds != null) {
-            participantIds.stream().filter(id -> id != null && !id.isBlank()).forEach(distinct::add);
+            participantIds.stream()
+                    .filter(id -> id != null && !id.isBlank())
+                    .map(String::trim)
+                    .forEach(distinct::add);
         }
-        distinct.add(currentUserId);
+        distinct.add(currentUserId.trim());
+
+        if (distinct.size() < 2) {
+            throw new BadRequestException("A conversation requires at least one other participant");
+        }
 
         if (distinct.size() == 2) {
             String otherId = distinct.stream().filter(id -> !id.equals(currentUserId)).findFirst().orElseThrow();
@@ -130,20 +147,43 @@ public class ChatService {
         }
     }
 
-    public List<Conversation> getConversations(String userId) {
-        return newestFirst(conversationRepository.findByParticipantIdsContaining(userId));
+    public List<ConversationSummaryDto> getConversations(String userId) {
+        return toSummaries(newestFirst(conversationRepository.findByParticipantIdsContaining(userId)), userId);
     }
 
     /** SE214-44: a Fanpage's inbox, for its current managers only. */
-    public List<Conversation> getFanpageConversations(String fanpageId, String userId) {
+    public List<ConversationSummaryDto> getFanpageConversations(String fanpageId, String userId) {
         access.requireFanpageSender(fanpageId, userId);
-        return newestFirst(conversationRepository.findByFanpageIdAndParticipantIdsContaining(fanpageId, fanpageId));
+        return toSummaries(
+                newestFirst(conversationRepository.findByFanpageIdAndParticipantIdsContaining(fanpageId, fanpageId)),
+                fanpageId);
+    }
+
+    private List<ConversationSummaryDto> toSummaries(List<Conversation> conversations, String viewerIdentity) {
+        List<ConversationSummaryDto> summaries = new ArrayList<>(conversations.size());
+        for (Conversation conversation : conversations) {
+            long unread = countUnreadForViewer(conversation, viewerIdentity);
+            summaries.add(ConversationSummaryDto.from(conversation, unread));
+        }
+        return summaries;
+    }
+
+    private long countUnreadForViewer(Conversation conversation, String viewerIdentity) {
+        if (conversation == null || conversation.getId() == null || viewerIdentity == null || viewerIdentity.isBlank()) {
+            return 0L;
+        }
+        Instant localReadAt = conversation.lastReadAtFor(viewerIdentity);
+        if (localReadAt != null) {
+            return messageRepository.countUnreadAfter(conversation.getId(), viewerIdentity, localReadAt);
+        }
+        return messageRepository.countUnread(conversation.getId(), viewerIdentity);
     }
 
     private static List<Conversation> newestFirst(List<Conversation> found) {
         List<Conversation> conversations = new ArrayList<>(found);
         conversations.sort(Comparator.comparing(
-                (Conversation c) -> c.getLastMessageAt() != null ? c.getLastMessageAt() : c.getCreatedAt())
+                (Conversation c) -> c.getLastMessageAt() != null ? c.getLastMessageAt() : c.getCreatedAt(),
+                Comparator.nullsLast(Comparator.naturalOrder()))
                 .reversed());
         return conversations;
     }
@@ -153,27 +193,144 @@ public class ChatService {
         return messageRepository.findByConversationIdOrderBySentAtDesc(conversationId, pageable);
     }
 
-    /** A manager marks a Fanpage conversation read as the Fanpage, so readBy never names them. */
+    /**
+     * A manager marks a Fanpage conversation read as the Fanpage, so readBy never names them.
+     * C-12: Personal users with {@code readReceiptsEnabled == false} keep their local unread watermark
+     * updated without writing themselves into public {@code Message.readBy}.
+     */
     public void markRead(String conversationId, String userId) {
-        String reader = access.requireMember(getConversationOrThrow(conversationId), userId);
-        List<Message> messages = messageRepository.findByConversationId(conversationId);
-        for (Message message : messages) {
-            if (message.getReadBy().add(reader)) {
-                messageRepository.save(message);
+        Conversation conversation = getConversationOrThrow(conversationId);
+        String reader = access.requireMember(conversation, userId);
+        boolean publishReceipt = !reader.equals(userId) || access.isReadReceiptsEnabled(userId);
+        if (publishReceipt) {
+            List<Message> messages = messageRepository.findByConversationId(conversationId);
+            for (Message message : messages) {
+                if (message.getReadBy().add(reader)) {
+                    messageRepository.save(message);
+                }
             }
+        }
+        Instant now = Instant.now();
+        Instant readAt = conversation.getLastMessageAt() != null && conversation.getLastMessageAt().isAfter(now)
+                ? conversation.getLastMessageAt()
+                : now;
+        if (conversation.recordLocalRead(reader, readAt)) {
+            conversationRepository.save(conversation);
         }
     }
 
     public boolean isOnline(String userId) {
-        return Boolean.TRUE.equals(redisTemplate.hasKey("presence:" + userId));
+        return isOnline(CurrentUserContext.getUserId(), userId);
+    }
+
+    public boolean isOnline(String viewerId, String userId) {
+        if (userId == null || userId.isBlank()) {
+            return false;
+        }
+        if (!Boolean.TRUE.equals(redisTemplate.hasKey("presence:" + userId))) {
+            return false;
+        }
+        if (viewerId != null && !viewerId.isBlank() && !viewerId.equals(userId)
+                && access.isBlockedOrUnavailable(viewerId, userId)) {
+            return false;
+        }
+        return true;
     }
 
     public Map<String, Boolean> onlineStatuses(List<String> userIds) {
+        return onlineStatuses(CurrentUserContext.getUserId(), userIds);
+    }
+
+    public Map<String, Boolean> onlineStatuses(String viewerId, List<String> userIds) {
+        if (userIds == null || userIds.isEmpty()) {
+            return Map.of();
+        }
+        if (userIds.size() > MAX_PRESENCE_BATCH_SIZE) {
+            throw new BadRequestException("At most " + MAX_PRESENCE_BATCH_SIZE + " userIds may be queried per request");
+        }
         Map<String, Boolean> result = new LinkedHashMap<>();
         for (String userId : userIds) {
-            result.put(userId, isOnline(userId));
+            if (userId != null && !userId.isBlank()) {
+                result.put(userId, isOnline(viewerId, userId));
+            }
         }
         return result;
+    }
+
+    /**
+     * #225: Internal media-access check for private CHAT attachments.
+     * Returns {@code true} iff {@code viewerId} is a member (or active Official Fanpage manager)
+     * of a conversation containing a non-deleted message referencing {@code mediaId}.
+     */
+    public boolean canViewMedia(String mediaId, String viewerId) {
+        if (mediaId == null || mediaId.isBlank() || viewerId == null || viewerId.isBlank()) {
+            return false;
+        }
+        String trimmedMediaId = mediaId.trim();
+        String trimmedViewerId = viewerId.trim();
+        List<Message> candidates = messageRepository.findActiveByMediaUrlRegex(escapeRegex(trimmedMediaId));
+        if (candidates == null || candidates.isEmpty()) {
+            return false;
+        }
+        Set<String> conversationIds = new LinkedHashSet<>();
+        for (Message candidate : candidates) {
+            if (candidate != null
+                    && !candidate.isDeleted()
+                    && candidate.getConversationId() != null
+                    && referencesMediaId(candidate.getMediaUrl(), trimmedMediaId)) {
+                conversationIds.add(candidate.getConversationId());
+            }
+        }
+        for (String conversationId : conversationIds) {
+            Conversation conversation = conversationRepository.findById(conversationId).orElse(null);
+            if (conversation == null) {
+                continue;
+            }
+            try {
+                access.requireMember(conversation, trimmedViewerId);
+                return true;
+            } catch (ForbiddenException | ServiceUnavailableException denied) {
+                // Fail closed on this conversation and check any other conversation sharing the media.
+            }
+        }
+        return false;
+    }
+
+    static boolean referencesMediaId(String mediaUrl, String mediaId) {
+        if (mediaUrl == null || mediaUrl.isBlank() || mediaId == null || mediaId.isBlank()) {
+            return false;
+        }
+        String url = mediaUrl.trim();
+        if (url.equals(mediaId)) {
+            return true;
+        }
+        int idx = url.indexOf(mediaId);
+        while (idx >= 0) {
+            boolean startBoundary = idx == 0 || url.charAt(idx - 1) == '/';
+            int end = idx + mediaId.length();
+            boolean endBoundary = end == url.length()
+                    || url.charAt(end) == '/'
+                    || url.charAt(end) == '?'
+                    || url.charAt(end) == '#'
+                    || url.charAt(end) == '.';
+            if (startBoundary && endBoundary) {
+                return true;
+            }
+            idx = url.indexOf(mediaId, idx + 1);
+        }
+        return false;
+    }
+
+    private static String escapeRegex(String literal) {
+        StringBuilder sb = new StringBuilder(literal.length() + 8);
+        for (int i = 0; i < literal.length(); i++) {
+            char c = literal.charAt(i);
+            if ("\\^$.|?*+()[]{}".indexOf(c) >= 0) {
+                sb.append('\\');
+            }
+            sb.append(c);
+        }
+        return sb.toString();
     }
 
     public Conversation getConversationOrThrow(String id) {
@@ -184,6 +341,8 @@ public class ChatService {
     /**
      * Sender-only soft delete/recall — scrubs content so it can't be read back via the API. A message
      * sent as a Fanpage may be recalled by whoever manages the Fanpage now (SE214-44).
+     * C-12: If the recalled message was the conversation's latest message, also scrub
+     * {@code Conversation.lastMessagePreview} so recalled text never leaks in the inbox list.
      */
     public Message deleteMessage(String messageId, String userId) {
         Message message = messageRepository.findById(messageId)
@@ -194,7 +353,28 @@ public class ChatService {
         message.setDeleted(true);
         message.setContent(null);
         message.setMediaUrl(null);
-        return messageRepository.save(message);
+        Message saved = messageRepository.save(message);
+        scrubLastMessagePreviewIfLatest(saved);
+        return saved;
+    }
+
+    private void scrubLastMessagePreviewIfLatest(Message deletedMessage) {
+        if (deletedMessage.getConversationId() == null) {
+            return;
+        }
+        Conversation conversation = conversationRepository.findById(deletedMessage.getConversationId()).orElse(null);
+        if (conversation == null) {
+            return;
+        }
+        Optional<Message> latest = messageRepository.findTopByConversationIdOrderBySentAtDesc(conversation.getId());
+        boolean isLatest = latest.map(m -> deletedMessage.getId().equals(m.getId()))
+                .orElseGet(() -> conversation.getLastMessageAt() != null
+                        && deletedMessage.getSentAt() != null
+                        && conversation.getLastMessageAt().equals(deletedMessage.getSentAt()));
+        if (isLatest) {
+            conversation.setLastMessagePreview(RECALLED_MESSAGE_PREVIEW);
+            conversationRepository.save(conversation);
+        }
     }
 
     private boolean sentAsManagedFanpage(Message message, String userId) {

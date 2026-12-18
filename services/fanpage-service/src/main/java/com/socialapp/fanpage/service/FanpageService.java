@@ -13,11 +13,13 @@ import com.socialapp.fanpage.dto.AddAdminRequest;
 import com.socialapp.fanpage.dto.CreateFanpageRequest;
 import com.socialapp.fanpage.dto.FanpageOwnerTransferResponse;
 import com.socialapp.fanpage.dto.TransferOwnerRequest;
+import com.socialapp.fanpage.dto.UpdateFanpageRequest;
 import com.socialapp.fanpage.entity.AdminRole;
 import com.socialapp.fanpage.entity.Fanpage;
 import com.socialapp.fanpage.entity.PageAdmin;
 import com.socialapp.fanpage.entity.PageFollower;
 import com.socialapp.fanpage.repository.FanpageDeclaredAmenityRepository;
+import com.socialapp.fanpage.repository.FanpagePlaceVerificationRepository;
 import com.socialapp.fanpage.repository.FanpagePromotionRepository;
 import com.socialapp.fanpage.repository.FanpageRepository;
 import com.socialapp.fanpage.repository.FanpageSelfDeclaredProfileRepository;
@@ -57,6 +59,13 @@ public class FanpageService {
     @Autowired(required = false)
     private FanpagePromotionRepository promotionRepository;
 
+    @Autowired(required = false)
+    private FanpagePlaceVerificationRepository verificationRepository;
+
+    void setVerificationRepository(FanpagePlaceVerificationRepository verificationRepository) {
+        this.verificationRepository = verificationRepository;
+    }
+
     @Transactional
     public Fanpage createPage(CreateFanpageRequest request) {
         String userId = requireUserId();
@@ -87,6 +96,62 @@ public class FanpageService {
     public Fanpage getPage(String id) {
         return fanpageRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Fanpage not found: " + id));
+    }
+
+    /** C-13: OWNER or ADMIN may update basic Fanpage metadata (name, description, category, avatar, cover). */
+    @Transactional
+    public Fanpage updatePage(String pageId, UpdateFanpageRequest request) {
+        String currentUserId = requireUserId();
+        Fanpage page = getPage(pageId);
+        requireAdminOrOwner(pageId, currentUserId);
+        if (request == null) {
+            throw new BadRequestException("Update payload is required");
+        }
+        if (request.name() != null) {
+            String trimmedName = request.name().trim();
+            if (trimmedName.isEmpty()) {
+                throw new BadRequestException("Fanpage name must not be blank");
+            }
+            rejectIfProfane(trimmedName);
+            page.setName(trimmedName);
+        }
+        if (request.description() != null) {
+            String trimmedDesc = request.description().trim();
+            if (!trimmedDesc.isEmpty()) {
+                rejectIfProfane(trimmedDesc);
+                page.setDescription(trimmedDesc);
+            } else {
+                page.setDescription(null);
+            }
+        }
+        if (request.category() != null) {
+            String trimmedCat = request.category().trim();
+            if (!trimmedCat.isEmpty()) {
+                rejectIfProfane(trimmedCat);
+                page.setCategory(trimmedCat);
+            } else {
+                page.setCategory(null);
+            }
+        }
+        if (request.avatarUrl() != null) {
+            page.setAvatarUrl(normalizeSafeMediaUrl(request.avatarUrl(), "avatarUrl"));
+        }
+        if (request.coverUrl() != null) {
+            page.setCoverUrl(normalizeSafeMediaUrl(request.coverUrl(), "coverUrl"));
+        }
+        Fanpage saved = fanpageRepository.save(page);
+        publish(pageId, currentUserId, "UPDATED");
+        return saved;
+    }
+
+    /** C-13: OWNER-only Fanpage deletion; cleans up verifications and dependent records so any Place is freed. */
+    @Transactional
+    public void deletePage(String pageId) {
+        String currentUserId = requireUserId();
+        Fanpage page = getPage(pageId);
+        requireOwner(pageId, currentUserId);
+        deletePageRecords(page);
+        publish(pageId, currentUserId, "DELETED");
     }
 
     /** Internal authorization query used by post-service before accepting a page post. */
@@ -352,20 +417,38 @@ public class FanpageService {
     /** Driven by moderation-service's ContentRemovedEvent — idempotent, a no-op if already gone. */
     @Transactional
     public void removeForModeration(String pageId) {
-        fanpageRepository.findById(pageId).ifPresent(page -> {
-            if (declaredAmenityRepository != null) {
-                declaredAmenityRepository.deleteByFanpageId(pageId);
-            }
-            if (promotionRepository != null) {
-                promotionRepository.deleteByFanpageId(pageId);
-            }
-            if (selfDeclaredProfileRepository != null) {
-                selfDeclaredProfileRepository.deleteByFanpageId(pageId);
-            }
-            pageFollowerRepository.deleteByPageId(pageId);
-            pageAdminRepository.deleteByPageId(pageId);
-            fanpageRepository.delete(page);
-        });
+        fanpageRepository.findById(pageId).ifPresent(this::deletePageRecords);
+    }
+
+    private void deletePageRecords(Fanpage page) {
+        String pageId = page.getId();
+        if (verificationRepository != null) {
+            verificationRepository.deleteByFanpageId(pageId);
+        }
+        if (declaredAmenityRepository != null) {
+            declaredAmenityRepository.deleteByFanpageId(pageId);
+        }
+        if (promotionRepository != null) {
+            promotionRepository.deleteByFanpageId(pageId);
+        }
+        if (selfDeclaredProfileRepository != null) {
+            selfDeclaredProfileRepository.deleteByFanpageId(pageId);
+        }
+        pageFollowerRepository.deleteByPageId(pageId);
+        pageAdminRepository.deleteByPageId(pageId);
+        fanpageRepository.delete(page);
+    }
+
+    private String normalizeSafeMediaUrl(String raw, String field) {
+        String trimmed = raw.trim();
+        if (trimmed.isEmpty()) {
+            return null;
+        }
+        String lower = trimmed.toLowerCase(java.util.Locale.ROOT);
+        if (!trimmed.startsWith("/api/media/") && !lower.startsWith("https://") && !lower.startsWith("http://")) {
+            throw new BadRequestException(field + " must be a valid http(s) or /api/media/ URL");
+        }
+        return trimmed;
     }
 
     private void rejectIfProfane(String content) {

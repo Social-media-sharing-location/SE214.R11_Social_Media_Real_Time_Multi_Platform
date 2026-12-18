@@ -3,8 +3,10 @@ package com.socialapp.chat.service;
 import com.socialapp.chat.document.Conversation;
 import com.socialapp.chat.document.ConversationType;
 import com.socialapp.chat.document.Message;
+import com.socialapp.chat.dto.ConversationSummaryDto;
 import com.socialapp.chat.repository.ConversationRepository;
 import com.socialapp.chat.repository.MessageRepository;
+import com.socialapp.common.exception.BadRequestException;
 import com.socialapp.common.exception.ForbiddenException;
 import com.socialapp.common.exception.ResourceNotFoundException;
 import com.socialapp.common.security.CurrentUserContext;
@@ -203,15 +205,17 @@ class ChatServiceTest {
     }
 
     @Test
-    void getConversations_sortsByLastMessageAtOrCreatedAtDescending() {
+    void getConversations_sortsByLastMessageAtOrCreatedAtDescendingAndIncludesUnreadAndPreview() {
         Instant now = Instant.now();
         Conversation older = conversation("conv-old", ConversationType.PRIVATE, List.of("alice", "bob"));
         older.setCreatedAt(now.minusSeconds(100));
         older.setLastMessageAt(now.minusSeconds(50));
+        older.setLastMessagePreview("Old msg");
 
         Conversation newer = conversation("conv-new", ConversationType.PRIVATE, List.of("alice", "carol"));
         newer.setCreatedAt(now.minusSeconds(200));
         newer.setLastMessageAt(now.minusSeconds(10));
+        newer.setLastMessagePreview("New msg");
 
         Conversation noMessagesYet = conversation("conv-nomsg", ConversationType.PRIVATE, List.of("alice", "dave"));
         noMessagesYet.setCreatedAt(now);
@@ -219,11 +223,18 @@ class ChatServiceTest {
 
         when(conversationRepository.findByParticipantIdsContaining("alice"))
                 .thenReturn(new ArrayList<>(List.of(older, newer, noMessagesYet)));
+        when(messageRepository.countUnread("conv-nomsg", "alice")).thenReturn(0L);
+        when(messageRepository.countUnread("conv-new", "alice")).thenReturn(3L);
+        when(messageRepository.countUnread("conv-old", "alice")).thenReturn(1L);
 
-        List<Conversation> result = chatService.getConversations("alice");
+        List<ConversationSummaryDto> result = chatService.getConversations("alice");
 
-        assertThat(result).extracting(Conversation::getId)
+        assertThat(result).extracting(ConversationSummaryDto::id)
                 .containsExactly("conv-nomsg", "conv-new", "conv-old");
+        assertThat(result.get(1).unreadCount()).isEqualTo(3L);
+        assertThat(result.get(1).lastMessagePreview()).isEqualTo("New msg");
+        assertThat(result.get(1).lastMessageAt()).isEqualTo(now.minusSeconds(10));
+        assertThat(result.get(2).unreadCount()).isEqualTo(1L);
     }
 
     @Test
@@ -326,5 +337,130 @@ class ChatServiceTest {
 
         assertThatThrownBy(() -> chatService.getConversationOrThrow("missing"))
                 .isInstanceOf(ResourceNotFoundException.class);
+    }
+
+    @Test
+    void createConversation_selfOnlyOrEmpty_throwsBadRequestInsteadOfSingleMemberGroup() {
+        CurrentUserContext.setForTests("alice", List.of("USER"));
+
+        assertThatThrownBy(() -> chatService.createConversation(List.of()))
+                .isInstanceOf(BadRequestException.class);
+        assertThatThrownBy(() -> chatService.createConversation(List.of("alice")))
+                .isInstanceOf(BadRequestException.class);
+        assertThatThrownBy(() -> chatService.createConversation(List.of("   ", "alice")))
+                .isInstanceOf(BadRequestException.class);
+        verify(conversationRepository, never()).save(any());
+    }
+
+    @Test
+    void canViewMedia_allowsParticipantAndActiveFanpageManager_deniesStrangerPrefixAndDeleted() {
+        Conversation personal = conversation("dm:alice:bob", ConversationType.PRIVATE, List.of("alice", "bob"));
+        Conversation fpConv = conversation("dm-page:page-1:cust", ConversationType.PRIVATE, List.of("page-1", "cust"));
+        fpConv.setFanpageId("page-1");
+
+        Message imgMsg = Message.builder()
+                .id("m1").conversationId("dm:alice:bob").senderId("alice")
+                .mediaUrl("/api/media/med-1/content/media.jpg").deleted(false).build();
+        Message prefixCollisionMsg = Message.builder()
+                .id("m2").conversationId("dm:carol:dave").senderId("carol")
+                .mediaUrl("/api/media/med-10/content/media.jpg").deleted(false).build();
+        Message fpMsg = Message.builder()
+                .id("m3").conversationId("dm-page:page-1:cust").senderId("cust")
+                .mediaUrl("/api/media/med-fp/content/media.png").deleted(false).build();
+
+        when(messageRepository.findActiveByMediaUrlRegex("med-1")).thenReturn(List.of(imgMsg, prefixCollisionMsg));
+        when(conversationRepository.findById("dm:alice:bob")).thenReturn(Optional.of(personal));
+        when(messageRepository.findActiveByMediaUrlRegex("med-fp")).thenReturn(List.of(fpMsg));
+        when(conversationRepository.findById("dm-page:page-1:cust")).thenReturn(Optional.of(fpConv));
+        org.mockito.Mockito.doReturn("page-1").when(access).requireMember(fpConv, "mgr-active");
+
+        assertThat(chatService.canViewMedia("med-1", "bob")).isTrue();
+        assertThat(chatService.canViewMedia("med-1", "carol")).isFalse();
+        assertThat(chatService.canViewMedia("med-1", "eve")).isFalse();
+        assertThat(chatService.canViewMedia("med-fp", "mgr-active")).isTrue();
+        assertThat(chatService.canViewMedia("med-fp", "mgr-revoked")).isFalse();
+        assertThat(ChatService.referencesMediaId("/api/media/med-10/content/media.jpg", "med-1")).isFalse();
+        assertThat(ChatService.referencesMediaId("/api/media/med-1/content/media.jpg", "med-1")).isTrue();
+    }
+
+    @Test
+    void presence_hidesOnlineStatusWhenBlockedAndCapsBatchAt100() {
+        when(redisTemplate.hasKey("presence:bob")).thenReturn(true);
+        when(redisTemplate.hasKey("presence:carol")).thenReturn(true);
+        when(access.isBlockedOrUnavailable("alice", "bob")).thenReturn(true);
+        when(access.isBlockedOrUnavailable("alice", "carol")).thenReturn(false);
+
+        assertThat(chatService.isOnline("alice", "bob")).isFalse();
+        assertThat(chatService.isOnline("alice", "carol")).isTrue();
+        assertThat(chatService.onlineStatuses("alice", List.of("bob", "carol")))
+                .containsEntry("bob", false)
+                .containsEntry("carol", true);
+
+        List<String> tooMany = new ArrayList<>();
+        for (int i = 0; i < 101; i++) {
+            tooMany.add("user-" + i);
+        }
+        assertThatThrownBy(() -> chatService.onlineStatuses("alice", tooMany))
+                .isInstanceOf(BadRequestException.class);
+    }
+
+    @Test
+    void markRead_whenReadReceiptsDisabled_doesNotPopulatePublicReadByButUpdatesLocalWatermark() {
+        Conversation conv = conversation("dm:alice:bob", ConversationType.PRIVATE, List.of("alice", "bob"));
+        conv.setLastMessageAt(Instant.parse("2026-12-01T10:00:00Z"));
+        when(conversationRepository.findById("dm:alice:bob")).thenReturn(Optional.of(conv));
+        when(access.isReadReceiptsEnabled("alice")).thenReturn(false);
+
+        chatService.markRead("dm:alice:bob", "alice");
+
+        verify(messageRepository, never()).findByConversationId(anyString());
+        verify(messageRepository, never()).save(any(Message.class));
+        verify(conversationRepository).save(conv);
+        assertThat(conv.lastReadAtFor("alice")).isNotNull();
+    }
+
+    @Test
+    void deleteMessage_recallingLatestMessage_scrubsConversationLastMessagePreview() {
+        Instant sentAt = Instant.parse("2026-12-01T10:00:00Z");
+        Conversation conv = conversation("dm:alice:bob", ConversationType.PRIVATE, List.of("alice", "bob"));
+        conv.setLastMessagePreview("Top secret");
+        conv.setLastMessageAt(sentAt);
+
+        Message msg = Message.builder()
+                .id("m-last").conversationId("dm:alice:bob").senderId("alice")
+                .content("Top secret").sentAt(sentAt).build();
+        when(messageRepository.findById("m-last")).thenReturn(Optional.of(msg));
+        when(messageRepository.save(any(Message.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(conversationRepository.findById("dm:alice:bob")).thenReturn(Optional.of(conv));
+        when(messageRepository.findTopByConversationIdOrderBySentAtDesc("dm:alice:bob")).thenReturn(Optional.of(msg));
+
+        chatService.deleteMessage("m-last", "alice");
+
+        assertThat(conv.getLastMessagePreview()).isEqualTo(ChatService.RECALLED_MESSAGE_PREVIEW);
+        verify(conversationRepository).save(conv);
+    }
+
+    @Test
+    void deleteMessage_recallingOlderMessage_preservesLatestPreview() {
+        Conversation conv = conversation("dm:alice:bob", ConversationType.PRIVATE, List.of("alice", "bob"));
+        conv.setLastMessagePreview("Latest visible");
+        conv.setLastMessageAt(Instant.parse("2026-12-01T10:05:00Z"));
+
+        Message older = Message.builder()
+                .id("m-old").conversationId("dm:alice:bob").senderId("alice")
+                .content("Old secret").sentAt(Instant.parse("2026-12-01T10:00:00Z")).build();
+        Message newer = Message.builder()
+                .id("m-new").conversationId("dm:alice:bob").senderId("bob")
+                .content("Latest visible").sentAt(Instant.parse("2026-12-01T10:05:00Z")).build();
+
+        when(messageRepository.findById("m-old")).thenReturn(Optional.of(older));
+        when(messageRepository.save(any(Message.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(conversationRepository.findById("dm:alice:bob")).thenReturn(Optional.of(conv));
+        when(messageRepository.findTopByConversationIdOrderBySentAtDesc("dm:alice:bob")).thenReturn(Optional.of(newer));
+
+        chatService.deleteMessage("m-old", "alice");
+
+        assertThat(conv.getLastMessagePreview()).isEqualTo("Latest visible");
+        verify(conversationRepository, never()).save(conv);
     }
 }
