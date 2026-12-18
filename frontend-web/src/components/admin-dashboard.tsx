@@ -1354,17 +1354,22 @@ export function AdminDashboardContent({ version }: { version: number }) {
     };
   }, [version, refreshTick, reportStatusFilter, reportTargetFilter, reportsPage]);
 
-  // Load lightweight target preview for selected moderation report (C-14)
+  // Load lightweight public-only target preview for selected moderation report (C-14 + AC2 non-PII/non-FRIENDS guard)
   useEffect(() => {
     if (!selectedReport) return;
     const type = selectedReport.targetType.trim().toUpperCase();
     const targetId = selectedReport.targetId.trim();
     const key = `${type}:${targetId}`;
-    if (!targetId || (type !== "POST" && type !== "USER" && type !== "FANPAGE")) {
+    if (!targetId || (type !== "POST" && type !== "FANPAGE")) {
       return;
     }
     let active = true;
     const controller = typeof AbortController === "function" ? new AbortController() : null;
+    const scrubPreviewText = (raw: string) =>
+      raw
+        .replace(/\/api\/media\/\S+/gi, "[media]")
+        .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, "[redacted]")
+        .trim();
     void (async () => {
       await Promise.resolve();
       if (!active || api.getVersion() !== version) return;
@@ -1372,31 +1377,24 @@ export function AdminDashboardContent({ version }: { version: number }) {
       try {
         const opts = controller ? { signal: controller.signal } : undefined;
         if (type === "POST") {
-          const data = await api.request<{ content?: string; author?: { displayName?: string }; authorId?: string }>(
+          const data = await api.request<{ content?: string; privacy?: string; visibility?: string }>(
             `/api/posts/${encodeURIComponent(targetId)}`,
             opts,
           );
           if (!active || api.getVersion() !== version) return;
-          const text = typeof data?.content === "string" ? data.content.trim() : "";
+          const visibility = (data?.visibility || data?.privacy || "").toUpperCase();
+          if (visibility !== "PUBLIC") {
+            setReportPreview({
+              key,
+              status: "unavailable",
+            });
+            return;
+          }
+          const text = typeof data?.content === "string" ? scrubPreviewText(data.content) : "";
           setReportPreview({
             key,
             status: "ready",
-            title: data?.author?.displayName || data?.authorId || undefined,
             snippet: text ? (text.length > 220 ? `${text.slice(0, 220)}…` : text) : undefined,
-          });
-          return;
-        }
-        if (type === "USER") {
-          const data = await api.request<{ fullName?: string; bio?: string; location?: string }>(
-            `/api/users/${encodeURIComponent(targetId)}`,
-            opts,
-          );
-          if (!active || api.getVersion() !== version) return;
-          setReportPreview({
-            key,
-            status: "ready",
-            title: data?.fullName || targetId,
-            snippet: [data?.bio, data?.location].filter(Boolean).join(" · ") || undefined,
           });
           return;
         }
@@ -1409,8 +1407,8 @@ export function AdminDashboardContent({ version }: { version: number }) {
           setReportPreview({
             key,
             status: "ready",
-            title: data?.name || targetId,
-            snippet: data?.description?.trim().slice(0, 220) || undefined,
+            title: data?.name ? scrubPreviewText(data.name) : targetId,
+            snippet: data?.description ? scrubPreviewText(data.description).slice(0, 220) : undefined,
           });
         }
       } catch {

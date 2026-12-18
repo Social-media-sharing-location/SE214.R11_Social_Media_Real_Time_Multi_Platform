@@ -319,7 +319,7 @@ function renderPlaceCard(
                 return (
                   <button
                     type="button"
-                    data-testid={`place-card-save-${place.id}`}
+                    data-testid={`place-save-btn-${place.id}`}
                     data-saved={isSaved ? "true" : "false"}
                     aria-pressed={isSaved}
                     disabled={busy}

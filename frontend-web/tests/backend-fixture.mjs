@@ -3209,7 +3209,7 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
           else if (command === 'SUBSCRIBE') {
             const allowedSubs = socket.endpoint.startsWith('/ws-notifications')
               ? ['/user/queue/notifications']
-              : ['/user/queue/messages', '/user/queue/errors', '/user/queue/chat-requests'];
+              : ['/user/queue/messages', '/user/queue/errors', '/user/queue/chat-requests', '/user/queue/read-receipts'];
             valid(Boolean(headers.id), 'Missing subscription id');
             valid(allowedSubs.includes(headers.destination), 'Unsupported subscription');
             valid(![...socket.subscriptions.values()].includes(headers.destination), 'Duplicate destination subscription');
