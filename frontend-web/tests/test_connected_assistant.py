@@ -16,6 +16,7 @@ async def run(browser):
     await poll(browser, 'location.pathname === "/" && document.querySelector(".nav-item") !== null', "signed in", timeout=30)
     await check(browser, 'document.querySelector(\'#navMenu a[href="/assistant"]\') !== null', "assistant link visible in primary nav (#231)")
     await navigate(browser, "/assistant", "#assistant-title")
+    await check(browser, f'document.querySelectorAll(\'{PAGE} section button[aria-pressed]\').length >= 6', "quick discovery actions")
     await check(browser, f'document.querySelectorAll(\'{PAGE} ul button\').length === 4', "four starter prompts")
 
     endpoint = "/api/chatbot/messages"

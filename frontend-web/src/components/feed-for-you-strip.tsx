@@ -378,12 +378,12 @@ export function FeedForYouStrip() {
             </div>
 
             <Link
-              href="/for-you"
+              href="/assistant"
               data-testid="feed-for-you-more-link"
               className="group inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-semibold no-underline shrink-0 transition-[color,background-color] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-[var(--surface-subtle)] focus-visible:outline-2 focus-visible:outline-[var(--accent)] focus-visible:outline-offset-2"
               style={{ color: "var(--accent-ink)" }}
             >
-              <span>{isEn ? "See all" : "Xem thêm"}</span>
+              <span>{isEn ? "Explore with AI" : "Khám phá với AI"}</span>
               <ArrowRight
                 size={13}
                 aria-hidden="true"

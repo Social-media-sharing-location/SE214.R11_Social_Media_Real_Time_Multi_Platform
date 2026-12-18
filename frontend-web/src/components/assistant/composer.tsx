@@ -1,7 +1,9 @@
 /* Presentation · message composer · submit a draft or stop the active turn. */
 
 import { Send, Square } from "lucide-react";
-import type { RefObject } from "react";
+import { useState, type RefObject } from "react";
+import { flushSync } from "react-dom";
+import { DiscoveryPanel } from "@/components/discovery/discovery-panel";
 import type { resolveLocaleTools } from "@/lib/i18n";
 import styles from "./assistant.module.css";
 
@@ -16,10 +18,23 @@ type Props = {
 };
 
 export function Composer({ t, draft, inputRef, streaming, onDraft, onSend, onStop }: Props) {
+  const [compact, setCompact] = useState(false);
+  function ask(message: string) {
+    if (streaming) return;
+    // Use the same submit path as typed questions, preserving any unfinished draft.
+    flushSync(() => onDraft(message));
+    inputRef.current?.form?.requestSubmit();
+    if (draft) onDraft(draft);
+  }
   return (
+    <>
+    <DiscoveryPanel busy={streaming} compact={compact || streaming} onAsk={ask} />
     <form className={styles.composer} onSubmit={event => {
       event.preventDefault();
-      if (!streaming && draft.trim()) onSend();
+      if (!streaming && draft.trim()) {
+        setCompact(true);
+        onSend();
+      }
     }}>
       <div className={styles.composeRow}>
         <textarea ref={inputRef} value={draft} rows={2}
@@ -43,5 +58,6 @@ export function Composer({ t, draft, inputRef, streaming, onDraft, onSend, onSto
       </div>
       <p id="assistant-footnote" className={styles.footnote}>{t("assistant.footnote")}</p>
     </form>
+    </>
   );
 }

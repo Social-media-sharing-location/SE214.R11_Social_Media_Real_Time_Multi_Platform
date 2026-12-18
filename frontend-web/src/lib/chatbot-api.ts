@@ -3,6 +3,23 @@
 import { ApiError, api, type ApiClient, SessionChangedError } from "./api-client.ts";
 import { parseChatbotEvent, type ChatbotEvent, type ChatbotLocation, type ChatbotRequest } from "./chatbot-contract.ts";
 import type { CopyKey } from "./i18n";
+import type { FeedbackContext } from "./recommendation-contract";
+
+// Only attach ranking context to places validated by the chatbot contract.
+function withFeedback(event: ChatbotEvent, payload: unknown): ChatbotEvent {
+  if (event.type !== "places" || !payload || typeof payload !== "object" || !("feedback" in payload)) return event;
+  const entries = payload.feedback;
+  if (!entries || typeof entries !== "object") return event;
+  for (const place of event.places) {
+    const row = (entries as Record<string, Partial<FeedbackContext>>)[place.placeId];
+    if (typeof row?.requestId !== "string" || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(row.requestId) ||
+        typeof row.modelVersion !== "string" || !row.modelVersion || row.modelVersion.length > 128 ||
+        typeof row.position !== "number" || !Number.isSafeInteger(row.position) || row.position < 1 || row.position > 100) continue;
+    const { requestId, modelVersion, position } = row;
+    Object.assign(place, { feedback: { requestId, modelVersion, position } });
+  }
+  return event;
+}
 
 export type ChatbotIssue = { key: CopyKey; retryable: boolean };
 export type ChatbotFailure = { status?: number; code?: string };
@@ -92,7 +109,7 @@ export async function* parseChatbotStream(body: ReadableStream<Uint8Array>): Asy
           const event = parseChatbotEvent(type, payload);
           type = "";
           data = [];
-          if (event) yield event;
+          if (event) yield withFeedback(event, payload);
         } else {
           const separator = line.indexOf(":");
           const field = separator < 0 ? line : line.slice(0, separator);

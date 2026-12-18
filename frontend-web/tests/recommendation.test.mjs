@@ -73,22 +73,22 @@ test("coordinates are scoped to explicit location fetches; feedback only carries
   ]);
 });
 
-test("feed for-you strip opens the merged screen and legacy taste URLs redirect", () => {
+test("feed and legacy routes lead to assistant discovery", () => {
   const page = readFileSync(new URL("../src/app/for-you/page.tsx", import.meta.url), "utf8");
-  const component = readFileSync(new URL("../src/components/for-you-recommendations.tsx", import.meta.url), "utf8");
+  const component = readFileSync(new URL("../src/components/discovery/discovery-panel.tsx", import.meta.url), "utf8");
   const drawer = readFileSync(new URL("../src/components/for-you/taste-drawer.tsx", import.meta.url), "utf8");
   const shell = readFileSync(new URL("../src/components/app-shell.tsx", import.meta.url), "utf8");
   const feed = readFileSync(new URL("../src/components/feed.tsx", import.meta.url), "utf8");
   const strip = readFileSync(new URL("../src/components/feed-for-you-strip.tsx", import.meta.url), "utf8");
   const legacy = readFileSync(new URL("../src/app/taste/page.tsx", import.meta.url), "utf8");
-  assert.match(page, /<ForYouRecommendations \/>/);
+  assert.match(page, /redirect\("\/assistant"\)/);
   assert.match(feed, /<FeedForYouStrip \/>/);
-  assert.match(strip, /href="\/for-you"/);
+  assert.match(strip, /href="\/assistant"/);
   assert.doesNotMatch(shell, /\["taste",/);
-  assert.match(shell, /\["for-you",/);
+  assert.doesNotMatch(shell, /\["for-you",/);
   assert.match(shell, /\["assistant",/);
   assert.match(shell, /\["outings",/);
-  assert.match(legacy, /redirect\("\/for-you"\)/);
+  assert.match(legacy, /redirect\("\/assistant#taste"\)/);
   assert.match(component, /<TasteDrawer/);
   assert.match(drawer, /<details[\s\S]*opened &&[\s\S]*<TasteProfile/);
 });

@@ -15,7 +15,6 @@ import {
   Globe,
   Loader2,
   Mail,
-  Sparkles,
   Users,
   Bell,
   Settings,
@@ -165,7 +164,6 @@ function detailRoute(path: string) {
 const socialDestinations: readonly (readonly [string, CopyKey, typeof Compass])[] = [
   ["", "nav.feed", Compass],
   ["places", "nav.places", MapPin],
-  ["for-you", "nav.forYou", Sparkles],
   ["outings", "nav.outings", CalendarDays],
   ["assistant", "nav.assistant", Bot],
   ["friends", "nav.friends", Users],
@@ -487,7 +485,6 @@ export function AppShell({ children }: { children: ReactNode }) {
         messages: t("messages.title"),
         friends: t("friends.title"),
         outings: t("nav.outings"),
-        "for-you": t("nav.forYou"),
         assistant: t("nav.assistant"),
         taste: t("taste.title"),
         notifications: t("notifications.title"),
@@ -1399,7 +1396,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             </div>
           )}
 
-          {!isFeedRoute && !isRestrictedAdminRoute && section !== "for-you" && section !== "assistant" && section !== "outings" && (
+          {!isFeedRoute && !isRestrictedAdminRoute && section !== "assistant" && section !== "outings" && (
             <div className="flex items-center justify-between gap-3 flex-wrap">
               <div className="flex items-center gap-3 min-w-0">
                 {backHref && (
@@ -1561,7 +1558,6 @@ export function AppShell({ children }: { children: ReactNode }) {
             </div>
             {(
               [
-                ["for-you", "nav.forYou", Sparkles, 0],
                 ["outings", "nav.outings", CalendarDays, 0],
                 ["assistant", "nav.assistant", Bot, 0],
                 ["friends", "nav.friends", Users, requests.length],

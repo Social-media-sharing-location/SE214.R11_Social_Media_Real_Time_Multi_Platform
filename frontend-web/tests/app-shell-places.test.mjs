@@ -306,7 +306,7 @@ test('F1 & F6: AppShell suppresses global partial-boot error banner on /pages, s
   assert.equal(avatarImg.props.width, undefined, 'no hardcoded 36px mismatch inside concentric ring');
 });
 
-test('C-17 / A-03 / A-12 / #228: guest unknown route renders 404 without /login redirect, global nav includes for-you/outings/assistant, and opaque mobile nav', () => {
+test('C-17 / A-03 / A-12 / #228: guest unknown route renders 404 without /login redirect, global nav includes outings/assistant, and opaque mobile nav', () => {
   const unknownGuest = renderShell({ pathname: '/does-not-exist', session: null, ready: true, locale: 'vi' });
   assert.deepEqual(unknownGuest.redirects, [], 'guest on unknown route must not redirect to /login');
   assert.ok(unknownGuest.nodes.some(n => n.props?.['data-testid'] === 'place-child'), 'guest unknown route renders child 404 page directly');
@@ -326,7 +326,8 @@ test('C-17 / A-03 / A-12 / #228: guest unknown route renders 404 without /login 
     ready: true,
     selfId: 'u1',
   });
-  for (const href of ['/for-you', '/outings', '/assistant']) {
+  assert.equal(auth.nodes.some(n => n.props?.href === '/for-you'), false);
+  for (const href of ['/outings', '/assistant']) {
     assert.ok(
       auth.nodes.some(n => n.props?.href === href && String(n.props?.className ?? '').includes('nav-item')),
       `#navMenu includes ${href}`,

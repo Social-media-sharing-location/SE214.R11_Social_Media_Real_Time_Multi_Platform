@@ -2,9 +2,12 @@
 
 import re
 import unicodedata
+from dataclasses import dataclass, field
+from typing import Any
 
 from pydantic import Field
 
+from app.clients.http import capture_ranking
 from app.clients.models import CategoryId
 from app.clients.recommendation_service import Intent, RecommendationService
 from app.tools.base import Arguments, Command, PlaceFacts, ToolContext, ToolResult
@@ -78,6 +81,18 @@ class RecommendationArguments(Arguments):
     category_id: CategoryId | None = Field(default=None, alias="categoryId")
 
 
+@dataclass
+class RankedResult(ToolResult):
+    feedback: dict[str, dict[str, Any]] = field(default_factory=dict)
+
+    def event_payload(self) -> dict[str, Any]:
+        # Ranking identifiers belong only to the UI event, never to the LLM context.
+        payload = super().event_payload()
+        if self.feedback:
+            payload["feedback"] = self.feedback
+        return payload
+
+
 class MyRecommendations(Command[RecommendationArguments]):
     name = "my_recommendations"
     description = (
@@ -92,9 +107,16 @@ class MyRecommendations(Command[RecommendationArguments]):
         self._recommendations = recommendations
 
     async def run(self, context: ToolContext, arguments: RecommendationArguments) -> ToolResult:
-        places = await self._recommendations.recommendations(
-            context.caller, arguments.intent, category_id=arguments.category_id
-        )
+        with capture_ranking() as ranking:
+            places = await self._recommendations.recommendations(
+                context.caller, arguments.intent, category_id=arguments.category_id
+            )
+        positions = {place.place_id: index for index, place in enumerate(places, 1)}
         if arguments.category_id is not None:
             places = [place for place in places if place.category_id in (None, arguments.category_id)]
-        return ToolResult(places=[PlaceFacts(**place.model_dump()) for place in places])
+        return RankedResult(
+            places=[PlaceFacts(**place.model_dump()) for place in places],
+            feedback={
+                place.place_id: {**ranking, "position": positions[place.place_id]} for place in places if ranking
+            },
+        )

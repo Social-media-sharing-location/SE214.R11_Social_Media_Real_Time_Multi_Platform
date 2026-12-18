@@ -1,0 +1,12 @@
+.item { display: grid; grid-template-rows: 1fr auto; gap: .25rem; min-width: 0; }
+.actions, .hidden { display: flex; align-items: center; flex-wrap: wrap; gap: .2rem; font-size: .8rem; }
+.hidden { color: var(--text-sub); padding: .6rem; }
+.actions button, .hidden button {
+  display: inline-flex; align-items: center; justify-content: center; gap: .3rem;
+  min-height: 40px; padding: .4rem .55rem; border: none; border-radius: .65rem;
+  cursor: pointer; background: transparent; color: var(--text-sub);
+}
+.actions button:hover, .actions button[aria-pressed="true"], .hidden button {
+  background: var(--accent-soft); color: var(--accent-ink);
+}
+.actions button:disabled, .hidden button:disabled { opacity: .55; cursor: wait; }
