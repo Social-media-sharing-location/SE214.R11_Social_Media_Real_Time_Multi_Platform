@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 from app.safety.attribution import review_attribution
 from app.safety.chain import Handler
+from app.safety.guardrails import check_output_guardrail
 from app.safety.links import clean_label, clean_links, linked_paths, place_name_pattern, place_reference
 from app.safety.numbers import grounded_answer, verify_numbers
 from app.safety.text import remaining_follow_up
@@ -15,10 +16,18 @@ class Output:
     question: str
     answer: str
     results: list[ToolResult]
+    blocked: bool = False
 
     @property
     def places(self) -> list[PlaceFacts]:
         return list({place.place_id: place for result in self.results for place in result.places}.values())
+
+
+class ScopeAndLeakGuard(Handler[Output]):
+    async def handle(self, context: Output) -> None:
+        if (refusal := check_output_guardrail(context.question, context.answer)) is not None:
+            context.answer = refusal
+            context.blocked = True
 
 
 class PlaceLinks(Handler[Output]):
@@ -29,6 +38,8 @@ class PlaceLinks(Handler[Output]):
 
 class GroundedNumbers(Handler[Output]):
     async def handle(self, context: Output) -> None:
+        if context.blocked:
+            return
         places = context.places
         answer, lost_context = verify_numbers(context.question, context.answer, places)
         if not lost_context and any(char.isalnum() for char in answer):
@@ -43,6 +54,8 @@ class GroundedNumbers(Handler[Output]):
 
 class PlaceMentions(Handler[Output]):
     async def handle(self, context: Output) -> None:
+        if context.blocked:
+            return
         # A place mention can disappear during numeric filtering, so check the remaining answer.
         places = context.places
         if not places:
@@ -60,5 +73,7 @@ class PlaceMentions(Handler[Output]):
 
 class ReviewAttribution(Handler[Output]):
     async def handle(self, context: Output) -> None:
+        if context.blocked:
+            return
         if (answer := review_attribution(context.question, context.results)) is not None:
             context.answer = answer

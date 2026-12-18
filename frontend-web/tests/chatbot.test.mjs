@@ -167,17 +167,81 @@ test("answer Markdown renders safe elements and only links to individual places"
 });
 
 test("chatbot errors use localized public copy and a transient retry policy", () => {
-  for (const [status, code, copy, retryable] of [
-    [200, "AI_NOT_CONFIGURED", "Trợ lý AI chưa được cấu hình.", false],
-    [200, "QUOTA_EXCEEDED", "Bạn đã dùng hết lượt trợ lý AI hôm nay.", false],
-    [429, undefined, "Bạn gửi hơi nhanh, thử lại sau vài giây.", true],
-    [200, "AI_UNAVAILABLE", "Trợ lý AI đang bận, thử lại sau.", true],
-    [undefined, undefined, "Trợ lý AI đang bận, thử lại sau.", true],
+  for (const [status, code, viCopy, enCopy, retryable] of [
+    [200, "AI_NOT_CONFIGURED", "Trợ lý AI chưa được cấu hình.", "The AI assistant hasn’t been configured.", false],
+    [200, "QUOTA_EXCEEDED", "Bạn đã dùng hết lượt trợ lý AI hôm nay.", "You’ve reached today’s AI assistant limit.", false],
+    [429, undefined, "Bạn gửi hơi nhanh, thử lại sau vài giây.", "You’re sending messages too quickly. Try again in a few seconds.", true],
+    [200, "AI_PROVIDER_ERROR", "Dịch vụ AI tạm gặp sự cố. Bạn thử lại sau vài giây nhé.", "The AI provider ran into a temporary issue. Please try again shortly.", true],
+    [200, "AI_TIMEOUT", "Trợ lý AI phản hồi quá lâu. Bạn thử lại hoặc rút gọn câu hỏi nhé.", "The AI assistant took too long to respond. Please try again or shorten your question.", true],
+    [504, undefined, "Trợ lý AI phản hồi quá lâu. Bạn thử lại hoặc rút gọn câu hỏi nhé.", "The AI assistant took too long to respond. Please try again or shorten your question.", true],
+    [200, "SERVICE_UNAVAILABLE", "Hệ thống tạm thời gián đoạn. Bạn thử lại sau vài giây nhé.", "The service is temporarily unavailable. Please try again shortly.", true],
+    [200, "AI_UNAVAILABLE", "Trợ lý AI đang bận, thử lại sau.", "The AI assistant is busy. Try again later.", true],
+    [undefined, undefined, "Trợ lý AI đang bận, thử lại sau.", "The AI assistant is busy. Try again later.", true],
   ]) {
     const error = chatbotError(status, code);
-    assert.equal(translate("vi", error.key), copy);
+    assert.equal(translate("vi", error.key), viCopy);
+    assert.equal(translate("en", error.key), enCopy);
     assert.equal(error.retryable, retryable);
   }
+});
+
+test("streamChatbot delivers places before throwing a mid-stream error code", async t => {
+  const client = new ApiClient({ baseUrl: "http://gateway.test" });
+  client.setSession({ accountId: "u", email: "u@example.test", accessToken: "tok", refreshToken: "ref" });
+  const sse =
+    `event: places\ndata: ${JSON.stringify({ places: [place] })}\n\n` +
+    `event: error\ndata: ${JSON.stringify({ code: "AI_PROVIDER_ERROR" })}\n\n`;
+  t.mock.method(globalThis, "fetch", async () => new Response(sse, { headers: { "Content-Type": "text/event-stream" } }));
+  const events = [];
+  await assert.rejects(
+    () => streamChatbot({ message: "Tìm quán yên tĩnh", history: [] }, event => events.push(event), new AbortController().signal, client),
+    err => err && err.code === "AI_PROVIDER_ERROR",
+  );
+  assert.deepEqual(events, [{ type: "places", places: [place] }]);
+});
+
+test("MessageList preserves already-received place cards when a turn fails", () => {
+  const source = readFileSync(new URL("../src/components/assistant/message-list.tsx", import.meta.url), "utf8");
+  const { outputText } = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true },
+  });
+  const exports = {};
+  const imports = {
+    "lucide-react": { MessageSquareText: () => null },
+    "react": { useEffect: () => {}, useRef: initial => ({ current: initial }) },
+    "react/jsx-runtime": jsxRuntime,
+    "@/lib/chatbot-api": { chatbotError },
+    "./answer-markdown": { AnswerMarkdown: ({ text }) => createElement("p", null, text) },
+    "./comparison-table": { ComparisonTable: () => null },
+    "./itinerary-card": { ItineraryCard: () => null },
+    "./place-chips": {
+      PlaceChips: ({ places }) => createElement(
+        "ul",
+        { "data-testid": "place-chips" },
+        places.map(item => createElement("li", { key: item.placeId }, item.name)),
+      ),
+    },
+    "./assistant.module.css": {},
+  };
+  runInNewContext(outputText, { exports, require: name => imports[name] });
+  const markup = renderToStaticMarkup(createElement(exports.MessageList, {
+    turns: [{
+      id: "turn-1",
+      question: "Tìm quán yên tĩnh",
+      text: "",
+      status: "",
+      places: [place],
+      comparison: [],
+      phase: "failed",
+      failure: { status: 200, code: "AI_PROVIDER_ERROR" },
+    }],
+    locale: "vi",
+    t: (key, values) => translate("vi", key, values),
+    onRetry: () => {},
+  }));
+  assert.match(markup, /Cà phê A/);
+  assert.match(markup, /Dịch vụ AI tạm gặp sự cố/);
+  assert.match(markup, /Thử lại/);
 });
 
 test("chatbot retries one 401 through the shared session refresh flow", async t => {

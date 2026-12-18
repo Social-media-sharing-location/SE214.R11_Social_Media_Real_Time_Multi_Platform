@@ -54,7 +54,7 @@ def test_daily_token_budget_defaults_to_150000_and_reads_env_override(monkeypatc
 def test_usage_is_charged_on_failure_and_expires_at_utc_midnight(app_client, redis):
     model = FakeChat([tool("search_places", {}), ProviderError()])
     with app_client(model) as client:
-        assert turn(client, "Có quán nào gần đây?")[-1] == ("error", {"code": "AI_UNAVAILABLE"})
+        assert turn(client, "Có quán nào gần đây?")[-1] == ("error", {"code": "AI_PROVIDER_ERROR"})
     caller = sha256(b"viewer").hexdigest()
     now = datetime.now(UTC)
     key = f"chatbot:tokens:{caller}:{now.date()}"

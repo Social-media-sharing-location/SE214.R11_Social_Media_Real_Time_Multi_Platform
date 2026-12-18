@@ -97,9 +97,10 @@ export function useAssistant(accountId: string) {
     }
 
     // Events update one assistant turn. Stop, clear and unmount prevent late chunks from changing it.
+    // On failure, preserve already-received places/comparison/itinerary cards so the user keeps useful results.
     void streamChatbot({ message, history: recentHistory(previous) }, event => update(turn => applyEvent(turn, event)), controller.signal)
-      .then(() => update(turn => ({ ...turn, phase: "complete" })))
-      .catch(error => update(turn => ({ ...turn, phase: "failed", failure: chatbotFailure(error) })))
+      .then(() => update(turn => ({ ...turn, status: "", phase: "complete" })))
+      .catch(error => update(turn => ({ ...turn, status: "", phase: "failed", failure: chatbotFailure(error) })))
       .finally(() => { if (active.current === request) active.current = null; });
     return true;
   }
@@ -109,7 +110,7 @@ export function useAssistant(accountId: string) {
     if (!request) return;
     active.current = null;
     request.controller.abort();
-    setTurns(current => current.map(turn => turn.id === request.id ? { ...turn, phase: "stopped" } : turn));
+    setTurns(current => current.map(turn => turn.id === request.id ? { ...turn, status: "", phase: "stopped" } : turn));
   }
 
   function clear() {

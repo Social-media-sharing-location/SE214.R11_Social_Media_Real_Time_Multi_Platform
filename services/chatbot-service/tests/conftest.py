@@ -89,6 +89,7 @@ class AppServices:
         self.review_text = "Một nơi yên tĩnh."
         self.reviewer_name = "Nguyễn An"
         self.extra_reviews: list[dict[str, Any]] = []
+        self.recommendations: list[dict[str, Any]] | None = None
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         self.calls.append(request)
@@ -99,6 +100,8 @@ class AppServices:
         if path == "/api/places":
             return self.reply({"content": [PLACE, CLOSED]})
         if path == "/api/recommendations":
+            if self.recommendations is not None:
+                return self.reply({"items": self.recommendations})
             return self.reply(
                 {
                     "items": [

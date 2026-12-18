@@ -28,6 +28,8 @@ async def request_json(
 ) -> dict[str, Any]:
     try:
         response = await http.post(url, headers=headers, json=body)
+    except httpx.TimeoutException:
+        raise ProviderError(transient=True, timed_out=True) from None
     except httpx.TransportError:
         raise ProviderError(transient=True) from None
 
@@ -39,6 +41,7 @@ async def request_json(
             transient=transient,
             status_code=status,
             retry_after=_retry_after(retry_after) if transient and retry_after is not None else None,
+            timed_out=status in {408, 504},
         )
 
     try:
