@@ -2,10 +2,11 @@
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import aclosing
 from dataclasses import replace
 
-from app.llm.base import ChatModel, Message, ProviderError, Reply, ToolSpec
+from app.llm.base import ChatModel, Message, ProviderError, Reply, StreamEvent, StreamState, ToolSpec
 
 log = logging.getLogger(__name__)
 MAX_RETRY_WAIT = 8
@@ -27,12 +28,30 @@ class Retry:
         self._sleep = sleep
 
     async def chat(self, messages: list[Message], tools: list[ToolSpec]) -> Reply:
+        async def once():
+            yield await self._model.chat(messages, tools)
+
+        async with aclosing(self._retry(once, StreamState())) as events:
+            async for event in events:
+                if isinstance(event, Reply):
+                    return event
+        raise ProviderError()
+
+    def stream(self, messages: list[Message], tools: list[ToolSpec], state: StreamState) -> AsyncIterator[StreamEvent]:
+        return self._retry(lambda: self._model.stream(messages, tools, state), state)
+
+    async def _retry(
+        self, run: Callable[[], AsyncIterator[StreamEvent]], state: StreamState
+    ) -> AsyncIterator[StreamEvent]:
         remaining_wait = TOTAL_RETRY_WAIT
-        for attempt in range(self._attempts - 1):
+        for attempt in range(self._attempts):
             try:
-                return await self._model.chat(messages, tools)
+                async with aclosing(run()) as events:
+                    async for event in events:
+                        yield event
+                return
             except ProviderError as failure:
-                if not failure.transient or remaining_wait <= 0:
+                if state.released or not failure.transient or remaining_wait <= 0 or attempt + 1 == self._attempts:
                     raise
                 delay = failure.retry_after
                 if delay is None:
@@ -41,7 +60,7 @@ class Retry:
                 wait = min(delay, MAX_RETRY_WAIT, remaining_wait)
                 await self._sleep(wait)
                 remaining_wait -= wait
-        return await self._model.chat(messages, tools)
+                yield None
 
 
 class Fallback:
@@ -59,6 +78,25 @@ class Fallback:
         reply = await self._secondary.chat(messages, tools)
         return replace(reply, message=replace(reply.message, from_fallback=True))
 
+    async def stream(
+        self, messages: list[Message], tools: list[ToolSpec], state: StreamState
+    ) -> AsyncIterator[StreamEvent]:
+        if not any(message.from_fallback for message in messages):
+            try:
+                async with aclosing(self._primary.stream(messages, tools, state)) as events:
+                    async for event in events:
+                        yield event
+                return
+            except ProviderError:
+                if state.released:
+                    raise
+                yield None
+        async with aclosing(self._secondary.stream(messages, tools, state)) as events:
+            async for event in events:
+                if isinstance(event, Reply):
+                    event = replace(event, message=replace(event.message, from_fallback=True))
+                yield event
+
 
 class CostTracking:
     def __init__(self, model: ChatModel, prices: dict[str, tuple[float, float]]) -> None:
@@ -67,6 +105,19 @@ class CostTracking:
 
     async def chat(self, messages: list[Message], tools: list[ToolSpec]) -> Reply:
         reply = await self._model.chat(messages, tools)
+        self._record(reply)
+        return reply
+
+    async def stream(
+        self, messages: list[Message], tools: list[ToolSpec], state: StreamState
+    ) -> AsyncIterator[StreamEvent]:
+        async with aclosing(self._model.stream(messages, tools, state)) as events:
+            async for event in events:
+                if isinstance(event, Reply):
+                    self._record(event)
+                yield event
+
+    def _record(self, reply: Reply) -> None:
         prompt, completion = reply.usage.prompt_tokens, reply.usage.completion_tokens
         price = self._prices.get(reply.model)
         # Provider rates are USD per million tokens and differ for prompt and completion.
@@ -79,4 +130,3 @@ class CostTracking:
             completion,
             cost,
         )
-        return reply
