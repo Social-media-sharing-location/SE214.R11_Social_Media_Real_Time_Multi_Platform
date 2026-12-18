@@ -1,16 +1,29 @@
 "use client";
 
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type MutableRefObject } from "react";
 import { Button } from "@/components/ui/button";
 import {
-  createLeafletLocationPicker,
-  type GeoPoint,
-  type MapStatus,
-} from "@/lib/leaflet-map";
+  resolveGoogleMapsApiKey,
+  resolveGoogleMapsMapId,
+} from "@/lib/google-maps-loader";
+import {
+  createProposalLocationPicker,
+  type GeocodeOutcome,
+  type PickerStatus,
+  type PlaceSuggestion,
+  type ProposalLocationPickerSession,
+  type ProposalPoint,
+} from "@/lib/proposal-location-picker";
 import type { Locale } from "@/lib/i18n";
 
-export type ProposalPoint = GeoPoint;
-export type PickerStatus = MapStatus;
+export type { GeocodeOutcome, PickerStatus, PlaceSuggestion, ProposalPoint };
+
+export type ProposalLocationPickerControls = {
+  geocodeAddress(address: string): Promise<GeocodeOutcome>;
+  selectPrediction(placeId: string): Promise<GeocodeOutcome>;
+  getSuggestions(input: string): Promise<PlaceSuggestion[]>;
+  panTo(point: ProposalPoint): void;
+};
 
 export function ProposalLocationPicker({
   value,
@@ -18,43 +31,51 @@ export function ProposalLocationPicker({
   disabled = false,
   locale = "en",
   onStatusChange,
+  onReverseGeocode,
+  controlsRef,
 }: {
   value: ProposalPoint | null;
   onChange: (point: ProposalPoint) => void;
   disabled?: boolean;
   locale?: Locale;
   onStatusChange?: (status: PickerStatus) => void;
+  onReverseGeocode?: (address: string, point: ProposalPoint) => void;
+  controlsRef?: MutableRefObject<ProposalLocationPickerControls | null>;
 }) {
   const isVi = locale === "vi";
+  const apiKey = resolveGoogleMapsApiKey();
+  const mapId = resolveGoogleMapsMapId();
   const mapElement = useRef<HTMLDivElement>(null);
   const statusElement = useRef<HTMLParagraphElement>(null);
-  const picker = useRef<ReturnType<typeof createLeafletLocationPicker> | null>(null);
-  const latest = useRef({ value, onChange, disabled, locale, onStatusChange });
+  const picker = useRef<ProposalLocationPickerSession | null>(null);
+  const latest = useRef({ value, onChange, disabled, locale, onStatusChange, onReverseGeocode });
   const lastCoords = useRef<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [status, setStatus] = useState<PickerStatus>({
     phase: "loading",
-    message: isVi ? "Đang tải bản đồ…" : "Loading map…",
+    message: isVi ? "Đang tải bản đồ Google Maps…" : "Loading Google Maps…",
   });
   const descriptionId = useId();
   const coordsKey = value ? `${value.latitude},${value.longitude}` : null;
 
   useLayoutEffect(() => {
-    latest.current = { value, onChange, disabled, locale, onStatusChange };
+    latest.current = { value, onChange, disabled, locale, onStatusChange, onReverseGeocode };
     picker.current?.setDisabled(disabled);
     if (lastCoords.current !== coordsKey) {
       lastCoords.current = coordsKey;
       picker.current?.setValue(value);
     }
-  }, [value, coordsKey, onChange, disabled, locale, onStatusChange]);
+  }, [value, coordsKey, onChange, disabled, locale, onStatusChange, onReverseGeocode]);
 
   useEffect(() => {
     if (!mapElement.current) return;
-    const session = createLeafletLocationPicker({
+    const session = createProposalLocationPicker({
       element: mapElement.current,
       value: latest.current.value,
       disabled: latest.current.disabled,
       locale: latest.current.locale,
+      apiKey,
+      mapId,
       onChange: point => {
         if (!latest.current.disabled) latest.current.onChange(point);
       },
@@ -62,13 +83,27 @@ export function ProposalLocationPicker({
         setStatus(next);
         latest.current.onStatusChange?.(next);
       },
+      onReverseGeocode: (address, point) => {
+        if (!latest.current.disabled) latest.current.onReverseGeocode?.(address, point);
+      },
     });
     picker.current = session;
+    if (controlsRef) {
+      controlsRef.current = {
+        geocodeAddress: address => session.geocodeAddress(address),
+        selectPrediction: placeId => session.selectPrediction(placeId),
+        getSuggestions: input => session.getSuggestions(input),
+        panTo: point => session.setValue(point, { pan: true }),
+      };
+    }
     return () => {
+      if (controlsRef) {
+        controlsRef.current = null;
+      }
       session.dispose();
       picker.current = null;
     };
-  }, [attempt, locale]);
+  }, [attempt, locale, apiKey, mapId, controlsRef]);
 
   return (
     <section
@@ -95,6 +130,9 @@ export function ProposalLocationPicker({
       <div
         className="relative isolate z-0 overflow-hidden rounded-xl border"
         style={{
+          isolation: "isolate",
+          position: "relative",
+          zIndex: 0,
           borderColor: "var(--border-subtle)",
           backgroundColor: "var(--map-land)",
         }}
@@ -102,6 +140,7 @@ export function ProposalLocationPicker({
       >
         <div
           data-testid="proposal-map-canvas"
+          data-map-provider="google"
           data-map-ready={status.phase === "ready" ? "true" : "false"}
           data-map-lat={value ? String(value.latitude) : undefined}
           data-map-lng={value ? String(value.longitude) : undefined}
@@ -117,7 +156,7 @@ export function ProposalLocationPicker({
           aria-busy={status.phase === "loading"}
           inert={disabled || undefined}
         >
-          <div ref={mapElement} className="vs-leaflet-map h-full w-full" />
+          <div ref={mapElement} className="h-full w-full" />
         </div>
         {status.phase === "loading" && (
           <div
@@ -175,8 +214,8 @@ export function ProposalLocationPicker({
         {value
           ? `${isVi ? "Ghim đã chọn: " : "Selected pin: "}${value.latitude}, ${value.longitude}`
           : isVi
-            ? "Chưa chọn ghim. Bạn vẫn có thể nhập địa chỉ đường."
-            : "No pin selected yet. You can still use a street address."}
+            ? "Chưa chọn ghim. Bạn có thể tìm địa chỉ ở trên hoặc nhấp trực tiếp lên bản đồ."
+            : "No pin selected yet. Search an address above or click the map to drop a pin."}
       </p>
     </section>
   );

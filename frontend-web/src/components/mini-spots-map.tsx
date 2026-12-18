@@ -3,10 +3,14 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { MapPin } from "lucide-react";
 import {
-  createMultiSpotsMap,
+  resolveGoogleMapsApiKey,
+  resolveGoogleMapsMapId,
+} from "@/lib/google-maps-loader";
+import {
+  createGoogleMultiSpotsMap,
   type MapStatus,
   type MultiSpotEntry,
-} from "@/lib/leaflet-map";
+} from "@/lib/place-map";
 
 export type MultiSpotMarker = MultiSpotEntry;
 
@@ -21,34 +25,37 @@ export function MiniSpotsMap({
   onSelectSpot: (id: string) => void;
   ariaLabel: string;
 }) {
+  const apiKey = resolveGoogleMapsApiKey();
+  const mapId = resolveGoogleMapsMapId();
   const containerRef = useRef<HTMLDivElement>(null);
-  const sessionRef = useRef<ReturnType<typeof createMultiSpotsMap> | null>(null);
+  const sessionRef = useRef<ReturnType<typeof createGoogleMultiSpotsMap> | null>(null);
   const latestRef = useRef({ spots, activePlaceId, onSelectSpot });
   const [status, setStatus] = useState<MapStatus>({
     phase: "loading",
-    message: "Loading map…",
+    message: "Loading Google Maps…",
   });
 
-  const spotsSignature = spots
-    .map(spot => `${spot.id}:${spot.latitude}:${spot.longitude}:${spot.name}:${spot.score ?? ""}`)
-    .join("|");
+  const hasSpots = spots.length > 0;
   const activeSpot = spots.find(spot => spot.id === activePlaceId) ?? spots[0] ?? null;
 
   useLayoutEffect(() => {
     latestRef.current = { spots, activePlaceId, onSelectSpot };
+    sessionRef.current?.syncSpots(spots);
   }, [spots, activePlaceId, onSelectSpot]);
 
   useEffect(() => {
     const el = containerRef.current;
     const currentSpots = latestRef.current.spots;
-    if (!el || currentSpots.length === 0) return;
+    if (!el || !hasSpots || currentSpots.length === 0) return;
 
-    const session = createMultiSpotsMap({
+    const session = createGoogleMultiSpotsMap({
       element: el,
       spots: currentSpots,
       activePlaceId: latestRef.current.activePlaceId,
       onSelectSpot: id => latestRef.current.onSelectSpot(id),
       onStatus: next => setStatus(next),
+      apiKey,
+      mapId,
     });
     sessionRef.current = session;
 
@@ -56,7 +63,7 @@ export function MiniSpotsMap({
       session.dispose();
       sessionRef.current = null;
     };
-  }, [spotsSignature]);
+  }, [hasSpots, apiKey, mapId]);
 
   useEffect(() => {
     sessionRef.current?.setActive(activePlaceId);
@@ -70,6 +77,7 @@ export function MiniSpotsMap({
         role="region"
         aria-label={ariaLabel}
         data-testid="spatial-live-map"
+        data-map-provider="google"
         className="flex items-center gap-2.5 rounded-xl border px-3.5 py-3 text-xs"
         style={{
           borderColor: "var(--border-subtle)",
@@ -101,13 +109,17 @@ export function MiniSpotsMap({
       aria-label={ariaLabel}
       aria-busy={status.phase === "loading"}
       data-testid="spatial-live-map"
+      data-map-provider="google"
       className="relative isolate z-0 h-52 w-full overflow-hidden rounded-xl border"
       style={{
+        isolation: "isolate",
+        position: "relative",
+        zIndex: 0,
         borderColor: "var(--border-subtle)",
         backgroundColor: "var(--map-land)",
       }}
     >
-      <div ref={containerRef} className="vs-leaflet-map h-full w-full" />
+      <div ref={containerRef} className="h-full w-full" />
       {status.phase === "loading" && (
         <div
           aria-hidden="true"

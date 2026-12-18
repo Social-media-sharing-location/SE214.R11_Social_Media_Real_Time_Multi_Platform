@@ -5,7 +5,10 @@ import { test } from 'node:test';
 import ts from 'typescript';
 import { ApiError } from '../src/lib/api-client.ts';
 import * as i18n from '../src/lib/i18n.ts';
+import * as placeContract from '../src/lib/place-contract.ts';
+import * as placeFilterContract from '../src/lib/place-filter-contract.ts';
 import * as proposalContract from '../src/lib/proposal-contract.ts';
+import * as uiError from '../src/lib/ui-error.ts';
 
 const copy = value => JSON.parse(JSON.stringify(value));
 const proposal = (extra = {}) => {
@@ -45,6 +48,7 @@ function harness(file, exported, respond, props = {}, { locale = 'en', access = 
       calls.push({ path, ...options });
       if (respond) { const result = await respond(path, options); if (result !== undefined) return result; }
       if (path === '/api/auth/me') return { id: account, roles: ['ADMIN'] };
+      if (path === '/api/areas') return placeFilterContract.CANONICAL_AREA_OPTIONS;
       if (path.startsWith('/api/media/')) {
         const id = decodeURIComponent(path.slice('/api/media/'.length));
         return { id, url: `/api/media/${id}/content/photo.png`, contentType: 'image/png' };
@@ -77,7 +81,10 @@ function harness(file, exported, respond, props = {}, { locale = 'en', access = 
         : name.includes('api-client') ? { api, ApiError }
         : name.includes('social-provider') ? { useSocial: () => ({ locale, setLocale() {} }) }
         : name.includes('lib/i18n') ? i18n
+        : name.includes('place-filter-contract') ? placeFilterContract
+        : name.includes('place-contract') ? placeContract
         : name.includes('proposal-contract') ? proposalContract
+        : name.includes('ui-error') ? uiError
         : name.includes('secure-media') ? { SecureImage: 'secure-image' }
         : name.includes('ui/button') ? { Button: 'button' }
         : name.includes('system-admin-access') ? load('../src/components/system-admin-access.ts')
@@ -110,14 +117,14 @@ function harness(file, exported, respond, props = {}, { locale = 'en', access = 
 }
 const review = respond => harness('../src/components/place-proposal-admin.tsx', 'AdminProposalReview', respond, { version: 1 });
 
-test('Admin reads paged pending list, exact ID, resolves SecureImage media, and blank/half location never POSTs', async () => {
+test('Admin reads paged pending list, areas, exact ID, resolves SecureImage media, and blank/half location never POSTs', async () => {
   const h = review(); await h.open();
   assert.deepEqual(
     h.calls.map(call => call.path),
-    ['/api/place-proposals?page=0&size=20', '/api/place-proposals/proposal-1', '/api/media/media-1'],
+    ['/api/place-proposals?page=0&size=20', '/api/areas', '/api/place-proposals/proposal-1', '/api/media/media-1'],
   );
   assert.equal(h.node(n => n.props?.['data-field'] === 'name').props.children, 'Actual bakery');
-  assert.equal(h.node(n => n.props?.['data-field'] === 'primaryCategoryId').props.children, 'cafe');
+  assert.equal(h.node(n => n.props?.['data-field'] === 'primaryCategoryId').props.children, 'Café');
   assert.equal(h.node(n => n.props?.['data-field'] === 'latitude').props.children, 'Not provided');
   assert.equal(h.node(n => n.props?.['data-field'] === 'longitude').props.children, 'Not provided');
   assert.equal(h.node(n => n.props?.['data-field'] === 'placeId').props.children, 'None');
@@ -143,7 +150,7 @@ test('Admin reads paged pending list, exact ID, resolves SecureImage media, and 
     decision: 'APPROVE',
     location: { address: '42 Sample Road', latitude: 0, longitude: 34 },
   });
-  assert.match(h.text('status'), /APPROVED.*place-1/);
+  assert.match(h.text('status'), /Approved.*place-1/);
 });
 
 test('Admin prefill confirms existing coordinates, supports zero/exact bounds, and rejects invalid text', async () => {
@@ -206,7 +213,7 @@ test('pin-only proposal starts with empty address and prefilled coords so Admin 
     decision: 'APPROVE',
     location: { address: 'Verified 123 Street', latitude: 12, longitude: 34 },
   });
-  assert.match(h.text('status'), /APPROVED.*place-1/);
+  assert.match(h.text('status'), /Approved.*place-1/);
 });
 
 test('media lookup failure surfaces accessible status without hiding metadata or blocking approval', async () => {
@@ -219,7 +226,7 @@ test('media lookup failure surfaces accessible status without hiding metadata or
   assert.equal(h.node(n => n.type === 'secure-image'), undefined);
   h.set('latitude', '0'); h.set('longitude', '34');
   await h.submit('proposal-decision'); h.render();
-  assert.match(h.text('status'), /APPROVED.*place-1/);
+  assert.match(h.text('status'), /Approved.*place-1/);
 });
 
 test('switching proposals cancels stale media resolution from the previous proposal', async () => {
@@ -280,7 +287,7 @@ for (const result of ['network', 'proxy502', 'invalid200', 'incomplete', 'wrong-
     await h.open(); h.set('latitude', '0'); h.set('longitude', '34'); await h.submit('proposal-decision'); h.render();
     assert.equal(h.calls.at(-1).path, '/api/place-proposals/proposal-1');
     assert.equal(h.calls.at(-1).method, undefined);
-    assert.match(h.text('status'), /APPROVED.*place-1/);
+    assert.match(h.text('status'), /Approved.*place-1/);
     await h.submit('proposal-decision');
     assert.equal(h.calls.filter(call => call.method === 'POST').length, 1);
   });
@@ -303,7 +310,7 @@ test('409 from stale PENDING reads the winning approved address, coordinates, an
   await h.submit('proposal-decision'); h.render();
   assert.equal(h.calls.at(-1).path, '/api/place-proposals/proposal-1');
   assert.equal(h.calls.at(-1).method, undefined);
-  assert.equal(h.node(n => n.props?.['data-field'] === 'status').props.children, 'APPROVED');
+  assert.equal(h.node(n => n.props?.['data-field'] === 'status').props['data-status'], 'APPROVED');
   assert.equal(h.node(n => n.props?.['data-field'] === 'placeId').props.children, 'place-winner');
   assert.equal(h.node(n => n.props?.['data-field'] === 'address').props.children, 'Winning Avenue 99');
   assert.equal(h.node(n => n.props?.['data-field'] === 'latitude').props.children, '12');
@@ -312,7 +319,7 @@ test('409 from stale PENDING reads the winning approved address, coordinates, an
   assert.equal(h.node(n => n.props?.['data-action'] === 'approve-proposal').props.disabled, true);
   assert.equal(h.node(n => n.props?.name === 'latitude'), undefined);
   await h.submit('proposal-decision'); h.render(); assert.equal(writes, 1);
-  assert.match(h.text('status'), /APPROVED.*place-winner/);
+  assert.match(h.text('status'), /Approved.*place-winner/);
 });
 
 for (const status of [502, 409]) test(status + ' with failed/malformed reconciliation stays GET-only until PENDING then reuses key on identical retry and rotates on edit', async () => {
@@ -336,8 +343,8 @@ for (const status of [502, 409]) test(status + ' with failed/malformed reconcili
   assert.equal(h.node(n => n.props?.name === 'longitude').props.value, '34');
   await h.submit('proposal-decision'); h.render(); assert.equal(writes, 1); assert.match(h.text('alert'), /unresolved/);
   assert.equal(h.calls.at(-1).method, undefined);
-  await h.submit('proposal-decision'); h.render(); assert.equal(writes, 1); assert.match(h.text('status'), /PENDING.*retry/);
-  await h.submit('proposal-decision'); h.render(); assert.equal(writes, 2); assert.match(h.text('status'), /APPROVED/);
+  await h.submit('proposal-decision'); h.render(); assert.equal(writes, 1); assert.match(h.text('status'), /pending.*retry/i);
+  await h.submit('proposal-decision'); h.render(); assert.equal(writes, 2); assert.match(h.text('status'), /Approved/);
   const posts = h.calls.filter(call => call.method === 'POST');
   assert.equal(posts[1].headers['Idempotency-Key'], posts[0].headers['Idempotency-Key']);
 
@@ -348,14 +355,14 @@ for (const status of [502, 409]) test(status + ' with failed/malformed reconcili
   });
   await hEdit.open(); hEdit.set('latitude', '0'); hEdit.set('longitude', '34');
   await hEdit.submit('proposal-decision'); hEdit.render();
-  assert.match(hEdit.text('status'), /PENDING.*retry/);
+  assert.match(hEdit.text('status'), /pending.*retry/i);
   hEdit.set('address', '42 Edited Road');
   await hEdit.submit('proposal-decision'); hEdit.render();
   const editPosts = hEdit.calls.filter(call => call.method === 'POST');
   assert.equal(editPosts.length, 2);
   assert.notEqual(editPosts[1].headers['Idempotency-Key'], editPosts[0].headers['Idempotency-Key']);
   assert.equal(editPosts[1].body.location.address, '42 Edited Road');
-  assert.match(hEdit.text('status'), /APPROVED/);
+  assert.match(hEdit.text('status'), /Approved/);
 });
 
 test('editing location after a deterministic 422 rotates Idempotency-Key', async () => {
@@ -412,8 +419,8 @@ test('a session switch or unmount during approval cannot read or publish the old
     await h.open(); h.set('latitude', '0'); h.set('longitude', '34');
     const saving = h.submit('proposal-decision'); endSession(h);
     gate.resolve(proposal({ status: 'APPROVED', placeId: 'place-1', address: '42 Sample Road', latitude: 0, longitude: 34 }));
-    await saving; h.render(); assert.doesNotMatch(h.text('status'), /APPROVED/);
-    assert.equal(h.calls.length, 4, 'old identity must not reconcile under the new session');
+    await saving; h.render(); assert.doesNotMatch(h.text('status'), /Approved/);
+    assert.equal(h.calls.length, 5, 'old identity must not reconcile under the new session');
   }
 });
 
@@ -465,7 +472,7 @@ test('Admin queue buttons wrap safely on narrow screens, highlight active item, 
   }
 
   const labels = h.nodes(n => n.type === 'label');
-  assert.equal(labels.length, 5);
+  assert.equal(labels.length, 7);
   for (const label of labels) {
     assert.match(label.props.className ?? '', /!my-0/);
     assert.match(label.props.className ?? '', /!block/);
@@ -547,7 +554,7 @@ test('Admin accepts valid scientific-notation coordinates prefilled by String(nu
     decision: 'APPROVE',
     location: { address: '42 Sample Road', latitude: 1e-7, longitude: -1e-8 },
   });
-  assert.match(h.text('status'), /APPROVED.*place-1/);
+  assert.match(h.text('status'), /Approved.*place-1/);
 
   for (const [lat, lon] of [['1e', '34'], ['1e+', '34'], ['e-7', '34'], ['1e400', '34'], ['-1e400', '34'], ['Infinity', '34']]) {
     const bad = review(); await bad.open();
@@ -616,5 +623,52 @@ test('Admin can reject a PENDING proposal with a required reason and idempotency
     decision: 'REJECT',
     reason: 'Duplicate address already exists',
   });
-  assert.match(h.text('status'), /REJECTED confirmed/);
+  assert.match(h.text('status'), /Rejection confirmed/);
+});
+
+test('#235 C-07: Admin can assign optional areaId and priceLevel on approve, localizes all vi copy, and sanitizes 5xx errors', async () => {
+  const h = harness(
+    '../src/components/place-proposal-admin.tsx',
+    'AdminProposalReview',
+    undefined,
+    { version: 1 },
+    { locale: 'vi' },
+  );
+  await h.open();
+  assert.equal(h.node(n => n.props?.['data-field'] === 'primaryCategoryId').props.children, 'Cà phê');
+  assert.equal(h.node(n => n.props?.['data-field'] === 'latitude').props.children, 'Chưa cung cấp');
+  assert.equal(h.node(n => n.props?.['data-field'] === 'placeId').props.children, 'Chưa có');
+  assert.equal(h.node(n => n.props?.['data-field'] === 'status').props.children, 'Chờ duyệt');
+
+  h.set('latitude', '10.7735');
+  h.set('longitude', '106.659');
+  h.set('areaId', 'hcm-quan-1');
+  h.set('priceLevel', 'MODERATE');
+  await h.submit('proposal-decision');
+  h.render();
+  const post = h.calls.find(c => c.method === 'POST');
+  assert.deepEqual(copy(post.body), {
+    decision: 'APPROVE',
+    location: { address: '42 Sample Road', latitude: 10.7735, longitude: 106.659 },
+    areaId: 'hcm-quan-1',
+    priceLevel: 'MODERATE',
+  });
+  assert.match(h.text('status'), /Đã phê duyệt · Mã địa điểm: place-1/);
+
+  // 500 technical leak sanitized on list load
+  const leaky = harness(
+    '../src/components/place-proposal-admin.tsx',
+    'AdminProposalReview',
+    path => {
+      if (path.startsWith('/api/place-proposals?')) {
+        throw new ApiError('Internal server error: org.springframework.jdbc.BadSqlGrammarException', 500);
+      }
+    },
+    { version: 1 },
+    { locale: 'vi' },
+  );
+  await tick();
+  leaky.render();
+  assert.match(leaky.text('alert'), /Không thể tải danh sách đề xuất/);
+  assert.doesNotMatch(leaky.text('alert'), /springframework|BadSqlGrammar/);
 });
