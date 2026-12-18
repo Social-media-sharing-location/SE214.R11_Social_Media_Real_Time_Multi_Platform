@@ -100,6 +100,39 @@ def test_nearby_without_location_asks_for_area(app_client, services):
     assert not services.calls
 
 
+def test_nearby_with_only_a_place_a_thousand_kilometers_away_returns_no_cards(app_client, services, monkeypatch):
+    hanoi = {"latitude": 21.0285, "longitude": 105.8542}
+    catalog(monkeypatch, services, [[located(PLACE, hanoi, -9)]])
+    prose = "Chưa có dữ liệu địa điểm quanh bạn, bạn có thể nêu một khu vực muốn tìm."
+    model = FakeChat([tool("search_places", {"nearMe": True}), answer(prose)])
+    with app_client(model) as client:
+        response = client.post(PATH, headers={"X-User-Id": "viewer"}, json={"message": QUESTION, "location": hanoi})
+
+    assert all(not event["places"] for event in payloads(response, "places"))
+    assert json.loads(model.requests[1][0][-1].text) == {
+        "places": [],
+        "reviews": [],
+        "emptyReason": "NO_PLACES_NEARBY",
+    }
+    assert "NO_PLACES_NEARBY" in model.requests[0][0][0].text
+    assert payloads(response, "delta") == [{"text": prose}]
+    assert payloads(response, "done")
+
+
+def test_nearby_fallback_keeps_a_place_ten_kilometers_away_and_excludes_farther_places(
+    app_client, services, monkeypatch
+):
+    catalog(monkeypatch, services, [[located(OTHER, ORIGIN, 0.28), located(PLACE, ORIGIN, 0.09)]])
+    model = FakeChat([tool("search_places", {"nearMe": True}), answer("Quán này nằm ngoài bán kính tìm kiếm.")])
+    with app_client(model) as client:
+        response = client.post(PATH, headers={"X-User-Id": "viewer"}, json={"message": QUESTION, "location": ORIGIN})
+
+    cards = payloads(response, "places")[0]["places"]
+    assert [(card["placeId"], card["distanceMeters"]) for card in cards] == [("cafe-a", 10_000)]
+    assert json.loads(model.requests[1][0][-1].text)["outsideRadius"] is True
+    assert payloads(response, "done")
+
+
 @pytest.mark.parametrize(
     "location_json",
     [

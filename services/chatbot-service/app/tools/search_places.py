@@ -15,6 +15,8 @@ from app.tools.itinerary_route import Coordinates, haversine_km
 _NEARBY_PAGES = 3
 _NEARBY_PAGE_SIZE = 100
 _DISTANCE_STEP_METERS = 50
+# Keep outside-radius suggestions local even when the catalog has no closer matches.
+_MAX_FALLBACK_DISTANCE_METERS = 30_000
 
 # Matches the separator in "quan-1". Skips the letters in "quan".
 _AREA_SEPARATOR = re.compile(r"[^a-z0-9]+")
@@ -100,13 +102,16 @@ class SearchPlaces(Command[SearchArguments]):
 
         candidates.sort(key=lambda row: row[0])
         inside = [row for row in candidates if row[0] <= radius_meters]
+        selected = inside or [row for row in candidates if row[0] <= _MAX_FALLBACK_DISTANCE_METERS]
+        if not selected:
+            return ToolResult(empty_reason="NO_PLACES_NEARBY")
         return ToolResult(
             places=[
                 PlaceFacts(
                     **place.model_dump(),
                     distance_meters=round(distance / _DISTANCE_STEP_METERS) * _DISTANCE_STEP_METERS,
                 )
-                for distance, place in (inside or candidates)[:6]
+                for distance, place in selected[:6]
             ],
-            outside_radius=bool(candidates and not inside),
+            outside_radius=not inside,
         )

@@ -2,6 +2,7 @@ package com.socialapp.feed.service;
 
 import com.socialapp.common.dto.ApiResponse;
 import com.socialapp.feed.client.PostClient;
+import com.socialapp.feed.client.UserClient;
 import com.socialapp.feed.dto.PostDto;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -52,6 +53,8 @@ class FeedQueryServiceTest {
     private FeedRecommendationCache recommendations;
     @Mock
     private FeedPageOrder pageOrder;
+    @Mock
+    private UserClient userClient;
 
     private FeedQueryService feedQueryService;
 
@@ -60,7 +63,8 @@ class FeedQueryServiceTest {
         lenient().when(redisTemplate.opsForZSet()).thenReturn(zSetOperations);
         lenient().when(redisTemplate.opsForSet()).thenReturn(setOperations);
         lenient().when(setOperations.members(anyString())).thenReturn(Set.of());
-        feedQueryService = new FeedQueryService(redisTemplate, postClient, recommendations, pageOrder, 0.30, 1.5);
+        feedQueryService = new FeedQueryService(redisTemplate, postClient, recommendations, pageOrder, 0.30, 1.5,
+                userClient);
     }
 
     private void mockPool(List<String> postIds) {

@@ -2,6 +2,7 @@ package com.socialapp.feed.service;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.socialapp.feed.client.PostClient;
+import com.socialapp.feed.client.UserClient;
 import com.socialapp.feed.dto.FeedRecommendations.Item;
 import com.socialapp.feed.dto.FeedRecommendations.Reason;
 import com.socialapp.feed.dto.PostDto;
@@ -63,17 +64,20 @@ public class FeedQueryService {
     private final PostClient postClient;
     private final FeedRecommendationCache recommendations;
     private final FeedPageOrder pageOrder;
+    private final UserClient userClient;
     private final double tasteRatio;
     private final double friendBoost;
 
     public FeedQueryService(StringRedisTemplate redisTemplate, PostClient postClient,
                             FeedRecommendationCache recommendations, FeedPageOrder pageOrder,
                             @Value("${feed.recommendation.ratio:0.30}") double tasteRatio,
-                            @Value("${feed.recommendation.friend-boost:1.5}") double friendBoost) {
+                            @Value("${feed.recommendation.friend-boost:1.5}") double friendBoost,
+                            UserClient userClient) {
         this.redisTemplate = redisTemplate;
         this.postClient = postClient;
         this.recommendations = recommendations;
         this.pageOrder = pageOrder;
+        this.userClient = userClient;
         this.tasteRatio = Math.max(0, Math.min(1, tasteRatio));
         this.friendBoost = friendBoost;
     }
@@ -86,12 +90,16 @@ public class FeedQueryService {
             try {
                 FeedPageOrder.Order saved = pageOrder.get(userId, size);
                 if (saved != null) {
+                    boolean hasFriendItems = hasFriendItems(saved.recommendations());
+                    Set<String> friends = hasFriendItems ? currentFriends(userId) : Set.of();
+                    Set<String> followed = hasFriendItems ? followedIds(userId) : Set.of();
                     return pageOrder.page(saved, page, size,
-                            ids -> hydratePage(ids, userId, saved.recommendations()));
+                            ids -> hydratePage(ids, userId, saved.recommendations(), friends, followed));
                 }
             } catch (DataAccessException | JsonProcessingException | IllegalArgumentException ignored) {
-                return ordinaryFeed(userId, page, size, followedIds(userId));
+                // Order storage is optional to the ordinary feed.
             }
+            return slice(rankedOrdinaryFeed(userId, followedIds(userId)), page, size);
         }
         Set<String> followed = followedIds(userId);
         Map<String, Item> items = recommendations.get(userId).stream()
@@ -99,15 +107,19 @@ public class FeedQueryService {
                 .collect(Collectors.toMap(Item::postId, Function.identity()));
         if (!items.isEmpty()) {
             try {
-                return startPersonalizedFeed(userId, page, size, followed, items);
+                return startPersonalizedFeed(userId, size, followed, items);
             } catch (DataAccessException | JsonProcessingException | IllegalArgumentException ignored) {
                 // Recommendation cache and ordering are optional to the ordinary feed.
             }
         }
-        if (page == 0) {
+        // Later pages continue the order page zero actually served, even on a cold cache.
+        List<PostDto> ranked = rankedOrdinaryFeed(userId, followed);
+        try {
+            pageOrder.begin(userId, size, ranked, Map.of());
+        } catch (DataAccessException | JsonProcessingException ignored) {
             pageOrder.clear(userId, size);
         }
-        return ordinaryFeed(userId, page, size, followed);
+        return slice(ranked, 0, size);
     }
 
     private Set<String> followedIds(String userId) {
@@ -115,28 +127,31 @@ public class FeedQueryService {
         return pool == null ? Set.of() : pool;
     }
 
-    private List<PostDto> ordinaryFeed(String userId, int page, int size, Set<String> followed) {
+    private List<PostDto> rankedOrdinaryFeed(String userId, Set<String> followed) {
         if (followed.isEmpty()) {
             return List.of();
         }
-        Set<String> seen = seenIds(userId);
-        List<PostDto> ranked = rankFollowed(fetchPosts(new ArrayList<>(followed), userId), seen, Instant.now());
+        return rankFollowed(fetchPosts(new ArrayList<>(followed), userId), seenIds(userId), Instant.now());
+    }
+
+    private List<PostDto> slice(List<PostDto> ranked, int page, int size) {
         int from = (int) Math.min((long) page * size, ranked.size());
         int to = (int) Math.min((long) from + size, ranked.size());
         return ranked.subList(from, to);
     }
 
-    private List<PostDto> startPersonalizedFeed(String userId, int page, int size, Set<String> followed,
+    private List<PostDto> startPersonalizedFeed(String userId, int size, Set<String> followed,
                                                 Map<String, Item> items) throws JsonProcessingException {
         Set<String> ids = new LinkedHashSet<>(followed);
         ids.addAll(items.keySet());
         Map<String, PostDto> visible = fetchVisible(new ArrayList<>(ids), userId);
+        Set<String> friends = hasFriendItems(items) ? currentFriends(userId) : Set.of();
         var feedPosts = new ArrayList<PostDto>();
         var tastePosts = new ArrayList<PostDto>();
         Map<String, Item> recommended = new LinkedHashMap<>();
         for (PostDto post : visible.values()) {
             Item item = items.get(post.id());
-            if (canRecommend(post, item, userId)) {
+            if (canRecommend(post, item, userId, friends)) {
                 PostDto annotated = post.withRecommendation(item);
                 (item.reason() == Reason.FRIEND_RATED ? feedPosts : tastePosts).add(annotated);
                 recommended.put(post.id(), item);
@@ -148,31 +163,51 @@ public class FeedQueryService {
         Instant now = Instant.now();
         tastePosts.sort(rankOrder(seen, now));
         List<PostDto> mixed = FeedRecommendationMixer.mix(rankFollowed(feedPosts, seen, now), tastePosts, tasteRatio);
-        Map<String, PostDto> ranked = mixed.stream().collect(Collectors.toMap(PostDto::id, Function.identity()));
-        return pageOrder.page(pageOrder.begin(userId, size, mixed, recommended), page, size, idsInPage -> ranked);
+        pageOrder.begin(userId, size, mixed, recommended);
+        return slice(mixed, 0, size);
     }
 
-    private Map<String, PostDto> hydratePage(List<String> ids, String userId, Map<String, Item> recommendations) {
+    private Map<String, PostDto> hydratePage(List<String> ids, String userId, Map<String, Item> recommendations,
+                                          Set<String> friends, Set<String> followed) {
         // BR-09: hydrate through post-service again to enforce current privacy and blocks.
         Map<String, PostDto> visible = fetchVisible(ids, userId);
         for (String id : ids) {
             Item item = recommendations.get(id);
             if (item != null) {
-                visible.computeIfPresent(id, (ignored, post) ->
-                        canRecommend(post, item, userId) ? post.withRecommendation(item) : null);
+                visible.computeIfPresent(id, (ignored, post) -> {
+                    if (canRecommend(post, item, userId, friends)) {
+                        return post.withRecommendation(item);
+                    }
+                    return item.reason() == Reason.FRIEND_RATED && followed.contains(id) ? post : null;
+                });
             }
         }
         return visible;
     }
 
-    private boolean canRecommend(PostDto post, Item item, String viewerId) {
+    private boolean hasFriendItems(Map<String, Item> items) {
+        return items.values().stream().anyMatch(item -> item.reason() == Reason.FRIEND_RATED);
+    }
+
+    private Set<String> currentFriends(String viewerId) {
+        try {
+            var friends = userClient.getFriendIds(viewerId);
+            return friends == null ? Set.of() : Set.copyOf(friends);
+        } catch (RuntimeException ignored) {
+            // BR-09: without a current friend list, omit friend recommendations.
+            return Set.of();
+        }
+    }
+
+    private boolean canRecommend(PostDto post, Item item, String viewerId, Set<String> friends) {
         if (item == null || post.authorId() == null || post.authorId().isBlank() || viewerId.equals(post.authorId())) {
             return false;
         }
         if (item.reason() == Reason.TASTE) {
             return tasteRatio > 0 && "PUBLIC".equals(post.privacy());
         }
-        return "PUBLIC".equals(post.privacy()) || "FRIENDS".equals(post.privacy());
+        return friends.contains(post.authorId())
+                && ("PUBLIC".equals(post.privacy()) || "FRIENDS".equals(post.privacy()));
     }
 
     private Set<String> seenIds(String userId) {

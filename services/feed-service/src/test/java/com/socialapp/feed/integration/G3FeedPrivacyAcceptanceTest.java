@@ -75,7 +75,7 @@ class G3FeedPrivacyAcceptanceTest {
 
         fanoutService = new FeedFanoutService(redisTemplate, mock(FanpageClient.class), userClient, postClient);
         FeedQueryService queryService = new FeedQueryService(redisTemplate, postClient,
-                mock(FeedRecommendationCache.class), mock(FeedPageOrder.class), 0.30, 1.5);
+                mock(FeedRecommendationCache.class), mock(FeedPageOrder.class), 0.30, 1.5, userClient);
         mvc = MockMvcBuilders.standaloneSetup(new FeedController(queryService))
                 .setControllerAdvice(new GlobalExceptionHandler())
                 .addFilters(new HeaderAuthFilter())

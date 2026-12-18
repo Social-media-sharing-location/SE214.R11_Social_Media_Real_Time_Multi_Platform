@@ -8,6 +8,7 @@ import org.springframework.dao.DataAccessException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Component;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -17,6 +18,8 @@ import java.util.function.Function;
 
 @Component
 public class FeedPageOrder {
+    private static final Duration TTL = Duration.ofMinutes(10);
+
     record Order(String id, List<String> ids, Map<String, Item> recommendations) {}
 
     private final StringRedisTemplate redis;
@@ -46,7 +49,7 @@ public class FeedPageOrder {
             throws JsonProcessingException {
         var order = new Order(UUID.randomUUID().toString(), ranked.stream().map(PostDto::id).toList(),
                 recommendations);
-        redis.opsForValue().set(key(viewerId, size), json.writeValueAsString(order), FeedRecommendationCache.TTL);
+        redis.opsForValue().set(key(viewerId, size), json.writeValueAsString(order), TTL);
         return order;
     }
 
@@ -81,7 +84,7 @@ public class FeedPageOrder {
         }
         if (recordedEnd == null && !result.isEmpty()
                 && Boolean.FALSE.equals(values.setIfAbsent(offsetKey + page, Integer.toString(end),
-                        FeedRecommendationCache.TTL))) {
+                        TTL))) {
             String winner = values.get(offsetKey + page);
             if (winner != null && offset(winner, count) < end) {
                 var claimed = new HashSet<>(order.ids().subList(start, Math.max(start, offset(winner, count))));

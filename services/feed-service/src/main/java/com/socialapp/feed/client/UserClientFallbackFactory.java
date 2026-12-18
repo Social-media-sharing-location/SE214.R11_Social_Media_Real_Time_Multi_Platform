@@ -22,7 +22,7 @@ public class UserClientFallbackFactory implements FallbackFactory<UserClient> {
         return new UserClient() {
             @Override
             public List<String> getFriendIds(String id) {
-                log.warn("user-service unavailable while resolving friend-ids for {}: {}", id, cause.getMessage());
+                log.warn("user-service unavailable while resolving friend-ids ({})", cause.getClass().getSimpleName());
                 return Collections.emptyList();
             }
 
