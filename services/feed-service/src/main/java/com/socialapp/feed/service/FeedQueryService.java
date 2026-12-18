@@ -1,6 +1,7 @@
 package com.socialapp.feed.service;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.socialapp.common.exception.BadRequestException;
 import com.socialapp.feed.client.PostClient;
 import com.socialapp.feed.client.UserClient;
 import com.socialapp.feed.dto.FeedRecommendations.Item;
@@ -49,6 +50,8 @@ public class FeedQueryService {
 
     /** How far back into each user's feed a read is willing to re-rank. */
     private static final int CANDIDATE_POOL_SIZE = 200;
+    private static final int MAX_PAGE_SIZE = 100;
+    private static final int MAX_MARK_SEEN_IDS = 100;
 
     private static final double REACTION_WEIGHT = 1.0;
     private static final double COMMENT_WEIGHT = 2.0;
@@ -83,8 +86,8 @@ public class FeedQueryService {
     }
 
     public List<PostDto> getFeed(String userId, int page, int size) {
-        if (page < 0 || size < 1) {
-            return List.of();
+        if (page < 0 || size < 1 || size > MAX_PAGE_SIZE) {
+            throw new BadRequestException("Invalid pagination parameters: page must be >= 0 and size must be between 1 and 100");
         }
         if (page > 0) {
             try {
@@ -231,13 +234,22 @@ public class FeedQueryService {
         return Comparator.comparingDouble((PostDto post) -> rankScore(post, seen, now)).reversed();
     }
 
-    /** Records that [userId] has had these posts rendered in their feed — see rankScore/isFlopped for how this is used on the next read. */
+    /** Records that [userId] has had these posts rendered in their feed — drops null/blank IDs and caps at 100 (#230). */
     public void markSeen(String userId, List<String> postIds) {
         if (postIds == null || postIds.isEmpty()) {
             return;
         }
+        List<String> validIds = postIds.stream()
+                .filter(id -> id != null && !id.isBlank())
+                .map(String::trim)
+                .distinct()
+                .limit(MAX_MARK_SEEN_IDS)
+                .toList();
+        if (validIds.isEmpty()) {
+            return;
+        }
         String key = SEEN_KEY_PREFIX + userId;
-        redisTemplate.opsForSet().add(key, postIds.toArray(new String[0]));
+        redisTemplate.opsForSet().add(key, validIds.toArray(new String[0]));
         redisTemplate.expire(key, SEEN_TTL);
     }
 

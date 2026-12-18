@@ -11,5 +11,9 @@ public interface FanpageMediaClient {
     @GetMapping("/api/media/{id}")
     ApiResponse<Media> get(@PathVariable("id") String id);
 
-    record Media(String id, String ownerId, String url, String contentType) {}
+    record Media(String id, String ownerId, String url, String contentType, String purpose) {
+        public Media(String id, String ownerId, String url, String contentType) {
+            this(id, ownerId, url, contentType, null);
+        }
+    }
 }

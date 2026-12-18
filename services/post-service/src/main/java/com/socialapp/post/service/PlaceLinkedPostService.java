@@ -341,6 +341,26 @@ public class PlaceLinkedPostService {
         return posts.postAuthor(id);
     }
 
+    /** True when {@code actor} is the author of a non-deleted typed post, or may read a PUBLISHED typed post. */
+    public boolean canActorReadTypedPost(String id, String actor) {
+        return posts.find(id).map(row -> {
+            String status = (String) row.get("publish_status");
+            if ("DELETED".equals(status)) {
+                return false;
+            }
+            if (actor != null && !actor.isBlank() && actor.equals(row.get("author_id"))) {
+                return true;
+            }
+            if (!"PUBLISHED".equals(status)) {
+                return false;
+            }
+            if (actor == null || actor.isBlank()) {
+                return "PUBLIC".equals(row.get("privacy"));
+            }
+            return mayRead(row, actor);
+        }).orElse(false);
+    }
+
     @Transactional
     public JsonNode update(String id, JsonNode body, String key) {
         String type = postType(id);
@@ -379,12 +399,15 @@ public class PlaceLinkedPostService {
         String postType = (String) row.get("post_type");
         if (!"REVIEW".equals(postType)) fail(404, "RESOURCE_NOT_FOUND", "Review not found");
 
-        if (!actor.equals(row.get("author_id"))) {
-            fail(403, "PERMISSION_DENIED", "You cannot edit another user's review");
-        }
-
         String status = (String) row.get("publish_status");
         if ("DELETED".equals(status)) fail(404, "RESOURCE_NOT_FOUND", "Review not found");
+        if (!actor.equals(row.get("author_id"))) {
+            // Only someone who may read the PUBLISHED review learns it exists; anyone else gets uniform 404 (#230).
+            if ("PUBLISHED".equals(status) && mayRead(row, actor)) {
+                fail(403, "PERMISSION_DENIED", "You cannot edit another user's review");
+            }
+            fail(404, "RESOURCE_NOT_FOUND", "Review not found");
+        }
         if (!"PUBLISHED".equals(status)) fail(409, "INVALID_POST_STATE", "Cannot edit review in status " + status);
 
         String placeId = (String) row.get("place_id");

@@ -137,12 +137,12 @@ class PostCommentAccessTest {
     }
 
     @Test
-    void legacyPost_blockStopsNewInteractionsButKeepsReadBehaviour() {
+    void legacyPost_blockStopsBothNewInteractionsAndRead_226() {
         post("legacy", Privacy.PUBLIC, false, false);
 
         assertThat(canComment("legacy", STRANGER)).isTrue();
         assertThat(canComment("legacy", BLOCKED)).isFalse();
-        assertThat(canRead("legacy", BLOCKED)).isTrue();
+        assertThat(canRead("legacy", BLOCKED)).isFalse();
     }
 
     @Test

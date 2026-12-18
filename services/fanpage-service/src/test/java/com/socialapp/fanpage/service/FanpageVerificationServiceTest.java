@@ -8,6 +8,7 @@ import com.socialapp.common.exception.ResourceNotFoundException;
 import com.socialapp.common.exception.ServiceUnavailableException;
 import com.socialapp.common.exception.UnauthorizedException;
 import com.socialapp.common.security.CurrentUserContext;
+import com.socialapp.fanpage.client.FanpageMediaClient;
 import com.socialapp.fanpage.client.PlaceClient;
 import com.socialapp.fanpage.dto.EvidenceItem;
 import com.socialapp.fanpage.dto.EvidenceType;
@@ -93,6 +94,9 @@ class FanpageVerificationServiceTest {
     private PlaceClient placeClient;
 
     @Mock
+    private FanpageMediaClient mediaClient;
+
+    @Mock
     private JdbcTemplate jdbcTemplate;
 
     @Mock
@@ -143,6 +147,10 @@ class FanpageVerificationServiceTest {
                 ApiResponse.success(new PlaceClient.PlaceDto("place-1", "Highland Coffee", "cafe-cat", "ACTIVE")));
         when(verificationRepository.existsByFanpageIdAndPlaceIdAndStatus("page-1", "place-1", VerificationStatus.PENDING))
                 .thenReturn(false);
+        when(mediaClient.get("media-space-1")).thenReturn(ApiResponse.success(
+                new FanpageMediaClient.Media("media-space-1", "user-owner", "/api/media/media-space-1/content/a.jpg", "image/jpeg", "PAGE")));
+        when(mediaClient.get("media-menu-1")).thenReturn(ApiResponse.success(
+                new FanpageMediaClient.Media("media-menu-1", "user-owner", "/api/media/media-menu-1/content/b.png", "image/png", "PAGE")));
         when(verificationRepository.save(any(FanpagePlaceVerification.class))).thenAnswer(inv -> {
             FanpagePlaceVerification saved = inv.getArgument(0);
             saved.setId("verif-1");
@@ -474,6 +482,10 @@ class FanpageVerificationServiceTest {
                 ApiResponse.success(new PlaceClient.PlaceDto("place-1", "Highland Coffee", "cafe-cat", "ACTIVE")));
         when(verificationRepository.existsByFanpageIdAndPlaceIdAndStatus("page-1", "place-1", VerificationStatus.PENDING))
                 .thenReturn(false);
+        when(mediaClient.get("m-space")).thenReturn(ApiResponse.success(
+                new FanpageMediaClient.Media("m-space", "user-owner", "/api/media/m-space/content/s.jpg", "image/jpeg", "PAGE")));
+        when(mediaClient.get("m-menu")).thenReturn(ApiResponse.success(
+                new FanpageMediaClient.Media("m-menu", "user-owner", "/api/media/m-menu/content/m.webp", "image/webp", "PAGE")));
         when(verificationRepository.save(any(FanpagePlaceVerification.class))).thenAnswer(inv -> {
             FanpagePlaceVerification saved = inv.getArgument(0);
             saved.setId("verif-food");
@@ -1083,5 +1095,144 @@ class FanpageVerificationServiceTest {
                 .thenReturn(Optional.empty());
         assertThatThrownBy(() -> verificationService.getVerification("verif-1"))
                 .isInstanceOf(ForbiddenException.class);
+    }
+
+    // ==========================================
+    // #229: 1:1 Invariant & Evidence Media Checks
+    // ==========================================
+
+    @Test
+    void submitVerification_pageAlreadyVerifiedForAnotherPlace_throwsConflict() {
+        CurrentUserContext.setForTests("user-owner", List.of("USER"));
+        Fanpage page = createPage("page-1", "user-owner");
+        page.setVerified(true);
+        page.setOfficialPlaceId("place-old");
+
+        when(fanpageRepository.findById("page-1")).thenReturn(Optional.of(page));
+        when(pageAdminRepository.findByPageIdAndUserId("page-1", "user-owner"))
+                .thenReturn(Optional.of(createAdmin("page-1", "user-owner", AdminRole.OWNER)));
+        when(placeClient.getPlace("place-new")).thenReturn(
+                ApiResponse.success(new PlaceClient.PlaceDto("place-new", "New Store", "general-cat", "ACTIVE")));
+        when(verificationRepository.existsByFanpageIdAndPlaceIdAndStatus("page-1", "place-new", VerificationStatus.PENDING))
+                .thenReturn(false);
+
+        SubmitVerificationRequest request = new SubmitVerificationRequest(
+                "page-1", "place-new", "General", List.of("m-1"), null, null, null, null);
+
+        assertThatThrownBy(() -> verificationService.submitVerification(request))
+                .isInstanceOf(ConflictException.class)
+                .hasMessageContaining("already verified");
+        verify(verificationRepository, never()).save(any());
+        verifyNoInteractions(mediaClient);
+    }
+
+    @Test
+    void submitVerification_evidenceMediaMissingOrNonImageOrForeign_isRejected() {
+        CurrentUserContext.setForTests("user-owner", List.of("USER"));
+        Fanpage page = createPage("page-1", "user-owner");
+
+        when(fanpageRepository.findById("page-1")).thenReturn(Optional.of(page));
+        when(pageAdminRepository.findByPageIdAndUserId("page-1", "user-owner"))
+                .thenReturn(Optional.of(createAdmin("page-1", "user-owner", AdminRole.OWNER)));
+        when(placeClient.getPlace("place-1")).thenReturn(
+                ApiResponse.success(new PlaceClient.PlaceDto("place-1", "General Store", "general-cat", "ACTIVE")));
+        when(verificationRepository.existsByFanpageIdAndPlaceIdAndStatus("page-1", "place-1", VerificationStatus.PENDING))
+                .thenReturn(false);
+
+        // 1. Missing media (404) -> 400 BadRequest
+        Request req = Request.create(Request.HttpMethod.GET, "/api/media/missing", Collections.emptyMap(), null, null, null);
+        when(mediaClient.get("missing")).thenThrow(new FeignException.NotFound("404", req, null, null));
+        assertThatThrownBy(() -> verificationService.submitVerification(new SubmitVerificationRequest(
+                "page-1", "place-1", "General", List.of("missing"), null, null, null, null)))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("Evidence media not found");
+
+        // 2. Non-image MIME -> 400 BadRequest
+        when(mediaClient.get("pdf-1")).thenReturn(ApiResponse.success(
+                new FanpageMediaClient.Media("pdf-1", "user-owner", "/api/media/pdf-1/content/doc.pdf", "application/pdf", "PAGE")));
+        assertThatThrownBy(() -> verificationService.submitVerification(new SubmitVerificationRequest(
+                "page-1", "place-1", "General", List.of("pdf-1"), null, null, null, null)))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("valid JPEG, PNG, GIF, or WebP");
+
+        // 3. Foreign owner (not applicant and not page manager) -> 403 Forbidden
+        when(mediaClient.get("foreign-img")).thenReturn(ApiResponse.success(
+                new FanpageMediaClient.Media("foreign-img", "stranger-9", "/api/media/foreign-img/content/a.jpg", "image/jpeg", "PAGE")));
+        when(pageAdminRepository.findByPageIdAndUserId("page-1", "stranger-9")).thenReturn(Optional.empty());
+        assertThatThrownBy(() -> verificationService.submitVerification(new SubmitVerificationRequest(
+                "page-1", "place-1", "General", List.of("foreign-img"), null, null, null, null)))
+                .isInstanceOf(ForbiddenException.class)
+                .hasMessageContaining("must belong to the applicant or a manager");
+
+        // 4. Media uploaded by another manager of the page -> accepted
+        when(mediaClient.get("mgr-img")).thenReturn(ApiResponse.success(
+                new FanpageMediaClient.Media("mgr-img", "admin-2", "/api/media/mgr-img/content/a.jpg", "image/jpeg", "PAGE")));
+        when(pageAdminRepository.findByPageIdAndUserId("page-1", "admin-2"))
+                .thenReturn(Optional.of(createAdmin("page-1", "admin-2", AdminRole.ADMIN)));
+        when(verificationRepository.save(any(FanpagePlaceVerification.class))).thenAnswer(inv -> {
+            FanpagePlaceVerification saved = inv.getArgument(0);
+            saved.setId("verif-mgr");
+            return saved;
+        });
+
+        VerificationResponse res = verificationService.submitVerification(new SubmitVerificationRequest(
+                "page-1", "place-1", "General", List.of("mgr-img"), null, null, null, null));
+        assertThat(res.id()).isEqualTo("verif-mgr");
+    }
+
+    @Test
+    void reviewDecision_approve_pageAlreadyVerifiedForAnotherPlace_marksConflictAndThrows409() {
+        CurrentUserContext.setForTests("admin-user", List.of("ADMIN"));
+        Fanpage page = createPage("page-1", "owner-1");
+        page.setVerified(true);
+        page.setOfficialPlaceId("place-old");
+
+        FanpagePlaceVerification verification = FanpagePlaceVerification.builder()
+                .id("verif-other")
+                .fanpageId("page-1")
+                .placeId("place-new")
+                .applicantId("owner-1")
+                .status(VerificationStatus.PENDING)
+                .build();
+
+        when(verificationRepository.findById("verif-other")).thenReturn(Optional.of(verification));
+        when(verificationRepository.findStatusById("verif-other")).thenReturn(Optional.of(VerificationStatus.PENDING));
+        when(placeClient.getPlace("place-new")).thenReturn(
+                ApiResponse.success(new PlaceClient.PlaceDto("place-new", "New Place", "cafe", "ACTIVE")));
+        when(verificationRepository.existsByPlaceIdAndStatusAndIdNot("place-new", VerificationStatus.APPROVED, "verif-other"))
+                .thenReturn(false);
+        when(fanpageRepository.findById("page-1")).thenReturn(Optional.of(page));
+        when(verificationRepository.save(any(FanpagePlaceVerification.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        assertThatThrownBy(() -> verificationService.reviewDecision("verif-other", new VerificationDecisionRequest("APPROVE", null)))
+                .isInstanceOf(ConflictException.class)
+                .hasMessageContaining("already verified");
+
+        assertThat(verification.getStatus()).isEqualTo(VerificationStatus.CONFLICT);
+        assertThat(page.getOfficialPlaceId()).isEqualTo("place-old");
+        verify(fanpageRepository, never()).save(any());
+        verifyNoInteractions(kafkaTemplate);
+    }
+
+    @Test
+    void getOfficialFanpageForPlace_rejectsStaleVerificationPointingToDifferentPlace() {
+        Fanpage page = createPage("page-1", "owner-1");
+        page.setVerified(true);
+        page.setOfficialPlaceId("place-current");
+
+        FanpagePlaceVerification staleApproved = FanpagePlaceVerification.builder()
+                .id("verif-stale").fanpageId("page-1").placeId("place-old").status(VerificationStatus.APPROVED).build();
+        when(verificationRepository.findByPlaceIdAndStatus("place-old", VerificationStatus.APPROVED))
+                .thenReturn(Optional.of(staleApproved));
+        when(fanpageRepository.findById("page-1")).thenReturn(Optional.of(page));
+
+        assertThat(verificationService.getOfficialFanpageForPlace("place-old")).isEmpty();
+
+        FanpagePlaceVerification matchingApproved = FanpagePlaceVerification.builder()
+                .id("verif-current").fanpageId("page-1").placeId("place-current").status(VerificationStatus.APPROVED).build();
+        when(verificationRepository.findByPlaceIdAndStatus("place-current", VerificationStatus.APPROVED))
+                .thenReturn(Optional.of(matchingApproved));
+
+        assertThat(verificationService.getOfficialFanpageForPlace("place-current")).contains(page);
     }
 }

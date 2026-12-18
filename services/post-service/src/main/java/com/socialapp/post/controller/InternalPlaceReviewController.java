@@ -2,6 +2,7 @@ package com.socialapp.post.controller;
 
 import com.socialapp.common.exception.BadRequestException;
 import com.socialapp.post.repository.PlaceLinkedPostRepository;
+import io.swagger.v3.oas.annotations.Hidden;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -14,6 +15,7 @@ import java.time.format.DateTimeParseException;
 import java.util.List;
 
 /** Internal API for notification-service; no /api route is configured for it at the public gateway. */
+@Hidden
 @RestController
 @RequestMapping("/internal/places")
 @RequiredArgsConstructor

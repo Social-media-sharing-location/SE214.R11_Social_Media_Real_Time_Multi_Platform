@@ -99,27 +99,27 @@ class ProposalApiTest {
         assertThatThrownBy(()->create(request(null,null,null,List.of("img")))).isInstanceOf(ProposalFailure.class);
     }
     @Test void rejectsForeignVideoMissingAndUnavailableMedia() {
-        image("bob","image/jpeg"); assertThatThrownBy(()->create(request("X",null,null,List.of("img")))).isInstanceOfSatisfying(ProposalFailure.class,e->assertThat(e.status.value()).isEqualTo(403));
-        image("alice","video/mp4"); assertThatThrownBy(()->create(request("X",null,null,List.of("img")))).isInstanceOf(ProposalFailure.class);
-        when(media.get("img")).thenReturn(null); assertThatThrownBy(()->create(request("X",null,null,List.of("img")))).isInstanceOf(ProposalFailure.class);
-        when(media.get("img")).thenThrow(new IllegalStateException()); assertThatThrownBy(()->create(request("X",null,null,List.of("img")))).isInstanceOfSatisfying(ProposalFailure.class,e->assertThat(e.status.value()).isEqualTo(503));
+        image("bob","image/jpeg"); assertThatThrownBy(()->create(request("123 Lê Lợi",null,null,List.of("img")))).isInstanceOfSatisfying(ProposalFailure.class,e->assertThat(e.status.value()).isEqualTo(403));
+        image("alice","video/mp4"); assertThatThrownBy(()->create(request("123 Lê Lợi",null,null,List.of("img")))).isInstanceOf(ProposalFailure.class);
+        when(media.get("img")).thenReturn(null); assertThatThrownBy(()->create(request("123 Lê Lợi",null,null,List.of("img")))).isInstanceOf(ProposalFailure.class);
+        when(media.get("img")).thenThrow(new IllegalStateException()); assertThatThrownBy(()->create(request("123 Lê Lợi",null,null,List.of("img")))).isInstanceOfSatisfying(ProposalFailure.class,e->assertThat(e.status.value()).isEqualTo(503));
         assertThat(jdbc.queryForObject("select count(*) from place_proposals",Integer.class)).isZero();
     }
     @Test void hidesOtherUsersProposalAndProtectsAdminQueue() {
-        image("alice","image/jpeg"); var p=create(request("X",null,null,List.of("img")));
+        image("alice","image/jpeg"); var p=create(request("123 Lê Lợi",null,null,List.of("img")));
         CurrentUserContext.setForTests("bob",List.of("USER"));
         assertThatThrownBy(()->service.get(p.id())).isInstanceOfSatisfying(ProposalFailure.class,e->assertThat(e.status.value()).isEqualTo(404));
         assertThatThrownBy(()->service.pending(0,20)).isInstanceOfSatisfying(ProposalFailure.class,e->assertThat(e.status.value()).isEqualTo(403));
         CurrentUserContext.clearForTests(); assertThatThrownBy(()->service.get(p.id())).isInstanceOf(ProposalFailure.class);
     }
     @Test void rejectsUnknownCategoryAndBlankNameAndInvalidKey() {
-        assertThatThrownBy(()->create(new ProposalRequest(" ","cafe",null,List.of("img"),"X",null,null))).isInstanceOf(ProposalFailure.class);
-        assertThatThrownBy(()->create(new ProposalRequest("X","missing",null,List.of("img"),"X",null,null))).isInstanceOf(ProposalFailure.class);
-        assertThatThrownBy(()->service.create(request("X",null,null,List.of("img")),null)).isInstanceOf(ProposalFailure.class);
+        assertThatThrownBy(()->create(new ProposalRequest(" ","cafe",null,List.of("img"),"123 Lê Lợi",null,null))).isInstanceOf(ProposalFailure.class);
+        assertThatThrownBy(()->create(new ProposalRequest("Quán B","missing",null,List.of("img"),"123 Lê Lợi",null,null))).isInstanceOf(ProposalFailure.class);
+        assertThatThrownBy(()->service.create(request("123 Lê Lợi",null,null,List.of("img")),null)).isInstanceOf(ProposalFailure.class);
     }
     @Test void httpReturns422ForMissingImageAnd400ForMalformedJson() throws Exception {
         mvc.perform(post("/api/place-proposals").header("Idempotency-Key","x").contentType("application/json")
-            .content("{\"name\":\"X\",\"primaryCategoryId\":\"cafe\",\"imageIds\":[],\"address\":\"X\"}"))
+            .content("{\"name\":\"Quán B\",\"primaryCategoryId\":\"cafe\",\"imageIds\":[],\"address\":\"123 Lê Lợi\"}"))
             .andExpect(status().isUnprocessableEntity()).andExpect(jsonPath("$.code").value("INVALID_PROPOSAL"));
         mvc.perform(post("/api/place-proposals").contentType("application/json").content("{"))
             .andExpect(status().isBadRequest());
@@ -139,14 +139,14 @@ class ProposalApiTest {
 
     @Test void rejectsOverlongNameBeforeDatabaseWrite() {
         image("alice","image/jpeg");
-        assertThatThrownBy(()->create(new ProposalRequest("X".repeat(256),"cafe",null,List.of("img"),"X",null,null)))
+        assertThatThrownBy(()->create(new ProposalRequest("X".repeat(256),"cafe",null,List.of("img"),"123 Lê Lợi",null,null)))
             .isInstanceOfSatisfying(ProposalFailure.class,e->assertThat(e.status.value()).isEqualTo(422));
     }
     @Test void translatesWrappedMissingMediaTo422() {
         var req=feign.Request.create(feign.Request.HttpMethod.GET,"http://media/api/media/img",Map.of(),null,java.nio.charset.StandardCharsets.UTF_8,null);
         var missing=new feign.FeignException.NotFound("missing",req,null,Map.of());
         when(media.get("img")).thenThrow(new org.springframework.cloud.client.circuitbreaker.NoFallbackAvailableException("wrapped",missing));
-        assertThatThrownBy(()->create(request("X",null,null,List.of("img"))))
+        assertThatThrownBy(()->create(request("123 Lê Lợi",null,null,List.of("img"))))
             .isInstanceOfSatisfying(ProposalFailure.class,e->assertThat(e.status.value()).isEqualTo(422));
     }
 
@@ -158,12 +158,12 @@ class ProposalApiTest {
             assertThat(jdbc.queryForObject("select count(*) from post_idempotency",Integer.class)).isZero();
             return ApiResponse.success(new ProposalMediaClient.Media("img","alice","image/jpeg"));
         });
-        assertThat(create(request("X",null,null,List.of("img"))).status()).isEqualTo("PENDING");
+        assertThat(create(request("123 Lê Lợi",null,null,List.of("img"))).status()).isEqualTo("PENDING");
     }
 
     @Test void rejectsSecondaryCategoryMatchingPrimaryBeforeWriting() {
         image("alice","image/jpeg");
-        assertThatThrownBy(()->create(new ProposalRequest("X","cafe",List.of("cafe"),List.of("img"),"X",null,null)))
+        assertThatThrownBy(()->create(new ProposalRequest("Quán B","cafe",List.of("cafe"),List.of("img"),"123 Lê Lợi",null,null)))
             .isInstanceOfSatisfying(ProposalFailure.class,e->assertThat(e.status.value()).isEqualTo(422));
         assertThat(jdbc.queryForObject("select count(*) from place_proposals",Integer.class)).isZero();
         assertThat(jdbc.queryForObject("select count(*) from post_idempotency",Integer.class)).isZero();
@@ -171,7 +171,7 @@ class ProposalApiTest {
 
     @Test void mediaFailureDoesNotClaimKeyAndTheSameRequestCanRetry() {
         when(media.get("img")).thenThrow(new IllegalStateException("unavailable"));
-        var req=request("X",null,null,List.of("img"));
+        var req=request("123 Lê Lợi",null,null,List.of("img"));
         assertThatThrownBy(()->service.create(req,"retry-after-media-failure"))
             .isInstanceOfSatisfying(ProposalFailure.class,e->assertThat(e.status.value()).isEqualTo(503));
         assertThat(jdbc.queryForObject("select count(*) from post_idempotency",Integer.class)).isZero();
@@ -182,7 +182,7 @@ class ProposalApiTest {
 
     @Test void databaseValidationFailureRollsBackClaimedKeyAndProposal() {
         image("alice","image/jpeg");
-        var req=new ProposalRequest("X","missing",null,List.of("img"),"X",null,null);
+        var req=new ProposalRequest("Quán B","missing",null,List.of("img"),"123 Lê Lợi",null,null);
         assertThatThrownBy(()->create(req)).isInstanceOfSatisfying(ProposalFailure.class,e->assertThat(e.code).isEqualTo("INVALID_CATEGORY"));
         assertThat(jdbc.queryForObject("select count(*) from post_idempotency",Integer.class)).isZero();
         assertThat(jdbc.queryForObject("select count(*) from place_proposals",Integer.class)).isZero();
@@ -204,10 +204,77 @@ class ProposalApiTest {
 
     @Test void roleAdminCanReadAdminQueue() {
         image("alice","image/jpeg");
-        var p=create(request("X",null,null,List.of("img")));
+        var p=create(request("123 Lê Lợi",null,null,List.of("img")));
         CurrentUserContext.setForTests("admin-role",List.of("USER"," ROLE_ADMIN "));
         assertThat(service.pending(0,20)).containsExactly(p);
         assertThat(service.get(p.id())).isEqualTo(p);
+    }
+
+    @Test void rejectsGibberishAddressesEvenWhenCoordinatesAreValid_227() {
+        image("alice","image/jpeg");
+        for (String badAddress : List.of("", "   ", "X", "ab", "1234", "12345", "!!!!!", "aaaaa", "zzzzzz", "asdfg", "qwerty", "@#$%^ ab")) {
+            assertThatThrownBy(() -> create(request(badAddress, null, null, List.of("img"))))
+                    .as("address-only: %s", badAddress)
+                    .isInstanceOfSatisfying(ProposalFailure.class, e -> {
+                        assertThat(e.status.value()).isEqualTo(422);
+                        assertThat(e.code).isEqualTo("INVALID_LOCATION");
+                    });
+            assertThatThrownBy(() -> create(request(badAddress, 10.77, 106.70, List.of("img"))))
+                    .as("address-with-coords: %s", badAddress)
+                    .isInstanceOfSatisfying(ProposalFailure.class, e -> {
+                        assertThat(e.status.value()).isEqualTo(422);
+                        assertThat(e.code).isEqualTo("INVALID_LOCATION");
+                    });
+        }
+        assertThat(create(request("227 Nguyễn Văn Cừ, Q.5, TP.HCM", 10.7629, 106.6822, List.of("img"))).status()).isEqualTo("PENDING");
+        assertThat(create(request("123 Main St", null, null, List.of("img"))).status()).isEqualTo("PENDING");
+    }
+
+    @Test void myProposalsReturnsOnlyCallersOwnNewestFirstWithStatusFilterAndPaginationValidation_228() throws Exception {
+        image("alice","image/jpeg");
+        var p1 = create(request("10 Nguyễn Huệ, Q.1", 10.77, 106.70, List.of("img")));
+        var p2 = create(request("20 Lê Lợi, Q.1", 10.77, 106.70, List.of("img")));
+        jdbc.update("update place_proposals set created_at = timestamp '2026-01-01 00:00:00+00', status = 'REJECTED', rejection_reason = 'Dup' where id = ?", p1.id());
+        jdbc.update("update place_proposals set created_at = timestamp '2026-01-02 00:00:00+00', status = 'PENDING' where id = ?", p2.id());
+
+        CurrentUserContext.setForTests("bob", List.of("USER"));
+        image("bob", "image/jpeg");
+        var bobProposal = create(request("99 Trần Hưng Đạo, Q.1", 10.76, 106.69, List.of("img")));
+
+        CurrentUserContext.setForTests("alice", List.of("USER"));
+        mvc.perform(get("/api/place-proposals/me"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(2))
+                .andExpect(jsonPath("$.data[0].id").value(p2.id()))
+                .andExpect(jsonPath("$.data[1].id").value(p1.id()));
+
+        mvc.perform(get("/api/place-proposals/me").param("status", "pending"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.data[0].id").value(p2.id()));
+
+        mvc.perform(get("/api/place-proposals/me").param("status", "REJECTED"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.data[0].id").value(p1.id()));
+
+        mvc.perform(get("/api/place-proposals/me").param("status", "APPROVED"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(0));
+
+        CurrentUserContext.setForTests("bob", List.of("USER"));
+        mvc.perform(get("/api/place-proposals/me"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.data[0].id").value(bobProposal.id()));
+
+        mvc.perform(get("/api/place-proposals/me").param("status", "BOGUS")).andExpect(status().isBadRequest());
+        mvc.perform(get("/api/place-proposals/me").param("page", "-1")).andExpect(status().isBadRequest());
+        mvc.perform(get("/api/place-proposals/me").param("size", "0")).andExpect(status().isBadRequest());
+        mvc.perform(get("/api/place-proposals/me").param("size", "101")).andExpect(status().isBadRequest());
+
+        CurrentUserContext.clearForTests();
+        mvc.perform(get("/api/place-proposals/me")).andExpect(status().isUnauthorized());
     }
 
     @Test void persistsFirstSubmittedImageUrlAsProposalCoverEvenWhenSecondSortsEarlier() {

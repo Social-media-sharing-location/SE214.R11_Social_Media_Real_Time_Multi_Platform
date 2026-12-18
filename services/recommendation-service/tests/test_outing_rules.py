@@ -1,8 +1,14 @@
 from datetime import UTC, datetime
+from uuid import uuid4
+
+import pytest
+from pydantic import ValidationError
 
 from app.client.recommendation_inputs import PlaceInput
+from app.models import GroupOuting, OutingBallot, OutingMember, OutingRound
 from app.outings.ranking import MemberTaste, eligibility, group_fit
-from app.outings.schemas import Criteria
+from app.outings.schemas import AddInvitees, Criteria
+from app.outings.views import outing_view
 from app.outings.voting import tally
 from app.recommendations.domain import CONFIG, Aspect, PlaceProfile, Preference, Taste
 from app.recommendations.scoring import RankInput
@@ -99,3 +105,98 @@ def test_compromise_ranks_above_a_place_that_only_suits_the_majority():
         ),
     )
     assert group_fit(compromise, members, {}, CONFIG, 8) > group_fit(quiet_only, members, {}, CONFIG, 8)
+
+
+def test_outing_view_exposes_non_private_rsvp_roster_and_respects_cancellation():
+    now = datetime(2027, 1, 1, tzinfo=UTC)
+    outing_id = uuid4()
+    criteria = {
+        "purpose": "cà phê",
+        "area": "Q1",
+        "scheduled_at": "2027-01-02T10:00:00+00:00",
+        "budget_per_person": 100000,
+        "expected_size": 3,
+        "require_capacity": False,
+        "require_wheelchair": False,
+    }
+    outing = GroupOuting(
+        id=outing_id,
+        creator_id="host",
+        criteria=criteria,
+        created_at=now,
+        revision=1,
+        round_number=1,
+        shortage=None,
+        cancelled_at=None,
+    )
+    members = [
+        OutingMember(outing_id=outing_id, user_id="bob", status="declined", use_taste_profile=False, preferences=[]),
+        OutingMember(
+            outing_id=outing_id,
+            user_id="host",
+            status="joined",
+            use_taste_profile=True,
+            preferences=["secret-pref-host"],
+        ),
+        OutingMember(outing_id=outing_id, user_id="alice", status="joined", use_taste_profile=False, preferences=[]),
+        OutingMember(outing_id=outing_id, user_id="carol", status="invited", use_taste_profile=False, preferences=[]),
+    ]
+    round_ = OutingRound(
+        outing_id=outing_id,
+        number=1,
+        status="open",
+        criteria=criteria,
+        participant_ids=["host", "alice"],
+        options=[
+            {
+                "place_id": "p1",
+                "name": "Cafe A",
+                "category_name": "Cafe",
+                "fit_percent": 90,
+                "coverage_count": 1,
+                "participant_count": 2,
+                "reasons": [],
+                "tradeoffs": [],
+                "place_url": "/places/p1",
+                "map_url": None,
+            }
+        ],
+        rule="consensus",
+        min_responses=None,
+        deadline=None,
+        result_place_id=None,
+    )
+    ballots = [
+        OutingBallot(outing_id=outing_id, round_number=1, user_id="host", option_ids=["p1"], any_option=False),
+    ]
+
+    dumped = outing_view(outing, members, round_, ballots, "alice", now).model_dump(by_alias=True, mode="json")
+    assert dumped["cancelled"] is False
+    assert dumped["cancelledAt"] is None
+    assert dumped["participants"] == [
+        {"userId": "host", "status": "joined"},
+        {"userId": "alice", "status": "joined"},
+        {"userId": "bob", "status": "declined"},
+        {"userId": "carol", "status": "invited"},
+    ]
+    assert all(set(entry.keys()) == {"userId", "status"} for entry in dumped["participants"])
+    assert "secret-pref-host" not in str(dumped)
+    assert dumped["round"]["ballot"] is None
+    assert dumped["round"]["canVote"] is True
+
+    # Cancelled outing disables voting and finalization flags.
+    outing.cancelled_at = now
+    cancelled_dump = outing_view(outing, members, round_, ballots, "alice", now).model_dump(by_alias=True, mode="json")
+    assert cancelled_dump["cancelled"] is True
+    assert cancelled_dump["cancelledAt"] is not None
+    assert cancelled_dump["round"]["canVote"] is False
+    assert cancelled_dump["round"]["canFinalize"] is False
+    assert cancelled_dump["round"]["canExtendDeadline"] is False
+
+
+def test_add_invitees_schema_rejects_empty_or_extra_fields():
+    assert AddInvitees.model_validate({"inviteeIds": ["u-2", "u-3"]}).invitee_ids == ["u-2", "u-3"]
+    with pytest.raises(ValidationError):
+        AddInvitees.model_validate({"inviteeIds": []})
+    with pytest.raises(ValidationError):
+        AddInvitees.model_validate({"inviteeIds": ["u-2"], "unknown": True})

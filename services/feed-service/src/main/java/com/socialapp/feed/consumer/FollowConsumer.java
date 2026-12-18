@@ -25,4 +25,14 @@ public class FollowConsumer {
                     event.followerId(), event.followeeId(), e.getMessage());
         }
     }
+
+    @KafkaListener(topics = KafkaTopics.UNFOLLOW, groupId = "${spring.kafka.consumer.group-id}")
+    public void onUnfollow(FollowEvent event) {
+        try {
+            feedFanoutService.evictUnfollow(event);
+        } catch (Exception e) {
+            log.warn("Failed to evict posts from feed of {} after unfollowing {}: {}",
+                    event.followerId(), event.followeeId(), e.getMessage());
+        }
+    }
 }

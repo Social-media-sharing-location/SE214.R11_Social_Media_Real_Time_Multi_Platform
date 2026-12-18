@@ -270,4 +270,33 @@ class FeedFanoutServiceTest {
         verify(zSetOperations).add(eq("feed:author1"), eq("post1"), anyDouble());
         verify(zSetOperations).add(anyString(), anyString(), anyDouble());
     }
+
+    @Test
+    void evictUnfollow_removesOnlyFolloweesPersonalPostsFromFollowersFeed() {
+        Instant now = Instant.parse("2026-12-01T10:00:00Z");
+        when(zSetOperations.range("feed:follower1", 0, -1))
+                .thenReturn(new java.util.LinkedHashSet<>(List.of("p-followee", "p-page", "p-other")));
+        PostDto followeePersonal = new PostDto("p-followee", "author1", "hi", List.of(), "PUBLIC",
+                List.of(), null, null, null, 0, 0, false, 0, now);
+        PostDto followeeFanpage = new PostDto("p-page", "author1", "promo", List.of(), "PUBLIC",
+                List.of(), null, "page-1", null, 0, 0, false, 0, now);
+        PostDto otherAuthor = new PostDto("p-other", "author2", "yo", List.of(), "PUBLIC",
+                List.of(), null, null, null, 0, 0, false, 0, now);
+        when(postClient.getBatch("p-followee,p-page,p-other", "follower1"))
+                .thenReturn(ApiResponse.success(List.of(followeePersonal, followeeFanpage, otherAuthor)));
+
+        feedFanoutService.evictUnfollow(new FollowEvent("follower1", "author1", now));
+
+        verify(zSetOperations).remove("feed:follower1", (Object[]) new String[]{"p-followee"});
+    }
+
+    @Test
+    void evictUnfollow_emptyFeedOrInvalidEvent_isNoOp() {
+        feedFanoutService.evictUnfollow(new FollowEvent("u1", "u1", Instant.now()));
+        when(zSetOperations.range("feed:follower1", 0, -1)).thenReturn(Collections.emptySet());
+        feedFanoutService.evictUnfollow(new FollowEvent("follower1", "author1", Instant.now()));
+
+        verifyNoInteractions(postClient);
+        verify(zSetOperations, never()).remove(anyString(), any());
+    }
 }

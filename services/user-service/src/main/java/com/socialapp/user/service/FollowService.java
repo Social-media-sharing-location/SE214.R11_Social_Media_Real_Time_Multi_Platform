@@ -32,6 +32,9 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class FollowService {
 
+    /** Dedicated topic so unfollow events can trigger feed eviction without emitting follow notifications. */
+    public static final String UNFOLLOW_TOPIC = KafkaTopics.UNFOLLOW;
+
     private final FollowRepository followRepository;
     private final BlockRepository blockRepository;
     private final KafkaTemplate<String, Object> kafkaTemplate;
@@ -57,9 +60,13 @@ public class FollowService {
     public void unfollow(String currentUserId, String targetId) {
         requireAuth(currentUserId);
         followRepository.findByFollowerIdAndFolloweeId(currentUserId, targetId)
-                .ifPresent(followRepository::delete);
-        // Deliberately no event — an unfollow notification would be a strange, slightly hostile
-        // thing to surface (per the requested design: follow notifies, unfollow doesn't).
+                .ifPresent(existing -> {
+                    followRepository.delete(existing);
+                    // Published on UNFOLLOW_TOPIC (not KafkaTopics.FOLLOW) so feed-service can evict
+                    // stale feed items without triggering follow notifications or feed backfill.
+                    FollowEvent event = new FollowEvent(currentUserId, targetId, Instant.now());
+                    AfterCommit.run(() -> kafkaTemplate.send(UNFOLLOW_TOPIC, event));
+                });
     }
 
     public FollowStatusResponse status(String currentUserId, String targetId) {
@@ -86,14 +93,21 @@ public class FollowService {
                 .toList();
     }
 
-    /** Called from FriendshipService when a friend request is accepted — silent (no Kafka event/notification), since this is an implicit side effect of friending, not an explicit follow action. */
+    /**
+     * Called from FriendshipService when a friend request is accepted. Saves any missing follow
+     * directions and publishes {@link FollowEvent}s after commit so feed-service backfills both feeds (C-10).
+     */
     @Transactional
     public void autoFollowBothDirections(String userA, String userB) {
         if (!followRepository.existsByFollowerIdAndFolloweeId(userA, userB)) {
             followRepository.save(Follow.builder().followerId(userA).followeeId(userB).build());
+            FollowEvent event = new FollowEvent(userA, userB, Instant.now());
+            AfterCommit.run(() -> kafkaTemplate.send(KafkaTopics.FOLLOW, event));
         }
         if (!followRepository.existsByFollowerIdAndFolloweeId(userB, userA)) {
             followRepository.save(Follow.builder().followerId(userB).followeeId(userA).build());
+            FollowEvent event = new FollowEvent(userB, userA, Instant.now());
+            AfterCommit.run(() -> kafkaTemplate.send(KafkaTopics.FOLLOW, event));
         }
     }
 

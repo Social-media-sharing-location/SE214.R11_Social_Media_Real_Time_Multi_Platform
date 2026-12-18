@@ -81,6 +81,9 @@ public class FriendshipService {
         if (!friendship.getAddresseeId().equals(currentUserId)) {
             throw new ForbiddenException("Only the addressee may accept this friend request");
         }
+        if (friendship.getStatus() != FriendshipStatus.PENDING) {
+            throw new ConflictException("Friend request is not pending: " + friendship.getStatus());
+        }
         friendship.setStatus(FriendshipStatus.ACCEPTED);
         friendship.setRespondedAt(Instant.now());
         friendship = friendshipRepository.save(friendship);
@@ -105,6 +108,9 @@ public class FriendshipService {
                 || friendship.getRequesterId().equals(currentUserId);
         if (!isParty) {
             throw new ForbiddenException("Only a party to this friend request may decline or cancel it");
+        }
+        if (friendship.getStatus() != FriendshipStatus.PENDING) {
+            throw new ConflictException("Friend request is not pending: " + friendship.getStatus());
         }
         friendship.setStatus(FriendshipStatus.DECLINED);
         friendship.setRespondedAt(Instant.now());

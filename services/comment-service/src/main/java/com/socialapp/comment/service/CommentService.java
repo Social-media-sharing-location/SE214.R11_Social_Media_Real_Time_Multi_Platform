@@ -7,6 +7,7 @@ import com.socialapp.comment.repository.CommentRepository;
 import com.socialapp.common.dto.ContentAccessResponse;
 import com.socialapp.common.enums.TargetType;
 import com.socialapp.common.event.CommentCreatedEvent;
+import com.socialapp.common.event.CommentDeletedEvent;
 import com.socialapp.common.event.KafkaTopics;
 import com.socialapp.common.exception.BadRequestException;
 import com.socialapp.common.exception.ForbiddenException;
@@ -55,8 +56,12 @@ public class CommentService {
         ContentAccessResponse target = targetAccessService.requireInteractive(
                 request.targetType(), request.targetId(), authorId);
 
-        if (request.parentCommentId() != null && !request.parentCommentId().isBlank()) {
-            Comment parent = findActiveComment(request.parentCommentId());
+        String parentCommentId = (request.parentCommentId() == null || request.parentCommentId().isBlank())
+                ? null
+                : request.parentCommentId();
+        String parentAuthorId = null;
+        if (parentCommentId != null) {
+            Comment parent = findActiveComment(parentCommentId);
             if (parent.getTargetType() != request.targetType()
                     || !parent.getTargetId().equals(request.targetId())) {
                 throw new BadRequestException("Reply parent must belong to the same content target");
@@ -65,6 +70,7 @@ public class CommentService {
             if (blockGuard.isBlocked(parent.getAuthorId(), authorId)) {
                 throw new ForbiddenException("You cannot reply to this comment because a block exists with its author");
             }
+            parentAuthorId = parent.getAuthorId();
         }
 
         Comment comment = Comment.builder()
@@ -72,7 +78,7 @@ public class CommentService {
                 .targetId(request.targetId())
                 .authorId(authorId)
                 .targetOwnerId(target.ownerId())
-                .parentCommentId(request.parentCommentId())
+                .parentCommentId(parentCommentId)
                 .content(request.content())
                 .build();
 
@@ -80,7 +86,7 @@ public class CommentService {
 
         CommentCreatedEvent event = new CommentCreatedEvent(
                 saved.getId(), saved.getTargetType().name(), saved.getTargetId(), saved.getAuthorId(),
-                saved.getTargetOwnerId(), saved.getParentCommentId(), Instant.now());
+                saved.getTargetOwnerId(), saved.getParentCommentId(), parentAuthorId, Instant.now());
         kafkaTemplate.send(KafkaTopics.COMMENT_CREATED, saved.getId(), event);
 
         return saved;
@@ -144,6 +150,9 @@ public class CommentService {
     }
 
     public Comment updateComment(String id, UpdateCommentRequest request) {
+        if (request == null || request.content() == null || request.content().isBlank()) {
+            throw new BadRequestException("content must not be blank");
+        }
         Comment comment = getOwnedActiveComment(id);
         String currentUserId = CurrentUserContext.getUserId();
         if (!comment.getAuthorId().equals(currentUserId)) {
@@ -165,15 +174,32 @@ public class CommentService {
         comment.setDeleted(true);
         comment.setUpdatedAt(Instant.now());
         commentRepository.save(comment);
+        publishDeleted(comment);
     }
 
     /** Driven by moderation-service's ContentRemovedEvent — idempotent soft-delete. */
     public void removeForModeration(String commentId) {
         commentRepository.findById(commentId).ifPresent(comment -> {
+            if (comment.isDeleted()) {
+                return;
+            }
             comment.setDeleted(true);
             comment.setUpdatedAt(Instant.now());
             commentRepository.save(comment);
+            publishDeleted(comment);
         });
+    }
+
+    private void publishDeleted(Comment comment) {
+        int decrementCount = comment.getParentCommentId() == null ? 1 : 0;
+        CommentDeletedEvent event = new CommentDeletedEvent(
+                comment.getId(),
+                comment.getTargetType().name(),
+                comment.getTargetId(),
+                comment.getParentCommentId(),
+                decrementCount,
+                Instant.now());
+        kafkaTemplate.send(KafkaTopics.COMMENT_DELETED, comment.getId(), event);
     }
 
     private void rejectIfProfane(String content) {

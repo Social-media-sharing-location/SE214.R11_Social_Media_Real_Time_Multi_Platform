@@ -592,6 +592,25 @@ class ProposalDecisionPostgresTest {
         assertThat(placeRead.findVisibleById(legacyPlaceId).orElseThrow().coverImageUrl()).isNull();
     }
 
+    @Test
+    void approvePersistsOptionalAreaIdAndPriceLevelAndRejectsUnknownArea_235() throws Exception {
+        var unknownArea = mapper.readTree("{\"decision\":\"APPROVE\",\"areaId\":\"no-such-area\",\"priceLevel\":\"BUDGET\"}");
+        assertCode(() -> service.decide("proposal", unknownArea, "bad-area-key"), "INVALID_PROPOSAL_PAYLOAD");
+        assertThat(count("places")).isZero();
+
+        var withMeta = mapper.readTree("{\"decision\":\"APPROVE\",\"areaId\":\"hcm-quan-1\",\"priceLevel\":\"MODERATE\"}");
+        String placeId = service.decide("proposal", withMeta, "meta-approve-key").path("placeId").asText();
+
+        var placeRead = new com.socialapp.post.repository.PlaceReadRepository(jdbc, schema);
+        var loaded = placeRead.findVisibleById(placeId).orElseThrow();
+        assertThat(loaded.priceLevel()).isEqualTo("MODERATE");
+        assertThat(loaded.area()).isNotNull();
+        assertThat(loaded.area().id()).isEqualTo("hcm-quan-1");
+        var filtered = placeRead.searchVisible(List.of(), null, null, List.of(), null,
+                List.of("MODERATE"), List.of("hcm-quan-1"), org.springframework.data.domain.PageRequest.of(0, 10));
+        assertThat(filtered.getContent()).extracting(com.socialapp.post.dto.PlaceResponse::id).containsExactly(placeId);
+    }
+
     private void race(Callable<Integer> first, Callable<Integer> second) throws Exception {
         var executor = Executors.newFixedThreadPool(2);
         var ready = new CountDownLatch(2);

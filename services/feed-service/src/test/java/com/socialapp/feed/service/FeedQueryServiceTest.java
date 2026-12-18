@@ -307,4 +307,37 @@ class FeedQueryServiceTest {
         verifyNoInteractions(setOperations);
         verify(redisTemplate, never()).expire(anyString(), any(Duration.class));
     }
+
+    @Test
+    void markSeen_dropsNullAndBlankAndCapsAt100_230() {
+        List<String> allBlank = java.util.Arrays.asList(null, "", "   ");
+        feedQueryService.markSeen("user1", allBlank);
+        verifyNoInteractions(setOperations);
+
+        List<String> oversized = new java.util.ArrayList<>();
+        oversized.add(null);
+        oversized.add("  ");
+        for (int i = 0; i < 120; i++) {
+            oversized.add(" p-" + i + " ");
+        }
+        oversized.add("p-0"); // duplicate
+        feedQueryService.markSeen("user1", oversized);
+
+        var argsCaptor = org.mockito.ArgumentCaptor.forClass(String[].class);
+        verify(setOperations).add(eq("feed:seen:user1"), argsCaptor.capture());
+        assertThat(argsCaptor.getValue()).hasSize(100);
+        assertThat(argsCaptor.getValue()[0]).isEqualTo("p-0");
+        assertThat(argsCaptor.getValue()[99]).isEqualTo("p-99");
+    }
+
+    @Test
+    void getFeed_invalidPagination_throwsBadRequest_230() {
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> feedQueryService.getFeed("user1", -1, 20))
+                .isInstanceOf(com.socialapp.common.exception.BadRequestException.class);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> feedQueryService.getFeed("user1", 0, 0))
+                .isInstanceOf(com.socialapp.common.exception.BadRequestException.class);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> feedQueryService.getFeed("user1", 0, 101))
+                .isInstanceOf(com.socialapp.common.exception.BadRequestException.class);
+        verify(postClient, never()).getBatch(anyString(), anyString());
+    }
 }

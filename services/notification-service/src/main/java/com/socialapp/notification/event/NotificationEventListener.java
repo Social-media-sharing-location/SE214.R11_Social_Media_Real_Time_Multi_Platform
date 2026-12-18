@@ -64,19 +64,46 @@ public class NotificationEventListener {
             notificationService.createAndPushOnce(id, event.targetUserId(), event.requesterId(),
                     NotificationType.FRIEND_REQUEST, null, null, "Someone sent you a friend request", event.occurredAt());
         } else if ("ACCEPTED".equals(event.status())) {
+            // C-06: set targetType=USER & targetId=actorId so clicking routes to the new friend's profile.
             notificationService.createAndPushOnce(id, event.requesterId(), event.targetUserId(),
-                    NotificationType.FRIEND_REQUEST, null, null, "Your friend request was accepted", event.occurredAt());
+                    NotificationType.FRIEND_REQUEST, "USER", event.targetUserId(),
+                    "Your friend request was accepted", event.occurredAt());
         }
     }
 
     @KafkaListener(topics = KafkaTopics.COMMENT_CREATED, groupId = "${spring.kafka.consumer.group-id}")
     public void onCommentCreated(CommentCreatedEvent event) {
-        if (event.authorId().equals(event.targetOwnerId())) {
+        if ("POST".equalsIgnoreCase(event.targetType()) && !isBlank(event.commentId()) && !isBlank(event.targetId())) {
+            notificationService.rememberCommentPost(event.commentId(), event.targetId());
+        }
+        if (!event.authorId().equals(event.targetOwnerId())) {
+            notificationService.createAndPushOnce("comment:" + event.commentId(), event.targetOwnerId(), event.authorId(),
+                    NotificationType.COMMENT, event.targetType(), event.targetId(),
+                    "Someone commented on your " + event.targetType().toLowerCase(), event.occurredAt());
+        }
+        notifyCommentReply(event, event.parentAuthorId());
+    }
+
+    /**
+     * C-08: notifies the parent comment's author when someone replies to their comment,
+     * avoiding self-notification and avoiding duplicate notification when the parent author
+     * is already the post owner ({@code targetOwnerId}).
+     */
+    void notifyCommentReply(CommentCreatedEvent event, String parentAuthorId) {
+        if (event == null || isBlank(parentAuthorId)
+                || parentAuthorId.equals(event.authorId())
+                || parentAuthorId.equals(event.targetOwnerId())) {
             return;
         }
-        notificationService.createAndPushOnce("comment:" + event.commentId(), event.targetOwnerId(), event.authorId(),
-                NotificationType.COMMENT, event.targetType(), event.targetId(),
-                "Someone commented on your " + event.targetType().toLowerCase(), event.occurredAt());
+        notificationService.createAndPushOnce(
+                "comment-reply:" + event.commentId() + ":" + parentAuthorId,
+                parentAuthorId,
+                event.authorId(),
+                NotificationType.COMMENT,
+                event.targetType(),
+                event.targetId(),
+                "Someone replied to your comment",
+                event.occurredAt());
     }
 
     @KafkaListener(topics = KafkaTopics.REACTION, groupId = "${spring.kafka.consumer.group-id}")
@@ -84,21 +111,35 @@ public class NotificationEventListener {
         if (event.removed() || event.userId().equals(event.targetOwnerId())) {
             return;
         }
+        String resolvedTargetType = event.targetType();
+        String resolvedTargetId = event.targetId();
+        if ("COMMENT".equalsIgnoreCase(event.targetType())) {
+            var parentPostId = notificationService.findPostIdForComment(event.targetId());
+            if (parentPostId.isPresent()) {
+                resolvedTargetType = "POST";
+                resolvedTargetId = parentPostId.get();
+            }
+        }
         notificationService.createAndPushOnce("reaction:" + event.reactionId(), event.targetOwnerId(), event.userId(),
-                NotificationType.REACTION, event.targetType(), event.targetId(),
+                NotificationType.REACTION, resolvedTargetType, resolvedTargetId,
                 "Someone reacted to your " + event.targetType().toLowerCase(), event.occurredAt());
     }
 
     @KafkaListener(topics = KafkaTopics.MESSAGE, groupId = "${spring.kafka.consumer.group-id}")
     public void onMessage(MessageEvent event) {
-        if (event.recipientId() == null) {
+        if (event == null || isBlank(event.recipientId()) || event.recipientId().equals(event.senderId())) {
             return;
         }
         String preview = event.preview();
         String truncated = (preview != null && preview.length() > MESSAGE_PREVIEW_MAX_LENGTH)
                 ? preview.substring(0, MESSAGE_PREVIEW_MAX_LENGTH) + "..."
                 : preview;
-        notificationService.createAndPushOnce("message:" + event.messageId(), event.recipientId(), event.senderId(),
+        // C-05: Fanpage conversations fan out one MessageEvent per active manager; scope _id by recipientId
+        // so multiple managers receive independent notifications without colliding on DuplicateKeyException.
+        String notificationId = isFanpageConversation(event.conversationId())
+                ? "message:" + event.messageId() + ":" + event.recipientId()
+                : "message:" + event.messageId();
+        notificationService.createAndPushOnce(notificationId, event.recipientId(), event.senderId(),
                 NotificationType.MESSAGE, "CONVERSATION", event.conversationId(), "New message: " + truncated,
                 event.occurredAt());
     }
@@ -177,6 +218,10 @@ public class NotificationEventListener {
                         event.occurredAt());
             }
         }
+    }
+
+    private static boolean isFanpageConversation(String conversationId) {
+        return conversationId != null && conversationId.startsWith("dm-page:");
     }
 
     private static boolean isBlank(String value) {

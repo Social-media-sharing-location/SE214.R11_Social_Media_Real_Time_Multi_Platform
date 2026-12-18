@@ -102,20 +102,31 @@ public class ChatStompController {
         conversationRepository.save(conversation);
 
         String recipientId = null;
+        boolean customerToFanpage = false;
         if (conversation.getType() == ConversationType.PRIVATE) {
             recipientId = conversation.getParticipantIds().stream()
                     .filter(id -> !id.equals(identity))
                     .findFirst()
                     .orElse(null);
             if (recipientId != null && recipientId.equals(conversation.getFanpageId())) {
-                // Written to a Fanpage: there is no personal recipient to notify.
-                recipientId = null;
+                // C-05: customer sent a message to a Fanpage -> fan-out message notifications
+                // to every active Official Fanpage manager (excluding sender if same account).
+                customerToFanpage = true;
+                for (String managerId : access.fanpageManagers(conversation.getFanpageId())) {
+                    if (managerId != null && !managerId.isBlank() && !managerId.equals(senderId)) {
+                        MessageEvent managerEvent = new MessageEvent(
+                                saved.getId(), conversation.getId(), identity, managerId, preview, Instant.now());
+                        kafkaTemplate.send(KafkaTopics.MESSAGE, conversation.getId(), managerEvent);
+                    }
+                }
             }
         }
 
-        MessageEvent event = new MessageEvent(
-                saved.getId(), conversation.getId(), identity, recipientId, preview, Instant.now());
-        kafkaTemplate.send(KafkaTopics.MESSAGE, conversation.getId(), event);
+        if (!customerToFanpage) {
+            MessageEvent event = new MessageEvent(
+                    saved.getId(), conversation.getId(), identity, recipientId, preview, Instant.now());
+            kafkaTemplate.send(KafkaTopics.MESSAGE, conversation.getId(), event);
+        }
 
         // Fanpage conversations go to the current managers only; a removed manager gets nothing new.
         for (String targetId : access.deliveryTargets(conversation)) {

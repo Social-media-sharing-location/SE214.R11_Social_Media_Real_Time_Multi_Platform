@@ -503,4 +503,45 @@ class ModerationServiceTest {
         assertThat(captor.getValue().targetType()).isEqualTo("FANPAGE_PROMOTION");
         assertThat(captor.getValue().targetId()).isEqualTo("promo-1");
     }
+
+    @Test
+    void resolveReport_removeContentOnUser_throwsBadRequestAuditsFailureAndDoesNotResolve() {
+        CurrentUserContext.setForTests("admin-1", List.of("USER", "ADMIN"));
+        Report report = pendingReport("report-user-1", "user-bad-1", ReportTargetType.USER);
+        when(reportRepository.findById("report-user-1")).thenReturn(Optional.of(report));
+
+        assertThatThrownBy(() -> moderationService.resolveReport("report-user-1",
+                new ResolveReportRequest(ResolveReportRequest.ModerationAction.REMOVE_CONTENT, "harassment")))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("ban the account");
+
+        assertThat(report.getStatus()).isEqualTo(ReportStatus.PENDING);
+        verify(reportRepository, never()).resolveIfPending(any(), any(), any(), any(), any());
+        verify(kafkaTemplate, never()).send(any(), any(), any());
+        verify(auditService).recordLocal("admin-1", "REPORT_REMOVE_CONTENT", "REPORT", "report-user-1",
+                AdminAuditEvent.OUTCOME_FAILED, "harassment", "UNSUPPORTED_USER_REMOVAL");
+        verify(auditService, never()).recordLocal(any(), any(), any(), any(),
+                eq(AdminAuditEvent.OUTCOME_SUCCESS), any(), any());
+
+        // Dismissing a USER report still works normally.
+        when(reportRepository.resolveIfPending(eq("report-user-1"), eq(ReportStatus.DISMISSED), eq("admin-1"), any(), eq("handled via ban")))
+                .thenReturn(1);
+        Report dismissed = moderationService.resolveReport("report-user-1",
+                new ResolveReportRequest(ResolveReportRequest.ModerationAction.DISMISS, "handled via ban"));
+        assertThat(dismissed.getStatus()).isEqualTo(ReportStatus.DISMISSED);
+    }
+
+    @Test
+    void createReport_duplicatePendingBySameReporter_throwsConflictAndNeverSaves() {
+        CurrentUserContext.setForTests("reporter-1", List.of("USER"));
+        when(reportRepository.existsByReporterIdAndTargetTypeAndTargetIdAndStatus(
+                "reporter-1", ReportTargetType.POST, "post-1", ReportStatus.PENDING)).thenReturn(true);
+
+        assertThatThrownBy(() -> moderationService.createReport(
+                new CreateReportRequest(ReportTargetType.POST, "post-1", ReportReason.SPAM, "dup")))
+                .isInstanceOf(ConflictException.class)
+                .extracting("code").isEqualTo(ModerationService.DUPLICATE_PENDING_REPORT);
+
+        verify(reportRepository, never()).save(any());
+    }
 }
