@@ -2,6 +2,8 @@
 
 "use client";
 
+import Link from "next/link";
+import itineraryStyles from "@/components/itineraries/itinerary.module.css";
 import { ArrowUpRight, MessageSquareText, Plus } from "lucide-react";
 import { useRef, useState } from "react";
 import { useSocial } from "@/components/social-provider";
@@ -35,15 +37,18 @@ function Conversation({ accountId, locale, t }: { accountId: string; locale: Loc
     <section className={styles.page} aria-labelledby="assistant-title">
       <header className={styles.header}>
         <h1 id="assistant-title">{t("nav.assistant")}</h1>
-        <button type="button" className={styles.secondary} disabled={!chat.turns.length && !draft} onClick={() => {
-          chat.clear();
-          setDraft("");
-          inputRef.current?.focus();
-        }}><Plus size={16} aria-hidden="true" />{t("assistant.newConversation")}</button>
+        <div className={itineraryStyles.actions}>
+          <Link className={itineraryStyles.link} href="/itineraries">{t("itinerary.library")}</Link>
+          <button type="button" className={styles.secondary} disabled={!chat.turns.length && !draft} onClick={() => {
+            chat.clear();
+            setDraft("");
+            inputRef.current?.focus();
+          }}><Plus size={16} aria-hidden="true" />{t("assistant.newConversation")}</button>
+        </div>
       </header>
       <div className={styles.panel}>
         {chat.turns.length ? (
-          <MessageList locale={locale} t={t} turns={chat.turns} onRetry={() => {
+          <MessageList locale={locale} t={t} turns={chat.turns} onItinerary={chat.updateItinerary} onRetry={() => {
             chat.retry();
             inputRef.current?.focus();
           }} />

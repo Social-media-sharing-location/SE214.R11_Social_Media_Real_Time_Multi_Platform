@@ -1,0 +1,92 @@
+.page, .card, .panel, .stack, .field, .stopList {
+  display: grid;
+  gap: 0.75rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.page { width: min(100%, 44rem); margin-inline: auto; color: var(--text-main); }
+.card, .panel {
+  padding: 0.85rem;
+  border: 1px solid var(--border-subtle);
+  border-radius: 0.75rem;
+  background: var(--surface-card);
+}
+.card { font-size: 0.875rem; }
+.page h1 { font-size: clamp(1.35rem, 4vw, 1.85rem); }
+.page h2, .card h2 { font-size: 1.05rem; }
+.page h1, .page h2, .card h2 { font-weight: 700; margin: 0; }
+.options, .steps, .stopList { margin: 0; }
+.options, .steps { list-style: none; padding: 0; }
+.options { display: grid; gap: 0.65rem; }
+.steps, .actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+}
+.steps li, .tag {
+  padding: 0.2rem 0.48rem;
+  border-radius: 0.45rem;
+  background: var(--surface-subtle);
+  color: var(--text-sub);
+}
+.steps [aria-current="step"], .tag { color: var(--accent-ink); background: var(--accent-soft); }
+.steps [aria-current="step"] { font-weight: 700; }
+.stopList { padding-inline-start: 1.2rem; list-style: decimal; }
+.stopList > li { min-width: 0; }
+.stopList > li::marker { color: var(--accent-ink); font-weight: 700; }
+.stop, .option {
+  display: grid;
+  min-width: 0;
+  justify-items: start;
+  gap: 0.3rem;
+  padding: 0.65rem;
+  border: 1px solid var(--border-subtle);
+  border-radius: 0.6rem;
+}
+.choices { display: grid; gap: 0.5rem; list-style: none; padding: 0; margin: 0; width: 100%; }
+.choices button { width: 100%; text-align: start; justify-content: start; }
+.meta { color: var(--text-sub); }
+.venue { display: grid; justify-items: start; min-width: 0; }
+.button, .primary, .link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 44px;
+  max-width: 100%;
+  padding: 0.35rem 0.6rem;
+  border-radius: 0.5rem;
+  text-align: center;
+}
+.button, .primary {
+  border: 1px solid var(--border-strong);
+  color: var(--text-main);
+  background: var(--surface-card);
+  cursor: pointer;
+}
+.primary, .button:hover:not(:disabled) {
+  border-color: var(--border-accent);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+.primary { font-weight: 700; }
+.link { padding-inline: 0.25rem; margin-inline-start: -0.25rem; color: var(--accent-ink); text-decoration: underline; text-align: start; justify-content: start; }
+.button:disabled, .primary:disabled { opacity: 0.55; cursor: default; }
+.field { gap: 0.35rem; width: 100%; }
+.field input {
+  color: var(--text-main);
+  background: var(--surface-card);
+  border: 1px solid var(--border-strong);
+  border-radius: 0.5rem;
+  min-height: 44px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 0.4rem 0.6rem;
+}
+.page :focus-visible, .card :focus-visible, .actions :focus-visible {
+  outline: 2px solid var(--accent-ink);
+  outline-offset: 2px;
+}
+.feedback:empty { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }

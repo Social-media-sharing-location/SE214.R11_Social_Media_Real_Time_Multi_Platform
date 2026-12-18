@@ -24,10 +24,13 @@ export type ChatbotPlace = {
   distanceMeters?: number;
 };
 
-type ItineraryCategory = "cafe" | "restaurant-food" | "fashion-store";
-type ItineraryStop = { activity: string; categoryId: ItineraryCategory; place: ChatbotPlace | null };
-type ItineraryOrder = { stops: ItineraryStop[]; legKm: number[]; totalKm: number; mapsUrl: string | null };
-export type ChatbotItinerary = ItineraryOrder & { alternative?: ItineraryOrder };
+export type ItineraryChoice = ChatbotPlace & { latitude: number; longitude: number };
+export type ItineraryStop = {
+  activity: string; categoryId: string; suggested: boolean; time: string | null; choices: ItineraryChoice[];
+};
+export type ItineraryOption = { kind: "taste" | "rated" | "nearby" | "fresh"; placeIds: (string | null)[] };
+type ItineraryNote = { code: "UNSUPPORTED_ACTIVITY" | "LEFT_OUT" | "BUDGET_NOT_MET" | "NO_PLACE"; items: string[] };
+export type ChatbotItinerary = { areaName: string; stops: ItineraryStop[]; options: ItineraryOption[]; notes: ItineraryNote[] };
 
 export type ChatbotEvent =
   | { type: "status"; message: string }
@@ -112,51 +115,63 @@ export function parseChatbotPlaces(value: unknown): ChatbotPlace[] | null {
   return places;
 }
 
-function isDistance(value: unknown): value is number {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0;
+export function isStopTime(value: unknown): value is string | null {
+  return value === null || (typeof value === "string" && /^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/.exec(value)?.[0] === value);
 }
 
-// Matches the encoded "10.77%2C106.7". Skips addresses and unencoded separators.
-const MAP_POINT = "-?\\d+(?:\\.\\d+)?(?:e[+-]\\d+)?";
-const MAP_COORDINATES = `${MAP_POINT}%2C${MAP_POINT}`;
-
-function isMapsUrl(value: unknown, found: number): value is string | null {
-  if (found < 2) return value === null;
-  if (typeof value !== "string") return false;
-  const stops = `origin=${MAP_COORDINATES}&destination=${MAP_COORDINATES}`;
-  const waypoints = found > 2 ? `&waypoints=${Array(found - 2).fill(MAP_COORDINATES).join("%7C")}` : "";
-  const url = new RegExp(`^https://www\\.google\\.com/maps/dir/\\?api=1&${stops}${waypoints}$`);
-  return url.exec(value)?.[0] === value;
+export function isCoordinate(value: unknown, limit: number): value is number {
+  return typeof value === "number" && Math.abs(value) <= limit;
 }
 
-function parseItineraryOrder(value: unknown): ItineraryOrder | null {
-  if (!isRecord(value)) return null;
-  const { stops, legKm, totalKm, mapsUrl } = value;
-  if (!Array.isArray(stops) || stops.length < 2 || stops.length > 4 ||
-      !Array.isArray(legKm) || !legKm.every(isDistance) || !isDistance(totalKm)) return null;
+export function isItineraryPlaceId(value: unknown): value is string {
+  return typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9_-]{0,254}$/.exec(value)?.[0] === value;
+}
 
-  const parsed: ItineraryStop[] = [];
-  let found = 0;
-  for (const stop of stops) {
-    if (!isRecord(stop)) return null;
-    const { activity, categoryId } = stop;
-    if (typeof activity !== "string" || !activity.trim() || activity.length > 120 ||
-        (categoryId !== "cafe" && categoryId !== "restaurant-food" && categoryId !== "fashion-store")) return null;
-    const place = parsePlace(stop.place);
-    if (!place && stop.place !== null) return null;
-    if (place) found++;
-    parsed.push({ activity, categoryId, place });
-  }
-  if (legKm.length !== Math.max(0, found - 1) || !isMapsUrl(mapsUrl, found)) return null;
-  return { stops: parsed, legKm, totalKm, mapsUrl };
+function isNote(value: unknown): value is ItineraryNote {
+  if (!isRecord(value)) return false;
+  const { code, items } = value;
+  return (code === "UNSUPPORTED_ACTIVITY" || code === "LEFT_OUT" || code === "BUDGET_NOT_MET" || code === "NO_PLACE") &&
+    Array.isArray(items) && items.every(item => typeof item === "string");
 }
 
 export function parseChatbotItinerary(value: unknown): ChatbotItinerary | null {
   if (!isRecord(value)) return null;
-  const original = parseItineraryOrder(value);
-  if (!original || value.alternative === undefined) return original;
-  const alternative = parseItineraryOrder(value.alternative);
-  return alternative ? { ...original, alternative } : null;
+  const { areaName, stops, options, notes } = value;
+  if (typeof areaName !== "string" || !areaName.trim() || Array.from(areaName).length > 120 ||
+      !Array.isArray(stops) || stops.length < 1 || stops.length > 4 ||
+      !Array.isArray(options) || options.length > 3 || !Array.isArray(notes) || !notes.every(isNote)) return null;
+
+  const parsedStops: ItineraryStop[] = [];
+  for (const stop of stops) {
+    if (!isRecord(stop)) return null;
+    const { activity, categoryId, suggested, time, choices } = stop;
+    if (typeof activity !== "string" || !activity.trim() || Array.from(activity).length > 60 ||
+        typeof categoryId !== "string" || !categoryId || typeof suggested !== "boolean" ||
+        !isStopTime(time) || !Array.isArray(choices) || choices.length > 5) return null;
+    const parsedChoices: ItineraryChoice[] = [];
+    for (const choice of choices) {
+      const place = parsePlace(choice);
+      if (!place || !place.name.trim() || !isItineraryPlaceId(place.placeId) || !isRecord(choice) ||
+          !isCoordinate(choice.latitude, 90) || !isCoordinate(choice.longitude, 180) ||
+          parsedChoices.some(existing => existing.placeId === place.placeId)) return null;
+      parsedChoices.push({ ...place, latitude: choice.latitude, longitude: choice.longitude });
+    }
+    parsedStops.push({ activity, categoryId, suggested, time, choices: parsedChoices });
+  }
+
+  const parsedOptions: ItineraryOption[] = [];
+  for (const option of options) {
+    if (!isRecord(option)) return null;
+    const { kind, placeIds } = option;
+    if ((kind !== "taste" && kind !== "rated" && kind !== "nearby" && kind !== "fresh") ||
+        !Array.isArray(placeIds) || placeIds.length !== parsedStops.length) return null;
+    const selected = placeIds.filter(id => id !== null);
+    if (selected.length < 2 || new Set(selected).size !== selected.length || parsedOptions.some(row => row.kind === kind) ||
+        !parsedStops.every(({ choices }, index) => choices.length
+          ? choices.some(choice => choice.placeId === placeIds[index]) : placeIds[index] === null)) return null;
+    parsedOptions.push({ kind, placeIds });
+  }
+  return { areaName, stops: parsedStops, options: parsedOptions, notes };
 }
 
 export function parseChatbotEvent(type: string, value: unknown): ChatbotEvent | null {

@@ -1303,7 +1303,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             </div>
           )}
 
-          {!isFeedRoute && section !== "for-you" && section !== "assistant" && section !== "outings" && (
+          {!isFeedRoute && section !== "for-you" && section !== "assistant" && section !== "outings" && section !== "itineraries" && (
             <div className="flex items-center justify-between gap-3 flex-wrap">
               <div className="flex items-center gap-3 min-w-0">
                 {backHref && (

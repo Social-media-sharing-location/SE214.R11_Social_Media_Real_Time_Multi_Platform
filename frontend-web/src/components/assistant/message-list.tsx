@@ -3,6 +3,7 @@
 import { MessageSquareText } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { chatbotError } from "@/lib/chatbot-api";
+import type { CardDraft } from "@/lib/itinerary";
 import type { resolveLocaleTools } from "@/lib/i18n";
 import { AnswerMarkdown } from "./answer-markdown";
 import { ComparisonTable } from "./comparison-table";
@@ -13,18 +14,20 @@ import styles from "./assistant.module.css";
 
 type LocaleTools = ReturnType<typeof resolveLocaleTools>;
 
-export function MessageList({ turns, locale, t, onRetry }: Pick<LocaleTools, "locale" | "t"> & {
+export function MessageList({ turns, locale, t, onRetry, onItinerary }: Pick<LocaleTools, "locale" | "t"> & {
   turns: AssistantTurn[];
   onRetry: () => void;
+  onItinerary: (turn: AssistantTurn, draft: CardDraft) => void;
 }) {
   const numbers = new Intl.NumberFormat(locale, { maximumFractionDigits: 1 });
   const transcript = useRef<HTMLOListElement>(null);
   const followAnswer = useRef(true);
 
+  const latest = turns.at(-1);
   useEffect(() => {
     const list = transcript.current;
     if (list && followAnswer.current) list.scrollTop = list.scrollHeight;
-  }, [turns]);
+  }, [turns.length, latest?.text, latest?.status, latest?.places, latest?.comparison, latest?.itinerary, latest?.phase]);
 
   return (
     <ol ref={transcript} className={styles.messages} tabIndex={0} aria-label={t("assistant.conversation")}
@@ -47,7 +50,8 @@ export function MessageList({ turns, locale, t, onRetry }: Pick<LocaleTools, "lo
               </div>
               <PlaceChips places={turn.places} locale={locale} t={t} numbers={numbers} />
               <ComparisonTable places={turn.comparison} t={t} numbers={numbers} />
-              {turn.itinerary && <ItineraryCard itinerary={turn.itinerary} t={t} numbers={numbers} />}
+              {turn.itinerary && turn.phase !== "streaming" && <ItineraryCard itinerary={turn.itinerary}
+                draft={turn.itineraryDraft} onDraft={draft => onItinerary(turn, draft)} locale={locale} t={t} numbers={numbers} />}
               {turn.phase === "stopped" && <p className={styles.notice} role="status">{t("assistant.stopped")}</p>}
               {issue && <div className={styles.failure}>
                 <p className={styles.notice} role="alert">{t(issue.key)}</p>

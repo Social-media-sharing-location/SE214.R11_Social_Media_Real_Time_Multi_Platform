@@ -1,49 +1,118 @@
+/* Choose a route, adjust its stops, review the draft, then save or reopen it. */
+
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useId, useRef } from "react";
 import type { ChatbotItinerary } from "@/lib/chatbot-contract";
-import type { resolveLocaleTools } from "@/lib/i18n";
-import styles from "./assistant.module.css";
+import { itineraryApi } from "@/lib/itinerary-api";
+import {
+  itineraryInput, routeDistances, routeMapsLink, selectedStops, selectOption, type CardDraft,
+} from "@/lib/itinerary";
+import { ItineraryReview, type ReviewTools } from "@/components/itineraries/itinerary-review";
+import { useItineraryAction } from "@/components/itineraries/use-itinerary-action";
+import styles from "@/components/itineraries/itinerary.module.css";
+import { ItineraryAdjust } from "./itinerary-adjust";
 
-export function ItineraryCard({ itinerary, t, numbers }: {
+const steps = ["choose", "adjust", "review", "saved"] as const;
+const initialDraft: CardDraft = { step: "choose", selections: [] };
+
+export function ItineraryCard({ itinerary, draft = initialDraft, onDraft, ...tools }: ReviewTools & {
   itinerary: ChatbotItinerary;
-  t: ReturnType<typeof resolveLocaleTools>["t"];
-  numbers: Intl.NumberFormat;
+  draft?: CardDraft;
+  onDraft: (draft: CardDraft) => void;
 }) {
-  const [selected, setSelected] = useState<ChatbotItinerary | null>(null);
-  const { alternative } = itinerary;
-  const showShortest = selected === itinerary && !!alternative;
-  const order = showShortest ? alternative : itinerary;
-  let found = 0;
+  const { t, numbers } = tools;
+  const { busy, notice, setNotice, run } = useItineraryAction();
+  const headingId = useId();
+  const heading = useRef<HTMLHeadingElement>(null);
+  const previousStep = useRef(draft.step);
+  const { step, selections, savedId } = draft;
+  const title = draft.title ?? Array.from(t("itinerary.defaultTitle", { areaName: itinerary.areaName })).slice(0, 120).join("");
+  const stops = selectedStops(itinerary, selections);
+  const distance = routeDistances(stops).total;
+  const body = itineraryInput(title, itinerary.areaName, stops);
 
-  return <section className={styles.itinerary} aria-label={t("assistant.itinerary")}>
-    {alternative && <div className={styles.routeOptions} role="group" aria-label={t("assistant.routeOrder")}>
-      <button type="button" className={styles.secondary} aria-pressed={!showShortest} onClick={() => setSelected(null)}>
-        {t("assistant.originalOrder", { km: numbers.format(itinerary.totalKm) })}
-      </button>
-      <button type="button" className={styles.secondary} aria-pressed={showShortest} onClick={() => setSelected(itinerary)}>
-        {t("assistant.shortestOrder", { km: numbers.format(alternative.totalKm) })}
-      </button>
-    </div>}
-    <ol className={styles.itineraryStops}>
-      {order.stops.map((stop, index) => {
-        // Missing stops have no leg. Connect successive found stops across any gaps.
-        const leg = stop.place ? order.legKm[found++ - 1] : undefined;
-        return <li key={index}>
-          <strong>{stop.activity}</strong>
-          {stop.place
-            ? <Link href={stop.place.link}>{stop.place.name}</Link>
-            : <span className={styles.meta}>{t("assistant.noPlaceFound")}</span>}
-          {leg !== undefined && <span className={styles.meta}>
-            {t("assistant.legDistance", { km: numbers.format(leg) })}
-          </span>}
+  useEffect(() => {
+    if (previousStep.current !== step) heading.current?.focus();
+    previousStep.current = step;
+  }, [step]);
+
+  if (!itinerary.options.length) return null;
+
+  function go(next: CardDraft["step"]) {
+    setNotice(null);
+    onDraft({ ...draft, step: next });
+  }
+
+  function save() {
+    if (!body) {
+      setNotice("itinerary.invalid");
+      return;
+    }
+    void run("save", async () => {
+      const saved = await (savedId ? itineraryApi.saveAgain(body, savedId) : itineraryApi.save(body));
+      onDraft({ ...draft, title: saved.title, step: "saved", savedId: saved.id });
+    });
+  }
+
+  async function copy() {
+    const lines = [title, ...stops.map(({ activity, time, venue }) =>
+      [time, activity, venue?.name, venue?.address].filter(Boolean).join(" · "))];
+    const routeLink = routeMapsLink(stops);
+    if (routeLink) lines.push(routeLink);
+    try {
+      await navigator.clipboard.writeText(lines.join("\n"));
+      setNotice("itinerary.copied");
+    } catch {
+      setNotice("itinerary.copyError");
+    }
+  }
+
+  return <section className={styles.card} aria-labelledby={headingId}>
+    <ol className={styles.steps} aria-label={t("itinerary.steps")}>
+      {steps.filter(name => name !== "saved" || savedId).map(name =>
+        <li key={name} aria-current={name === step ? "step" : undefined}>{t(`itinerary.${name}`)}</li>)}
+    </ol>
+    <h2 id={headingId} tabIndex={-1} ref={heading}>{t(`itinerary.${step}`)}</h2>
+    {step === "choose" && <ul className={styles.options}>
+      {itinerary.options.map(option => {
+        const selection = selectOption(option);
+        const route = selectedStops(itinerary, selection);
+        const km = routeDistances(route).total;
+        return <li key={option.kind} className={styles.option}>
+          <strong>{t(`itinerary.${option.kind}`)}</strong>
+          {km !== null && <p className={styles.meta}>{t("itinerary.distance", { km: numbers.format(km) })}</p>}
+          <p>{route.flatMap(stop => stop.venue ? [stop.venue.name] : []).join(" → ")}</p>
+          <button type="button" className={styles.primary}
+            aria-label={`${t("itinerary.pick")} · ${t(`itinerary.${option.kind}`)}`}
+            onClick={() => onDraft({ ...draft, step: "adjust", selections: selection })}>{t("itinerary.pick")}</button>
         </li>;
       })}
-    </ol>
-    <div className={styles.itineraryFooter}>
-      <strong>{t("assistant.totalDistance", { km: numbers.format(order.totalKm) })}</strong>
-      {order.mapsUrl && <a className={styles.send} href={order.mapsUrl} target="_blank" rel="noopener noreferrer">
-        {t("assistant.openMaps")}
-      </a>}
-    </div>
+    </ul>}
+    {step === "adjust" && <>
+      <ItineraryAdjust itinerary={itinerary} selections={selections} stops={stops}
+        onChange={next => onDraft({ ...draft, selections: next })} {...tools} />
+      {distance !== null && <strong aria-live="polite">{t("itinerary.total", { km: numbers.format(distance) })}</strong>}
+      <div className={styles.actions}>
+        <button type="button" className={styles.button} onClick={() => go("choose")}>{t("itinerary.back")}</button>
+        <button type="button" className={styles.primary} onClick={() => go("review")}>{t("itinerary.review")}</button>
+      </div>
+    </>}
+    {step === "review" && <>
+      <label className={styles.field}>{t("itinerary.title")}
+        <input value={title} maxLength={120} disabled={busy}
+          onChange={event => onDraft({ ...draft, title: event.target.value })} />
+      </label>
+      <ItineraryReview stops={stops} {...tools} />
+      <div className={styles.actions}>
+        <button type="button" className={styles.button} disabled={busy} onClick={() => go("adjust")}>{t("itinerary.edit")}</button>
+        <button type="button" className={styles.button} disabled={busy} onClick={() => void copy()}>{t("itinerary.copy")}</button>
+        <button type="button" className={styles.primary} disabled={busy} onClick={save}>{t("itinerary.save")}</button>
+      </div>
+    </>}
+    {step === "saved" && savedId && <div className={styles.actions}>
+      <Link className={styles.primary} href={`/itineraries/${savedId}`}>{t("itinerary.savedLink")}</Link>
+      <button type="button" className={styles.button} onClick={() => go("adjust")}>{t("itinerary.edit")}</button>
+    </div>}
+    <div className={styles.feedback} aria-live="polite">{notice && t(notice)}</div>
   </section>;
 }

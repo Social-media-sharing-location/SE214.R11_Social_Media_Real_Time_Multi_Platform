@@ -1,6 +1,7 @@
-/* Conversation state · turn lifecycle · connect the transcript, storage and stream. */
+/* Restore the transcript, stream updates into each turn, then persist completed turns and itinerary drafts. */
 
 import { useEffect, useRef, useState } from "react";
+import { parseCardDraft, type CardDraft } from "@/lib/itinerary";
 import { chatbotError, chatbotFailure, streamChatbot, type ChatbotFailure } from "@/lib/chatbot-api";
 import {
   mergePlaces, parseChatbotItinerary, parseChatbotPlaces,
@@ -15,6 +16,7 @@ export type AssistantTurn = {
   places: ChatbotPlace[];
   comparison: ChatbotPlace[];
   itinerary?: ChatbotItinerary;
+  itineraryDraft?: CardDraft;
   phase: "streaming" | "complete" | "stopped" | "failed";
   failure?: ChatbotFailure;
 };
@@ -32,9 +34,10 @@ function readTurns(key: string): AssistantTurn[] {
       const places = parseChatbotPlaces(row.places);
       const comparison = parseChatbotPlaces(row.comparison);
       if (!places || !comparison) continue;
+      const itinerary = parseChatbotItinerary(row.itinerary) ?? undefined;
       turns.push({
         id: row.id, question: row.question, text: row.text, phase: row.phase, status: "", places, comparison,
-        itinerary: parseChatbotItinerary(row.itinerary) ?? undefined,
+        itinerary, itineraryDraft: itinerary && parseCardDraft(row.itineraryDraft, itinerary),
         failure: row.phase === "failed" ? {
           status: typeof row.failure?.status === "number" ? row.failure.status : undefined,
           code: typeof row.failure?.code === "string" ? row.failure.code : undefined,
@@ -75,12 +78,12 @@ export function useAssistant(accountId: string) {
 
   useEffect(() => {
     // Persist terminal turns only so a reload never restores a request with no live stream.
-    if (streaming) return;
+    const terminal = turns.filter(turn => turn.phase !== "streaming");
     try {
-      if (turns.length) sessionStorage.setItem(storageKey, JSON.stringify(turns));
+      if (terminal.length) sessionStorage.setItem(storageKey, JSON.stringify(terminal));
       else sessionStorage.removeItem(storageKey);
     } catch { /* Keep the conversation usable when browser storage is unavailable or full. */ }
-  }, [storageKey, streaming, turns]);
+  }, [storageKey, turns]);
 
   function start(question: string, previous: AssistantTurn[], retryId?: string) {
     const message = question.trim();
@@ -125,5 +128,10 @@ export function useAssistant(accountId: string) {
     start(turn.question, turns.slice(0, -1), turn.id);
   }
 
-  return { turns, streaming, send: (question: string) => start(question, turns), retry, stop, clear };
+  function updateItinerary(turn: AssistantTurn, itineraryDraft: CardDraft) {
+    setTurns(current => current.map(row => row.id === turn.id && row.itinerary === turn.itinerary
+      ? { ...row, itineraryDraft } : row));
+  }
+
+  return { turns, streaming, updateItinerary, send: (question: string) => start(question, turns), retry, stop, clear };
 }
