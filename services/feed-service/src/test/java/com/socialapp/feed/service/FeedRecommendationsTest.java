@@ -96,7 +96,7 @@ class FeedRecommendationsTest {
         addPost("regular", "followed", now);
         addPost("friend", "friend-author", now);
         when(users.getFriendIds(USER)).thenReturn(List.of("friend-author"));
-        when(recommendations.getFeedPosts(USER, 100))
+        when(recommendations.getFeedPosts(USER, 30))
                 .thenReturn(new FeedRecommendations(List.of(new Item("friend", FRIEND_RATED, 5))));
 
         var result = feed.getFeed(USER, 0, 10);
@@ -115,7 +115,7 @@ class FeedRecommendationsTest {
         addPost("blocked-later", "stranger", now.minus(Duration.ofDays(8)));
         addPost("old-but-eligible", "stranger", now.minus(Duration.ofDays(9)));
         addPost("own", USER, now);
-        when(recommendations.getFeedPosts(USER, 100)).thenReturn(new FeedRecommendations(List.of(
+        when(recommendations.getFeedPosts(USER, 30)).thenReturn(new FeedRecommendations(List.of(
                 new Item("blocked-later", TASTE, 5), new Item("old-but-eligible", TASTE, 4),
                 new Item("own", TASTE, 5), new Item("ordinary", TASTE, 5))));
 
@@ -129,14 +129,14 @@ class FeedRecommendationsTest {
         assertThat(all).extracting(PostDto::id).containsExactly("ordinary", "another", "old-but-eligible");
         assertThat(all.get(0).recommendationReason()).isNull();
         assertThat(all.get(2).recommendationReason()).isEqualTo(TASTE);
-        verify(recommendations).getFeedPosts(USER, 100);
+        verify(recommendations).getFeedPosts(USER, 30);
     }
 
     @Test
     void emptyFollowedPoolStillShowsRecommendationsInRecencyOrder() {
         addPost("fresh", "stranger", now);
         addPost("old", "stranger", now.minus(Duration.ofDays(8)));
-        when(recommendations.getFeedPosts(USER, 100)).thenReturn(new FeedRecommendations(List.of(
+        when(recommendations.getFeedPosts(USER, 30)).thenReturn(new FeedRecommendations(List.of(
                 new Item("old", TASTE, 4), new Item("fresh", TASTE, 5))));
 
         assertThat(feed.getFeed(USER, 0, 10)).extracting(PostDto::id).containsExactly("fresh", "old");
@@ -146,10 +146,10 @@ class FeedRecommendationsTest {
     void malformedReplyAndRecommendationTimeoutUseOrdinaryFeedAndNegativeCache() {
         when(pool.reverseRange("feed:" + USER, 0, 199)).thenReturn(Set.of("ordinary"));
         addPost("ordinary", "followed", now);
-        when(recommendations.getFeedPosts(USER, 100))
+        when(recommendations.getFeedPosts(USER, 30))
                 .thenThrow(new IllegalStateException("malformed reply"))
                 .thenAnswer(call -> new RecommendationClientFallbackFactory()
-                        .create(new TimeoutException()).getFeedPosts(USER, 100));
+                        .create(new TimeoutException()).getFeedPosts(USER, 30));
 
         assertThat(feed.getFeed(USER, 0, 10)).extracting(PostDto::id).containsExactly("ordinary");
         assertThat(feed.getFeed(USER, 0, 10)).extracting(PostDto::id).containsExactly("ordinary");
@@ -163,7 +163,7 @@ class FeedRecommendationsTest {
     void corruptCacheAndRedisReadFailureUseOrdinaryFeed() {
         when(pool.reverseRange("feed:" + USER, 0, 199)).thenReturn(Set.of("ordinary"));
         addPost("ordinary", "followed", now);
-        when(recommendations.getFeedPosts(USER, 100)).thenReturn(new FeedRecommendations(List.of()));
+        when(recommendations.getFeedPosts(USER, 30)).thenReturn(new FeedRecommendations(List.of()));
         stored.put(CACHE, "garbage");
         assertThat(feed.getFeed(USER, 0, 10)).extracting(PostDto::id).containsExactly("ordinary");
         stored.put(CACHE, "{\"items\":[]}");
@@ -174,7 +174,7 @@ class FeedRecommendationsTest {
         assertThat(feed.getFeed(USER, 0, 10)).extracting(PostDto::id).containsExactly("ordinary");
         when(values.get(CACHE)).thenThrow(new RedisConnectionFailureException("unavailable"));
         assertThat(feed.getFeed(USER, 0, 10)).extracting(PostDto::id).containsExactly("ordinary");
-        verify(recommendations, times(3)).getFeedPosts(USER, 100);
+        verify(recommendations, times(3)).getFeedPosts(USER, 30);
     }
 
     @Test
@@ -183,7 +183,7 @@ class FeedRecommendationsTest {
         addPost("ordinary", "followed", now);
         addPost("another", "followed", now.minusSeconds(3600));
         addPost("recommended", "stranger", now);
-        when(recommendations.getFeedPosts(USER, 100))
+        when(recommendations.getFeedPosts(USER, 30))
                 .thenReturn(new FeedRecommendations(List.of(new Item("recommended", TASTE, 5))))
                 .thenReturn(null);
 

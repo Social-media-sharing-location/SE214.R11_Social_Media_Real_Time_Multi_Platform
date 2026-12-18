@@ -144,7 +144,7 @@ class FeedRecommendationCacheTest {
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.length()").value(2))
                 .andExpect(jsonPath("$.data[1].id").value("new"))
                 .andExpect(jsonPath("$.data[1].recommendationReason").value("TASTE"));
-        verify(recommendations).getFeedPosts(VIEWER, 100);
+        verify(recommendations).getFeedPosts(VIEWER, 30);
     }
 
     @Test
@@ -165,14 +165,14 @@ class FeedRecommendationCacheTest {
         release.countDown();
         assertThat(written.await(900, MILLISECONDS)).isTrue();
         assertThat(cache.get(VIEWER)).containsExactly(NEW);
-        verify(recommendations).getFeedPosts(VIEWER, 100);
+        verify(recommendations).getFeedPosts(VIEWER, 30);
         verify(values).set(eq(KEY), anyString(), eq(Duration.ofHours(24)));
     }
 
     @Test
     void failedRefreshKeepsStaleItemsAndSuppressesRetriesForOneMinute() throws Exception {
         putStaleItems();
-        when(recommendations.getFeedPosts(VIEWER, 100))
+        when(recommendations.getFeedPosts(VIEWER, 30))
                 .thenThrow(new IllegalStateException("unavailable"))
                 .thenReturn(new FeedRecommendations(List.of(NEW)));
 
@@ -184,7 +184,7 @@ class FeedRecommendationCacheTest {
         try (var otherInstance = newCache()) {
             assertThat(otherInstance.get(VIEWER)).containsExactly(OLD);
         }
-        verify(recommendations).getFeedPosts(VIEWER, 100);
+        verify(recommendations).getFeedPosts(VIEWER, 30);
         assertThat(written.getCount()).isEqualTo(1);
 
         now.updateAndGet(time -> time.plusSeconds(1));
@@ -193,7 +193,7 @@ class FeedRecommendationCacheTest {
             assertThat(written.await(900, MILLISECONDS)).isTrue();
             assertThat(otherInstance.get(VIEWER)).containsExactly(NEW);
         }
-        verify(recommendations, times(2)).getFeedPosts(VIEWER, 100);
+        verify(recommendations, times(2)).getFeedPosts(VIEWER, 30);
     }
 
     private FeedRecommendationCache newCache() {
@@ -210,7 +210,7 @@ class FeedRecommendationCacheTest {
     }
 
     private void blockRecommendationReply() {
-        when(recommendations.getFeedPosts(VIEWER, 100)).thenAnswer(call -> {
+        when(recommendations.getFeedPosts(VIEWER, 30)).thenAnswer(call -> {
             started.countDown();
             assertThat(release.await(4, SECONDS)).isTrue();
             return new FeedRecommendations(List.of(NEW));

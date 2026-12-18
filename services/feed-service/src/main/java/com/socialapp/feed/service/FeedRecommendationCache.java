@@ -37,7 +37,9 @@ public class FeedRecommendationCache implements AutoCloseable {
     private static final Duration RETENTION = Duration.ofHours(24);
     private static final Duration FAILURE_TTL = Duration.ofMinutes(1);
     private static final Duration REFRESH_LEASE = Duration.ofMinutes(1);
-    private static final int LIMIT = 100;
+    // post-service checks access post by post, so every extra id slows the feed down. At the default 30% ratio,
+    // 30 recommendations already cover about 100 posts of scrolling.
+    private static final int LIMIT = 30;
     private static final Pattern POST_ID = Pattern.compile("[a-zA-Z0-9_-]{1,255}");
     private static final RedisScript<Long> RELEASE = RedisScript.of("""
             if redis.call('get', KEYS[1]) == ARGV[1] then
