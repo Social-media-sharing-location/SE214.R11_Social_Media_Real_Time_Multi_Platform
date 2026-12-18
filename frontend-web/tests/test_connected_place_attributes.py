@@ -5,7 +5,7 @@ import urllib.error
 import urllib.request
 
 from run_connected import control
-from test_connected_places import FAKE_PLACE_MAPS_SCRIPT, GEO_COUNTER_SCRIPT
+from test_connected_places import GEO_COUNTER_SCRIPT
 from test_connected_screens import navigate
 from test_next import BASE_URL, check, click, input_text, poll, viewport
 
@@ -136,7 +136,7 @@ async def run(browser):
         "attr-multi-u4",
     )
 
-    await browser.send("Page.addScriptToEvaluateOnNewDocument", {"source": GEO_COUNTER_SCRIPT + "\n" + FAKE_PLACE_MAPS_SCRIPT})
+    await browser.send("Page.addScriptToEvaluateOnNewDocument", {"source": GEO_COUNTER_SCRIPT})
     await navigate(browser, "/places/place-attr-multi", '[data-testid="place-pros-group"]')
     await check(browser, "location.pathname === '/places/place-attr-multi' && window.__geoCalls === 0", "AT-46 guest stays on place with zero geolocation")
     await check(

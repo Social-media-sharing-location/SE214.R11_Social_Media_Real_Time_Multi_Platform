@@ -13,9 +13,9 @@ async def run(browser):
     await input_text(browser, "#login-email", "son@example.test")
     await input_text(browser, "#login-password", "Passw0rd!test")
     await submit(browser, ".login-form")
-    await poll(browser, 'location.pathname === "/" && document.querySelector(\'a[href="/assistant"]\')', "signed in", timeout=30)
-    await click(browser, '.nav-item[href="/assistant"]')
-    await poll(browser, 'location.pathname === "/assistant" && document.querySelector("#assistant-title")', "assistant route")
+    await poll(browser, 'location.pathname === "/" && document.querySelector(".nav-item") !== null', "signed in", timeout=30)
+    await check(browser, 'document.querySelector(\'a[href="/assistant"]\') === null', "assistant link hidden from primary nav")
+    await navigate(browser, "/assistant", "#assistant-title")
     await check(browser, f'document.querySelectorAll(\'{PAGE} ul button\').length === 4', "four starter prompts")
 
     endpoint = "/api/chatbot/messages"

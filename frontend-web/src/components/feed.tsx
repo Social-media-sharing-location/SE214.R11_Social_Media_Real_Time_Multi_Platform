@@ -5,6 +5,8 @@ import { motion, useAnimationControls } from "motion/react";
 import { Segmented, Tag } from "antd";
 import { Coffee, Compass, MapPin, Plus, ShoppingBag, Users, UtensilsCrossed } from "lucide-react";
 import { Button } from "./ui/button";
+import { PostCardSkeleton } from "./ui/skeleton";
+import { FeedForYouStrip } from "./feed-for-you-strip";
 import { PostCard } from "./post-card";
 import { useSocial } from "./social-provider";
 import { useSpatialFocus } from "./app-shell";
@@ -206,6 +208,8 @@ export function Feed() {
         />
       </div>
 
+      <FeedForYouStrip />
+
       <div id="feedStream" className="w-full min-w-0 flex flex-col gap-5">
         <motion.div
           id="dynamicPostsFeed"
@@ -228,6 +232,16 @@ export function Feed() {
                 />
               </motion.div>
             ))
+          ) : loading ? (
+            <div
+              role="status"
+              aria-busy="true"
+              data-testid="feed-loading-skeleton"
+              className="flex flex-col gap-5 min-w-0"
+            >
+              <span className="sr-only">{t("feed.loading")}</span>
+              <PostCardSkeleton count={3} />
+            </div>
           ) : (
             <div className="bento-shell" data-feed-empty role="status">
               <div className="bento-core p-8 text-center flex flex-col items-center gap-3">
@@ -240,13 +254,11 @@ export function Feed() {
                 </span>
                 <div className="space-y-1 max-w-md">
                   <h2 className="text-base font-bold m-0" style={{ color: "var(--text-main)" }}>
-                    {loading ? t("feed.loading") : t("feed.empty")}
+                    {t("feed.empty")}
                   </h2>
-                  {!loading && (
-                    <p className="text-xs leading-relaxed m-0" style={{ color: "var(--text-sub)" }}>
-                      Khám phá những quán cà phê, quán ăn hay cửa hàng quanh bạn, hoặc chia sẻ trải nghiệm đầu tiên cho bạn bè.
-                    </p>
-                  )}
+                  <p className="text-xs leading-relaxed m-0" style={{ color: "var(--text-sub)" }}>
+                    Khám phá những quán cà phê, quán ăn hay cửa hàng quanh bạn, hoặc chia sẻ trải nghiệm đầu tiên cho bạn bè.
+                  </p>
                 </div>
                 <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
                   {(category !== "all" || filter !== "recents") ? (

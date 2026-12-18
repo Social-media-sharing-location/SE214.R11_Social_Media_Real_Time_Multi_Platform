@@ -18,13 +18,15 @@ import {
 import { PlaceOfficialFanpageSection } from "@/components/place-official-fanpage";
 import { PlaceOfficialPromotionsSection } from "@/components/place-official-promotions";
 import { Button } from "@/components/ui/button";
+import { PlaceDetailSkeleton, PostCardSkeleton, Skeleton } from "@/components/ui/skeleton";
 import { DEFAULT_LOCALE, resolveLocaleTools, translate, type CopyKey, type Locale } from "@/lib/i18n";
+import { sanitizeUiError } from "@/lib/ui-error";
 import { getPlaceFanpageProfile, isManagedFanpage } from "@/lib/fanpage-api";
 import type { FanpagePlaceProfileDto } from "@/lib/fanpage-contract";
 import {
   buildGoogleMapsDirectionsUrl,
   businessStatusLabel,
-  categoryLabel,
+  categoryDisplayName,
   formatCoordinate,
   isPlaceInteractionClosed,
   parsePlaceDetail,
@@ -46,13 +48,13 @@ import { canSavePost, mapSavedError } from "@/lib/saved-contract";
 type PrimaryState =
   | { key: string; status: "loading" }
   | { key: string; status: "not_found" }
-  | { key: string; status: "error"; message: string }
+  | { key: string; status: "error"; message?: string; cause?: unknown }
   | { key: string; status: "ready"; data: PlaceDetailData };
 
 type SubSectionState<T> =
   | { key: string; status: "loading" }
   | { key: string; status: "unavailable" }
-  | { key: string; status: "error"; message: string }
+  | { key: string; status: "error"; message?: string; cause?: unknown }
   | { key: string; status: "ready"; data: T };
 
 type OfficialFanpageLoadState =
@@ -119,6 +121,8 @@ function renderPlacePostCard(
     t: (key: CopyKey, params?: Record<string, string | number>) => string;
     savedIds: readonly string[];
     savingPostId: string | null;
+    failedImageUrls?: ReadonlySet<string>;
+    onImageError?: (url: string) => void;
     onToggleSave?: (postId: string) => void;
     submitRating?: (
       reviewId: string,
@@ -141,6 +145,8 @@ function renderPlacePostCard(
     t,
     savedIds,
     savingPostId,
+    failedImageUrls,
+    onImageError,
     onToggleSave,
     submitRating,
     onRated,
@@ -236,12 +242,24 @@ function renderPlacePostCard(
                   alt={`Ảnh bài viết của ${authorLabel}`}
                   className="h-36 w-full rounded-xl border border-border object-cover"
                 />
+              ) : failedImageUrls?.has(url) ? (
+                <div
+                  key={`${post.postId}-media-${index}`}
+                  data-testid="place-post-media-fallback"
+                  role="img"
+                  aria-label={isEn ? "Image unavailable" : "Không hiển thị được ảnh"}
+                  className="flex h-36 w-full items-center justify-center rounded-xl border border-border px-3 text-center text-xs text-muted-foreground"
+                  style={{ backgroundColor: "var(--surface-subtle)" }}
+                >
+                  {isEn ? "Image unavailable" : "Không hiển thị được ảnh"}
+                </div>
               ) : (
                 <img
                   key={`${post.postId}-media-${index}`}
                   src={url}
                   alt={`Ảnh bài viết của ${authorLabel}`}
                   className="h-36 w-full rounded-xl border border-border object-cover"
+                  onError={() => onImageError?.(url)}
                 />
               ),
             )}
@@ -389,6 +407,15 @@ export function PlaceDetail({
   const [ratingReload, setRatingReload] = useState(0);
   const [postsReload, setPostsReload] = useState(0);
   const [savingPostId, setSavingPostId] = useState<string | null>(null);
+  const [failedImageUrls, setFailedImageUrls] = useState<ReadonlySet<string>>(() => new Set());
+  const markImageFailed = (url: string) => {
+    setFailedImageUrls(prev => {
+      if (prev.has(url)) return prev;
+      const next = new Set(prev);
+      next.add(url);
+      return next;
+    });
+  };
   const [rawFanpageState, setFanpageState] = useState<OfficialFanpageLoadState | null>(null);
   const [rawFanpageMode, setFanpageMode] = useState<{
     scopeKey: string;
@@ -483,7 +510,7 @@ export function PlaceDetail({
         setPlaceState({
           key: primaryKey,
           status: "error",
-          message: error instanceof Error ? error.message : "Không thể tải thông tin địa điểm.",
+          cause: error,
         });
       });
 
@@ -529,7 +556,7 @@ export function PlaceDetail({
         setRatingState({
           key: ratingKey,
           status: "error",
-          message: error instanceof Error ? error.message : "Không thể tải điểm đánh giá.",
+          cause: error,
         });
       });
 
@@ -590,7 +617,7 @@ export function PlaceDetail({
         setPostsState({
           key: postsKey,
           status: "error",
-          message: error instanceof Error ? error.message : "Không thể tải bài viết tại địa điểm.",
+          cause: error,
         });
       });
 
@@ -726,8 +753,8 @@ export function PlaceDetail({
 
   if (placeState.status === "loading") {
     return (
-      <section className="bento-shell" role="status">
-        <div className="bento-core empty-state p-6">{t("places.loading")}</div>
+      <section role="status" aria-label={t("places.loading")}>
+        <PlaceDetailSkeleton />
       </section>
     );
   }
@@ -743,10 +770,17 @@ export function PlaceDetail({
   }
 
   if (placeState.status === "error") {
+    const primaryErrorText =
+      placeState.message ??
+      sanitizeUiError(
+        placeState.cause,
+        isEn ? "Could not load place details." : "Không thể tải thông tin địa điểm.",
+        locale,
+      );
     return (
       <section className="bento-shell" role="alert">
         <div className="bento-core empty-state space-y-3 p-6">
-          <p>{placeState.message}</p>
+          <p>{primaryErrorText}</p>
           <Button
             type="button"
             variant="outline"
@@ -779,7 +813,7 @@ export function PlaceDetail({
     <div className="space-y-5 pb-8 min-w-0">
       <section className="bento-shell" aria-label={isEn ? "Place overview" : "Thông tin địa điểm"}>
         <div className="bento-core relative overflow-hidden">
-          {coverUrl && (
+          {coverUrl && !failedImageUrls.has(coverUrl) && (
             <div
               data-testid="place-detail-cover"
               className="relative h-52 sm:h-64 w-full overflow-hidden border-b"
@@ -796,14 +830,15 @@ export function PlaceDetail({
                   src={coverUrl}
                   alt={place.name}
                   className="h-full w-full object-cover"
+                  onError={() => markImageFailed(coverUrl)}
                 />
               )}
             </div>
           )}
           <div className="relative space-y-4 p-6">
           <div className="relative flex flex-wrap items-start justify-between gap-4">
-            <div className="space-y-2.5 min-w-0 flex-1">
-              <h2 className="font-editorial text-3xl sm:text-[34px] font-semibold tracking-[-0.025em] leading-[1.15] text-foreground break-words m-0">{place.name}</h2>
+            <div className="flex flex-col gap-3 min-w-0 flex-1">
+              <h2 className="font-editorial text-3xl sm:text-[34px] font-semibold tracking-[-0.025em] leading-[1.28] text-foreground break-words m-0">{place.name}</h2>
               <div className="flex flex-wrap items-center gap-2">
                 <span
                   className="rounded-full border px-3 py-0.5 text-xs font-medium backdrop-blur-md"
@@ -813,16 +848,19 @@ export function PlaceDetail({
                     color: "var(--accent-ink)",
                   }}
                 >
-                  {categoryLabel(place.primaryCategoryId)}
+                  {categoryDisplayName(place.primaryCategoryId, locale, place.primaryCategory?.name)}
                 </span>
-                {place.secondaryCategoryIds.map(categoryId => (
-                  <span
-                    key={categoryId}
-                    className="rounded-full border border-[var(--border-subtle)] bg-[var(--surface-translucent)] backdrop-blur-md px-3 py-0.5 text-xs text-muted-foreground"
-                  >
-                    {categoryLabel(categoryId)}
-                  </span>
-                ))}
+                {place.secondaryCategoryIds.map(categoryId => {
+                  const serverName = place.secondaryCategories?.find(cat => cat.id === categoryId)?.name;
+                  return (
+                    <span
+                      key={categoryId}
+                      className="rounded-full border border-[var(--border-subtle)] bg-[var(--surface-translucent)] backdrop-blur-md px-3 py-0.5 text-xs text-muted-foreground"
+                    >
+                      {categoryDisplayName(categoryId, locale, serverName)}
+                    </span>
+                  );
+                })}
                 <span className="rounded-full border border-[var(--border-subtle)] bg-[var(--surface-translucent)] backdrop-blur-md px-3 py-0.5 text-xs font-medium text-foreground whitespace-nowrap">
                   {businessStatusLabel(place.businessStatus, locale)}
                 </span>
@@ -881,14 +919,27 @@ export function PlaceDetail({
                 </p>
               )}
               {ratingState.status === "loading" && (
-                <p role="status" className="text-muted-foreground m-0">{isEn ? "Loading rating…" : "Đang tải điểm đánh giá…"}</p>
+                <div
+                  role="status"
+                  aria-label={isEn ? "Loading rating…" : "Đang tải điểm đánh giá…"}
+                  className="flex items-center"
+                >
+                  <Skeleton className="h-4 w-28 rounded-full" />
+                </div>
               )}
               {ratingState.status === "unavailable" && (
                 <p className="text-muted-foreground m-0">{isEn ? "No rating data yet" : "Chưa có dữ liệu điểm đánh giá"}</p>
               )}
               {ratingState.status === "error" && (
                 <div role="alert" className="space-y-1.5">
-                  <p className="text-destructive m-0">{ratingState.message}</p>
+                  <p className="text-destructive m-0">
+                    {ratingState.message ??
+                      sanitizeUiError(
+                        ratingState.cause,
+                        isEn ? "Could not load rating." : "Không thể tải điểm đánh giá.",
+                        locale,
+                      )}
+                  </p>
                   <Button
                     type="button"
                     variant="outline"
@@ -1113,86 +1164,14 @@ export function PlaceDetail({
 
           <div
             data-map-status={hasCoords ? mapPhase : "no-coordinates"}
-            className={
-              hasCoords && mapPhase !== "ready"
-                ? [
-                    "space-y-3 rounded-2xl border p-4",
-                    "[&_section]:!border-0 [&_section]:!bg-transparent [&_section]:!p-0",
-                    mapPhase === "error"
-                      ? "[&_[role='alert']]:!text-[var(--danger)] [&_[role='alert']]:!m-0 [&_[role='alert']]:!text-xs"
-                      : "[&_[role='alert']]:!text-[var(--text-sub)] [&_[role='alert']]:!m-0 [&_[role='alert']]:!text-xs",
-                  ].join(" ")
-                : "space-y-3"
-            }
-            style={
-              hasCoords && mapPhase !== "ready"
-                ? {
-                    backgroundColor: "var(--surface-subtle)",
-                    borderColor: "var(--border-subtle)",
-                  }
-                : undefined
-            }
+            className="space-y-3"
           >
-            {hasCoords && mapPhase !== "ready" && (
-              <div
-                className="relative overflow-hidden rounded-xl border p-4"
-                style={{
-                  backgroundColor: "var(--surface-card)",
-                  borderColor: "var(--border-subtle)",
-                }}
-              >
-                <svg
-                  aria-hidden="true"
-                  viewBox="0 0 560 150"
-                  className="pointer-events-none absolute inset-0 h-full w-full opacity-45"
-                >
-                  <path
-                    d="M0 36 H560 M0 78 H560 M0 118 H560 M84 0 V150 M210 0 V150 M350 0 V150 M472 0 V150"
-                    stroke="var(--map-grid)"
-                    strokeWidth="1"
-                  />
-                  <path
-                    d="M-20 110 C 110 88, 220 132, 340 82 S 470 46, 580 70"
-                    fill="none"
-                    stroke="var(--map-water-deep)"
-                    strokeWidth="10"
-                    strokeLinecap="round"
-                    opacity="0.5"
-                  />
-                  <circle cx="332" cy="84" r="7" fill="var(--accent)" />
-                  <circle cx="332" cy="84" r="18" fill="var(--accent)" opacity="0.2" />
-                </svg>
-                <div className="relative flex flex-wrap items-center justify-between gap-3">
-                  <div className="space-y-1 min-w-0">
-                    <span
-                      className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold"
-                      style={{
-                        backgroundColor: "var(--surface-subtle)",
-                        borderColor: "var(--border-subtle)",
-                        color: "var(--text-sub)",
-                      }}
-                    >
-                      <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: "var(--accent)" }} />
-                      {isEn ? "Saigon Coordinate Preview" : "Xem trước tọa độ Sài Gòn"}
-                    </span>
-                    <p className="text-sm font-semibold text-foreground break-words m-0">{place.name}</p>
-                    <p className="text-xs break-words m-0" style={{ color: "var(--text-sub)" }}>
-                      {place.location.address}
-                    </p>
-                  </div>
-                  <div
-                    className="rounded-xl border px-3 py-2 text-xs font-semibold tabular-nums shrink-0"
-                    style={{
-                      backgroundColor: "var(--surface-subtle)",
-                      borderColor: "var(--border-subtle)",
-                      color: "var(--text-main)",
-                    }}
-                  >
-                    {formatCoordinate(place.location.latitude as number)},{" "}
-                    {formatCoordinate(place.location.longitude as number)}
-                  </div>
-                </div>
-              </div>
+            {hasCoords && mapPhase === "loading" && (
+              <Skeleton
+                data-testid="place-map-loading-skeleton"
+                aria-label={isEn ? "Loading map…" : "Đang tải bản đồ…"}
+                className="h-56 w-full rounded-xl"
+              />
             )}
             <PlaceMap key={place.id} point={mapPoint} placeName={place.name} locale={locale} onStatusChange={handleMapStatusChange} />
           </div>
@@ -1202,9 +1181,9 @@ export function PlaceDetail({
       <section className="space-y-3" aria-label={t("places.reviewsHeading")}>
         <h3 className="text-base font-bold text-foreground">{t("places.reviewsHeading")}</h3>
         {postsState.status === "loading" && (
-          <p role="status" className="text-sm text-muted-foreground">
-            {isEn ? "Loading posts…" : "Đang tải bài viết…"}
-          </p>
+          <div role="status" aria-label={isEn ? "Loading posts…" : "Đang tải bài viết…"}>
+            <PostCardSkeleton count={2} />
+          </div>
         )}
         {postsState.status === "unavailable" && (
           <p className="text-sm text-muted-foreground">
@@ -1214,7 +1193,14 @@ export function PlaceDetail({
         {postsState.status === "error" && (
           <div role="alert" className="bento-shell">
             <div className="bento-core space-y-2 p-4">
-              <p className="text-sm text-destructive m-0">{postsState.message}</p>
+              <p className="text-sm text-destructive m-0">
+                {postsState.message ??
+                  sanitizeUiError(
+                    postsState.cause,
+                    isEn ? "Could not load posts at this place." : "Không thể tải bài viết tại địa điểm.",
+                    locale,
+                  )}
+              </p>
               <Button type="button" variant="outline" size="sm" onClick={() => setPostsReload(c => c + 1)}>
                 {isEn ? "Retry" : "Thử tải lại"}
               </Button>
@@ -1245,6 +1231,8 @@ export function PlaceDetail({
                 t,
                 savedIds,
                 savingPostId,
+                failedImageUrls,
+                onImageError: markImageFailed,
                 onToggleSave:
                   authenticated && !isFanpageMode && canToggleSave
                     ? (postId: string) => {

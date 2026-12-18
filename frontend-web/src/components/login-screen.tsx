@@ -107,7 +107,7 @@ export function LoginScreen() {
     <div className="login-layout" lang={locale}>
       <section className="login-world" aria-labelledby="world-title">
         <div className="world-top">
-          <Link className="login-brand" href="/" aria-label="VibeSocial">
+          <Link className="login-brand" href={session ? "/" : "/places"} aria-label="VibeSocial">
             vibe<span>social</span>
             <span className="brand-period">.</span>
           </Link>
@@ -195,7 +195,7 @@ export function LoginScreen() {
           >
             {theme === "dark" ? <Sun size={15} aria-hidden="true" /> : <Moon size={15} aria-hidden="true" />}
           </Button>
-          <Link href="/">
+          <Link href="/places">
             {isEn ? "Explore places" : "Khám phá trước"} <ArrowUpRight aria-hidden="true" />
           </Link>
         </div>

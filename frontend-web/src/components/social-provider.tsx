@@ -42,6 +42,7 @@ import type { CommentDto, ConversationDto, FollowStatusDto, FriendshipDto, Frien
 import { NO_RELATION, mapRelationshipError, parseFollowStatus, parseFriendshipStatus, revokedPostIds, type FriendshipRelation } from "@/lib/social-relationship-contract";
 import { parseSavedItemList, type ToggleSaveResult } from "@/lib/saved-contract";
 import { DEFAULT_LOCALE, loadStoredLocale, normalizeLocale, saveStoredLocale, type Locale } from "@/lib/i18n";
+import { AppShellSkeleton } from "@/components/ui/skeleton";
 import type { Attachment, ComposerDraft, Conversation, Message, Person, Post, Preview } from "@/lib/types";
 
 /** Drafts persisted by older sessions may lack the typed fields; fill them before merging. */
@@ -548,26 +549,56 @@ function useSocialState() {
       const fpId = item.fanpageId || fpTarget?.fanpageId || undefined;
       const threadKey = fpId ? item.id : item.participantIds.find(id => id !== selfId)!;
       const participantId = fpId ? (fpTarget?.recipientId || item.participantIds.find(id => id !== fpId) || selfId) : threadKey;
-      const msgs = await pages<MessageDto>(`/api/chat/conversations/${encodeURIComponent(item.id)}/messages`);
       const reading = isReadingThread(threadKey);
-      if (reading) await api.request(`/api/chat/conversations/${encodeURIComponent(item.id)}/read`, { method: "POST" });
-      msgs.forEach(message => knownMessageIds.current.add(message.id));
       conversationIndex.current.set(item.id, threadKey);
+      if (!reading) {
+        return [threadKey, {
+          id: item.id,
+          participantId,
+          ...(fpId ? { fanpageId: fpId } : {}),
+          ...(item.chatRequestId ? { chatRequestId: item.chatRequestId } : {}),
+          unread: typeof item.unreadCount === "number" ? item.unreadCount : undefined,
+          messages: null as Message[] | null,
+        }] as const;
+      }
+      const msgs = await pages<MessageDto>(`/api/chat/conversations/${encodeURIComponent(item.id)}/messages`);
+      await api.request(`/api/chat/conversations/${encodeURIComponent(item.id)}/read`, { method: "POST" });
+      msgs.forEach(message => knownMessageIds.current.add(message.id));
       return [threadKey, {
         id: item.id,
         participantId,
         ...(fpId ? { fanpageId: fpId } : {}),
         ...(item.chatRequestId ? { chatRequestId: item.chatRequestId } : {}),
-        unread: reading ? 0 : msgs.filter(message => message.senderId !== selfId && !message.readBy?.includes(selfId)).length,
+        unread: 0,
         messages: msgs.slice().reverse().map(message => toMessage(message, selfId)),
       }] as const;
     }));
     setConversations(current => {
       const next = { ...current };
       for (const [key, snapshot] of entries) {
-        const live = current[key]?.messages || [], ids = new Set(snapshot.messages.map(message => message.id));
+        const existing = current[key];
+        const live = existing?.messages || [];
         const reading = isReadingThread(key);
-        next[key] = { ...snapshot, messages: mergeMessages(live, snapshot.messages), unread: reading ? 0 : snapshot.unread + live.filter(message => !message.own && !ids.has(message.id)).length };
+        if (snapshot.messages === null) {
+          next[key] = {
+            id: snapshot.id,
+            participantId: snapshot.participantId,
+            ...(snapshot.fanpageId ? { fanpageId: snapshot.fanpageId } : {}),
+            ...(snapshot.chatRequestId ? { chatRequestId: snapshot.chatRequestId } : {}),
+            messages: live,
+            unread: reading ? 0 : (snapshot.unread ?? existing?.unread ?? 0),
+          };
+          continue;
+        }
+        const ids = new Set(snapshot.messages.map(message => message.id));
+        next[key] = {
+          id: snapshot.id,
+          participantId: snapshot.participantId,
+          ...(snapshot.fanpageId ? { fanpageId: snapshot.fanpageId } : {}),
+          ...(snapshot.chatRequestId ? { chatRequestId: snapshot.chatRequestId } : {}),
+          messages: mergeMessages(live, snapshot.messages),
+          unread: reading ? 0 : (snapshot.unread ?? 0) + live.filter(message => !message.own && !ids.has(message.id)).length,
+        };
       }
       return next;
     });
@@ -1571,7 +1602,9 @@ function useSocialState() {
     }
     const polling = setInterval(() => {
       if (!active || !api.getSession()) return;
-      void refreshNotifications().catch(() => {});
+      if (!notificationSocket.current?.isConnected()) {
+        void refreshNotifications().catch(() => {});
+      }
       if (!chatSocket.current?.isConnected()) {
         void loadConversations().catch(() => {});
         void refreshChatRequests().catch(() => {});
@@ -1720,6 +1753,6 @@ export type SocialContextValue = Omit<
 const SocialContext = createContext<SocialContextValue | null>(null);
 export function SocialProvider({ children }: { children: ReactNode }) {
   const state = useSocialState();
-  return <SocialContext.Provider value={state}><MotionConfig reducedMotion="user">{state.ready ? children : <main className="empty-state" role="status" aria-busy="true">Đang khôi phục phiên…</main>}</MotionConfig></SocialContext.Provider>;
+  return <SocialContext.Provider value={state}><MotionConfig reducedMotion="user">{state.ready ? children : <AppShellSkeleton />}</MotionConfig></SocialContext.Provider>;
 }
 export function useSocial() { const state = useContext(SocialContext); if (!state) throw new Error("SocialProvider missing"); return state; }

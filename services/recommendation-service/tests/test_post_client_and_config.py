@@ -1,9 +1,13 @@
 """post-service client, Eureka lookup and the cloud-profile database URL."""
 
+from unittest.mock import Mock
+
 import httpx
 import pytest
 import respx
+from fastapi.testclient import TestClient
 
+from app import db, main
 from app.client.post_service import PostServiceUnavailableError, PostTasteClient
 from app.config import Settings
 from app.eureka import ServiceDirectory
@@ -117,3 +121,73 @@ def test_the_cloud_profile_jdbc_url_is_translated_with_its_schema() -> None:
 
     assert (url.host, url.port, url.database, url.username) == ("db.example", 6543, "postgres", "svc")
     assert dict(url.query) == {"sslmode": "require", "options": "-c search_path=sma_recommendation"}
+
+
+def test_db_pool_defaults_and_env_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("DB_POOL_SIZE", raising=False)
+    monkeypatch.delenv("DB_MAX_OVERFLOW", raising=False)
+    defaults = Settings()
+    assert (defaults.db_pool_size, defaults.db_max_overflow) == (2, 0)
+
+    captured: dict[str, object] = {}
+
+    def fake_create_engine(url: object, **kwargs: object) -> str:
+        captured["url"] = url
+        captured["kwargs"] = kwargs
+        return "engine"
+
+    monkeypatch.setattr(db, "create_engine", fake_create_engine)
+    db.make_engine(defaults.database_url())
+    assert captured["kwargs"] == {"pool_pre_ping": True, "pool_size": 2, "max_overflow": 0}
+
+    monkeypatch.setenv("DB_POOL_SIZE", "4")
+    monkeypatch.setenv("DB_MAX_OVERFLOW", "1")
+    overridden = Settings()
+    assert (overridden.db_pool_size, overridden.db_max_overflow) == (4, 1)
+
+
+def test_proactive_worker_is_disabled_by_default_and_can_be_opted_in(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("PROACTIVE_RECOMMENDATIONS_ENABLED", raising=False)
+    assert Settings().proactive_recommendations_enabled is False
+
+    monkeypatch.setenv("PROACTIVE_RECOMMENDATIONS_ENABLED", "true")
+    assert Settings().proactive_recommendations_enabled is True
+
+
+@pytest.mark.parametrize("proactive_enabled", [False, True])
+def test_lifespan_wires_db_pool_and_gates_proactive_kafka_worker(
+    monkeypatch: pytest.MonkeyPatch, proactive_enabled: bool
+) -> None:
+    fake_engine = Mock()
+    make_engine_mock = Mock(return_value=fake_engine)
+    proactive_worker_run = Mock()
+    proactive_kafka_cls = Mock(return_value=Mock(run=proactive_worker_run))
+    outing_worker_run = Mock()
+    outing_worker_cls = Mock(return_value=Mock(run=outing_worker_run))
+
+    monkeypatch.setattr(main.migrations, "upgrade_to_head", Mock())
+    monkeypatch.setattr(main, "make_engine", make_engine_mock)
+    monkeypatch.setattr(main, "make_session_factory", Mock(return_value=Mock()))
+    monkeypatch.setattr(main, "ProactiveKafka", proactive_kafka_cls)
+    monkeypatch.setattr(main, "OutingNotificationWorker", outing_worker_cls)
+
+    config = Settings(
+        eureka_enabled=False,
+        kafka_enabled=True,
+        proactive_recommendations_enabled=proactive_enabled,
+        db_pool_size=2,
+        db_max_overflow=0,
+    )
+    with TestClient(main.create_app(config)) as client:
+        assert client.get("/actuator/health").status_code == 200
+
+    make_engine_mock.assert_called_once_with(config.database_url(), pool_size=2, max_overflow=0)
+    outing_worker_cls.assert_called_once()
+    outing_worker_run.assert_called_once()
+    if proactive_enabled:
+        proactive_kafka_cls.assert_called_once()
+        proactive_worker_run.assert_called_once()
+    else:
+        proactive_kafka_cls.assert_not_called()
+        proactive_worker_run.assert_not_called()
+    fake_engine.dispose.assert_called_once()

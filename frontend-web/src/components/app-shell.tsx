@@ -6,12 +6,12 @@ import { motion, useAnimationControls } from "motion/react";
 import { Modal as AntModal } from "antd";
 import {
   BarChart3,
-  CalendarDays,
   ChevronDown,
   ChevronRight,
   Compass,
   Flag,
   Globe,
+  Loader2,
   Mail,
   Users,
   Bell,
@@ -23,12 +23,10 @@ import {
   LogOut,
   MapPin,
   Menu,
-  MessageSquareText,
   Pencil,
   Plus,
   Search,
   ShieldCheck,
-  SlidersHorizontal,
   Store,
   X,
 } from "lucide-react";
@@ -100,9 +98,10 @@ function internalPath(path: string | null | undefined) {
 
 export function isPublicPlacePath(pathname: string): boolean {
   const segments = pathname.split("/").filter(Boolean);
+  if (segments[0] !== "places") return false;
+  if (segments.length === 1) return true;
   return (
     segments.length === 2 &&
-    segments[0] === "places" &&
     decodeRoute(segments[1]).trim().length > 0
   );
 }
@@ -125,12 +124,6 @@ const socialDestinations: readonly (readonly [string, CopyKey, typeof Compass])[
   ["friends", "nav.friends", Users],
   ["pages", "nav.pages", Store],
   ["proposals", "nav.proposals", Flag],
-];
-
-const aiDestinations: readonly (readonly [string, CopyKey, typeof Compass])[] = [
-  ["assistant", "nav.assistant", MessageSquareText],
-  ["for-you", "nav.forYou", SlidersHorizontal],
-  ["outings", "nav.outings", CalendarDays],
 ];
 
 function renderLocaleSwitch({
@@ -340,8 +333,20 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [openTopMenu, setOpenTopMenu] = useState<null | "messages" | "notifications" | "account">(null);
   const [manualComposerOpen, setManualComposerOpen] = useState(false);
   const [dismissedComposerSignal, setDismissedComposerSignal] = useState(composerSignal ?? 0);
+  const [failedAvatarUrls, setFailedAvatarUrls] = useState<Record<string, true>>({});
   const topMenusRef = useRef<HTMLDivElement>(null);
   const pendingRef = useRef(false);
+
+  const resolveAvatar = (rawAvatar?: string, name?: string) => {
+    const primary = safeAvatarSrc(rawAvatar, name);
+    const failed = Boolean(primary && failedAvatarUrls[primary]);
+    const src = failed ? safeMonogramFallback(name) : primary;
+    const onError = () => {
+      if (!primary || failedAvatarUrls[primary]) return;
+      setFailedAvatarUrls((current) => (current[primary] ? current : { ...current, [primary]: true }));
+    };
+    return { src, onError };
+  };
 
   const spatialFocus: SpatialFocusValue = { activePlaceId, setActivePlaceId };
 
@@ -601,7 +606,8 @@ export function AppShell({ children }: { children: ReactNode }) {
         <div className="mx-auto flex min-h-screen w-full max-w-5xl flex-col px-3 sm:px-5 py-3">
           <header className="pill-dock sticky top-3 z-40 mb-5 flex flex-wrap items-center justify-between gap-2 rounded-2xl px-4 py-2.5">
             <Link
-              href="/login"
+              href="/places"
+              data-testid="guest-brand-link"
               className="flex items-baseline gap-2.5 no-underline shrink-0"
               style={{ color: "var(--text-main)" }}
             >
@@ -651,11 +657,32 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   if (!ready || !session) {
     return (
-      <main id="mainContent" className="empty-state" role="status">
-        {t("shell.sessionLoading")}
+      <main
+        id="mainContent"
+        className="min-h-[100dvh] w-full flex flex-col items-center justify-center px-4 py-12"
+        role="status"
+        aria-busy="true"
+        data-testid="shell-session-skeleton"
+        style={{ backgroundColor: "var(--surface-canvas)" }}
+      >
+        <span className="sr-only">{t("shell.sessionLoading")}</span>
+        <div
+          className="w-full max-w-md rounded-2xl border p-6 flex flex-col gap-4"
+          style={{ backgroundColor: "var(--surface-card)", borderColor: "var(--border-subtle)" }}
+          aria-hidden="true"
+        >
+          <div className="h-5 w-28 rounded-full animate-pulse motion-reduce:animate-none" style={{ backgroundColor: "var(--surface-tray)" }} />
+          <div className="h-3.5 w-3/4 rounded-full animate-pulse motion-reduce:animate-none" style={{ backgroundColor: "var(--surface-subtle)" }} />
+          <div className="h-24 w-full rounded-xl animate-pulse motion-reduce:animate-none" style={{ backgroundColor: "var(--surface-subtle)" }} />
+        </div>
       </main>
     );
   }
+
+  const isRetryingBoot = pending === "refresh" || pending === "retry" || loading;
+  const retryLabel = isRetryingBoot
+    ? (locale === "en" ? "Retrying…" : "Đang thử lại…")
+    : t("shell.retry");
 
   if (!self.id) {
     return (
@@ -663,12 +690,22 @@ export function AppShell({ children }: { children: ReactNode }) {
         {error ? (
           <>
             <p role="alert">{error}</p>
-            <Button onClick={() => void runAction("retry", refreshData)} disabled={!!pending}>
-              {t("shell.retry")}
+            <Button
+              data-testid="shell-retry-btn"
+              aria-busy={isRetryingBoot}
+              onClick={() => void runAction("retry", refreshData)}
+              disabled={isRetryingBoot}
+            >
+              {isRetryingBoot && <Loader2 size={14} className="animate-spin" aria-hidden="true" />}
+              <span>{retryLabel}</span>
             </Button>
           </>
         ) : (
-          <p>{t("shell.sessionLoading")}</p>
+          <div className="w-full max-w-md flex flex-col gap-3" aria-busy="true">
+            <span className="sr-only">{t("shell.sessionLoading")}</span>
+            <div className="h-4 w-40 mx-auto rounded-full animate-pulse motion-reduce:animate-none" style={{ backgroundColor: "var(--surface-tray)" }} aria-hidden="true" />
+            <div className="h-20 w-full rounded-xl animate-pulse motion-reduce:animate-none" style={{ backgroundColor: "var(--surface-subtle)" }} aria-hidden="true" />
+          </div>
         )}
         <Button variant="ghost" onClick={() => void runAction("logout", logout)} disabled={!!pending}>
           {t("shell.signOut")}
@@ -678,6 +715,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   }
 
   const isFeedRoute = pathname === "/";
+  const isPagesRoute = section === "pages";
 
   return (
     <SpatialFocusContext.Provider value={spatialFocus}>
@@ -813,30 +851,31 @@ export function AppShell({ children }: { children: ReactNode }) {
               </button>
 
               {/* Profile Avatar Trigger: 1st click opens Account Menu, 2nd click hides */}
-              <button
-                type="button"
-                data-testid="account-menu-trigger"
-                aria-haspopup="menu"
-                aria-expanded={openTopMenu === "account"}
-                aria-label={self.name || t("shell.viewProfile")}
-                onClick={() => setOpenTopMenu(cur => (cur === "account" ? null : "account"))}
-                className={`account-avatar-btn ${openTopMenu === "account" || isSelf || isEditProfile || active === "settings" ? "active" : ""}`}
-              >
-                <img
-                  className="w-9 h-9 rounded-full object-cover block"
-                  width={36}
-                  height={36}
-                  src={safeAvatarSrc(self.avatar, self.name)}
-                  alt={self.name}
-                  onError={e => {
-                    e.currentTarget.onerror = null;
-                    e.currentTarget.src = safeMonogramFallback(self.name);
-                  }}
-                />
-                <span className="account-avatar-caret" aria-hidden="true">
-                  <ChevronDown size={10} strokeWidth={2.5} />
-                </span>
-              </button>
+              {(() => {
+                const selfAvatar = resolveAvatar(self.avatar, self.name);
+                return (
+                  <button
+                    type="button"
+                    data-testid="account-menu-trigger"
+                    aria-haspopup="menu"
+                    aria-expanded={openTopMenu === "account"}
+                    aria-label={self.name || t("shell.viewProfile")}
+                    onClick={() => setOpenTopMenu(cur => (cur === "account" ? null : "account"))}
+                    className={`account-avatar-btn ${openTopMenu === "account" || isSelf || isEditProfile || active === "settings" ? "active" : ""}`}
+                  >
+                    <img
+                      key={selfAvatar.src}
+                      className="w-full h-full rounded-full object-cover block"
+                      src={selfAvatar.src}
+                      alt={self.name}
+                      onError={selfAvatar.onError}
+                    />
+                    <span className="account-avatar-caret" aria-hidden="true">
+                      <ChevronDown size={10} strokeWidth={2.5} />
+                    </span>
+                  </button>
+                );
+              })()}
 
               {/* Messages Popover */}
               {openTopMenu === "messages" && (
@@ -876,7 +915,9 @@ export function AppShell({ children }: { children: ReactNode }) {
 
                   <div className="top-popover-list">
                     {recentConversations.length > 0 ? (
-                      recentConversations.map(item => (
+                      recentConversations.map(item => {
+                        const convAvatar = resolveAvatar(item.avatar, item.name);
+                        return (
                         <Link
                           key={item.key}
                           href={`/messages/${encodeURIComponent(item.key)}`}
@@ -884,16 +925,14 @@ export function AppShell({ children }: { children: ReactNode }) {
                           className={`top-popover-row ${item.unread > 0 ? "is-unread" : ""}`}
                         >
                           <img
+                            key={convAvatar.src}
                             className="w-9 h-9 rounded-full object-cover block shrink-0 border"
                             style={{ borderColor: "var(--border-subtle)" }}
                             width={36}
                             height={36}
-                            src={safeAvatarSrc(item.avatar, item.name)}
+                            src={convAvatar.src}
                             alt={item.name}
-                            onError={e => {
-                              e.currentTarget.onerror = null;
-                              e.currentTarget.src = safeMonogramFallback(item.name);
-                            }}
+                            onError={convAvatar.onError}
                           />
                           <div className="min-w-0 flex-1">
                             <div className="text-[13.5px] font-semibold truncate" style={{ color: "var(--text-main)" }}>
@@ -913,7 +952,8 @@ export function AppShell({ children }: { children: ReactNode }) {
                             </span>
                           )}
                         </Link>
-                      ))
+                        );
+                      })
                     ) : (
                       <div className="top-popover-empty">
                         {locale === "en" ? "No conversations yet." : "Chưa có cuộc trò chuyện nào."}
@@ -981,18 +1021,21 @@ export function AppShell({ children }: { children: ReactNode }) {
                                 <MapPin size={16} aria-hidden="true" />
                               </span>
                             ) : (
-                              <img
-                                className="w-9 h-9 rounded-full object-cover block shrink-0 border"
-                                style={{ borderColor: "var(--border-subtle)" }}
-                                width={36}
-                                height={36}
-                                src={safeAvatarSrc(actor?.avatar, item.name)}
-                                alt={item.name}
-                                onError={e => {
-                                  e.currentTarget.onerror = null;
-                                  e.currentTarget.src = safeMonogramFallback(item.name);
-                                }}
-                              />
+                              (() => {
+                                const actorAvatar = resolveAvatar(actor?.avatar, item.name);
+                                return (
+                                  <img
+                                    key={actorAvatar.src}
+                                    className="w-9 h-9 rounded-full object-cover block shrink-0 border"
+                                    style={{ borderColor: "var(--border-subtle)" }}
+                                    width={36}
+                                    height={36}
+                                    src={actorAvatar.src}
+                                    alt={item.name}
+                                    onError={actorAvatar.onError}
+                                  />
+                                );
+                              })()
                             )}
                             <div className="min-w-0 flex-1">
                               <div className="text-[13px] leading-snug line-clamp-2" style={{ color: "var(--text-main)" }}>
@@ -1042,18 +1085,21 @@ export function AppShell({ children }: { children: ReactNode }) {
                     onClick={() => setOpenTopMenu(null)}
                     className="account-dropdown-profile"
                   >
-                    <img
-                      className="w-10 h-10 rounded-full object-cover block shrink-0 border"
-                      style={{ borderColor: "var(--border-strong)" }}
-                      width={40}
-                      height={40}
-                      src={safeAvatarSrc(self.avatar, self.name)}
-                      alt={self.name}
-                      onError={e => {
-                        e.currentTarget.onerror = null;
-                        e.currentTarget.src = safeMonogramFallback(self.name);
-                      }}
-                    />
+                    {(() => {
+                      const menuAvatar = resolveAvatar(self.avatar, self.name);
+                      return (
+                        <img
+                          key={menuAvatar.src}
+                          className="w-10 h-10 rounded-full object-cover block shrink-0 border"
+                          style={{ borderColor: "var(--border-strong)" }}
+                          width={40}
+                          height={40}
+                          src={menuAvatar.src}
+                          alt={self.name}
+                          onError={menuAvatar.onError}
+                        />
+                      );
+                    })()}
                     <div className="min-w-0 flex-1">
                       <div className="text-[14px] font-semibold truncate" style={{ color: "var(--text-main)" }}>
                         {self.name || t("shell.viewProfile")}
@@ -1223,35 +1269,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               style={{ backgroundColor: "var(--border-subtle)" }}
             />
 
-            {/* Group 2: Dedicated AI Assistant & Smart Place Matching */}
-            <div className="nav-section-label">
-              {locale === "en" ? "AI & Smart Picks" : "Trợ lý & Gợi ý AI"}
-            </div>
-            <div className="nav-ai-group flex flex-col gap-0.5 w-full min-w-0">
-              {aiDestinations.map(([path, labelKey, Icon]) => {
-                const isActive = active === path;
-                return (
-                  <Link
-                    key={path}
-                    className={`nav-item social-nav-link relative ${isActive ? "active" : ""}`}
-                    href={`/${path}`}
-                    aria-current={isActive ? "page" : undefined}
-                    data-tab={path}
-                  >
-                    <Icon
-                      size={17}
-                      strokeWidth={isActive ? 2.1 : 1.75}
-                      className="shrink-0"
-                      style={isActive ? { color: "var(--accent-ink)" } : undefined}
-                      aria-hidden="true"
-                    />
-                    <span className="nav-label">{t(labelKey)}</span>
-                  </Link>
-                );
-              })}
-            </div>
-
-            {/* Group 3: Conditional Admin Tools */}
+            {/* Group 2: Conditional Admin Tools */}
             <div className="flex flex-col gap-0.5 w-full min-w-0 pt-2">
               <FanpageAdminNavItem
                 active={pathname === "/pages/verifications/admin"}
@@ -1285,19 +1303,27 @@ export function AppShell({ children }: { children: ReactNode }) {
               isFeedRoute && mobileShowMap ? "hidden lg:flex" : "flex"
             } ${pathname.startsWith("/post/") ? "max-w-[680px] mx-auto" : !isFeedRoute ? "max-w-5xl mx-auto" : ""}`}
           >
-          {loading && (
+          {!isPagesRoute && loading && !isFeedRoute && (
             <p role="status" className="text-xs px-3 py-2 rounded-full inline-flex self-start" style={{ backgroundColor: "var(--surface-subtle)", color: "var(--text-sub)" }}>
               {t("feed.loading")}
             </p>
           )}
-          {error && (
+          {!isPagesRoute && error && (
             <div
               role="alert"
-              className="bento-core p-4 flex flex-wrap items-center justify-between gap-3"
+              data-testid="shell-boot-error-banner"
+              className="bento-core p-4 flex flex-wrap items-center justify-between gap-3 border"
+              style={{ borderColor: "var(--border-strong)" }}
             >
               <p className="m-0 text-sm">{error}</p>
-              <Button disabled={loading || !!pending} onClick={() => void runAction("refresh", refreshData)}>
-                {t("shell.retry")}
+              <Button
+                data-testid="shell-retry-btn"
+                aria-busy={isRetryingBoot}
+                disabled={isRetryingBoot}
+                onClick={() => void runAction("refresh", refreshData)}
+              >
+                {isRetryingBoot && <Loader2 size={14} className="animate-spin" aria-hidden="true" />}
+                <span>{retryLabel}</span>
               </Button>
             </div>
           )}
@@ -1459,27 +1485,6 @@ export function AppShell({ children }: { children: ReactNode }) {
                 </button>
               </div>
             </div>
-
-            <div className="px-3 pt-2 pb-1 text-[11px] font-semibold uppercase tracking-[0.06em]" style={{ color: "var(--text-sub)" }}>
-              {locale === "en" ? "AI & Smart Picks" : "Trợ lý & Gợi ý AI"}
-            </div>
-            {aiDestinations.map(([path, labelKey, Icon]) => (
-              <Link
-                key={`drawer-${path}`}
-                href={`/${path}`}
-                onClick={() => setMobileMoreOpen(false)}
-                className="flex items-center justify-between rounded-xl px-3 min-h-[44px] text-sm font-medium no-underline"
-                style={{
-                  backgroundColor: active === path ? "var(--accent-soft)" : "transparent",
-                  color: active === path ? "var(--accent-ink)" : "var(--text-main)",
-                }}
-              >
-                <span className="inline-flex items-center gap-2.5">
-                  <Icon size={17} aria-hidden="true" />
-                  <span>{t(labelKey)}</span>
-                </span>
-              </Link>
-            ))}
 
             <div className="px-3 pt-2.5 pb-1 text-[11px] font-semibold uppercase tracking-[0.06em]" style={{ color: "var(--text-sub)" }}>
               {locale === "en" ? "More" : "Mở rộng"}

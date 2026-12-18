@@ -12,6 +12,7 @@ from app.review_assist.service import ReviewAssistService
 
 router = APIRouter(prefix="/api/recommendations/review-assist")
 UserId = Annotated[str, Depends(current_user_id)]
+MAX_REVIEW_CONTENT_LENGTH = 4000
 
 
 class ReviewDraft(BaseModel):
@@ -20,13 +21,13 @@ class ReviewDraft(BaseModel):
     place_id: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)] = Field(
         alias="placeId"
     )
-    content: Annotated[str, StringConstraints(pattern=r"\S")]
+    content: Annotated[str, StringConstraints(max_length=MAX_REVIEW_CONTENT_LENGTH, pattern=r"\S")]
 
 
 class PrivacyDraft(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    content: str
+    content: Annotated[str, StringConstraints(max_length=MAX_REVIEW_CONTENT_LENGTH)]
     visibility: Visibility
 
 

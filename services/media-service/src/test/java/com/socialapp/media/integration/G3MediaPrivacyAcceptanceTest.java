@@ -125,4 +125,34 @@ class G3MediaPrivacyAcceptanceTest {
         mvc.perform(get(MEDIA_URL).header("X-User-Id", FRIEND).header("X-User-Roles", "USER"))
                 .andExpect(status().isNotFound());
     }
+
+    @Test
+    void guestCanReadVisiblePlaceCoverImageButNotPrivatePostMedia() throws Exception {
+        String coverId = "media-place-cover-1";
+        String coverUrl = "/api/media/" + coverId + "/content/media.jpg";
+        MediaFile cover = MediaFile.builder()
+                .id(coverId)
+                .ownerId(AUTHOR)
+                .storageBucket("post-private")
+                .objectKey("POST/place-cover-key")
+                .url(coverUrl)
+                .contentType("image/jpeg")
+                .purpose(MediaPurpose.POST)
+                .sizeBytes(IMAGE_BYTES.length)
+                .createdAt(Instant.parse("2026-11-27T10:00:00Z"))
+                .build();
+        when(repository.findById(coverId)).thenReturn(Optional.of(cover));
+        when(postAccess.canRead(coverUrl, AUTHOR, "")).thenReturn(true);
+        when(storage.getObject("post-private", "POST/place-cover-key"))
+                .thenAnswer(inv -> new ByteArrayInputStream(IMAGE_BYTES));
+
+        // Positive: guest (no X-User-Id) can read a visible Place cover image.
+        mvc.perform(get(coverUrl))
+                .andExpect(status().isOk())
+                .andExpect(content().bytes(IMAGE_BYTES));
+
+        // Negative: guest is still denied private post media without touching object storage.
+        mvc.perform(get(MEDIA_URL)).andExpect(status().isNotFound());
+        verify(storage, never()).getObject("post-private", "POST/neutral-key");
+    }
 }

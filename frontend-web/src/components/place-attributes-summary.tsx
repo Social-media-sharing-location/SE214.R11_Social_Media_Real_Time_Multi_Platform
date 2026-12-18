@@ -9,7 +9,9 @@ import {
   parsePlaceAttributes,
   type PlaceAttributesSummary as PlaceAttributesSummaryData,
 } from "@/lib/place-contract";
+import { sanitizeUiError } from "@/lib/ui-error";
 import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
 
 export type PlaceAttributesSummaryProps = {
   placeId: string;
@@ -21,7 +23,7 @@ export type PlaceAttributesSummaryProps = {
 type SummaryState =
   | { scopeKey: string; requestKey: string; status: "loading" }
   | { scopeKey: string; requestKey: string; status: "unavailable" }
-  | { scopeKey: string; requestKey: string; status: "error"; kind: "invalid" | "load"; detail?: string }
+  | { scopeKey: string; requestKey: string; status: "error"; kind: "invalid" | "load"; cause?: unknown }
   | { scopeKey: string; requestKey: string; status: "ready"; data: PlaceAttributesSummaryData };
 
 const subscribeVersion = (listener: () => void) => api.subscribe(listener);
@@ -97,7 +99,7 @@ export function PlaceAttributesSummary({
           requestKey,
           status: "error",
           kind: "load",
-          detail: cause instanceof Error && cause.message.trim() ? cause.message : undefined,
+          cause,
         });
       });
 
@@ -117,10 +119,16 @@ export function PlaceAttributesSummary({
   if (effectiveState.status === "loading") {
     return (
       <section className="bento-shell" data-testid="place-attributes-summary" aria-label={t("place.attributesHeading")}>
-        <div className="bento-core p-4">
-          <p role="status" className="text-xs text-muted-foreground m-0">
-            {t("place.attributesLoading")}
-          </p>
+        <div className="bento-core p-5 space-y-3" role="status" aria-label={t("place.attributesLoading")}>
+          <span className="sr-only">{t("place.attributesLoading")}</span>
+          <div className="space-y-1.5">
+            <Skeleton className="h-4 w-40 rounded-md" />
+            <Skeleton className="h-3 w-56 rounded-md" />
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <Skeleton className="h-20 w-full rounded-2xl" />
+            <Skeleton className="h-20 w-full rounded-2xl" />
+          </div>
         </div>
       </section>
     );
@@ -130,7 +138,7 @@ export function PlaceAttributesSummary({
     const errorMessage =
       effectiveState.kind === "invalid"
         ? t("place.attributesInvalidError")
-        : effectiveState.detail || t("place.attributesLoadError");
+        : sanitizeUiError(effectiveState.cause, t("place.attributesLoadError"), locale);
     return (
       <section className="bento-shell" data-testid="place-attributes-summary" aria-label={t("place.attributesHeading")}>
         <div className="bento-core space-y-2 p-4" role="alert">
@@ -192,6 +200,13 @@ export function PlaceAttributesSummary({
     },
   ];
 
+  const visibleGroups = groups.filter(group => group.items.length > 0);
+  const onlyProsPresent = data.advantages.length > 0 && data.disadvantages.length === 0;
+  const subtitleCopy =
+    locale === "en"
+      ? "Summarized from detailed community reviews"
+      : "Tổng hợp từ đánh giá chi tiết của cộng đồng";
+
   return (
     <section
       className="bento-shell"
@@ -203,7 +218,7 @@ export function PlaceAttributesSummary({
         <div className="flex flex-wrap items-start justify-between gap-2.5">
           <div className="space-y-0.5 min-w-0 flex-1">
             <h3 className="text-base font-bold text-foreground m-0">{t("place.attributesHeading")}</h3>
-            <p className="text-xs text-muted-foreground m-0">{t("place.attributesSubtitle")}</p>
+            <p className="text-xs text-muted-foreground m-0">{subtitleCopy}</p>
           </div>
           {showToggle && (
             <Button
@@ -224,37 +239,30 @@ export function PlaceAttributesSummary({
         {!hasItems ? (
           <p className="text-sm text-muted-foreground m-0">{t("place.attributesEmpty")}</p>
         ) : (
-          <div
-            className={
-              data.advantages.length > 0 && data.disadvantages.length > 0
-                ? "grid grid-cols-1 md:grid-cols-2 gap-3.5 items-start min-w-0"
-                : "grid grid-cols-1 gap-3 items-start min-w-0"
-            }
-          >
-            {groups.map(group => {
-              const Icon = group.Icon;
-              const isEmptyGroup = group.items.length === 0;
-              return (
-                <div
-                  key={group.kind}
-                  data-testid={group.testId}
-                  className={
-                    isEmptyGroup
-                      ? "rounded-2xl border px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 min-w-0"
-                      : "rounded-2xl border px-4 py-3.5 space-y-2 min-w-0"
-                  }
-                  style={{
-                    backgroundColor: "var(--surface-translucent)",
-                    borderColor: "var(--border-subtle)",
-                  }}
-                >
-                  <div className="flex items-center gap-1.5 text-xs font-semibold" style={{ color: group.accentColor }}>
-                    <Icon size={14} aria-hidden="true" />
-                    <span>{group.heading}</span>
-                  </div>
-                  {isEmptyGroup ? (
-                    <p className="text-xs text-muted-foreground m-0">{group.emptyCopy}</p>
-                  ) : (
+          <div className="space-y-2.5 min-w-0">
+            <div
+              className={
+                visibleGroups.length > 1
+                  ? "grid grid-cols-1 md:grid-cols-2 gap-3.5 items-start min-w-0"
+                  : "grid grid-cols-1 gap-3 items-start min-w-0"
+              }
+            >
+              {visibleGroups.map(group => {
+                const Icon = group.Icon;
+                return (
+                  <div
+                    key={group.kind}
+                    data-testid={group.testId}
+                    className="rounded-2xl border px-4 py-3.5 space-y-2 min-w-0"
+                    style={{
+                      backgroundColor: "var(--surface-translucent)",
+                      borderColor: "var(--border-subtle)",
+                    }}
+                  >
+                    <div className="flex items-center gap-1.5 text-xs font-semibold" style={{ color: group.accentColor }}>
+                      <Icon size={14} aria-hidden="true" />
+                      <span>{group.heading}</span>
+                    </div>
                     <ul className="divide-y divide-[var(--border-subtle)] m-0 p-0 list-none">
                       {group.items.map(item => (
                         <li
@@ -288,10 +296,17 @@ export function PlaceAttributesSummary({
                         </li>
                       ))}
                     </ul>
-                  )}
-                </div>
-              );
-            })}
+                  </div>
+                );
+              })}
+            </div>
+            {onlyProsPresent && (
+              <p data-testid="place-cons-empty-note" className="text-xs text-muted-foreground m-0">
+                {locale === "en"
+                  ? "No standout cons reported by the community yet."
+                  : "Chưa ghi nhận nhược điểm nổi bật từ cộng đồng."}
+              </p>
+            )}
           </div>
         )}
       </div>

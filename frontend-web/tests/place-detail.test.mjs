@@ -9,6 +9,7 @@ import * as placeFilterContract from '../src/lib/place-filter-contract.ts';
 import * as placePostContract from '../src/lib/place-post-contract.ts';
 import * as savedContract from '../src/lib/saved-contract.ts';
 import * as fanpageContract from '../src/lib/fanpage-contract.ts';
+import * as uiError from '../src/lib/ui-error.ts';
 
 const test = (name, run) => nodeTest(name, { timeout: 1500 }, run);
 const jsx = (type, props) => ({ type, props });
@@ -103,6 +104,14 @@ function mountPlaceDetail({
         }
         if (name === '@/lib/fanpage-contract') return fanpageContract;
         if (name === '@/components/ui/button' || name === './ui/button') return { Button: 'button' };
+        if (name === '@/components/ui/skeleton' || name === './ui/skeleton') {
+          return {
+            Skeleton: 'Skeleton',
+            PlaceDetailSkeleton: 'PlaceDetailSkeleton',
+            PostCardSkeleton: 'PostCardSkeleton',
+          };
+        }
+        if (name === '@/lib/ui-error') return uiError;
         if (name === '@/lib/place-contract') return placeContract;
         if (name === '@/lib/place-filter-contract') return placeFilterContract;
         if (name === '@/lib/place-post-contract') return placePostContract;
@@ -1169,4 +1178,52 @@ test('PlaceDetail renders coverImageUrl via SecureImage when authenticated, hide
   const publicBox = guestPublic.render('p-cover').find(n => n.props?.['data-testid'] === 'place-detail-cover');
   assert.ok(publicBox);
   assert.equal(flatten(publicBox).find(n => n.type === 'img')?.props?.src, 'https://cdn.example.test/hero.jpg');
+});
+
+test('F2, F3, F5, F7 & F8: heading spacing, Vietnamese categories, no Saigon SVG, sanitized 500s, cover onError, and skeletons', async () => {
+  const pending = mountPlaceDetail({ responder: () => new Promise(() => {}) });
+  const pendingNodes = pending.render('p-load');
+  assert.ok(pendingNodes.some(n => n.type === 'PlaceDetailSkeleton'), 'renders PlaceDetailSkeleton while loading');
+
+  const leaky = mountPlaceDetail({
+    locale: 'vi',
+    responder: async path => {
+      if (path === '/api/places/p-err') return { ...PLACE_A, id: 'p-err', secondaryCategoryIds: ['restaurant-food'] };
+      throw new leaky.ApiError('Internal error: No fallback available.', 500);
+    },
+  });
+  leaky.render('p-err');
+  await tick();
+  const errNodes = leaky.render('p-err');
+  const errJson = JSON.stringify(errNodes);
+  assert.equal(errJson.includes('No fallback available'), false, '500 Internal error must never leak');
+  assert.equal(errJson.includes('Xem trước tọa độ Sài Gòn'), false, 'fake Saigon preview SVG must be removed');
+  assert.ok(errJson.includes('Không thể tải điểm đánh giá.'));
+  assert.ok(errJson.includes('Không thể tải bài viết tại địa điểm.'));
+  assert.ok(errJson.includes('Cà phê'));
+  assert.ok(errJson.includes('Nhà hàng / Ẩm thực'));
+  assert.ok(errNodes.some(n => n.props?.['data-testid'] === 'place-map-loading-skeleton'), 'map loading shows Skeleton');
+
+  const h2 = errNodes.find(n => n.type === 'h2');
+  assert.match(String(h2?.props?.className), /(^|\s)leading-\[1\.28\](\s|$)/);
+  const headingContainer = errNodes.find(n => String(n.props?.className ?? '').includes('flex flex-col gap-3'));
+  assert.ok(headingContainer, 'heading/pill stack uses flex flex-col gap-3');
+
+  const brokenCover = mountPlaceDetail({
+    session: null,
+    responder: async path => {
+      if (path === '/api/places/p-img') return { ...PLACE_A, id: 'p-img', coverImageUrl: 'https://cdn.example.test/broken.jpg' };
+      if (path.endsWith('/rating')) return { placeId: 'p-img', rating: null, nReview: 0, summaryVersion: 1 };
+      if (path.includes('/posts')) return { content: [], page: 0, size: 20, totalElements: 0, totalPages: 0, last: true };
+      throw new brokenCover.ApiError('Not found', 404);
+    },
+  });
+  brokenCover.render('p-img');
+  await tick();
+  const beforeErr = brokenCover.render('p-img');
+  const coverImg = flatten(beforeErr.find(n => n.props?.['data-testid'] === 'place-detail-cover')).find(n => n.type === 'img');
+  assert.equal(typeof coverImg?.props?.onError, 'function');
+  coverImg.props.onError();
+  const afterErr = brokenCover.render('p-img');
+  assert.equal(afterErr.find(n => n.props?.['data-testid'] === 'place-detail-cover'), undefined, 'broken cover hides cleanly onError');
 });

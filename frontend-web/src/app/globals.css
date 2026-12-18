@@ -1089,8 +1089,8 @@ input[type="file"]::file-selector-button:hover {
     height: 34px;
   }
   .account-avatar-btn img {
-    width: 32px;
-    height: 32px;
+    width: 100%;
+    height: 100%;
   }
 }
 
@@ -1116,14 +1116,29 @@ input[type="file"]::file-selector-button:hover {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 38px;
-  height: 38px;
-  padding: 0;
+  box-sizing: border-box;
+  width: 40px;
+  height: 40px;
+  padding: 2px;
   border-radius: 9999px;
-  border: 1.5px solid var(--border-strong);
-  background: transparent;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-solid);
   cursor: pointer;
-  transition: border-color 0.14s ease, transform 0.14s ease;
+  transition: border-color 0.16s var(--ease-spring), transform 0.16s var(--ease-spring);
+}
+.account-avatar-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.account-avatar-btn:active {
+  transform: scale(0.97);
+}
+.account-avatar-btn > img {
+  width: 100%;
+  height: 100%;
+  border-radius: 9999px;
+  object-fit: cover;
+  display: block;
 }
 .account-avatar-btn:hover {
   border-color: var(--accent);

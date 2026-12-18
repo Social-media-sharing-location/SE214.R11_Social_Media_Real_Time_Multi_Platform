@@ -5,6 +5,7 @@ import { test as nodeTest } from 'node:test';
 import ts from 'typescript';
 import * as i18n from '../src/lib/i18n.ts';
 import * as placeContract from '../src/lib/place-contract.ts';
+import * as uiError from '../src/lib/ui-error.ts';
 
 const test = (name, run) => nodeTest(name, { timeout: 1500 }, run);
 const jsx = (type, props) => ({ type, props });
@@ -117,8 +118,10 @@ function mountSummary({ request = async () => null } = {}) {
         if (name.includes('lucide-react')) return new Proxy({}, { get: (_t, icon) => `icon:${String(icon)}` });
         if (name.includes('api-client')) return { api, ApiError, SessionChangedError };
         if (name.includes('place-contract')) return placeContract;
+        if (name.includes('ui-error')) return uiError;
         if (name.includes('lib/i18n')) return i18n;
         if (name.includes('ui/button')) return { Button: 'button' };
+        if (name.includes('ui/skeleton')) return { Skeleton: 'skeleton' };
         return new Proxy({}, { get: (_t, k) => String(k) });
       },
     },
@@ -386,4 +389,38 @@ test('Review Focus #3 & #5: rejects mismatched placeId, resets expanded on place
   resolveEpoch({ placeId: 'place-z', advantages: [pro('drink-quality', 'Stale Epoch')], disadvantages: [], hasMore: false });
   await epochRace.renderAndFlush({ placeId: 'place-z', authenticated: false, revision: 0, locale: 'vi' });
   assert.equal(epochRace.allText().includes('Stale Epoch'), false);
+});
+
+test('F7 & F8: sanitizes 500 trace errors, removes >50% subtitle jargon, hides empty cons card, and renders loading skeletons', async () => {
+  const pending = mountSummary({
+    request: () => new Promise(() => {}),
+  });
+  const loadingNodes = pending.render({ placeId: 'place-load', authenticated: true, locale: 'vi' });
+  assert.ok(loadingNodes.some(n => n.type === 'skeleton'), 'renders Skeleton primitives while loading');
+
+  const leaky = mountSummary({
+    request: async () => {
+      throw new leaky.ApiError('Internal error: No fallback available.', 500);
+    },
+  });
+  await leaky.renderAndFlush({ placeId: 'place-err', authenticated: true, locale: 'vi' });
+  const alertText = leaky.alerts().join(' ');
+  assert.match(alertText, /Không thể tải ưu\/nhược điểm/);
+  assert.equal(alertText.includes('No fallback available'), false);
+
+  const prosOnly = mountSummary({
+    request: async () => ({
+      placeId: 'place-pros',
+      advantages: [pro('drink-quality', 'Chất lượng đồ uống', 0.92, 14, 4.7)],
+      disadvantages: [],
+      hasMore: false,
+    }),
+  });
+  const nodes = await prosOnly.renderAndFlush({ placeId: 'place-pros', authenticated: true, locale: 'vi' });
+  const text = prosOnly.allText();
+  assert.match(text, /Tổng hợp từ đánh giá chi tiết của cộng đồng/);
+  assert.equal(text.includes('ngưỡng >50%'), false);
+  assert.equal(nodes.some(n => n.props?.['data-testid'] === 'place-pros-group'), true);
+  assert.equal(nodes.some(n => n.props?.['data-testid'] === 'place-cons-group'), false);
+  assert.equal(nodes.some(n => n.props?.['data-testid'] === 'place-cons-empty-note'), true);
 });

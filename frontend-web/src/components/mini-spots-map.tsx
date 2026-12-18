@@ -1,22 +1,14 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { MapPin } from "lucide-react";
 import {
-  loadGoogleMaps,
-  resolveMapConstructors,
-  type AdvancedMarker,
-  type GoogleMap,
-  type MapsWindow,
-} from "@/lib/google-maps-loader";
+  createMultiSpotsMap,
+  type MapStatus,
+  type MultiSpotEntry,
+} from "@/lib/leaflet-map";
 
-export interface MultiSpotMarker {
-  id: string;
-  name: string;
-  latitude: number;
-  longitude: number;
-  category?: string;
-}
+export type MultiSpotMarker = MultiSpotEntry;
 
 export function MiniSpotsMap({
   spots,
@@ -29,130 +21,109 @@ export function MiniSpotsMap({
   onSelectSpot: (id: string) => void;
   ariaLabel: string;
 }) {
-  const apiKey = (process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY ?? "").trim();
-  const useGoogleEmbed = !apiKey;
   const containerRef = useRef<HTMLDivElement>(null);
-  const gmapRef = useRef<{ map: GoogleMap; markers: AdvancedMarker[] } | null>(null);
-  const latestSelect = useRef(onSelectSpot);
-  const [sdkError, setSdkError] = useState(false);
-  const spotsSignature = spots.map((s) => `${s.id}:${s.latitude}:${s.longitude}`).join("|");
-  const activeSpot = spots.find((s) => s.id === activePlaceId) ?? spots[0] ?? null;
+  const sessionRef = useRef<ReturnType<typeof createMultiSpotsMap> | null>(null);
+  const latestRef = useRef({ spots, activePlaceId, onSelectSpot });
+  const [status, setStatus] = useState<MapStatus>({
+    phase: "loading",
+    message: "Loading map…",
+  });
+
+  const spotsSignature = spots
+    .map(spot => `${spot.id}:${spot.latitude}:${spot.longitude}:${spot.name}:${spot.score ?? ""}`)
+    .join("|");
+  const activeSpot = spots.find(spot => spot.id === activePlaceId) ?? spots[0] ?? null;
+
+  useLayoutEffect(() => {
+    latestRef.current = { spots, activePlaceId, onSelectSpot };
+  }, [spots, activePlaceId, onSelectSpot]);
 
   useEffect(() => {
-    latestSelect.current = onSelectSpot;
-  }, [onSelectSpot]);
-
-  useEffect(() => {
-    if (useGoogleEmbed || !containerRef.current || spots.length === 0) return;
-    if (typeof window === "undefined") return;
-    let cancelled = false;
-    let cancelResolve: (() => void) | null = null;
-    const host = window as MapsWindow;
     const el = containerRef.current;
-    const previousAuthFailure = host.gm_authFailure;
-    const handleAuthFailure = () => {
-      if (!cancelled) setSdkError(true);
-      previousAuthFailure?.();
-    };
-    host.gm_authFailure = handleAuthFailure;
+    const currentSpots = latestRef.current.spots;
+    if (!el || currentSpots.length === 0) return;
 
-    void loadGoogleMaps(host, apiKey)
-      .then((maps) => {
-        if (cancelled) return;
-        const resolved = resolveMapConstructors(maps, host, () => cancelled);
-        cancelResolve = resolved.cancel;
-        return resolved.promise;
-      })
-      .then((ctors) => {
-        if (cancelled || !ctors || !el) return;
-        setSdkError(false);
-        el.replaceChildren();
-        const initial = spots.find((s) => s.id === activePlaceId) ?? spots[0];
-        const map = new ctors.Map(el, {
-          center: { lat: initial.latitude, lng: initial.longitude },
-          zoom: 13,
-          mapId: process.env.NEXT_PUBLIC_GOOGLE_MAPS_MAP_ID || "DEMO_MAP_ID",
-          mapTypeControl: false,
-          streetViewControl: false,
-          fullscreenControl: false,
-        });
-        const markers: AdvancedMarker[] = spots.map((spot) => {
-          const marker = new ctors.Marker({
-            map,
-            position: { lat: spot.latitude, lng: spot.longitude },
-            title: spot.name,
-          });
-          marker.addListener("click", () => latestSelect.current(spot.id));
-          return marker;
-        });
-        gmapRef.current = { map, markers };
-      })
-      .catch(() => {
-        if (!cancelled) setSdkError(true);
-      });
+    const session = createMultiSpotsMap({
+      element: el,
+      spots: currentSpots,
+      activePlaceId: latestRef.current.activePlaceId,
+      onSelectSpot: id => latestRef.current.onSelectSpot(id),
+      onStatus: next => setStatus(next),
+    });
+    sessionRef.current = session;
 
     return () => {
-      cancelled = true;
-      cancelResolve?.();
-      if (host.gm_authFailure === handleAuthFailure) {
-        host.gm_authFailure = previousAuthFailure;
-      }
-      if (gmapRef.current) {
-        for (const m of gmapRef.current.markers) m.map = null;
-        gmapRef.current = null;
-      }
+      session.dispose();
+      sessionRef.current = null;
     };
-    // Re-mount only when the coordinate set changes
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [spotsSignature, useGoogleEmbed, apiKey]);
+  }, [spotsSignature]);
 
   useEffect(() => {
-    if (gmapRef.current && activePlaceId) {
-      const active = spots.find((s) => s.id === activePlaceId);
-      if (active) {
-        gmapRef.current.map.setCenter?.({ lat: active.latitude, lng: active.longitude });
-      }
-    }
-  }, [spots, activePlaceId]);
+    sessionRef.current?.setActive(activePlaceId);
+  }, [activePlaceId]);
 
   if (!activeSpot) return null;
 
-  if (useGoogleEmbed || sdkError) {
+  if (status.phase === "error") {
     return (
       <div
         role="region"
         aria-label={ariaLabel}
         data-testid="spatial-live-map"
-        className="rounded-xl border px-3.5 py-3 flex items-center gap-2.5 text-xs"
+        className="flex items-center gap-2.5 rounded-xl border px-3.5 py-3 text-xs"
         style={{
           borderColor: "var(--border-subtle)",
           backgroundColor: "var(--surface-subtle)",
           color: "var(--text-sub)",
         }}
       >
-        <MapPin size={15} className="shrink-0" style={{ color: "var(--accent-ink)" }} aria-hidden="true" />
-        <span className="truncate">
-          <strong style={{ color: "var(--text-main)" }}>{activeSpot.name}</strong>
-          {" · "}
-          <span className="tabular-nums">
+        <MapPin
+          size={15}
+          className="shrink-0"
+          style={{ color: "var(--accent-ink)" }}
+          aria-hidden="true"
+        />
+        <div className="min-w-0 flex-1">
+          <strong className="block truncate font-semibold" style={{ color: "var(--text-main)" }}>
+            {activeSpot.name}
+          </strong>
+          <span className="block truncate tabular-nums">
             {activeSpot.latitude.toFixed(4)}, {activeSpot.longitude.toFixed(4)}
           </span>
-        </span>
+        </div>
       </div>
     );
   }
 
   return (
     <div
-      ref={containerRef}
       role="region"
       aria-label={ariaLabel}
+      aria-busy={status.phase === "loading"}
       data-testid="spatial-live-map"
-      className="h-48 w-full rounded-xl border overflow-hidden"
+      className="relative isolate z-0 h-52 w-full overflow-hidden rounded-xl border"
       style={{
         borderColor: "var(--border-subtle)",
-        backgroundColor: "var(--surface-subtle)",
+        backgroundColor: "var(--map-land)",
       }}
-    />
+    >
+      <div ref={containerRef} className="vs-leaflet-map h-full w-full" />
+      {status.phase === "loading" && (
+        <div
+          aria-hidden="true"
+          data-testid="mini-spots-map-skeleton"
+          className="pointer-events-none absolute inset-0 flex items-center justify-center animate-pulse motion-reduce:animate-none"
+          style={{ backgroundColor: "var(--map-land)" }}
+        >
+          <span
+            className="h-7 w-7 rounded-full border-2"
+            style={{
+              borderColor: "var(--border-accent)",
+              backgroundColor: "var(--accent-soft)",
+            }}
+          />
+        </div>
+      )}
+    </div>
   );
 }

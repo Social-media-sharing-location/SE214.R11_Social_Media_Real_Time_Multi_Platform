@@ -47,6 +47,7 @@ public class ChatStompController {
         try {
             send(request, senderId);
         } catch (ApiException refused) {
+            log.debug("Refused STOMP chat send from {}: {} ({})", senderId, refused.getCode(), refused.getMessage());
             messagingTemplate.convertAndSendToUser(
                     senderId,
                     ERRORS_DESTINATION,
@@ -56,7 +57,6 @@ public class ChatStompController {
                             refused.getStatus().value(),
                             refused.getCode(),
                             refused.getMessage()));
-            throw refused;
         }
     }
 

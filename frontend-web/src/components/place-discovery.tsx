@@ -36,14 +36,16 @@ import {
   type AmenityDefinition,
 } from "@/lib/place-filter-contract";
 import { PROPOSAL_CATEGORIES } from "@/lib/proposal-contract";
+import { sanitizeUiError } from "@/lib/ui-error";
 import { SecureImage } from "./secure-media";
 import { useSocial } from "./social-provider";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
+import { PlaceCardSkeleton, Skeleton } from "./ui/skeleton";
 
 type ResultState =
   | { key: string; status: "ready"; data: PlacePage }
-  | { key: string; status: "error"; message: string | null };
+  | { key: string; status: "error"; cause?: unknown };
 
 const PAGE_SIZE = 12;
 
@@ -103,6 +105,8 @@ function renderPlaceCard(
   locale: Locale,
   t: (key: CopyKey, params?: Record<string, string | number>) => string,
   authenticated: boolean,
+  failedCoverUrls: ReadonlySet<string>,
+  onCoverError: (url: string) => void,
 ) {
   const directionsUrl = buildGoogleMapsDirectionsUrl(place.location.latitude, place.location.longitude);
   const primaryLabel = categoryDisplayName(place.primaryCategoryId, locale, place.primaryCategory?.name);
@@ -114,6 +118,7 @@ function renderPlaceCard(
   const isClosed = place.businessStatus !== "ACTIVE";
   const { Icon: CategoryIcon, gradient, iconBg, iconColor } = placeCategoryVisual(place.primaryCategoryId);
   const coverUrl = resolveVisiblePlaceCoverImageUrl(place.coverImageUrl, authenticated);
+  const showCover = Boolean(coverUrl && !failedCoverUrls.has(coverUrl));
 
   return (
     <div key={place.id} className="bento-shell">
@@ -121,7 +126,7 @@ function renderPlaceCard(
         data-testid={`place-card-${place.id}`}
         className="bento-core overflow-hidden flex flex-col justify-between h-full min-w-0"
       >
-        {coverUrl && (
+        {showCover && coverUrl && (
           <Link
             href={`/places/${encodeURIComponent(place.id)}`}
             data-testid={`place-card-cover-${place.id}`}
@@ -140,6 +145,7 @@ function renderPlaceCard(
                 alt={place.name}
                 loading="lazy"
                 className="h-40 w-full object-cover"
+                onError={() => onCoverError(coverUrl)}
               />
             )}
           </Link>
@@ -332,6 +338,15 @@ export function PlaceDiscovery({
   const [page, setPage] = useState(0);
   const [reloadToken, setReloadToken] = useState(0);
   const [resultState, setResultState] = useState<ResultState | null>(null);
+  const [failedCoverUrls, setFailedCoverUrls] = useState<ReadonlySet<string>>(() => new Set());
+  const markCoverFailed = (url: string) => {
+    setFailedCoverUrls(prev => {
+      if (prev.has(url)) return prev;
+      const next = new Set(prev);
+      next.add(url);
+      return next;
+    });
+  };
 
   const requestSeq = useRef(0);
   const fetcherRef = useRef(requestPlaces);
@@ -448,7 +463,7 @@ export function PlaceDiscovery({
         if (!active || seq !== requestSeq.current) return;
         const parsed = parsePlacePage(raw);
         if (!parsed) {
-          setResultState({ key: requestKey, status: "error", message: null });
+          setResultState({ key: requestKey, status: "error" });
           return;
         }
         setResultState({ key: requestKey, status: "ready", data: parsed });
@@ -456,8 +471,7 @@ export function PlaceDiscovery({
       .catch(cause => {
         if (!active || seq !== requestSeq.current) return;
         if (cause instanceof SessionChangedError || isAbortError(cause)) return;
-        const message = cause instanceof Error && cause.message.trim() ? cause.message : null;
-        setResultState({ key: requestKey, status: "error", message });
+        setResultState({ key: requestKey, status: "error", cause });
       });
 
     return () => {
@@ -577,15 +591,17 @@ export function PlaceDiscovery({
                   <span>{t("places.filterClearAll")}</span>
                 </Button>
               )}
-              <Link
-                href="/proposals"
-                data-testid="place-discovery-propose-cta"
-                className="inline-flex items-center gap-1.5 rounded-lg px-3.5 min-h-[38px] text-xs font-semibold no-underline shrink-0"
-                style={{ backgroundColor: "var(--accent)", color: "var(--accent-fg)" }}
-              >
-                <Plus size={14} aria-hidden="true" />
-                <span>{locale === "en" ? "Propose a place" : "Đề xuất địa điểm"}</span>
-              </Link>
+              {authenticated && (
+                <Link
+                  href="/proposals"
+                  data-testid="place-discovery-propose-cta"
+                  className="inline-flex items-center gap-1.5 rounded-lg px-3.5 min-h-[38px] text-xs font-semibold no-underline shrink-0"
+                  style={{ backgroundColor: "var(--accent)", color: "var(--accent-fg)" }}
+                >
+                  <Plus size={14} aria-hidden="true" />
+                  <span>{locale === "en" ? "Propose a place" : "Đề xuất địa điểm"}</span>
+                </Link>
+              )}
             </div>
           </div>
 
@@ -1167,23 +1183,35 @@ export function PlaceDiscovery({
         ) : (
           <span />
         )}
-        {loading && (
-          <p
+        {loading && readyData && (
+          <div
             role="status"
             data-testid="place-discovery-loading"
-            className="m-0 text-xs px-3 py-1 rounded-full inline-flex"
-            style={{ backgroundColor: "var(--surface-subtle)", color: "var(--text-sub)" }}
+            aria-label={t("places.discoveryLoading")}
+            className="inline-flex items-center gap-2"
           >
-            {t("places.discoveryLoading")}
-          </p>
+            <span className="sr-only">{t("places.discoveryLoading")}</span>
+            <Skeleton className="h-5 w-28 rounded-full" />
+          </div>
         )}
       </div>
+
+      {loading && !readyData && (
+        <div
+          role="status"
+          data-testid="place-discovery-loading"
+          aria-label={t("places.discoveryLoading")}
+        >
+          <span className="sr-only">{t("places.discoveryLoading")}</span>
+          <PlaceCardSkeleton count={4} />
+        </div>
+      )}
 
       {resultState?.status === "error" && (
         <div className="bento-shell">
           <div role="alert" className="bento-core p-4 flex flex-wrap items-center justify-between gap-3">
             <p className="m-0 text-sm break-words" style={{ color: "var(--danger)" }}>
-              {resultState.message ?? t("shell.loadFailed")}
+              {sanitizeUiError(resultState.cause, t("shell.loadFailed"), locale)}
             </p>
             <Button
               type="button"
@@ -1221,15 +1249,17 @@ export function PlaceDiscovery({
                   {t("places.filterClearAll")}
                 </Button>
               )}
-              <Link
-                href="/proposals"
-                data-testid="place-discovery-empty-propose"
-                className="inline-flex items-center gap-1.5 rounded-lg px-4 min-h-[40px] text-xs font-semibold no-underline"
-                style={{ backgroundColor: "var(--accent)", color: "var(--accent-fg)" }}
-              >
-                <Plus size={14} aria-hidden="true" />
-                <span>{locale === "en" ? "Propose a new place" : "Đề xuất địa điểm mới"}</span>
-              </Link>
+              {authenticated && (
+                <Link
+                  href="/proposals"
+                  data-testid="place-discovery-empty-propose"
+                  className="inline-flex items-center gap-1.5 rounded-lg px-4 min-h-[40px] text-xs font-semibold no-underline"
+                  style={{ backgroundColor: "var(--accent)", color: "var(--accent-fg)" }}
+                >
+                  <Plus size={14} aria-hidden="true" />
+                  <span>{locale === "en" ? "Propose a new place" : "Đề xuất địa điểm mới"}</span>
+                </Link>
+              )}
             </div>
           </div>
         </div>
@@ -1237,7 +1267,9 @@ export function PlaceDiscovery({
 
       {readyData && readyData.content.length > 0 && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 min-w-0">
-          {readyData.content.map(place => renderPlaceCard(place, locale, t, authenticated))}
+          {readyData.content.map(place =>
+            renderPlaceCard(place, locale, t, authenticated, failedCoverUrls, markCoverFailed),
+          )}
         </div>
       )}
 

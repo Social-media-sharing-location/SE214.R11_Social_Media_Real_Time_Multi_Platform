@@ -101,13 +101,14 @@ class PostMigrationPostgresTest {
                 var users=mock(UserServiceClient.class);when(users.getFriendIds("alice")).thenReturn(List.of("friend"));
                 var service=new PostService(repository, null, users, null);
                 assertThat(service.canReadMedia(url,"alice","stranger")).isFalse();
+                assertThat(service.canReadMedia(url,"alice","")).isFalse();
                 assertThat(service.canReadMedia(url,"alice","friend")).isTrue();
             }
         });
     }
 
     @Test
-    void visiblePlaceCoverImageAllowsAuthenticatedReadWhileArchivedPlaceDenies() throws Exception {
+    void visiblePlaceCoverImageAllowsGuestAndAuthenticatedReadWhileArchivedPlaceDenies() throws Exception {
         inSchema(schema -> {
             flyway(schema, false).migrate();
             String activeCover = "/api/media/place-active/content/media.jpg";
@@ -121,8 +122,9 @@ class PostMigrationPostgresTest {
                 var repository = new JpaRepositoryFactory(session).getRepository(PostRepository.class);
                 var service = new PostService(repository, null, mock(UserServiceClient.class), null);
                 assertThat(service.canReadMedia(activeCover, "proposer", "other-user")).isTrue();
-                assertThat(service.canReadMedia(activeCover, "proposer", "")).isFalse();
+                assertThat(service.canReadMedia(activeCover, "proposer", "")).isTrue();
                 assertThat(service.canReadMedia(archivedCover, "proposer", "other-user")).isFalse();
+                assertThat(service.canReadMedia(archivedCover, "proposer", "")).isFalse();
             }
         });
     }

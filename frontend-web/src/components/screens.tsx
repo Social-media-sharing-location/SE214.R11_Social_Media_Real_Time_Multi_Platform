@@ -21,6 +21,7 @@ import { ChatRequestGate } from "@/components/chat-request-gate";
 import { ChatRequestInbox } from "@/components/chat-request-inbox";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { PostCardSkeleton, ProfileHeaderSkeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
 import {
   Dialog,
@@ -1774,9 +1775,9 @@ export function ProfileScreen({ name = "" }: { name?: string }) {
               </nav>
               <motion.div id="profilePosts" className="space-y-4" animate={contentMotion}>
                 {!isSelf && action.pending === "profile" ? (
-                  <Empty title={isEn ? "Loading posts…" : "Đang tải bài viết…"}>
-                    {isEn ? "Verifying view permissions from server…" : "Đang xác minh quyền xem từ máy chủ…"}
-                  </Empty>
+                  <div role="status" aria-label={isEn ? "Loading posts…" : "Đang tải bài viết…"}>
+                    <PostCardSkeleton count={2} />
+                  </div>
                 ) : !isSelf && action.error ? (
                   <div className="bento-shell">
                     <div className="bento-core empty-state p-6">
@@ -1831,9 +1832,9 @@ export function ProfileScreen({ name = "" }: { name?: string }) {
                       </div>
                     </div>
                   ) : savedAction.pending === "saved" && !savedPosts.length && savedSynced === false ? (
-                    <Empty title={t("saved.loading")}>
-                      {isEn ? "Checking current access permissions…" : "Đang kiểm tra quyền xem hiện tại từ máy chủ…"}
-                    </Empty>
+                    <div role="status" aria-label={t("saved.loading")}>
+                      <PostCardSkeleton count={2} />
+                    </div>
                   ) : savedPosts.length ? (
                     <div data-testid="saved-posts-list" className="space-y-4">
                       {savedPosts.map((post) => (
@@ -1860,16 +1861,19 @@ export function ProfileScreen({ name = "" }: { name?: string }) {
             </>
           )}
         </div>
+      ) : action.pending ? (
+        <div
+          role="status"
+          aria-label={isEn ? "Loading profile…" : "Đang tải hồ sơ…"}
+          className="space-y-4"
+        >
+          <ProfileHeaderSkeleton />
+          <PostCardSkeleton count={2} />
+        </div>
       ) : (
         <>
           <ActionFeedback {...action} isEn={isEn} />
-          <Empty
-            title={
-              action.pending
-                ? (isEn ? "Loading profile…" : "Đang tải hồ sơ…")
-                : (isEn ? "Profile not found" : "Không tìm thấy hồ sơ")
-            }
-          >
+          <Empty title={isEn ? "Profile not found" : "Không tìm thấy hồ sơ"}>
             {isEn ? "Find more people in Friends." : "Khám phá thêm mọi người trong mục Bạn bè."}
           </Empty>
           {action.error && profileId && (
@@ -2053,7 +2057,7 @@ export function EditProfileScreen() {
 
             <div className="px-5 sm:px-6 pb-5 pt-0 flex flex-col sm:flex-row sm:items-end justify-between gap-4">
               <div className="flex items-end gap-4 min-w-0">
-                <div className="relative -mt-10 shrink-0">
+                <div className="relative z-20 -mt-10 shrink-0">
                   <span
                     className="profile-media-frame block w-20 h-20 rounded-full overflow-hidden border-4 relative"
                     data-kind="avatar"
@@ -2120,10 +2124,11 @@ export function EditProfileScreen() {
                   <p className="m-0 font-editorial text-lg font-semibold truncate" style={{ color: "var(--text-main)" }}>
                     {self.name || (isEn ? "Your profile" : "Hồ sơ của bạn")}
                   </p>
-                  <p className="m-0 text-xs truncate mt-0.5" style={{ color: "var(--text-sub)" }}>
-                    {[self.location, self.workplace].filter(Boolean).join(" · ") ||
-                      (isEn ? "JPG, PNG, GIF or WebP · Max 10 MB" : "JPG, PNG, GIF hoặc WebP · Tối đa 10 MB")}
-                  </p>
+                  {[self.location, self.workplace].filter(Boolean).length > 0 && (
+                    <p className="m-0 text-xs truncate mt-0.5" style={{ color: "var(--text-sub)" }}>
+                      {[self.location, self.workplace].filter(Boolean).join(" · ")}
+                    </p>
+                  )}
                 </div>
               </div>
               <p className="m-0 text-[11.5px] shrink-0" style={{ color: "var(--text-sub)" }}>

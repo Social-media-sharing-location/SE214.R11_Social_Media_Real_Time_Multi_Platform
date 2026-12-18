@@ -177,41 +177,65 @@ public class PlaceLinkedPostService {
                 return mapper.valueToTree(ownerState(row));
             }
             PlaceLinkedPostAccess.Mode mode = access.resolve(row, viewer, actingFanpageId);
-            boolean fanpage = mode == PlaceLinkedPostAccess.Mode.FANPAGE;
-            var result = new LinkedHashMap<String, Object>();
-            result.put("postId", id);
-            result.put("postType", row.get("post_type"));
-            result.put("visibility", row.get("privacy"));
-            result.put("placeId", row.get("place_id"));
-            result.put("publishStatus", "PUBLISHED");
-            result.put("publishedAt", ((java.sql.Timestamp) row.get("published_at")).toInstant().toString());
-            result.put("editCount", row.get("effective_edits"));
-            result.put("version", row.get("effective_version"));
-            result.put("accessMode", "FULL");
-            result.put("author", Map.of("id", row.get("author_id")));
-            if (row.get("content") != null) result.put("content", row.get("content"));
-            result.put("mediaUrls", posts.mediaUrls(id));
-            boolean authenticated = viewer != null && !viewer.isBlank();
-            boolean placeInteractive = authenticated && posts.interactive((String) row.get("place_id"));
-            boolean interactive = !fanpage && placeInteractive;
-            boolean isReview = "REVIEW".equals(row.get("post_type"));
-            boolean canFanpageReply = actingFanpageId != null
-                    && (fanpage || mode == PlaceLinkedPostAccess.Mode.OWNER)
-                    && placeInteractive && isReview;
-            var permissions = new LinkedHashMap<String, Object>();
-            permissions.put("canViewAuthor", true);
-            permissions.put("canReact", interactive);
-            permissions.put("canComment", interactive);
-            permissions.put("canRate", interactive && !owner && isReview);
-            permissions.put("canFanpageReply", canFanpageReply);
-            result.put("permissions", permissions);
-            if (isReview) {
-                result.put("review", Map.of("authorScore", row.get("author_score"), "attributes", posts.attributes(id)));
-                List<FanpageReviewReplyResponse> replies = posts.fanpageReplies(id);
-                result.put("fanpageReplies", toReplyMaps(replies));
-            }
-            return mapper.valueToTree(result);
+            return projectPublished(id, row, viewer, actingFanpageId, mode, owner);
         });
+    }
+
+    /**
+     * List read reusing the caller's memoized relationship lookup and already-verified Fanpage context,
+     * avoiding duplicate user-service and fanpage-service Feign calls per Post on the page.
+     */
+    Optional<JsonNode> readInVerifiedContext(String id, String viewer, String actingFanpageId,
+                                             java.util.function.Function<String, PostRelationshipClient.Relationship> lookup) {
+        if (actingFanpageId != null) access.requireFanpageCaller(actingFanpageId, viewer);
+        return posts.find(id).map(row -> {
+            boolean owner = row.get("author_id").equals(viewer);
+            String status = (String) row.get("publish_status");
+            if (!"PUBLISHED".equals(status)) {
+                if (!owner || "DELETED".equals(status)) fail(404, "RESOURCE_NOT_FOUND", "Post not found");
+                return mapper.valueToTree(ownerState(row));
+            }
+            PlaceLinkedPostAccess.Mode mode = access.resolveInVerifiedContext(row, viewer, actingFanpageId != null, lookup);
+            return projectPublished(id, row, viewer, actingFanpageId, mode, owner);
+        });
+    }
+
+    private JsonNode projectPublished(String id, Map<String, Object> row, String viewer, String actingFanpageId,
+                                      PlaceLinkedPostAccess.Mode mode, boolean owner) {
+        boolean fanpage = mode == PlaceLinkedPostAccess.Mode.FANPAGE;
+        var result = new LinkedHashMap<String, Object>();
+        result.put("postId", id);
+        result.put("postType", row.get("post_type"));
+        result.put("visibility", row.get("privacy"));
+        result.put("placeId", row.get("place_id"));
+        result.put("publishStatus", "PUBLISHED");
+        result.put("publishedAt", ((java.sql.Timestamp) row.get("published_at")).toInstant().toString());
+        result.put("editCount", row.get("effective_edits"));
+        result.put("version", row.get("effective_version"));
+        result.put("accessMode", "FULL");
+        result.put("author", Map.of("id", row.get("author_id")));
+        if (row.get("content") != null) result.put("content", row.get("content"));
+        result.put("mediaUrls", posts.mediaUrls(id));
+        boolean authenticated = viewer != null && !viewer.isBlank();
+        boolean placeInteractive = authenticated && posts.interactive((String) row.get("place_id"));
+        boolean interactive = !fanpage && placeInteractive;
+        boolean isReview = "REVIEW".equals(row.get("post_type"));
+        boolean canFanpageReply = actingFanpageId != null
+                && (fanpage || mode == PlaceLinkedPostAccess.Mode.OWNER)
+                && placeInteractive && isReview;
+        var permissions = new LinkedHashMap<String, Object>();
+        permissions.put("canViewAuthor", true);
+        permissions.put("canReact", interactive);
+        permissions.put("canComment", interactive);
+        permissions.put("canRate", interactive && !owner && isReview);
+        permissions.put("canFanpageReply", canFanpageReply);
+        result.put("permissions", permissions);
+        if (isReview) {
+            result.put("review", Map.of("authorScore", row.get("author_score"), "attributes", posts.attributes(id)));
+            List<FanpageReviewReplyResponse> replies = posts.fanpageReplies(id);
+            result.put("fanpageReplies", toReplyMaps(replies));
+        }
+        return mapper.valueToTree(result);
     }
 
     public Map<String, List<FanpageReviewReplyResponse>> fanpageRepliesByReviewIds(List<String> reviewIds) {
@@ -531,8 +555,18 @@ public class PlaceLinkedPostService {
 
     /** Same rule as read(): a signed-in non-owner reads a PUBLIC post, or a FRIENDS post only as a friend, and never when blocked. */
     private boolean mayRead(Map<String, Object> row, String viewer) {
-        var relationship = relationships.get((String) row.get("author_id"), viewer);
-        if (relationship == null || relationship.blocked()) return false;
+        PostRelationshipClient.Relationship relationship;
+        try {
+            relationship = relationships.get((String) row.get("author_id"), viewer);
+        } catch (PostPayloadFailure failure) {
+            throw failure;
+        } catch (RuntimeException failure) {
+            throw new PostPayloadFailure(503, "SERVICE_UNAVAILABLE", "Cannot verify the relationship right now, please retry");
+        }
+        if (relationship == null) {
+            throw new PostPayloadFailure(503, "SERVICE_UNAVAILABLE", "Cannot verify the relationship right now, please retry");
+        }
+        if (relationship.blocked()) return false;
         return "PUBLIC".equals(row.get("privacy")) || relationship.friends();
     }
 
@@ -558,13 +592,16 @@ public class PlaceLinkedPostService {
             com.socialapp.common.dto.ApiResponse<PostMediaClient.Media> response;
             try {
                 response = media.get(mediaId.textValue());
+            } catch (PostPayloadFailure failure) {
+                throw failure;
             } catch (RuntimeException failure) {
-                for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+                var seen = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<Throwable, Boolean>());
+                for (Throwable cause = failure; cause != null && seen.add(cause); cause = cause.getCause()) {
                     if (cause instanceof feign.FeignException feign && feign.status() == 404) {
                         throw new PostPayloadFailure(422, "INVALID_POST_PAYLOAD", "Media not found");
                     }
                 }
-                throw failure;
+                throw new PostPayloadFailure(503, "SERVICE_UNAVAILABLE", "Cannot verify media right now, please retry");
             }
             if (response == null || !response.success() || response.data() == null) fail(422, "INVALID_POST_PAYLOAD", "Media not found");
             var file = response.data();

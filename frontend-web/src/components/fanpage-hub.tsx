@@ -7,6 +7,7 @@ import {
   BadgeCheck,
   FileCheck2,
   Plus,
+  RefreshCw,
   Search,
   ShieldCheck,
   Users,
@@ -15,6 +16,7 @@ import "@/app/pages/fanpage.css";
 import { Button as AntButton, Card as AntCard } from "antd";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Skeleton } from "@/components/ui/skeleton";
 import {
   listFanpages,
   listMyFollowedFanpages,
@@ -35,7 +37,8 @@ import {
   type CopyKey,
   type Locale,
 } from "@/lib/i18n";
-import { categoryLabel } from "@/lib/place-contract";
+import { categoryDisplayName } from "@/lib/place-contract";
+import { sanitizeUiError } from "@/lib/ui-error";
 import { FanpageCreateDialog } from "./fanpage-create-dialog";
 import { SecureImage } from "./secure-media";
 import { useSocial } from "./social-provider";
@@ -59,6 +62,30 @@ function safeLocale(social: unknown): {
         ? translate(DEFAULT_LOCALE, key, params)
         : String(key),
   };
+}
+
+function sanitizeFanpageHubError(cause: unknown, mapped: string, locale: Locale): string {
+  const status =
+    typeof cause === "object" && cause !== null && "status" in cause
+      ? Number((cause as { status?: unknown }).status)
+      : NaN;
+  const code =
+    typeof cause === "object" && cause !== null && "code" in cause
+      ? String((cause as { code?: unknown }).code ?? "")
+      : "";
+  const isKnownMediaUnavailable = status === 503 && code === "MEDIA_UNAVAILABLE";
+  if (isKnownMediaUnavailable && mapped.trim()) {
+    return mapped;
+  }
+  const fallback =
+    locale === "en"
+      ? "Could not load Fanpages right now. Please try again."
+      : "Không thể tải danh sách Fanpage lúc này. Vui lòng thử lại.";
+  return sanitizeUiError(
+    Number.isFinite(status) ? { status, message: mapped } : mapped || cause,
+    fallback,
+    locale,
+  );
 }
 
 function statusLabel(
@@ -92,6 +119,7 @@ export function FanpageHub() {
   const [loading, setLoading] = useState(false);
   const [errorCause, setErrorCause] = useState<{ cause: unknown } | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
+  const [reloadTick, setReloadTick] = useState(0);
 
   useEffect(() => {
     let alive = true;
@@ -124,10 +152,14 @@ export function FanpageHub() {
     return () => {
       alive = false;
     };
-  }, [activeTab, searchQuery]);
+  }, [activeTab, searchQuery, reloadTick]);
 
   const error = errorCause
-    ? mapFanpageError(errorCause.cause, "general", locale)
+    ? sanitizeFanpageHubError(
+        errorCause.cause,
+        mapFanpageError(errorCause.cause, "general", locale),
+        locale,
+      )
     : "";
 
   function handleSearchSubmit(event: FormEvent) {
@@ -273,26 +305,84 @@ export function FanpageHub() {
       </AntCard>
 
       {error && (
-        <div role="alert" className="fanpage-alert fanpage-wrap">
-          {error}
+        <div
+          role="alert"
+          data-testid="fanpage-error-banner"
+          className="fanpage-alert fanpage-wrap flex flex-wrap items-center justify-between gap-3"
+        >
+          <span className="min-w-0 flex-1">{error}</span>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            data-testid="fanpage-retry-btn"
+            aria-busy={loading}
+            disabled={loading}
+            className="rounded-full h-8 px-3.5 text-xs font-semibold shrink-0"
+            onClick={() => setReloadTick((tick) => tick + 1)}
+          >
+            <RefreshCw
+              size={13}
+              className={loading ? "animate-spin" : ""}
+              aria-hidden="true"
+            />
+            <span>
+              {loading
+                ? locale === "en"
+                  ? "Retrying…"
+                  : "Đang thử lại…"
+                : t("shell.retry")}
+            </span>
+          </Button>
         </div>
       )}
 
       {loading && (
-        <p
+        <div
           role="status"
-          className="text-xs px-3 py-2 rounded-full inline-flex self-start"
-          style={{
-            backgroundColor: "var(--surface-subtle)",
-            color: "var(--text-sub)",
-          }}
+          aria-busy="true"
+          data-testid="fanpage-loading-skeleton"
+          className="grid grid-cols-1 md:grid-cols-2 gap-4 min-w-0"
         >
-          {t("fanpage.loading")}
-        </p>
+          <span className="sr-only">{t("fanpage.loading")}</span>
+          {[0, 1, 2, 3].map((idx) => (
+            <div
+              key={idx}
+              aria-hidden="true"
+              className="rounded-2xl border overflow-hidden flex flex-col"
+              style={{
+                backgroundColor: "var(--surface-card)",
+                borderColor: "var(--border-subtle)",
+              }}
+            >
+              <Skeleton className="h-20 w-full rounded-none border-0 border-b" />
+              <div className="px-4 pb-4 pt-0 flex flex-col gap-3">
+                <div className="relative z-10 flex items-end gap-3 -mt-6">
+                  <Skeleton className="w-12 h-12 rounded-2xl border-2 shrink-0" />
+                  <div className="flex-1 pt-6 flex flex-col gap-2 min-w-0">
+                    <Skeleton className="h-4 w-2/3 rounded-full" />
+                    <Skeleton className="h-3 w-1/3 rounded-full" />
+                  </div>
+                </div>
+                <div className="flex flex-col gap-1.5">
+                  <Skeleton className="h-3 w-full rounded-full" />
+                  <Skeleton className="h-3 w-4/5 rounded-full" />
+                </div>
+                <div
+                  className="flex items-center justify-between pt-3 border-t"
+                  style={{ borderColor: "var(--border-subtle)" }}
+                >
+                  <Skeleton className="h-3.5 w-24 rounded-full" />
+                  <Skeleton className="h-6 w-20 rounded-full" />
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
       )}
 
-      {activeTab !== "verifications" ? (
-        displayedPages.length === 0 && !loading ? (
+      {!loading && (activeTab !== "verifications" ? (
+        displayedPages.length === 0 && !loading && !error ? (
           <AntCard>
             <div
               className="py-6 text-center text-sm"
@@ -371,7 +461,7 @@ export function FanpageHub() {
                   {/* Body */}
                   <div className="px-4 pb-4 pt-0 flex flex-col justify-between gap-3 flex-1">
                     <div>
-                      <div className="flex items-end gap-3 -mt-6 mb-2.5">
+                      <div className="relative z-10 flex items-end gap-3 -mt-6 mb-2.5">
                         {isSafeMediaUrl(page.avatarUrl) ? (
                           <SecureImage
                             src={page.avatarUrl}
@@ -405,7 +495,9 @@ export function FanpageHub() {
                               className="inline-block text-xs font-medium mt-0.5"
                               style={{ color: "var(--text-sub)" }}
                             >
-                              {categoryLabel(page.category)}
+                              {typeof categoryDisplayName === "function"
+                                ? categoryDisplayName(page.category, locale)
+                                : page.category}
                             </span>
                           )}
                         </div>
@@ -450,7 +542,7 @@ export function FanpageHub() {
             ))}
           </div>
         )
-      ) : verifications.length === 0 && !loading ? (
+      ) : verifications.length === 0 && !loading && !error ? (
         <AntCard>
           <div
             className="py-6 text-center text-sm"
@@ -520,7 +612,7 @@ export function FanpageHub() {
             );
           })}
         </div>
-      )}
+      ))}
 
       <FanpageCreateDialog
         open={createOpen}

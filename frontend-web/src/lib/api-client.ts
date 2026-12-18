@@ -2,6 +2,7 @@ export type Session = { accountId: string; email: string; accessToken: string; r
 type SessionStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 export type RequestOptions = Omit<RequestInit, "body"> & { body?: unknown; anonymous?: boolean; retryAuth?: boolean };
 const SESSION_KEY = "vibesocial.session.v1";
+export const DEFAULT_MAX_STARTUP_WAIT_MS = 15_000;
 
 function decodeJwtExpMs(token: string): number | null {
   const parts = token.split(".");
@@ -70,7 +71,7 @@ export class ApiClient {
     this.refreshBackoffMs = Math.max(0, options.refreshBackoffMs ?? 1_000);
     this.maxRefreshBackoffMs = Math.max(this.refreshBackoffMs, options.maxRefreshBackoffMs ?? 30_000);
     this.startupRetryMs = Math.max(1, options.startupRetryMs ?? 5_000);
-    this.maxStartupWaitMs = Math.max(0, options.maxStartupWaitMs ?? 600_000);
+    this.maxStartupWaitMs = Math.max(0, options.maxStartupWaitMs ?? DEFAULT_MAX_STARTUP_WAIT_MS);
   }
   private resetRefreshBackoff() {
     this.refreshFailures = 0;

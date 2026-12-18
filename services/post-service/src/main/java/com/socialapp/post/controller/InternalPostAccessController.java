@@ -23,8 +23,10 @@ public class InternalPostAccessController {
     private final PostService postService;
 
     @GetMapping("/media-access")
-    public boolean mediaAccess(@RequestParam String mediaUrl,@RequestParam String ownerId,@RequestParam String viewerId) {
-        return postService.canReadMedia(mediaUrl,ownerId,viewerId);
+    public boolean mediaAccess(@RequestParam String mediaUrl,
+                               @RequestParam String ownerId,
+                               @RequestParam(required = false, defaultValue = "") String viewerId) {
+        return postService.canReadMedia(mediaUrl, ownerId, viewerId);
     }
 
     /** Used once per file by the media-service legacy migration; returns the rows changed. */

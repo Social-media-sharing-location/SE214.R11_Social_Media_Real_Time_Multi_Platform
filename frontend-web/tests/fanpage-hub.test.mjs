@@ -5,7 +5,9 @@ import { test } from 'node:test';
 import ts from 'typescript';
 import * as i18n from '../src/lib/i18n.ts';
 import * as contract from '../src/lib/fanpage-contract.ts';
+import * as placeContract from '../src/lib/place-contract.ts';
 import * as proposalContract from '../src/lib/proposal-contract.ts';
+import * as uiError from '../src/lib/ui-error.ts';
 
 const jsx = (type, props) => ({ type, props });
 const flatten = tree =>
@@ -38,6 +40,8 @@ function loadTsx(relativePath, mocks = {}) {
         if (name === 'react/jsx-runtime') return { jsx, jsxs: jsx, Fragment: 'fragment' };
         if (name.endsWith('.css')) return {};
         if (name in mocks) return mocks[name];
+        if (name === '@/lib/ui-error') return uiError;
+        if (name === '@/components/ui/skeleton') return { Skeleton: 'skeleton' };
         return new Proxy({}, { get: (_, key) => key });
       },
     },
@@ -111,7 +115,7 @@ test('FanpageHub renders semantic tablist, search form, verified badge, and admi
         listMyFollowedFanpages: async () => ({ content: [], page: 0, size: 20, totalElements: 0, totalPages: 0, last: true }),
         listMyVerifications: async () => ({ content: [], page: 0, size: 20, totalElements: 0, totalPages: 0, last: true }),
       },
-      '@/lib/place-contract': { categoryLabel: c => c },
+      '@/lib/place-contract': placeContract,
       './system-admin-access': { useSystemAdminAccess: () => ({ authorized }) },
       './fanpage-create-dialog': { FanpageCreateDialog: 'fanpage-create-dialog' },
       '@/components/ui/button': { Button: 'button' },
@@ -393,7 +397,7 @@ test('PR109-1 & PR109-2: FanpageHub localizes verification card metadata and Fan
       '@/lib/i18n': i18n,
       '@/lib/fanpage-contract': contract,
       '@/lib/fanpage-api': {},
-      '@/lib/place-contract': { categoryLabel: c => c },
+      '@/lib/place-contract': placeContract,
       './system-admin-access': { useSystemAdminAccess: () => ({ authorized: false }) },
       './fanpage-create-dialog': { FanpageCreateDialog: 'fanpage-create-dialog' },
       '@/components/ui/button': { Button: 'button' },
@@ -459,4 +463,88 @@ test('PR109-1 & PR109-2: FanpageHub localizes verification card metadata and Fan
   await harness.flushEffects();
   assert.equal(harness.states[4], '', 'reopening dialog clears stale error');
   assert.equal(harness.states[0], 'Keep My Name', 'reopening dialog preserves user draft name');
+});
+
+test('F3, F4, F6, F8: FanpageHub localizes category, elevates avatar z-index, sanitizes 5xx errors with Retry and hides empty state, and renders loading skeleton', async () => {
+  let listCalls = 0;
+  let shouldFail = true;
+  const samplePage = {
+    id: 'pg-cafe',
+    name: 'Mơ Phố Coffee',
+    category: 'restaurant-food',
+    description: 'Quán ấm cúng',
+    avatarUrl: null,
+    coverUrl: null,
+    ownerId: 'u1',
+    followerCount: 9,
+    verified: false,
+    officialPlaceId: null,
+    verifiedAt: null,
+    createdAt: '2026-12-01T00:00:00Z',
+  };
+  const harness = makeEffectHarness();
+  const mod = loadTsx('../src/components/fanpage-hub.tsx', {
+    react: harness.react,
+    'next/link': { __esModule: true, default: 'a' },
+    'lucide-react': new Proxy({}, { get: (_, k) => String(k) }),
+    './social-provider': { useSocial: () => ({ locale: 'vi', setLocale() {}, self: { id: 'u1' } }) },
+    '@/lib/i18n': i18n,
+    '@/lib/fanpage-contract': contract,
+    '@/lib/fanpage-api': {
+      listFanpages: async () => {
+        listCalls++;
+        if (shouldFail) {
+          throw { status: 503, message: 'Internal error: No fallback available.' };
+        }
+        return { content: [samplePage], page: 0, size: 20, totalElements: 1, totalPages: 1, last: true };
+      },
+      listMyManagedFanpages: async () => ({ content: [], page: 0, size: 20, totalElements: 0, totalPages: 0, last: true }),
+      listMyFollowedFanpages: async () => ({ content: [], page: 0, size: 20, totalElements: 0, totalPages: 0, last: true }),
+      listMyVerifications: async () => ({ content: [], page: 0, size: 20, totalElements: 0, totalPages: 0, last: true }),
+    },
+    '@/lib/place-contract': placeContract,
+    './system-admin-access': { useSystemAdminAccess: () => ({ authorized: false }) },
+    './fanpage-create-dialog': { FanpageCreateDialog: 'fanpage-create-dialog' },
+    '@/components/ui/button': { Button: 'button' },
+    '@/components/ui/input': { Input: 'input' },
+  });
+
+  // Initial fetch fails with raw 503 technical string
+  harness.reset();
+  mod.FanpageHub();
+  await harness.flushEffects();
+  assert.equal(listCalls, 1);
+
+  harness.reset();
+  const errTree = mod.FanpageHub();
+  const errNodes = flatten(errTree);
+  const errText = textOf(errTree);
+  assert.doesNotMatch(errText, /No fallback available|Internal error/i, 'sanitizes raw 5xx technical text');
+  assert.match(errText, /Không thể tải danh sách Fanpage/);
+  assert.doesNotMatch(errText, /Không tìm thấy Fanpage nào phù hợp/, 'empty state must not render when error is present');
+
+  // Local Retry button re-fetches and renders localized category + z-10 avatar row
+  const retryBtn = errNodes.find(n => n.props?.['data-testid'] === 'fanpage-retry-btn');
+  assert.ok(retryBtn, 'renders local Retry button');
+  shouldFail = false;
+  retryBtn.props.onClick();
+  harness.reset();
+  mod.FanpageHub();
+  await harness.flushEffects();
+  assert.equal(listCalls, 2, 'clicking Retry re-fetches listFanpages');
+
+  harness.reset();
+  const loadedTree = mod.FanpageHub();
+  const loadedNodes = flatten(loadedTree);
+  assert.match(textOf(loadedTree), /Nhà hàng \/ Ẩm thực/, 'uses categoryDisplayName(id, locale)');
+  assert.ok(
+    loadedNodes.some(n => String(n.props?.className ?? '').includes('relative z-10') && String(n.props?.className ?? '').includes('-mt-6')),
+    'avatar overlap row carries relative z-10',
+  );
+
+  // Loading state renders editorial skeleton grid
+  harness.states[7] = true;
+  harness.reset();
+  const loadingNodes = flatten(mod.FanpageHub());
+  assert.ok(loadingNodes.some(n => n.props?.['data-testid'] === 'fanpage-loading-skeleton'));
 });

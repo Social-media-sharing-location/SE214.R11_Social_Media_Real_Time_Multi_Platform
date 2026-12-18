@@ -10,6 +10,7 @@ import * as placeContract from '../src/lib/place-contract.ts';
 import * as postContract from '../src/lib/place-post-contract.ts';
 import * as profileContract from '../src/lib/profile-contract.ts';
 import * as savedContract from '../src/lib/saved-contract.ts';
+import * as uiError from '../src/lib/ui-error.ts';
 import * as socialContract from '../src/lib/social-relationship-contract.ts';
 
 const jsx = (type, props) => ({ type, props });
@@ -361,7 +362,15 @@ function mountPlaceDetail({ responder, session = null, saved = [], toggleSave, l
                             ? { ReviewCommunityRating: 'ReviewCommunityRating' }
                             : name.includes('ui/button')
                               ? { Button: 'button' }
-                              : name.includes('place-contract')
+                              : name.includes('ui/skeleton')
+                                ? {
+                                    Skeleton: 'Skeleton',
+                                    PlaceDetailSkeleton: 'PlaceDetailSkeleton',
+                                    PostCardSkeleton: 'PostCardSkeleton',
+                                  }
+                                : name.includes('ui-error')
+                                  ? uiError
+                                  : name.includes('place-contract')
                                 ? placeContract
                                 : name.includes('place-post-contract')
                                   ? postContract

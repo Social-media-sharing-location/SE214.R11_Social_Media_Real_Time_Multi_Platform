@@ -11,7 +11,7 @@ spring:
         config:
           default:
             connect-timeout: 3000
-            read-timeout: 6000
+            read-timeout: 10000
           fanpageAmenitiesClient:
             connect-timeout: 3000
             read-timeout: 3000
@@ -85,7 +85,11 @@ resilience4j:
         permitted-number-of-calls-in-half-open-state: 3
         automatic-transition-from-open-to-half-open-enabled: true
         ignore-exceptions:
+          - feign.FeignException$BadRequest
+          - feign.FeignException$Unauthorized
+          - feign.FeignException$Forbidden
           - feign.FeignException$NotFound
+          - feign.FeignException$Conflict
       fanpageAmenitiesClient:
         base-config: default
         ignore-exceptions:
@@ -97,6 +101,6 @@ resilience4j:
   timelimiter:
     configs:
       default:
-        timeout-duration: 7s
+        timeout-duration: 11s
       fanpageAmenitiesClient:
         timeout-duration: 4s

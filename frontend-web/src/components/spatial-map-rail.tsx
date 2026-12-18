@@ -385,14 +385,17 @@ export function SpatialMapRail({
                     (spot): spot is SpatialSpot & { latitude: number; longitude: number } =>
                       typeof spot.latitude === "number" &&
                       Number.isFinite(spot.latitude) &&
+                      Math.abs(spot.latitude) <= 90 &&
                       typeof spot.longitude === "number" &&
-                      Number.isFinite(spot.longitude),
+                      Number.isFinite(spot.longitude) &&
+                      Math.abs(spot.longitude) <= 180,
                   )
                   .map(spot => ({
                     id: spot.id,
                     name: formatSpotDisplayName(spot, locale),
                     latitude: spot.latitude,
                     longitude: spot.longitude,
+                    category: spot.categoryId,
                     score: spot.score,
                   }));
                 return mappedSpots.length > 0 ? (

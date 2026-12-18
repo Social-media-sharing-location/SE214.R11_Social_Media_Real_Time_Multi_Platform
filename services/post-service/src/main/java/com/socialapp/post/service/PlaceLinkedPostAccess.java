@@ -130,6 +130,13 @@ public class PlaceLinkedPostAccess {
         return mode;
     }
 
+    public Mode resolveInVerifiedContext(Map<String, Object> row, String viewer, boolean fanpageContext,
+                                         Function<String, PostRelationshipClient.Relationship> lookup) {
+        Mode mode = classifyInVerifiedContext(row, viewer, fanpageContext, lookup);
+        if (mode != Mode.OWNER && mode != Mode.FULL && mode != Mode.FANPAGE) throw notFound();
+        return mode;
+    }
+
     static PostPayloadFailure notFound() {
         return new PostPayloadFailure(404, "RESOURCE_NOT_FOUND", "Post not found");
     }

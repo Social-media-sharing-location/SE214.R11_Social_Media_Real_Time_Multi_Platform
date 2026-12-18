@@ -10,7 +10,7 @@ import * as placePostContract from '../src/lib/place-post-contract.ts';
 const jsx = (type, props) => ({ type, props });
 const flatten = tree => Array.isArray(tree) ? tree.flatMap(flatten) : tree && typeof tree === 'object' ? [tree, ...flatten(tree.props?.children)] : [];
 
-function renderShell({ pathname, session = null, ready = true, selfId = '', locale = 'vi', people = [], conversations = {}, incomingChatRequests = undefined }) {
+function renderShell({ pathname, session = null, ready = true, selfId = '', locale = 'vi', people = [], conversations = {}, incomingChatRequests = undefined, loading = false, error = '' }) {
   const redirects = [];
   const effects = [];
   const social = {
@@ -19,7 +19,7 @@ function renderShell({ pathname, session = null, ready = true, selfId = '', loca
     ...(incomingChatRequests !== undefined ? { incomingChatRequests } : {}),
     feedPosts: [],
     theme: 'light', setTheme() {}, locale, setLocale() {}, toast: '', shareFlight: null, clearShareFlight() {},
-    storageError: '', session, ready, loading: false, error: '', logout: async () => {},
+    storageError: '', session, ready, loading, error, logout: async () => {},
     refreshData: async () => {}, setToast() {}, toggleFollow: async () => {},
   };
   const exports = {};
@@ -61,31 +61,35 @@ function renderShell({ pathname, session = null, ready = true, selfId = '', loca
   return { exports, nodes: flatten(tree), redirects };
 }
 
-test('isPublicPlacePath allows only single-segment /places/:id routes', () => {
+test('isPublicPlacePath allows /places and single-segment /places/:id routes', () => {
   const { exports } = renderShell({ pathname: '/places/place-1' });
+  assert.equal(exports.isPublicPlacePath('/places'), true);
+  assert.equal(exports.isPublicPlacePath('/places/'), true);
   assert.equal(exports.isPublicPlacePath('/places/place-1'), true);
   assert.equal(exports.isPublicPlacePath('/places/place%201'), true);
-  assert.equal(exports.isPublicPlacePath('/places'), false);
-  assert.equal(exports.isPublicPlacePath('/places/'), false);
+  assert.equal(exports.isPublicPlacePath('/places/%20%20'), false);
   assert.equal(exports.isPublicPlacePath('/places/place-1/extra'), false);
   assert.equal(exports.isPublicPlacePath('/profile/user-2'), false);
 });
 
-test('Guest on /places/place-1 renders place content with login link, accessible h1, word-wrap main, and zero redirect', () => {
-  const { nodes, redirects } = renderShell({ pathname: '/places/place-1', session: null, ready: true });
-  assert.deepEqual(redirects, []);
-  assert.ok(nodes.some(n => n.props?.['data-testid'] === 'place-child'));
-  assert.ok(nodes.some(n => n.props?.href === '/login'));
-  const main = nodes.find(n => n.type === 'main');
-  assert.ok(main);
-  assert.match(String(main.props?.className ?? ''), /\bbreak-words\b/);
-  assert.match(String(main.props?.className ?? ''), /\[overflow-wrap:anywhere\]/);
-  const h1 = nodes.find(n => n.type === 'h1');
-  assert.equal(h1?.props?.children, 'Địa điểm');
+test('Guest on /places and /places/place-1 renders place content with /places logo link, /login CTA, accessible h1, word-wrap main, and zero redirect', () => {
+  for (const pathname of ['/places', '/places/place-1']) {
+    const { nodes, redirects } = renderShell({ pathname, session: null, ready: true });
+    assert.deepEqual(redirects, []);
+    assert.ok(nodes.some(n => n.props?.['data-testid'] === 'place-child'));
+    assert.ok(nodes.some(n => n.props?.['data-testid'] === 'guest-brand-link' && n.props?.href === '/places'));
+    assert.ok(nodes.some(n => n.props?.href === '/login'));
+    const main = nodes.find(n => n.type === 'main');
+    assert.ok(main);
+    assert.match(String(main.props?.className ?? ''), /\bbreak-words\b/);
+    assert.match(String(main.props?.className ?? ''), /\[overflow-wrap:anywhere\]/);
+    const h1 = nodes.find(n => n.type === 'h1');
+    assert.equal(h1?.props?.children, 'Địa điểm');
+  }
 });
 
-test('Guest on /places or /profile/user-2 still redirects to /login', () => {
-  for (const pathname of ['/places', '/places/a/b', '/profile/user-2']) {
+test('Guest on nested /places/a/b or /profile/user-2 still redirects to /login', () => {
+  for (const pathname of ['/places/a/b', '/profile/user-2']) {
     const { nodes, redirects } = renderShell({ pathname, session: null, ready: true });
     assert.deepEqual(redirects, ['/login']);
     assert.equal(nodes.some(n => n.props?.['data-testid'] === 'place-child'), false);
@@ -217,4 +221,40 @@ test('SE214-45: #messagesBadge sums unread messages and incomingChatRequests cou
   });
   const reqOnlyBadge = onlyRequest.nodes.find(n => n.props?.id === 'messagesBadge');
   assert.equal(reqOnlyBadge?.props?.children, 1);
+});
+
+test('F1 & F6: AppShell suppresses global partial-boot error banner on /pages, shows Retry loading feedback on /, and renders concentric w-full h-full avatar', () => {
+  const onPages = renderShell({
+    pathname: '/pages',
+    session: { accountId: 'u1', accessToken: 'tok' },
+    ready: true,
+    selfId: 'u1',
+    error: 'Có 3 mục chưa tải được. Bấm thử lại để cập nhật.',
+  });
+  assert.equal(
+    onPages.nodes.some(n => n.props?.['data-testid'] === 'shell-boot-error-banner'),
+    false,
+    'global boot error banner is hidden on /pages',
+  );
+
+  const onFeedRetrying = renderShell({
+    pathname: '/',
+    session: { accountId: 'u1', accessToken: 'tok' },
+    ready: true,
+    selfId: 'u1',
+    loading: true,
+    error: 'Có 1 mục chưa tải được.',
+  });
+  const retryBtn = onFeedRetrying.nodes.find(n => n.props?.['data-testid'] === 'shell-retry-btn');
+  assert.ok(retryBtn, 'renders Retry button on / when boot error exists');
+  assert.equal(retryBtn.props.disabled, true);
+  assert.equal(retryBtn.props['aria-busy'], true);
+  assert.ok(JSON.stringify(retryBtn).includes('Đang thử lại…'));
+
+  const avatarTrigger = onFeedRetrying.nodes.find(n => n.props?.['data-testid'] === 'account-menu-trigger');
+  const avatarImg = flatten(avatarTrigger).find(n => n.type === 'img');
+  assert.ok(avatarImg, 'renders header trigger avatar img');
+  assert.match(String(avatarImg.props.className), /\bw-full\b/);
+  assert.match(String(avatarImg.props.className), /\bh-full\b/);
+  assert.equal(avatarImg.props.width, undefined, 'no hardcoded 36px mismatch inside concentric ring');
 });

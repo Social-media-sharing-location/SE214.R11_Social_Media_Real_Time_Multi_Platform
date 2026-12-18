@@ -190,12 +190,33 @@ def seed_discovery_places():
 async def run(browser):
     seed_discovery_places()
 
-    # Guest access to /places (list route, unlike /places/:id) must redirect to /login.
+    # Guest access to /places stays on /places, renders places without /proposals CTA, and makes zero geolocation calls.
     await browser.send("Page.addScriptToEvaluateOnNewDocument", {"source": GEO_COUNTER_SCRIPT})
     await block_maps(browser)
     await browser.send("Page.navigate", {"url": f"{BASE_URL}/places"})
-    await poll(browser, 'location.pathname === "/login" && document.querySelector("#login-email") !== null', "guest on /places redirects to /login", timeout=15)
-    await check(browser, "window.__geoCalls === 0", "guest redirect makes zero geolocation calls")
+    await poll(
+        browser,
+        '''location.pathname === "/places"
+           && document.querySelector('[data-testid="place-discovery-summary"]') !== null
+           && document.querySelector('[data-testid="place-card-hl-loi"]') !== null
+           && document.querySelector('[data-testid="place-card-archived"]') === null''',
+        "guest can browse /places without login redirect",
+        timeout=15,
+    )
+    await check(
+        browser,
+        'document.querySelector(\'[data-testid="place-discovery-propose-cta"]\') === null && document.querySelector(\'a[href="/proposals"]\') === null && window.__geoCalls === 0',
+        "guest on /places hides /proposals CTA and makes zero geolocation calls",
+    )
+    # Auth-only routes like /proposals must still redirect guests to /login.
+    await browser.send("Page.navigate", {"url": f"{BASE_URL}/proposals"})
+    await poll(
+        browser,
+        'location.pathname === "/login" && document.querySelector("#login-email") !== null',
+        "guest on /proposals redirects to /login",
+        timeout=15,
+    )
+    await check(browser, "window.__geoCalls === 0", "guest redirect from /proposals makes zero geolocation calls")
 
     # Authenticated E2E journey starting on browser passed into run().
     await viewport(browser, 1440, 900)
@@ -450,13 +471,17 @@ async def run(browser):
         "clearing invalid input clears alert and restores results",
     )
 
-    # Error & retry recovery path (simulated 503 on amenity-filtered query)
+    # Error & retry recovery path (simulated 503 on amenity-filtered query; raw 5xx text must be sanitized)
     control("/__test/fail-next", {"method": "GET", "path": "/api/places", "status": 503, "message": "Amenity filter service is temporarily unavailable"})
     await click(browser, '[data-testid="place-filter-amenity-wifi"]')
     await poll(
         browser,
-        'document.querySelector(\'[data-testid="place-discovery-retry"]\') !== null && document.body.innerText.includes("Amenity filter service is temporarily unavailable")',
-        "failed amenity-filtered /api/places request shows 503 alert and retry button",
+        '''(() => {
+          const retry = document.querySelector('[data-testid="place-discovery-retry"]');
+          const alert = retry?.closest('[role="alert"]');
+          return Boolean(retry && alert && alert.textContent.trim().length > 0 && !alert.textContent.includes("Amenity filter service is temporarily unavailable"));
+        })()''',
+        "failed amenity-filtered /api/places request shows sanitized 503 alert and retry button",
     )
     await click(browser, '[data-testid="place-discovery-retry"]')
     await poll(

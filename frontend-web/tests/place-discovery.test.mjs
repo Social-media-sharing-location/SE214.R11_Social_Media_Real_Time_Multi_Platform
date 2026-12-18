@@ -8,6 +8,7 @@ import * as i18n from '../src/lib/i18n.ts';
 import * as placeContract from '../src/lib/place-contract.ts';
 import * as placeFilterContract from '../src/lib/place-filter-contract.ts';
 import * as proposalContract from '../src/lib/proposal-contract.ts';
+import * as uiError from '../src/lib/ui-error.ts';
 
 const jsx = (type, props, key) => ({ type, key, props });
 const flatten = tree =>
@@ -147,8 +148,12 @@ function mountPlaceDiscovery({ responder, amenitiesResponder, areasResponder, lo
         if (name === '@/lib/place-contract') return placeContract;
         if (name === '@/lib/place-filter-contract') return placeFilterContract;
         if (name === '@/lib/proposal-contract') return proposalContract;
+        if (name === '@/lib/ui-error') return uiError;
         if (name === './ui/button' || name === '@/components/ui/button') return { Button: 'button' };
         if (name === './ui/input' || name === '@/components/ui/input') return { Input: 'input' };
+        if (name === './ui/skeleton' || name === '@/components/ui/skeleton') {
+          return { Skeleton: 'Skeleton', PlaceCardSkeleton: 'PlaceCardSkeleton' };
+        }
         return new Proxy({}, { get: (_, k) => String(k) });
       },
     },
@@ -336,7 +341,9 @@ test('PlaceDiscovery renders empty state, error retry, and client-side query val
   h.render();
 
   const alert = h.nodes().find(n => n.props?.role === 'alert');
-  assert.ok(alert && textOf(alert).includes('Server down'));
+  assert.ok(alert, 'renders error alert on 503');
+  assert.equal(textOf(alert).includes('Server down'), false, 'raw 503 message must be sanitized');
+  assert.ok(textOf(alert).includes(i18n.translate('vi', 'shell.loadFailed')));
   assert.ok(h.byTestId('place-discovery-retry'));
 
   shouldFail = false;
@@ -657,4 +664,44 @@ test('PlaceDiscovery renders cover image on cards for authenticated /api/media a
   const secureImg = flatten(authedPrivateCover).find(n => n.type === 'SecureImage');
   assert.equal(secureImg?.props?.src, '/api/media/cover-1/content/media.jpg');
   assert.equal(authed.byTestId('place-card-cover-place-no-cover'), undefined);
+});
+
+test('F5, F7 & F8: hides /proposals CTA for guests, handles cover onError, sanitizes 500s, and renders PlaceCardSkeleton on initial load', async () => {
+  const pendingGuest = mountPlaceDiscovery({
+    session: null,
+    responder: () => new Promise(() => {}),
+  });
+  assert.equal(pendingGuest.byTestId('place-discovery-propose-cta'), undefined, 'guest hides /proposals header CTA');
+  assert.ok(pendingGuest.byTestId('place-discovery-loading'), 'initial load shows loading status');
+  assert.ok(pendingGuest.nodes().some(n => n.type === 'PlaceCardSkeleton'), 'initial load renders PlaceCardSkeleton');
+
+  const emptyGuest = mountPlaceDiscovery({
+    session: null,
+    responder: async () => pageOf([]),
+  });
+  await tick();
+  emptyGuest.render();
+  assert.equal(emptyGuest.byTestId('place-discovery-empty-propose'), undefined, 'guest hides /proposals empty-state CTA');
+
+  const authed = mountPlaceDiscovery({
+    session: { accessToken: 'tok', user: { id: 'u-1' } },
+    responder: async () => pageOf([]),
+  });
+  await tick();
+  authed.render();
+  assert.ok(authed.byTestId('place-discovery-propose-cta'), 'authenticated sees /proposals CTA');
+  assert.ok(authed.byTestId('place-discovery-empty-propose'), 'authenticated sees empty-state /proposals CTA');
+
+  const brokenCover = mountPlaceDiscovery({
+    session: null,
+    responder: async () => pageOf([{ ...SAMPLE_PLACES[0], coverImageUrl: 'https://cdn.example.test/broken.jpg' }]),
+  });
+  await tick();
+  brokenCover.render();
+  const coverNode = brokenCover.byTestId('place-card-cover-place-cafe-high');
+  const imgNode = flatten(coverNode).find(n => n.type === 'img');
+  assert.equal(typeof imgNode?.props?.onError, 'function');
+  imgNode.props.onError();
+  brokenCover.render();
+  assert.equal(brokenCover.byTestId('place-card-cover-place-cafe-high'), undefined, 'broken public cover hides onError');
 });

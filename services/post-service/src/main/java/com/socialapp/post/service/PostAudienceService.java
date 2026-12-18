@@ -59,9 +59,8 @@ public class PostAudienceService {
     /**
      * GET /api/places/{id}/posts: published SHARE and REVIEW Posts, newest first, each projected for this viewer.
      * Outsiders get FRIENDS REVIEWs as ANONYMOUS_READ_ONLY; FRIENDS SHAREs they may not read and blocked authors'
-     * Posts are left out.
+     * Posts are left out. Kept outside {@code @Transactional} so Hikari connections are never held across Feign calls.
      */
-    @Transactional(readOnly = true)
     public PageResponse<JsonNode> listPlacePosts(String placeId, String viewer, String actingFanpageId, int page, int size) {
         if (page < 0 || size < 1 || size > 100) throw new PostPayloadFailure(400, "BAD_REQUEST", "Invalid page parameters");
         if (!audience.placeVisible(placeId)) throw new PostPayloadFailure(404, "PLACE_NOT_FOUND", "Place not found");
@@ -100,7 +99,7 @@ public class PostAudienceService {
                 continue;
             }
             try {
-                posts.read((String) row.get("id"), viewer, actingFanpageId).ifPresent(items::add);
+                posts.readInVerifiedContext((String) row.get("id"), viewer, actingFanpageId, lookup).ifPresent(items::add);
             } catch (PostPayloadFailure gone) {
                 if (gone.status() != 404) throw gone; // removed or blocked meanwhile
             }

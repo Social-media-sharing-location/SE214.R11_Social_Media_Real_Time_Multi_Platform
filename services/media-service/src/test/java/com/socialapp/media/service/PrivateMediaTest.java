@@ -113,4 +113,18 @@ class PrivateMediaTest {
         verifyNoInteractions(storage);
     }
 
+    @Test void guestReadsVisiblePlaceCoverImageWhileDeniedPrivatePostMedia() throws Exception {
+        var cover = file();
+        when(repository.findById("media-1")).thenReturn(Optional.of(cover));
+        when(access.canRead(cover.getUrl(), "alice", "")).thenReturn(true);
+        when(storage.getObject("post-private", "POST/key")).thenAnswer(i -> new ByteArrayInputStream(new byte[]{7, 8, 9}));
+
+        var response = new MediaController(service).content("media-1");
+        assertThat(response.getBody().getInputStream().readAllBytes()).containsExactly(7, 8, 9);
+
+        when(access.canRead(cover.getUrl(), "alice", "")).thenReturn(false);
+        assertThatThrownBy(() -> service.content("media-1", null))
+                .isInstanceOf(com.socialapp.common.exception.ResourceNotFoundException.class);
+    }
+
 }

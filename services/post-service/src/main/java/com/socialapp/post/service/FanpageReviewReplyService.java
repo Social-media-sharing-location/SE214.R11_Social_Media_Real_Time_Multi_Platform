@@ -260,9 +260,13 @@ public class FanpageReviewReplyService {
             boolean official = fanpages.isOfficialFanpage(fanpageId, placeId);
             boolean manager = fanpages.canManagePosts(fanpageId, userId);
             return new FanpageAuthorizationClient.FanpagePlaceAccess(official, manager, null);
-        } catch (FeignException.NotFound notFound) {
-            return null;
         } catch (RuntimeException ex) {
+            var seen = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<Throwable, Boolean>());
+            for (Throwable cause = ex; cause != null && seen.add(cause); cause = cause.getCause()) {
+                if (cause instanceof FeignException.NotFound || (cause instanceof FeignException feign && feign.status() == 404)) {
+                    return null;
+                }
+            }
             log.warn("Failed to verify Official Fanpage place access ({}, {}, {}): {}",
                     fanpageId, placeId, userId, ex.getMessage());
             throw new PostPayloadFailure(503, "SERVICE_UNAVAILABLE", "Cannot verify the Fanpage right now, please retry");

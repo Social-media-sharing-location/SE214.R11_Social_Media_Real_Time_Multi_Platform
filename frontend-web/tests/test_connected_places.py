@@ -22,39 +22,18 @@ GEO_COUNTER_SCRIPT = r'''(() => {
   }
 })();'''
 
-FAKE_PLACE_MAPS_SCRIPT = r'''(() => {
-  class FakeMap {
-    constructor(element, options) {
-      this.element = element;
-      this.options = options;
-      this.center = options.center;
-      window.__placeFakeMap = this;
-    }
-    setCenter(center) { this.center = center; }
-    getCenter() { return { lat: () => this.center.lat, lng: () => this.center.lng }; }
-    addListener() { return { remove() {} }; }
-  }
-  class FakeMarker {
-    constructor(options) {
-      Object.assign(this, options);
-      window.__placeFakeMarker = this;
-    }
-    addListener() { return { remove() {} }; }
-  }
-  window.google = {
-    maps: {
-      importLibrary: async name =>
-        name === 'maps' ? { Map: FakeMap } : { AdvancedMarkerElement: FakeMarker },
-    },
-  };
-})();'''
-
-
 async def block_maps(browser):
     await browser.send("Network.enable")
+    await browser.send("Network.setCacheDisabled", {"cacheDisabled": True})
     await browser.send(
         "Network.setBlockedURLs",
-        {"urls": ["*://maps.googleapis.com/*", "*://maps.gstatic.com/*"]},
+        {
+            "urls": [
+                "*://*.basemaps.cartocdn.com/*",
+                "*://maps.googleapis.com/*",
+                "*://maps.gstatic.com/*",
+            ]
+        },
     )
 
 
@@ -119,15 +98,34 @@ async def run(browser):
     )
 
     # Scenario 1: Guest AT-46 + AT-42 + AT-43
-    await browser.send("Page.addScriptToEvaluateOnNewDocument", {"source": GEO_COUNTER_SCRIPT + "\n" + FAKE_PLACE_MAPS_SCRIPT})
+    await browser.send("Page.addScriptToEvaluateOnNewDocument", {"source": GEO_COUNTER_SCRIPT})
     await navigate(browser, "/places/place-1", '[data-testid="place-directions-link"]')
-    await poll(browser, "window.__placeFakeMarker !== undefined", "AT-42 read-only marker rendered")
+    await poll(
+        browser,
+        '''(() => {
+          const canvas = document.querySelector('[data-testid="place-map-canvas"]');
+          return canvas?.dataset.mapReady === 'true'
+            && canvas.classList.contains('leaflet-container')
+            && canvas.querySelector('.leaflet-marker-icon.vs-leaflet-pin--primary svg.vs-leaflet-pin-svg') !== null;
+        })()''',
+        "AT-42 read-only Leaflet marker rendered",
+    )
     await check(browser, "location.pathname === '/places/place-1'", "AT-46 guest stays on /places/place-1 without login redirect")
     await check(browser, "window.__geoCalls === 0", "AT-46 zero navigator.geolocation calls for guest")
     await check(
         browser,
-        "window.__placeFakeMarker.position.lat === 10.7735 && window.__placeFakeMarker.position.lng === 106.659 && window.__placeFakeMarker.gmpDraggable === false",
-        "AT-42 non-draggable marker placed at exact saved coordinates",
+        '''(() => {
+          const canvas = document.querySelector('[data-testid="place-map-canvas"]');
+          return canvas?.dataset.mapLat === '10.7735'
+            && canvas?.dataset.mapLng === '106.659'
+            && canvas?.dataset.markerLat === '10.7735'
+            && canvas?.dataset.markerLng === '106.659'
+            && canvas?.dataset.mapDraggable === 'false'
+            && canvas.querySelector('.leaflet-marker-draggable') === null
+            && Boolean(canvas.querySelector('.leaflet-control-attribution')?.textContent.includes('CARTO'))
+            && document.querySelectorAll('script[src*="maps.googleapis.com"]').length === 0;
+        })()''',
+        "AT-42 non-draggable Leaflet marker placed at exact saved coordinates",
     )
     await check(
         browser,
@@ -181,7 +179,7 @@ async def run(browser):
 
     # Scenario 3: Authenticated Friend view
     async with chrome() as friend_browser:
-        await friend_browser.send("Page.addScriptToEvaluateOnNewDocument", {"source": GEO_COUNTER_SCRIPT + "\n" + FAKE_PLACE_MAPS_SCRIPT})
+        await friend_browser.send("Page.addScriptToEvaluateOnNewDocument", {"source": GEO_COUNTER_SCRIPT})
         await login(friend_browser, "son@example.test")
         await navigate(friend_browser, "/places/place-1", '[data-testid="place-directions-link"]')
         await poll(

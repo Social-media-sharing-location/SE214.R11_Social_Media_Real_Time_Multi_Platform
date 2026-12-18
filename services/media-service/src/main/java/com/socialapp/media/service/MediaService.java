@@ -198,12 +198,17 @@ public class MediaService {
         return new ResourceNotFoundException("Media not found");
     }
 
-    private void authorize(MediaFile file,String viewerId) {
-        if (viewerId == null || viewerId.isBlank()) throw notFound();
-        if (viewerId.equals(file.getOwnerId())) return;
+    private void authorize(MediaFile file, String viewerId) {
+        String effectiveViewer = viewerId == null ? "" : viewerId.trim();
+        if (!effectiveViewer.isEmpty() && effectiveViewer.equals(file.getOwnerId())) return;
         boolean allowed;
-        try { allowed = postAccess.canRead(file.getUrl(),file.getOwnerId(),viewerId); }
-        catch (RuntimeException ex) { throw new com.socialapp.common.exception.ApiException(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,"Media access could not be verified"); }
+        try {
+            allowed = postAccess.canRead(file.getUrl(), file.getOwnerId(), effectiveViewer);
+        } catch (RuntimeException ex) {
+            throw new com.socialapp.common.exception.ApiException(
+                    org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,
+                    "Media access could not be verified");
+        }
         if (!allowed) throw notFound();
     }
 

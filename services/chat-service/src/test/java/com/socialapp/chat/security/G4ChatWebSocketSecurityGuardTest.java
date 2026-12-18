@@ -13,7 +13,6 @@ import com.socialapp.chat.repository.ChatRequestRepository;
 import com.socialapp.chat.repository.ConversationRepository;
 import com.socialapp.chat.repository.MessageRepository;
 import com.socialapp.chat.service.DirectChatAccess;
-import com.socialapp.common.exception.ForbiddenException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -40,6 +39,7 @@ import java.util.Map;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -178,10 +178,10 @@ class G4ChatWebSocketSecurityGuardTest {
         when(conversationRepository.findById("conv-dm-1")).thenReturn(Optional.of(dm));
         when(relationships.get("alice", "bob")).thenReturn(new UserRelationshipClient.Relationship(true, false));
 
-        assertThatThrownBy(() -> stompController.sendMessage(
+        assertThatCode(() -> stompController.sendMessage(
                 new ChatSendRequest("conv-dm-1", "Blocked text", null, "cli-blk-1"),
                 () -> "alice"))
-                .isInstanceOf(ForbiddenException.class);
+                .doesNotThrowAnyException();
 
         verify(messageRepository, never()).save(any());
         ArgumentCaptor<ChatSendError> errorCaptor = ArgumentCaptor.forClass(ChatSendError.class);
@@ -203,10 +203,10 @@ class G4ChatWebSocketSecurityGuardTest {
         when(requestRepository.findById("req-fp-1")).thenReturn(Optional.of(ChatRequest.builder()
                 .id("req-fp-1").fanpageId("fp-1").recipientId("customer").status(ChatRequestStatus.ACCEPTED).build()));
 
-        assertThatThrownBy(() -> stompController.sendMessage(
+        assertThatCode(() -> stompController.sendMessage(
                 new ChatSendRequest("dm-page:fp-1:customer", "Former manager text", null, "cli-revoked-1"),
                 () -> "ex-manager"))
-                .isInstanceOf(ForbiddenException.class);
+                .doesNotThrowAnyException();
 
         verify(messageRepository, never()).save(any());
         verify(messagingTemplate, never()).convertAndSendToUser(eq("customer"), eq("/queue/messages"), any());

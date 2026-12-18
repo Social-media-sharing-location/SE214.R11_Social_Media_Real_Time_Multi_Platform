@@ -1,5 +1,6 @@
 """API errors and the response envelope shared with the Java services ({success, message, data, timestamp})."""
 
+import logging
 from datetime import UTC, datetime
 from typing import Any
 
@@ -7,6 +8,8 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
+
+log = logging.getLogger(__name__)
 
 
 class ApiError(Exception):
@@ -71,6 +74,7 @@ def install_error_handlers(app: FastAPI) -> None:
         return _error(error.status_code, str(error.detail))
 
     @app.exception_handler(Exception)
-    async def _unexpected(_: Request, error: Exception) -> JSONResponse:
-        # Class name only: the message of an unexpected error may carry review text (NFR-06).
-        return _error(500, f"Internal error: {type(error).__name__}")
+    async def _unexpected(request: Request, error: Exception) -> JSONResponse:
+        # Log class name and route path server-side (omit error message per NFR-06); never expose exception internals.
+        log.error("Unhandled %s on %s %s", type(error).__name__, request.method, request.url.path)
+        return _error(500, "Internal server error")

@@ -201,10 +201,11 @@ test("chatbot retries one 401 through the shared session refresh flow", async t 
   assert.deepEqual(events, [{ type: "done", usage }]);
 });
 
-test("the app shell links to the assistant route in Vietnamese and English", () => {
+test("the assistant route stays intact with translations while hidden from primary shell navigation", () => {
   const shell = readFileSync(new URL("../src/components/app-shell.tsx", import.meta.url), "utf8");
   const route = readFileSync(new URL("../src/app/assistant/page.tsx", import.meta.url), "utf8");
-  assert.match(shell, /\["assistant", "nav.assistant", MessageSquareText\]/);
+  assert.doesNotMatch(shell, /\["assistant",\s*"nav\.assistant"/);
+  assert.doesNotMatch(shell, /\["outings",\s*"nav\.outings"/);
   assert.match(route, /title: "Trợ lý AI · VibeSocial"/);
   assert.equal(translate("vi", "nav.assistant"), "Trợ lý AI");
   assert.equal(translate("en", "nav.assistant"), "AI Assistant");
