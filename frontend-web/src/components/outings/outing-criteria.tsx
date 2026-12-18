@@ -1,6 +1,8 @@
-import { Accessibility, UsersRound } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useId, useState } from "react";
+import { api } from "@/lib/api-client";
 import { localDateTime, type OutingCriteria } from "@/lib/outings-contract";
+import type { PlaceAreaSummary } from "@/lib/place-contract";
+import { parseAreaList } from "@/lib/place-filter-contract";
 import styles from "./outings.module.css";
 
 const purposes: Record<string, string> = {
@@ -25,8 +27,8 @@ export function formatOutingDate(value: string) {
 export function readCriteria(data: FormData): OutingCriteria {
   const selectedPurpose = String(data.get("purpose"));
   const purpose = selectedPurpose === "other" ? String(data.get("customPurpose")).trim() : selectedPurpose;
-  const area = String(data.get("area")).trim();
-  if (!purpose || !area) throw new Error("Hãy nhập mục đích và khu vực của cuộc hẹn.");
+  const area = String(data.get("area") ?? "");
+  if (!purpose || !area.trim()) throw new Error("Hãy nhập mục đích và chọn khu vực của cuộc hẹn.");
   const scheduledAt = new Date(String(data.get("scheduledAt")));
   if (!Number.isFinite(scheduledAt.getTime()) || scheduledAt.getTime() <= Date.now()) {
     throw new Error("Hãy chọn thời gian gặp trong tương lai.");
@@ -38,12 +40,72 @@ export function readCriteria(data: FormData): OutingCriteria {
     scheduledAt: scheduledAt.toISOString(),
     budgetPerPerson: budget === "" ? null : Number(budget),
     expectedSize: Number(data.get("expectedSize")),
-    requireCapacity: data.get("requireCapacity") === "on",
-    requireWheelchair: data.get("requireWheelchair") === "on",
+    requireCapacity: false,
+    requireWheelchair: false,
   };
 }
 
-export function CriteriaFields({ initial, minimumSize = 2, suggestedSize = minimumSize, purpose, onPurposeChange }: {
+export function useOutingArea(savedArea = "", enabled = true) {
+  const [areas, setAreas] = useState<PlaceAreaSummary[] | null>(null);
+  const [selection, setArea] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!enabled || areas !== null) return;
+    const controller = new AbortController();
+    void api.request<unknown>("/api/areas", { signal: controller.signal })
+      .then(raw => {
+        if (!controller.signal.aborted) setAreas(parseAreaList(raw) ?? []);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setAreas([]);
+      });
+    return () => controller.abort();
+  }, [areas, enabled]);
+
+  const area = selection ?? savedArea;
+  return {
+    areas,
+    savedArea,
+    area,
+    setArea,
+    canSubmit: !!areas?.length && !!area.trim(),
+    retry() {
+      setAreas(null);
+    },
+  };
+}
+
+function AreaField({ areas, savedArea, area, setArea, retry }: ReturnType<typeof useOutingArea>) {
+  const id = useId();
+  const loading = areas === null;
+  const unavailable = areas?.length === 0;
+  // Older outings may contain an area that predates the catalog.
+  const showSavedArea = !!savedArea && !areas?.some(option => option.name === savedArea);
+
+  return (
+    <div className={styles.areaField}>
+      <label htmlFor={id}>
+        Khu vực
+        <select id={id} name="area" required disabled={loading || unavailable}
+          aria-describedby={unavailable ? `${id}-error` : undefined}
+          value={loading || unavailable ? "" : area} onChange={event => setArea(event.target.value)}>
+          <option value="" disabled>{loading ? "Đang tải khu vực…" : "Chọn khu vực"}</option>
+          {showSavedArea && <option value={savedArea}>{savedArea}</option>}
+          {areas?.map(option => <option key={option.id} value={option.name}>{option.name}</option>)}
+        </select>
+      </label>
+      {unavailable && (
+        <>
+          <p id={`${id}-error`} className={styles.error} role="alert">Không tải được danh sách khu vực.</p>
+          <button className={styles.button} type="button" onClick={retry}>Thử lại</button>
+        </>
+      )}
+    </div>
+  );
+}
+
+export function CriteriaFields({ area, initial, minimumSize = 2, suggestedSize = minimumSize, purpose, onPurposeChange }: {
+  area: ReturnType<typeof useOutingArea>;
   initial?: OutingCriteria;
   minimumSize?: number;
   suggestedSize?: number;
@@ -69,10 +131,7 @@ export function CriteriaFields({ initial, minimumSize = 2, suggestedSize = minim
             placeholder="Ví dụ Sinh nhật, liên hoan" required />
         </label>
       )}
-      <label>
-        Khu vực
-        <input name="area" defaultValue={initial?.area} maxLength={200} placeholder="Ví dụ Quận 1" required />
-      </label>
+      <AreaField {...area} />
       <label>
         Thời gian gặp
         <input type="datetime-local" name="scheduledAt" defaultValue={initial ? localDateTime(initial.scheduledAt) : undefined} required />
@@ -88,17 +147,6 @@ export function CriteriaFields({ initial, minimumSize = 2, suggestedSize = minim
         <input name="budget" type="number" min={0} max={Number.MAX_SAFE_INTEGER} step={1}
           defaultValue={initial?.budgetPerPerson ?? undefined} placeholder="Không giới hạn" />
       </label>
-      <fieldset className={styles.spanFull}>
-        <legend>Điều kiện bắt buộc</legend>
-        <label className={styles.checkRow}>
-          <input type="checkbox" name="requireCapacity" defaultChecked={initial?.requireCapacity} />
-          <UsersRound size={16} aria-hidden="true" /> Đã xác nhận đủ chỗ
-        </label>
-        <label className={styles.checkRow}>
-          <input type="checkbox" name="requireWheelchair" defaultChecked={initial?.requireWheelchair} />
-          <Accessibility size={16} aria-hidden="true" /> Có lối vào cho xe lăn
-        </label>
-      </fieldset>
     </div>
   );
 }
@@ -118,8 +166,6 @@ export function CriteriaSummary({ criteria }: { criteria: OutingCriteria }) {
       <div><dt>Thời gian</dt><dd><time dateTime={criteria.scheduledAt}>{formatOutingDate(criteria.scheduledAt)}</time></dd></div>
       <div><dt>Số người dự kiến</dt><dd>{criteria.expectedSize}</dd></div>
       <div><dt>Ngân sách mỗi người</dt><dd>{budget}</dd></div>
-      <div><dt>Sức chứa</dt><dd>{criteria.requireCapacity ? "Phải xác nhận đủ chỗ" : "Có thể hỏi thêm tại quán"}</dd></div>
-      <div><dt>Lối vào xe lăn</dt><dd>{criteria.requireWheelchair ? "Bắt buộc có" : "Không yêu cầu"}</dd></div>
     </dl>
   );
 }
