@@ -1,7 +1,9 @@
-import { Accessibility, UsersRound } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useId, useState } from "react";
+import { api } from "@/lib/api-client";
 import type { Locale } from "@/lib/i18n";
 import { localDateTime, type OutingCriteria } from "@/lib/outings-contract";
+import type { PlaceAreaSummary } from "@/lib/place-contract";
+import { parseAreaList } from "@/lib/place-filter-contract";
 import styles from "./outings.module.css";
 
 const purposesVi: Record<string, string> = {
@@ -36,12 +38,12 @@ export function readCriteria(data: FormData, locale: Locale = "vi"): OutingCrite
   const isEn = locale === "en";
   const selectedPurpose = String(data.get("purpose"));
   const purpose = selectedPurpose === "other" ? String(data.get("customPurpose")).trim() : selectedPurpose;
-  const area = String(data.get("area")).trim();
-  if (!purpose || !area) {
+  const area = String(data.get("area") ?? "");
+  if (!purpose || !area.trim()) {
     throw new Error(
       isEn
-        ? "Please enter the outing purpose and area."
-        : "Hãy nhập mục đích và khu vực của cuộc hẹn.",
+        ? "Please enter the outing purpose and select an area."
+        : "Hãy nhập mục đích và chọn khu vực của cuộc hẹn.",
     );
   }
   const scheduledAt = new Date(String(data.get("scheduledAt")));
@@ -59,12 +61,88 @@ export function readCriteria(data: FormData, locale: Locale = "vi"): OutingCrite
     scheduledAt: scheduledAt.toISOString(),
     budgetPerPerson: budget === "" ? null : Number(budget),
     expectedSize: Number(data.get("expectedSize")),
-    requireCapacity: data.get("requireCapacity") === "on",
-    requireWheelchair: data.get("requireWheelchair") === "on",
+    requireCapacity: false,
+    requireWheelchair: false,
   };
 }
 
+export function useOutingArea(savedArea = "", enabled = true) {
+  const [areas, setAreas] = useState<PlaceAreaSummary[] | null>(null);
+  const [selection, setArea] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!enabled || areas !== null) return;
+    const controller = new AbortController();
+    void api.request<unknown>("/api/areas", { signal: controller.signal })
+      .then(raw => {
+        if (!controller.signal.aborted) setAreas(parseAreaList(raw) ?? []);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setAreas([]);
+      });
+    return () => controller.abort();
+  }, [areas, enabled]);
+
+  const area = selection ?? savedArea;
+  return {
+    areas,
+    savedArea,
+    area,
+    setArea,
+    canSubmit: !!areas?.length && !!area.trim(),
+    retry() {
+      setAreas(null);
+    },
+  };
+}
+
+function AreaField({
+  areas,
+  savedArea,
+  area,
+  setArea,
+  retry,
+  locale = "vi",
+}: ReturnType<typeof useOutingArea> & { locale?: Locale }) {
+  const isEn = locale === "en";
+  const id = useId();
+  const loading = areas === null;
+  const unavailable = areas?.length === 0;
+  // Older outings may contain an area that predates the catalog.
+  const showSavedArea = !!savedArea && !areas?.some(option => option.name === savedArea);
+
+  return (
+    <div className={styles.areaField}>
+      <label htmlFor={id}>
+        {isEn ? "Area" : "Khu vực"}
+        <select id={id} name="area" required disabled={loading || unavailable}
+          aria-describedby={unavailable ? `${id}-error` : undefined}
+          value={loading || unavailable ? "" : area} onChange={event => setArea(event.target.value)}>
+          <option value="" disabled>
+            {loading
+              ? (isEn ? "Loading areas…" : "Đang tải khu vực…")
+              : (isEn ? "Select area" : "Chọn khu vực")}
+          </option>
+          {showSavedArea && <option value={savedArea}>{savedArea}</option>}
+          {areas?.map(option => <option key={option.id} value={option.name}>{option.name}</option>)}
+        </select>
+      </label>
+      {unavailable && (
+        <>
+          <p id={`${id}-error`} className={styles.error} role="alert">
+            {isEn ? "Could not load area list." : "Không tải được danh sách khu vực."}
+          </p>
+          <button className={styles.button} type="button" onClick={retry}>
+            {isEn ? "Retry" : "Thử lại"}
+          </button>
+        </>
+      )}
+    </div>
+  );
+}
+
 export function CriteriaFields({
+  area,
   initial,
   minimumSize = 2,
   suggestedSize = minimumSize,
@@ -72,6 +150,7 @@ export function CriteriaFields({
   onPurposeChange,
   locale = "vi",
 }: {
+  area: ReturnType<typeof useOutingArea>;
   initial?: OutingCriteria;
   minimumSize?: number;
   suggestedSize?: number;
@@ -105,16 +184,7 @@ export function CriteriaFields({
           />
         </label>
       )}
-      <label>
-        {isEn ? "Area" : "Khu vực"}
-        <input
-          name="area"
-          defaultValue={initial?.area}
-          maxLength={200}
-          placeholder={isEn ? "e.g. District 1" : "Ví dụ Quận 1"}
-          required
-        />
-      </label>
+      <AreaField {...area} locale={locale} />
       <label>
         {isEn ? "Meeting time" : "Thời gian gặp"}
         <input type="datetime-local" name="scheduledAt" defaultValue={initial ? localDateTime(initial.scheduledAt) : undefined} required />
@@ -137,19 +207,6 @@ export function CriteriaFields({
           placeholder={isEn ? "No limit" : "Không giới hạn"}
         />
       </label>
-      <fieldset className={styles.spanFull}>
-        <legend>{isEn ? "Required criteria" : "Điều kiện bắt buộc"}</legend>
-        <label className={styles.checkRow}>
-          <input type="checkbox" name="requireCapacity" defaultChecked={initial?.requireCapacity} />
-          <UsersRound size={16} aria-hidden="true" />{" "}
-          {isEn ? "Verified group capacity" : "Đã xác nhận đủ chỗ"}
-        </label>
-        <label className={styles.checkRow}>
-          <input type="checkbox" name="requireWheelchair" defaultChecked={initial?.requireWheelchair} />
-          <Accessibility size={16} aria-hidden="true" />{" "}
-          {isEn ? "Wheelchair accessible" : "Có lối vào cho xe lăn"}
-        </label>
-      </fieldset>
     </div>
   );
 }
@@ -171,8 +228,6 @@ export function CriteriaSummary({ criteria, locale = "vi" }: { criteria: OutingC
       <div><dt>{isEn ? "Time" : "Thời gian"}</dt><dd><time dateTime={criteria.scheduledAt}>{formatOutingDate(criteria.scheduledAt, locale)}</time></dd></div>
       <div><dt>{isEn ? "Expected size" : "Số người dự kiến"}</dt><dd>{criteria.expectedSize}</dd></div>
       <div><dt>{isEn ? "Budget per person" : "Ngân sách mỗi người"}</dt><dd>{budget}</dd></div>
-      <div><dt>{isEn ? "Capacity" : "Sức chứa"}</dt><dd>{criteria.requireCapacity ? (isEn ? "Confirmed capacity required" : "Phải xác nhận đủ chỗ") : (isEn ? "Flexible at venue" : "Có thể hỏi thêm tại quán")}</dd></div>
-      <div><dt>{isEn ? "Wheelchair access" : "Lối vào xe lăn"}</dt><dd>{criteria.requireWheelchair ? (isEn ? "Required" : "Bắt buộc có") : (isEn ? "Not required" : "Không yêu cầu")}</dd></div>
     </dl>
   );
 }

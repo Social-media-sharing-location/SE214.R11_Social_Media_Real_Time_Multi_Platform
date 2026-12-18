@@ -14,6 +14,9 @@ _NUMBER = re.compile(
     r"(?P<comma_grouped>\d{1,3}(?:,\d{3})+(?:\.\d+)?)(?!\d)|"
     r"\d+(?:[.,]\d+)?)"
 )
+_DISTANCE_TOLERANCE_METERS = 50
+# Matches "1,2 km" or "300m". Skips non-distance units.
+_DISTANCE = re.compile(rf"(?P<amount>{_NUMBER.pattern})\s*(?P<unit>km|m)\b", re.IGNORECASE)
 # Matches "sao" or "reviews". Skips "km".
 _SCORE_UNIT = r"(?:điểm|sao|lượt|rating|score|stars?|reviews?)"
 # Matches "24/7" and "rating 4/5". Skips "4/5 stars" so it stays a numeric claim.
@@ -127,10 +130,17 @@ def _numbers(text: str) -> set[Decimal]:
     return numbers
 
 
-def _check_prose(text: str, allowed: set[Decimal], place_names: re.Pattern[str]) -> bool:
+def _check_prose(text: str, allowed: set[Decimal], place_names: re.Pattern[str], distances: set[int] | None) -> bool:
     # Navigation, returned names and ordinary slash notation do not make numeric claims.
     prose = place_names.sub(" ", " ".join(BARE_URL.sub(" ", text).split()))
     prose = _SLASH_NOTATION.sub(lambda token: token[0] if token["score"] else " ", prose)
+    if distances is not None:
+        for match in _DISTANCE.finditer(prose):
+            meters = _parse_decimal(match["amount"]) * (1000 if match["unit"].lower() == "km" else 1)
+            # Payload distances are rounded to 50 m, so accept prose such as "1,3 km" for 1350 m.
+            if all(abs(meters - known) > _DISTANCE_TOLERANCE_METERS for known in distances):
+                return False
+        prose = _DISTANCE.sub(" ", prose)
     return _numbers(prose) <= allowed
 
 
@@ -171,13 +181,19 @@ def _filter_numbered_sentences(
     place_names: re.Pattern[str],
     mentions: list[re.Pattern[str]],
     allowed_for_place: list[set[Decimal]],
+    distances: dict[int | None, set[int]],
 ) -> str:
     body_start = line_body_start(line)
     kept = []
     for sentence in sentences(line[body_start:]):
         # Every segment must pass; one swapped fact drops the whole sentence, like any unverified number.
         if all(
-            _check_prose(text, allowed if index is None else allowed_for_place[index], place_names)
+            _check_prose(
+                text,
+                allowed if index is None else allowed_for_place[index],
+                place_names,
+                distances.get(index),
+            )
             for index, text in _segments(sentence, mentions)
         ):
             kept.append(sentence)
@@ -218,10 +234,12 @@ def grounded_answer(places: list[PlaceFacts]) -> str:
 
 
 def _place_facts(place: PlaceFacts) -> set[Decimal]:
-    """Numbers that identify one place: rating, review count and attribute averages."""
+    """Official ratings, visible friend review statistics and attribute averages for one place."""
     facts = {Decimal(place.review_count)}
     if place.rating is not None:
         facts.add(Decimal(str(place.rating)))
+    if place.friend_reviews is not None:
+        facts.update((Decimal(place.friend_reviews.count), Decimal(str(place.friend_reviews.average_rating))))
     for attribute in place.attributes:
         facts.update(_numbers(_format_average(attribute.average_score)))
     return facts
@@ -260,10 +278,16 @@ def verify_numbers(question: str, original_answer: str, places: list[PlaceFacts]
         allowed - (set().union(*facts[:i], *facts[i + 1 :]) - own - shared) for i, own in enumerate(facts)
     ]
     mentions = [_mention_pattern(place) for place in places]
+    nearby_distances = {place.distance_meters for place in places if place.distance_meters is not None}
+    distances: dict[int | None, set[int]] = {}
+    if nearby_distances:
+        distances[None] = nearby_distances
+        for index, place in enumerate(places):
+            distances[index] = {place.distance_meters} if place.distance_meters is not None else set()
     numbered_names = [clean_label(place.name) for place in places if _NUMBER.search(place.name)]
     place_names = place_name_pattern(numbered_names)
     lines = [
-        _filter_numbered_sentences(line, allowed, place_names, mentions, allowed_for_place)
+        _filter_numbered_sentences(line, allowed, place_names, mentions, allowed_for_place, distances)
         for line in original_answer.splitlines()
     ]
     answer = remove_empty_sections(lines)

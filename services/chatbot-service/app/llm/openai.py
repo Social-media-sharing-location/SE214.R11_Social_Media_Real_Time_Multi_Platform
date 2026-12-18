@@ -1,11 +1,12 @@
 """LLM · OpenAI Adapter · translate each chat step to and from Chat Completions."""
 
 import json
+from collections.abc import AsyncIterator
 from typing import Any
 
 import httpx
 
-from app.llm.base import Message, ProviderError, Reply, ToolCall, ToolSpec, Usage
+from app.llm.base import Message, ProviderError, Reply, StreamEvent, StreamState, ToolCall, ToolSpec, Usage
 from app.llm.http import request_json
 
 
@@ -34,6 +35,11 @@ class OpenAIChat:
         self._key = key
         self._model = model
 
+    async def stream(
+        self, messages: list[Message], tools: list[ToolSpec], state: StreamState
+    ) -> AsyncIterator[StreamEvent]:
+        yield await self.chat(messages, tools)
+
     async def chat(self, messages: list[Message], tools: list[ToolSpec]) -> Reply:
         body: dict[str, Any] = {
             "model": self._model,
@@ -56,13 +62,15 @@ class OpenAIChat:
             self._http, "https://api.openai.com/v1/chat/completions", {"Authorization": f"Bearer {self._key}"}, body
         )
         try:
-            message = data["choices"][0]["message"]
+            choice = data["choices"][0]
+            message = choice["message"]
             calls = tuple(
                 ToolCall(call["id"], call["function"]["name"], call["function"]["arguments"])
                 for call in message.get("tool_calls", [])
             )
             stats = data["usage"]
             usage = Usage(stats["prompt_tokens"], stats["completion_tokens"])
-            return Reply(self._model, Message("assistant", message.get("content") or "", calls), usage)
+            reason = "MAX_TOKENS" if choice.get("finish_reason") == "length" else choice.get("finish_reason")
+            return Reply(self._model, Message("assistant", message.get("content") or "", calls), usage, reason)
         except (AttributeError, IndexError, KeyError, TypeError, ValueError):
             raise ProviderError() from None

@@ -1,7 +1,8 @@
 /* API contract · event and place validation · check stream and storage inputs before rendering. */
 
 export type ChatbotHistoryEntry = { role: "user" | "assistant"; text: string };
-export type ChatbotRequest = { message: string; history: ChatbotHistoryEntry[] };
+export type ChatbotLocation = { latitude: number; longitude: number };
+export type ChatbotRequest = { message: string; history: ChatbotHistoryEntry[]; location?: ChatbotLocation };
 
 type Area = { id: string; name: string };
 type Attribute = { attributeId: string; name: string; averageScore: number };
@@ -20,6 +21,7 @@ export type ChatbotPlace = {
   priceLevel: string | null;
   attributes: Attribute[];
   aspects: Aspect[];
+  distanceMeters?: number;
 };
 
 type ItineraryCategory = "cafe" | "restaurant-food" | "fashion-store";
@@ -84,15 +86,19 @@ function isAspect(value: unknown): value is Aspect {
 function parsePlace(value: unknown): ChatbotPlace | null {
   if (!isRecord(value)) return null;
   const { placeId, name, link, rating, reviewCount, categoryId = null, address = null, area = null,
-    priceLevel = null, attributes, aspects } = value;
+    priceLevel = null, attributes, aspects, distanceMeters } = value;
   if (typeof placeId !== "string" || typeof name !== "string" || typeof link !== "string" ||
       link !== `/places/${placeId}` || !isPlaceHref(link) || (rating !== null && !isRating(rating)) ||
       !isCount(reviewCount) || !isNullableString(categoryId) || !isNullableString(address) ||
       (area !== null && !isArea(area)) || !isNullableString(priceLevel) ||
+      (distanceMeters !== undefined && !isCount(distanceMeters)) ||
       !Array.isArray(attributes) || !attributes.every(isAttribute) || !Array.isArray(aspects) || !aspects.every(isAspect)) {
     return null;
   }
-  return { placeId, name, link, rating, reviewCount, categoryId, address, area, priceLevel, attributes, aspects };
+  return {
+    placeId, name, link, rating, reviewCount, categoryId, address, area, priceLevel, attributes, aspects,
+    ...(distanceMeters === undefined ? {} : { distanceMeters }),
+  };
 }
 
 export function parseChatbotPlaces(value: unknown): ChatbotPlace[] | null {
@@ -180,6 +186,11 @@ export function parseChatbotEvent(type: string, value: unknown): ChatbotEvent | 
 
 export function mergePlaces(current: ChatbotPlace[], incoming: ChatbotPlace[]): ChatbotPlace[] {
   const places = new Map(current.map(place => [place.placeId, place]));
-  for (const place of incoming) places.set(place.placeId, place);
-  return [...places.values()];
+  for (const place of incoming) {
+    const distanceMeters = place.distanceMeters ?? places.get(place.placeId)?.distanceMeters;
+    places.set(place.placeId, distanceMeters === undefined ? place : { ...place, distanceMeters });
+  }
+  return [...places.values()].sort((a, b) =>
+    (a.distanceMeters ?? Number.MAX_SAFE_INTEGER) - (b.distanceMeters ?? Number.MAX_SAFE_INTEGER),
+  );
 }

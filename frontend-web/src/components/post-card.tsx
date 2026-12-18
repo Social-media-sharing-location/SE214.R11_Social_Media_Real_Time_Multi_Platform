@@ -214,10 +214,12 @@ function PostVideo({
 
 function PostCardImpl({
   post,
+  inFeed = false,
   isActive = false,
   onFocusPlace,
 }: {
   post: Post;
+  inFeed?: boolean;
   isActive?: boolean;
   onFocusPlace?: (placeId: string | null) => void;
 }) {
@@ -908,9 +910,17 @@ function PostCardImpl({
         : post.audience;
 
   const isFanpagePost = Boolean(fanpageId);
+  const authorName = own ? self.name : post.author;
   const authorDisplayName = isFanpagePost
-    ? fanpageProfile?.name || post.author || "Fanpage"
-    : (own ? self.name : post.author) || person?.name || (locale === "en" ? "User" : "Người dùng");
+    ? fanpageProfile?.name || (post.author !== post.authorId && post.author) || "Fanpage"
+    : (authorName !== post.authorId && authorName)
+      || (person?.name !== post.authorId && person?.name)
+      || t("post.unknownAuthor");
+  const recommendationLabel = !inFeed ? null
+    : post.recommendationReason === "TASTE" ? t("feed.recommendationTaste")
+      : post.recommendationReason === "FRIEND_RATED" && (post.authorScore === 4 || post.authorScore === 5)
+        ? t("feed.recommendationFriend", { score: post.authorScore })
+        : null;
   const authorAvatarSrc = isFanpagePost
     ? resolveAvatarSrc(fanpageProfile?.avatarUrl, authorDisplayName)
     : resolveAvatarSrc(person?.avatar ?? (post as { avatar?: string }).avatar, authorDisplayName);
@@ -1015,6 +1025,11 @@ function PostCardImpl({
                 {post.time}
                 {audienceLabel ? ` · ${audienceLabel}` : ""}
               </Link>
+              {recommendationLabel && (
+                <span className="block text-xs font-medium" data-testid="feed-recommendation-reason">
+                  {recommendationLabel}
+                </span>
+              )}
             </div>
           </div>
 

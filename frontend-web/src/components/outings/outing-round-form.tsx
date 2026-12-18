@@ -3,7 +3,7 @@ import { useState, type FormEvent } from "react";
 import type { Locale } from "@/lib/i18n";
 import { outingsApi } from "@/lib/outings-api";
 import type { Outing, OutingCriteria, VotingRule } from "@/lib/outings-contract";
-import { CriteriaFields, initialPurpose, readCriteria } from "./outing-criteria";
+import { CriteriaFields, initialPurpose, readCriteria, useOutingArea } from "./outing-criteria";
 import type { MutateOuting } from "./use-outing";
 import styles from "./outings.module.css";
 
@@ -24,10 +24,12 @@ export function OutingRoundForm({
   const [purpose, setPurpose] = useState(initialPurpose(outing.criteria));
   const [formError, setFormError] = useState("");
   const ready = outing.joinedCount >= 2;
+  const area = useOutingArea(outing.criteria.area, ready && expanded);
   const nextRound = outing.round !== null && outing.round !== undefined;
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (busy || !area.canSubmit) return;
     setFormError("");
     const data = new FormData(event.currentTarget);
     let criteria: OutingCriteria;
@@ -93,6 +95,7 @@ export function OutingRoundForm({
           <fieldset disabled={busy}>
             <legend>{isEn ? "Round criteria" : "Tiêu chí của lượt"}</legend>
             <CriteriaFields
+              area={area}
               initial={outing.criteria}
               minimumSize={outing.joinedCount}
               purpose={purpose}
@@ -129,7 +132,7 @@ export function OutingRoundForm({
           </fieldset>
           {formError && <p className={styles.error} role="alert">{formError}</p>}
           <div className={styles.actions}>
-            <button className={styles.primary} disabled={busy} type="submit">
+            <button className={styles.primary} disabled={busy || !area.canSubmit} type="submit">
               <Vote size={16} aria-hidden="true" />{" "}
               {busy
                 ? (isEn ? "Finding places…" : "Đang tìm quán…")
@@ -137,7 +140,15 @@ export function OutingRoundForm({
                   ? (isEn ? "Open new voting round" : "Mở lượt bình chọn mới")
                   : (isEn ? "Find places & open voting" : "Tìm quán và mở bình chọn")}
             </button>
-            <button className={styles.textButton} type="button" disabled={busy} onClick={() => setExpanded(false)}>
+            <button
+              className={styles.textButton}
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                area.setArea(null);
+                setExpanded(false);
+              }}
+            >
               {isEn ? "Cancel" : "Hủy"}
             </button>
           </div>

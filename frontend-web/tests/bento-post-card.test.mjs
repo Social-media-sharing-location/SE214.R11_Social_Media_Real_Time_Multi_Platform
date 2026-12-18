@@ -10,7 +10,7 @@ import * as placeContract from '../src/lib/place-contract.ts';
 import * as postContract from '../src/lib/place-post-contract.ts';
 import * as savedContract from '../src/lib/saved-contract.ts';
 
-function renderPostCard({ post, locale = 'vi', openComments = false, placesById = {} }) {
+function renderPostCard({ post, locale = 'vi', openComments = false, placesById = {}, inFeed = false, people }) {
   const slots = [], effects = [];
   let cursor = 0, nodes = [];
   let focusedPlace = null;
@@ -26,7 +26,7 @@ function renderPostCard({ post, locale = 'vi', openComments = false, placesById 
     },
   };
   const social = {
-    people: [{ id: 'user-1', name: 'Nguyễn Thiên Sơn', avatar: 'a.png', bio: '', location: '' }],
+    people: people ?? [{ id: 'user-1', name: 'Nguyễn Thiên Sơn', avatar: 'a.png', bio: '', location: '' }],
     self: { id: 'viewer-1', name: 'Viewer', avatar: 'v.png', bio: '', location: '' },
     placesById,
     locale, setLocale() {},
@@ -80,7 +80,7 @@ function renderPostCard({ post, locale = 'vi', openComments = false, placesById 
   function flatten(tree) { return Array.isArray(tree) ? tree.flatMap(flatten) : tree && typeof tree === 'object' ? [tree, ...flatten(tree.props?.children)] : []; }
   const render = () => {
     cursor = 0;
-    nodes = flatten(exports.PostCard({ post }));
+    nodes = flatten(exports.PostCard({ post, inFeed }));
     for (const run of effects.splice(0)) run();
     return nodes;
   };
@@ -104,6 +104,30 @@ const sampleShare = {
   likes: 3, comments: [], audience: 'Public', own: true, postType: 'SHARE', placeId: 'place-1',
   publishStatus: 'PUBLISHED', version: 1, location: 'Cà phê Góc Sân',
 };
+
+test('feed recommendation labels are localized and an unresolved author ID stays out of visible text', () => {
+  const authorId = '72f613ab-4431-46f3-9913-49fcc38eaaed';
+  const dto = { id: sampleReview.id, authorId, authorScore: 5, recommendationReason: 'TASTE' };
+  const post = adapters.toPost(dto, [], 'viewer-1');
+  const label = nodes => nodes.find(n => n.props?.['data-testid'] === 'feed-recommendation-reason')?.props?.children;
+  for (const [locale, taste, friend] of [
+    ['vi', 'Hợp gu của bạn', 'Bạn bè đánh giá 5★'],
+    ['en', 'Matches your taste', 'Rated 5★ by a friend'],
+  ]) {
+    const { nodes } = renderPostCard({ post, locale, inFeed: true });
+    assert.equal(label(nodes), taste);
+    assert.equal(label(renderPostCard({ post: { ...post, recommendationReason: 'FRIEND_RATED' }, locale, inFeed: true }).nodes), friend);
+    assert.ok(nodes.some(n => n.props?.className?.includes?.('author-name') && n.props.children !== authorId));
+  }
+  assert.equal(label(renderPostCard({ post }).nodes), undefined);
+  assert.equal(label(renderPostCard({ post: { ...post, recommendationReason: 'UNKNOWN' }, inFeed: true }).nodes), undefined);
+  assert.equal(label(renderPostCard({ post: { ...post, recommendationReason: undefined }, inFeed: true }).nodes), undefined);
+
+  const people = [adapters.toPerson({ id: authorId, fullName: 'Lan', avatarUrl: '/lan.png' })];
+  const { nodes } = renderPostCard({ post: adapters.toPost(dto, people, 'viewer-1'), people, inFeed: true });
+  assert.ok(nodes.some(n => n.props?.className?.includes?.('author-name') && n.props.children === 'Lan'));
+  assert.ok(nodes.some(n => n.type === 'img' && n.props?.src === '/lan.png'));
+});
 
 test('REVIEW post renders SVG score ring gauge without legacy pastel theme classes', () => {
   const { nodes } = renderPostCard({ post: sampleReview });

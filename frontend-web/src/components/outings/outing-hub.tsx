@@ -8,7 +8,7 @@ import { useSocial } from "@/components/social-provider";
 import type { Locale } from "@/lib/i18n";
 import { outingsApi } from "@/lib/outings-api";
 import { outingHref, type Outing } from "@/lib/outings-contract";
-import { CriteriaFields, formatOutingDate, purposeLabel, readCriteria } from "./outing-criteria";
+import { CriteriaFields, formatOutingDate, purposeLabel, readCriteria, useOutingArea } from "./outing-criteria";
 import { errorMessage, LoadingPanel } from "./outing-shared";
 import styles from "./outings.module.css";
 
@@ -105,6 +105,7 @@ function NewOutingForm({ locale }: { locale: Locale }) {
   const [purpose, setPurpose] = useState("chill");
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState("");
+  const area = useOutingArea();
   const running = useRef(false);
   const friendIds = new Set(friends);
   const allFriends = people.filter(person => friendIds.has(person.id));
@@ -113,7 +114,7 @@ function NewOutingForm({ locale }: { locale: Locale }) {
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (running.current) return;
+    if (running.current || !area.canSubmit) return;
     setFormError("");
     if (activeSelected.length === 0) {
       setFormError(isEn ? "Please select at least one friend." : "Hãy chọn ít nhất một người bạn.");
@@ -187,10 +188,10 @@ function NewOutingForm({ locale }: { locale: Locale }) {
         </fieldset>
         <fieldset disabled={saving}>
           <legend>{isEn ? "Outing details" : "Thông tin cuộc hẹn"}</legend>
-          <CriteriaFields suggestedSize={activeSelected.length + 1} purpose={purpose} onPurposeChange={setPurpose} locale={locale} />
+          <CriteriaFields area={area} suggestedSize={activeSelected.length + 1} purpose={purpose} onPurposeChange={setPurpose} locale={locale} />
         </fieldset>
         {formError && <p className={styles.error} role="alert">{formError}</p>}
-        <button className={styles.primary} type="submit" disabled={saving || allFriends.length === 0}>
+        <button className={styles.primary} type="submit" disabled={saving || !area.canSubmit || allFriends.length === 0}>
           {saving
             ? (isEn ? "Sending invites…" : "Đang gửi lời mời…")
             : (isEn ? "Create & send invites" : "Tạo và gửi lời mời")}

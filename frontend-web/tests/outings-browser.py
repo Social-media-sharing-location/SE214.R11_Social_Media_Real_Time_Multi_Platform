@@ -108,7 +108,13 @@ async def run():
         checkbox = "section[aria-labelledby='new-outing'] input[type=checkbox]"
         await poll(owner, f"!!document.querySelector({json.dumps(checkbox)})", "friend lookup")
         await click(owner, checkbox)
-        await fill(owner, "input[name=area]", "Thủ Đức")
+        await poll(owner, """!!document.querySelector('select[name=area]:not(:disabled) option[value="TP. Thủ Đức"]')""",
+                   "area catalog ready")
+        await owner.evaluate("""(() => {
+            const select = document.querySelector('select[name=area]');
+            select.value = 'TP. Thủ Đức';
+            select.dispatchEvent(new Event('change', { bubbles: true }));
+        })()""")
         date = "input[name=scheduledAt]"
         await owner.send("DOM.focus", {"nodeId": await node_id(owner, date)})
         for char in "12312030":
@@ -118,6 +124,7 @@ async def run():
             await key(owner, char, char)
         await key(owner, "p", "p")
         assert await owner.evaluate(f"document.querySelector({json.dumps(date)}).validity.valid"), "complete date and time"
+        await measure(owner, 390, 844)
         await measure(owner, 768, 960)
         await measure(owner, 1024, 900)
         await measure(owner, 1440, 900)
@@ -134,6 +141,10 @@ async def run():
         await click(owner, "button:has(svg.lucide-refresh-cw)")
         await body_contains(owner, "Xem tiêu chí và chọn luật")
         await click(owner, "section[aria-labelledby='open-round-title'] button")
+        await poll(owner, """document.querySelector('select[name=area]:not(:disabled)')?.value === 'TP. Thủ Đức'""",
+                   "saved area selected")
+        await measure(owner, 390, 844)
+        await measure(owner, 1440, 900)
         await click(owner, "section[aria-labelledby='open-round-title'] button[type=submit]")
         await body_contains(owner, "1/2 người tham gia")
         await click(owner, "section[aria-labelledby='ballot-title'] article input[type=checkbox]")

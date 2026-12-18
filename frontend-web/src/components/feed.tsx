@@ -259,6 +259,7 @@ export function Feed() {
               >
                 <PostCard
                   post={post}
+                  inFeed
                   isActive={Boolean(post.placeId && post.placeId === activePlaceId)}
                   onFocusPlace={setActivePlaceId}
                 />
