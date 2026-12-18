@@ -4,7 +4,6 @@ import pytest
 
 from app.llm.fake import FakeChat
 from app.safety.guardrails import is_vietnamese
-from app.safety.numbers import verify_numbers
 from app.tools.search_places import _area_key
 from tests.helpers import answer, final_text, tool, turn
 
@@ -57,26 +56,18 @@ def test_attribution_follows_question(app_client, question, expected):
 
 
 @pytest.mark.parametrize(
-    ("question", "calculation", "invented", "expected"),
+    ("question", "calculation"),
     [
-        ("5x5 bằng mấy và gợi ý quán cà phê quận 3", "5 x 5 = 25.", "Rating 25.", "5 x 5 = 25."),
-        ("5x5 bằng mấy và gợi ý quán cà phê quận 3", "", "Rating 25.", "Kết quả: 25"),
-        (
-            "chia đều 350k cho 4 người thì mỗi người bao nhiêu",
-            "Mỗi người trả 87.500 đồng.",
-            "87.500 lượt đánh giá.",
-            "Mỗi người trả 87.500 đồng.",
-        ),
-        ("350k/4", "", "87.500 lượt đánh giá.", "87.500"),
-        ("5 X 5 = ?", "", "Quán cách 25 km.", "Kết quả: 25"),
+        ("5x5 bằng mấy và gợi ý quán cà phê quận 3", "5 x 5 = 25."),
+        ("chia 350k cho 4 người rồi gợi ý quán", "Mỗi người trả 87.500 đồng."),
     ],
 )
-def test_question_arithmetic_with_places(app_client, question, calculation, invented, expected):
-    model = FakeChat([tool("my_recommendations", {}), answer(f"{calculation}\n{invented}\n[Lá](/places/cafe-b).")])
+def test_a_calculation_next_to_a_place_question_is_dropped(app_client, question, calculation):
+    # The prompt already forbids it; the number filter is the second line when the model answers anyway.
+    model = FakeChat([tool("my_recommendations", {}), answer(f"{calculation}\n[Lá](/places/cafe-b) yên tĩnh.")])
     with app_client(model) as client:
         text = final_text(turn(client, question))
-    assert expected in text
-    assert invented not in text
+    assert calculation not in text
     assert "[Lá](/places/cafe-b)" in text
 
 
@@ -175,20 +166,6 @@ def test_english_turn_gets_an_english_instruction_last(app_client):
             turn(client, question)
         system = model.requests[0][0][0].text
         assert system.endswith("Keep place names and addresses as they are.") is english
-
-
-@pytest.mark.parametrize(
-    ("question", "claim", "kept"),
-    [
-        ("đi 3 người hết 420k chia ra mỗi đứa nhiêu", "Mỗi người 140.000 đồng.", True),
-        ("đi 3 người hết 420k chia ra mỗi đứa nhiêu", "Mỗi người 155.000 đồng.", False),
-        ("đi 3 người hết 420k chia ra mỗi đứa nhiêu", "Mỗi người 140k nhé.", True),
-        ("quán nào ngon", "Quán có 140 món.", False),
-    ],
-)
-def test_sums_asked_in_words_are_grounded_without_places(question, claim, kept):
-    text, _ = verify_numbers(question, claim, [])
-    assert (claim in text) is kept
 
 
 def test_english_district_names_resolve():

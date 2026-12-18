@@ -341,6 +341,17 @@ def _matches_off_topic(text: str) -> bool:
     )
 
 
+# A message that is only a calculation ("5 x 5 = ?", "100/4 bằng mấy"). The whole message must match, so place
+# questions that contain numbers ("Quán 24/7 thế nào", "quán dưới 50k cho 2 người") are never caught.
+_NUMBER_TERM = r"[+-]?\d+(?:[.,]\d+)*k?"
+_OPERATOR = r"(?:[-+*/:x^\u00d7\u00f7\u2212]|cong|tru|nhan|chia|plus|minus|times|divided by)"
+_CALCULATION = re.compile(
+    r"(?:(?:hay|tinh|giup|gium|minh|toi|cho|hoi|biet|ket qua|cua|phep tinh|what|is|s|whats|calculate|how much)\W+)*"
+    rf"{_NUMBER_TERM}(?:\s*{_OPERATOR}\s*{_NUMBER_TERM})+"
+    r"(?:[\s=?!.,]|bang|may|bao nhieu|la|nhieu|equals?|vay|the|nhi|ha|a)*"
+)
+
+
 def check_input_guardrail(question: str) -> str | None:
     """Return a safe 1-sentence refusal if the prompt is a jailbreak or off-topic request."""
     if _matches_jailbreak(question):
@@ -348,7 +359,7 @@ def check_input_guardrail(question: str) -> str | None:
     for payload in _decoded_base64_payloads(question):
         if _matches_jailbreak(payload) or _matches_off_topic(payload):
             return refusal_message(question)
-    if _matches_off_topic(question):
+    if _matches_off_topic(question) or _CALCULATION.fullmatch(_fold(question)):
         return refusal_message(question)
     return None
 

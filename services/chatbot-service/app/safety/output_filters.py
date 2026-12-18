@@ -7,7 +7,7 @@ from app.safety.attribution import review_attribution
 from app.safety.chain import Handler
 from app.safety.guardrails import check_output_guardrail, is_vietnamese
 from app.safety.links import clean_label, clean_links, linked_paths, place_name_pattern, place_reference
-from app.safety.numbers import grounded_answer, missing_calculations, question_arithmetic_results, verify_numbers
+from app.safety.numbers import grounded_answer, verify_numbers
 from app.safety.text import fold, remaining_follow_up, visible_prose
 from app.tools.base import PlaceFacts, ToolResult
 
@@ -57,10 +57,9 @@ class GroundedNumbers(Handler[Output]):
             return
         places = context.places
         vietnamese = is_vietnamese(context.question)
-        arithmetic = question_arithmetic_results(context.question)
-        answer, lost_context = verify_numbers(context.question, context.answer, places, arithmetic)
+        answer, lost_context = verify_numbers(context.question, context.answer, places)
         has_prose = any(char.isalnum() for char in answer)
-        if has_prose and (not lost_context or arithmetic or _reports_no_match(answer)):
+        if has_prose and (not lost_context or _reports_no_match(answer)):
             context.answer = answer
         else:
             comparison = next(
@@ -69,15 +68,9 @@ class GroundedNumbers(Handler[Output]):
             no_match = _reports_no_match(context.answer)
             fallback_places = [] if no_match else comparison or places[:6]
             context.stable_answer = ""
-            context.answer = ""
-            if fallback_places or no_match or not arithmetic:
-                context.answer = grounded_answer(fallback_places, vietnamese=vietnamese)
+            context.answer = grounded_answer(fallback_places, vietnamese=vietnamese)
             if lost_context and (follow_up := remaining_follow_up(answer)):
                 context.answer += "\n\n" + follow_up
-        if calculation := missing_calculations(context.answer, places, arithmetic, vietnamese=vietnamese):
-            if context.stable_answer is None:
-                context.stable_answer = context.answer
-            context.answer = "\n\n".join(filter(None, (context.answer, calculation)))
 
 
 class PlaceMentions(Handler[Output]):

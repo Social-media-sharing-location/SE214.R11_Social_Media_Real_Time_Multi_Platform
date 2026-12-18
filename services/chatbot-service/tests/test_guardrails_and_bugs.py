@@ -267,25 +267,43 @@ def test_output_guardrail_preserves_safe_place_answers(question, model_answer):
 
 
 @pytest.mark.parametrize(
-    ("question", "model_answer", "expected"),
+    "question",
     [
-        ("5 X 5 = ?", "5 \u00d7 5 = 25.", "5 \u00d7 5 = 25."),
-        ("12 + 8 bằng mấy?", "20", "20"),
-        ("100 / 4 = ?", "25", "25"),
-        ("100/4 = ?", "25", "25"),
-        ("5/2 = ?", "2.5", "2.5"),
-        ("10-3 = ?", "7", "7"),
-        ("-5 + 3 = ?", "-2", "-2"),
-        ("1.000 + 2.000 = ?", "3.000", "3.000"),
-        ("2 + 3 + 4 = ?", "9", "9"),
-        ("2 + 3 * 4 = ?", "14", "14"),
+        "5 X 5 = ?",
+        "5 x 5 bằng mấy",
+        "12 + 8 bằng mấy?",
+        "100/4 = ?",
+        "10-3 = ?",
+        "-5 + 3 = ?",
+        "1.000 + 2.000 = ?",
+        "2 + 3 * 4 = ?",
+        "350k/4",
+        "tính giúp mình 12 nhân 3",
+        "what is 5 x 5?",
     ],
 )
-def test_short_arithmetic_questions_pass_numeric_grounding(app_client, question, model_answer, expected):
-    model = FakeChat([answer(model_answer)])
+def test_calculations_are_out_of_scope_and_never_reach_the_model(app_client, question):
+    model = FakeChat([answer("25")])
     with app_client(model) as client:
-        events = turn(client, question)
-    assert final_text(events) == expected
+        text = final_text(turn(client, question))
+    assert text in (REFUSAL_VI, REFUSAL_EN)
+    assert not model.requests
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Quán 24/7 QA thế nào",
+        "quán nào dưới 50k cho 2 người",
+        "5x5 bằng mấy và gợi ý quán cà phê quận 3",
+        "đặt bàn 4 - 5 người ở quận 1",
+        "mở cửa 7-22h không",
+        "quận 1",
+        "2",
+    ],
+)
+def test_place_questions_with_numbers_are_not_taken_for_calculations(question):
+    assert check_input_guardrail(question) is None
 
 
 # ---------- #206: distinct error codes + preserving places on mid-stream failure ----------
