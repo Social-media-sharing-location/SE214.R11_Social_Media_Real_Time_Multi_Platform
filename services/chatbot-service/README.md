@@ -83,14 +83,21 @@ Modules can import peers and lower layers, including shared modules.
 | `place_details` | Read verified facts and caller-visible reviews for one place. |
 | `my_recommendations` | Read the caller's personalized recommendations. |
 | `compare_places` | Compare two to four places using verified facts. |
-| `plan_itinerary` | Rank catalog places for two to four activities in one area and propose an outing. |
+| `plan_itinerary` | Rank catalog places and offer up to three routes in one known area. |
 
-The itinerary keeps the requested activity order by default. It offers a
-second order when the same stops can save at least 1 km or 20% of the total
-haversine distance. Missing stops have `place: null`, and distances connect
-consecutive found stops. A route with fewer than two found stops has
-`mapsUrl: null`. Directions URLs use only catalog coordinates and appear
-in the structured event. [Google Maps URL format](https://developers.google.com/maps/documentation/urls/get-started#directions-action)
+The tool accepts `areaId` and zero to four ordered `stops` with an `activity`,
+`categoryId`, `named` flag and optional `time` in `HH:MM`. It accepts
+`unsupported` and `leftOut` labels and an optional `budgetPerPerson` in VND for
+the outing. The planner suggests missing categories from cafés, restaurants
+and fashion stores. Repetition is allowed only for explicitly named stops.
+
+Each stop has up to five public catalog choices. Options keep the stop order
+and prioritize fit and distance (`taste`, or `rated` for cold start), shortest
+distance (`nearby`), or venue variety (`fresh`). Each option has distinct
+venues and a null slot for each unavailable stop. Fewer than two available
+stops yield an empty options array. The UI can use the public venue coordinates
+to compute directions as stops change. A successful standalone itinerary tool
+call sends the event and a server-written answer before `done`.
 
 ### Events
 
@@ -98,7 +105,7 @@ in the structured event. [Google Maps URL format](https://developers.google.com/
 | --- | --- |
 | `status` | `message` |
 | `places`, `comparison` | `places` with place IDs, names, links, ratings, review counts, official attributes and AI aspects |
-| `itinerary` | `stops` (each with `activity`, `categoryId` and place facts or `place: null`), `legKm`, `totalKm`, `mapsUrl`, and optional `alternative` with the same route fields |
+| `itinerary` | `areaName`, `stops` (each with `activity`, `categoryId`, `suggested`, nullable `time` and `choices` with place facts, `latitude` and `longitude`), `options` (each with `kind` and `placeIds`), `notes` (each with `code` and `items`) |
 | `delta` | `text` |
 | `done` | `usage.promptTokens`, `usage.completionTokens`, `usage.totalTokens` |
 | `error` | `code` such as `AI_NOT_CONFIGURED`, `QUOTA_EXCEEDED`, `AI_UNAVAILABLE`, `INVALID_MESSAGE` or `TURN_IN_PROGRESS` |
@@ -108,6 +115,9 @@ the validated answer deltas as plain text and turn the verified
 `/places/{id}` paths into links. Treat all user and API text as text on
 rendering. API validation and missing authentication use the normal HTTP
 response codes. The completed stream ends with either `done` or `error`.
+
+Itinerary note codes are `UNSUPPORTED_ACTIVITY`, `LEFT_OUT`, `BUDGET_NOT_MET`
+and `NO_PLACE`. Their `items` are activity labels.
 
 ## Verify
 

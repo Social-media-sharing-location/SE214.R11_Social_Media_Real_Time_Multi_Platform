@@ -1,70 +1,39 @@
-from itertools import permutations
-
-import pytest
-
-from app.tools.itinerary_route import Candidate, best_choices, leg_distances, shortest_alternative
+from app.tools.itinerary_route import Candidate, Option, route_options
 
 
-def test_selection_balances_personal_rank_and_distance():
+def test_fit_nearby_and_fresh_use_distinct_strategies():
+    groups = [
+        [Candidate((0, 0), 0, "taste"), Candidate((0, 0.01), 1, "near"), Candidate((0, 0.02), 2, "fresh")],
+        [Candidate((0, 0.01), 0, "food")],
+        [Candidate((0, 0.02), 0, "shop")],
+    ]
+
+    assert route_options(groups) == [
+        Option("taste", ("taste", "food", "shop")),
+        Option("nearby", ("near", "food", "shop")),
+        Option("fresh", ("fresh", "food", "shop")),
+    ]
+    assert route_options(groups, cold_start=True)[0].kind == "rated"
+
+
+def test_distance_can_outweigh_a_rank_and_nearby_breaks_ties_by_fit():
     start = Candidate((0, 0), 0, "start")
     far = Candidate((0, 0.02), 0, "far")
-    near = Candidate((0, 0.001), 0, "near")
-    assert best_choices([[start], [far, near]]) == (start, near)
-    lesser_fit = Candidate(near.coordinates, 1, "near")
-    better_fit = Candidate((0, 0.01), 0, "better")
-    assert best_choices([[start], [lesser_fit, better_fit]]) == (start, better_fit)
+    near = Candidate((0, 0.001), 2, "near")
+    better_fit = Candidate((0, -0.001), 1, "better-fit")
+    assert route_options([[start], [near, far, better_fit]]) == [
+        Option("taste", ("start", "better-fit")),
+        Option("fresh", ("start", "far")),
+    ]
 
 
-def test_selection_prefers_distinct_places_for_repeated_categories():
+def test_duplicate_venue_sets_are_dropped_and_empty_slots_are_retained():
     first = Candidate((0, 0), 0, "first-cafe")
     second = Candidate((0, 0.02), 1, "second-cafe")
-
-    choices = best_choices([[first, second], [first, second]])
-
-    assert {choice.place_id for choice in choices} == {"first-cafe", "second-cafe"}
-
-
-def test_selection_allows_repeated_places_when_options_are_limited():
-    only_cafe = Candidate((0, 0), 0, "only-cafe")
-
-    assert best_choices([[only_cafe], [only_cafe]]) == (only_cafe, only_cafe)
-    assert best_choices([[], []]) == ()
-
-
-@pytest.mark.parametrize(
-    ("positions", "offered"),
-    [
-        ((0, 0.01, 0.009), False),
-        ((0, 0.01, 0.005), True),  # Over 20%, under 1 km
-        ((0, 0.1, 0.09), True),  # Over 1 km, under 20%
-        ((0, 0.01, 0.01), False),
-    ],
-)
-def test_alternative_threshold(positions, offered):
-    assert (shortest_alternative(tuple((0, lng) for lng in positions)) is not None) == offered
-
-
-@pytest.mark.parametrize(
-    ("longitudes", "original_km", "shortest_km", "offered"),
-    [
-        pytest.param((0, 0.036, 0.018), 6.00, 4.00, True, id="suggest-reorder"),
-        pytest.param((0, 0.0855, 0.081), 10.01, 9.51, False, id="keep-original"),
-    ],
-)
-def test_alternative_threshold_docstring_examples(longitudes, original_km, shortest_km, offered):
-    points = tuple((0, lng) for lng in longitudes)
-    shortest_path = tuple(sorted(points))
-
-    assert sum(leg_distances(points)) == pytest.approx(original_km, abs=0.005)
-    assert sum(leg_distances(shortest_path)) == pytest.approx(shortest_km, abs=0.005)
-    assert (shortest_alternative(points) is not None) == offered
-
-
-def test_alternative_is_the_shortest_open_path_and_default_can_be_optimal():
-    points = ((0, 0), (0, 0.06), (0, 0.02), (0, 0.04))
-    order = shortest_alternative(points)
-    assert order is not None
-    shortest = tuple(points[index] for index in order)
-    assert sum(leg_distances(shortest)) == pytest.approx(min(sum(leg_distances(path)) for path in permutations(points)))
-    assert shortest_alternative(shortest) is None
-    assert shortest_alternative(((0, 0), (0, 0), (0, 0))) is None
+    choices = [first, second]
+    options = route_options([choices, [], list(reversed(choices))])
+    assert len(options) == 1
+    assert set(options[0].place_ids) == {"first-cafe", None, "second-cafe"}
+    assert options[0].place_ids[1] is None
+    assert route_options([[first], [first]]) == []
+    assert route_options([[first], [], []]) == []

@@ -80,6 +80,7 @@ class ToolContext:
     caller: str
     # NFR-06 / NFR-15: per-turn location stays outside Command arguments, results and model messages.
     location: Coordinates | None = field(default=None, repr=False)
+    vietnamese: bool = True
 
 
 class Command[A: Arguments]:

@@ -6,7 +6,7 @@ from typing import Any
 
 from pydantic import Field
 
-from app.clients.models import CategoryId, Identifier, Place, Rating
+from app.clients.models import Area, CategoryId, Identifier, Place, Rating
 from app.clients.post_service import PostService
 from app.tools.base import Arguments, Command, PlaceFacts, ToolContext, ToolResult
 from app.tools.itinerary_route import Coordinates, haversine_km
@@ -34,10 +34,10 @@ def _area_key(value: str) -> str:
     return _AREA_PREFIX.sub("", words)
 
 
-async def resolve_area(post: PostService, caller: str, value: str) -> str | None:
+async def resolve_area(post: PostService, caller: str, value: str) -> Area | None:
     wanted = _area_key(value)
     matches = [
-        area.id for area in await post.areas(caller) if value.casefold() == area.id or wanted == _area_key(area.name)
+        area for area in await post.areas(caller) if value.casefold() == area.id or wanted == _area_key(area.name)
     ]
     return matches[0] if len(matches) == 1 else None
 
@@ -74,10 +74,10 @@ class SearchPlaces(Command[SearchArguments]):
             by_alias=True, exclude={"area_id", "attribute_ids", "near_me", "radius_meters"}, exclude_none=True
         )
         if arguments.area_id:
-            area_id = await resolve_area(self._post, caller, arguments.area_id)
-            if area_id is None:
+            area = await resolve_area(self._post, caller, arguments.area_id)
+            if area is None:
                 return ToolResult(error="UNKNOWN_OR_AMBIGUOUS_AREA")
-            params["areaIds"] = area_id
+            params["areaIds"] = area.id
         if arguments.attribute_ids:
             params["attributeIds"] = ",".join(arguments.attribute_ids)
         if arguments.near_me and context.location is not None:

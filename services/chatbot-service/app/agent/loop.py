@@ -1,9 +1,9 @@
 """Agent · orchestration · run one bounded place-discovery turn.
 
-Bước 1 Assemble server instructions, sanitized history and the new question.
-Bước 2 Check the budget and ask the chat Strategy to answer or pick tools.
-Bước 3 Execute validated Commands, emit structured results and append tool-result messages.
-Bước 4 Validate answer blocks through the output chain before sending them to the SSE route.
+Bước 1: Check the question and assemble the system instructions and history.
+Bước 2: Check the budget, call the model and validate its streamed prose.
+Bước 3: Execute validated Commands and emit structured results.
+Bước 4: Complete a standalone itinerary or pass tool results back to the model.
 """
 
 import asyncio
@@ -15,6 +15,7 @@ from dataclasses import replace
 from anyio import CancelScope
 
 from app.agent.events import ProgressEvent
+from app.agent.itinerary_answer import itinerary_answer
 from app.agent.prompts import system_prompt
 from app.llm.base import ChatModel, Message, ProviderError, Reply, StreamState, ToolCall
 from app.quota.budget import TurnBudget
@@ -23,6 +24,7 @@ from app.safety.guardrails import check_input_guardrail, is_vietnamese
 from app.safety.output_filters import Output
 from app.safety.streaming import StreamingOutput
 from app.tools.base import ToolContext, ToolRegistry, ToolResult
+from app.tools.itinerary_result import ItineraryResult
 from app.tools.itinerary_route import Coordinates
 from app.tools.my_recommendations import infer_category_from_question
 
@@ -71,18 +73,19 @@ class Agent:
         *,
         location: Coordinates | None = None,
     ) -> AsyncIterator[ProgressEvent | str]:
+        # Bước 1: Apply the existing input guardrails before preparing any model messages.
         if (refusal := check_input_guardrail(question)) is not None:
             yield refusal
             return
         inferred_category = infer_category_from_question(question)
         vietnamese = is_vietnamese(question)
-        context = ToolContext(caller, location)
+        context = ToolContext(caller, location, vietnamese=vietnamese)
         messages = [Message("system", system_prompt(vietnamese=vietnamese)), *history, Message("user", question)]
         specs = self._tools.specs
         results: list[ToolResult] = []
         separator = ""
         for step in range(MAX_STEPS + 1):
-            # A previous model step may have spent the remaining allowance.
+            # Bước 2: A previous model step may have spent the remaining allowance.
             budget.check()
             step_specs = specs if step < MAX_STEPS else []
             state = StreamState()
@@ -116,6 +119,7 @@ class Agent:
             if state.released:
                 separator = "\n\n"
 
+            # Bước 3: Run the tools in parallel and keep their original call order.
             messages.append(message)
             calls = message.calls[:MAX_CALLS_PER_STEP]
             for call in calls:
@@ -124,6 +128,14 @@ class Agent:
                         "status", {"message": status if vietnamese else _ENGLISH_TOOL_STATUS.get(call.name, status)}
                     )
             completed = await self._execute_tools(calls, context, inferred_category)
+            # Bước 4: Finish a successful standalone itinerary with the verified plan.
+            if len(message.calls) == 1 and message.calls[0].name == "plan_itinerary":
+                result = completed[0]
+                if isinstance(result, ItineraryResult) and result.error is None:
+                    # FR-14: Structured choices already contain the facts needed for the answer.
+                    yield ProgressEvent("itinerary", result.event_payload())
+                    yield separator + itinerary_answer(result, vietnamese=vietnamese)
+                    return
             completed.extend(ToolResult(error="TOO_MANY_TOOL_CALLS") for _ in message.calls[len(calls) :])
             for call, result in zip(message.calls, completed, strict=True):
                 messages.append(Message("tool", result.model_text(), tool_call=call))

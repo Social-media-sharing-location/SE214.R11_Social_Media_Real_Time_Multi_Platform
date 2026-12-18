@@ -1,18 +1,18 @@
-"""Plan a route using catalog coordinates and personalized ranks.
+"""Select route options in the requested stop order.
 
-1. Choose one place per stop with best_choices.
-2. Find a shorter visiting order to suggest with shortest_alternative.
-3. Build the multi-stop Google Maps link with maps_url.
+Bước 1: Score every combination of distinct catalog places.
+Bước 2: Pick the best fit, shortest route and least overlap.
+Bước 3: Keep distinct options and restore empty stop slots.
 """
 
 from dataclasses import dataclass
-from itertools import pairwise, permutations, product
+from itertools import pairwise, product
 from math import asin, cos, radians, sin, sqrt
-from urllib.parse import urlencode
+from typing import Literal
 
 type Coordinates = tuple[float, float]
+type OptionKind = Literal["taste", "rated", "nearby", "fresh"]
 
-# Each extra kilometer costs 0.15 units of personalized fitness.
 DISTANCE_WEIGHT = 0.15
 
 
@@ -23,6 +23,23 @@ class Candidate:
     place_id: str
 
 
+@dataclass(frozen=True)
+class Option:
+    kind: OptionKind
+    place_ids: tuple[str | None, ...]
+
+
+@dataclass(frozen=True)
+class _Route:
+    place_ids: tuple[str, ...]
+    fit: float
+    distance: float
+
+    @property
+    def taste(self) -> float:
+        return self.fit - DISTANCE_WEIGHT * self.distance
+
+
 def haversine_km(start: Coordinates, end: Coordinates) -> float:
     lat1, lng1 = map(radians, start)
     lat2, lng2 = map(radians, end)
@@ -30,54 +47,40 @@ def haversine_km(start: Coordinates, end: Coordinates) -> float:
     return 2 * 6371 * asin(sqrt(min(1.0, chord)))
 
 
-def leg_distances(points: tuple[Coordinates, ...]) -> tuple[float, ...]:
-    return tuple(haversine_km(start, end) for start, end in pairwise(points))
+def _routes(groups: list[list[Candidate]]) -> list[_Route]:
+    routes = []
+    # FR-14: Exhaustive search is bounded at 5^4 = 625 combinations, so each strategy finds its optimum.
+    for choices in product(*(group for group in groups if group)):
+        ids = tuple(choice.place_id for choice in choices)
+        if len(set(ids)) != len(ids):
+            continue
+        # Rank 0 contributes 1.0 and rank 1 contributes 0.8. The 0.2 gain pays for 0.2 / 0.15 ≈ 1.33 km.
+        fit = sum(1 - choice.rank / 5 for choice in choices)
+        distance = sum(haversine_km(start.coordinates, end.coordinates) for start, end in pairwise(choices))
+        routes.append(_Route(ids, fit, distance))
+    return routes
 
 
-def best_choices(groups: list[list[Candidate]]) -> tuple[Candidate, ...]:
-    def objective(choices: tuple[Candidate, ...]) -> tuple[int, float]:
-        # Use the personalized ranking order, including its reranking. Rank 0 has fit 1.0,
-        # rank 1 has fit 0.8. The 0.2 gain pays for 0.2 / 0.15 ≈ 1.33 extra km.
-        fit = sum(1 - candidate.rank / 5 for candidate in choices)
-        distance = sum(leg_distances(tuple(candidate.coordinates for candidate in choices)))
-        distinct_places = len({candidate.place_id for candidate in choices})
-        return distinct_places, fit - DISTANCE_WEIGHT * distance
+def route_options(groups: list[list[Candidate]], *, cold_start: bool = False) -> list[Option]:
+    # Bước 1: Empty stops are skipped in route scoring and retained in the payload.
+    if sum(bool(group) for group in groups) < 2 or not (routes := _routes(groups)):
+        return []
 
-    # Empty stops stay in the itinerary but contribute neither fit nor distance.
-    return max(product(*(group for group in groups if group)), key=objective)
+    # Bước 2: Apply the three objectives to the same set of valid routes.
+    taste = max(routes, key=lambda route: route.taste)
+    nearby = min(routes, key=lambda route: (route.distance, -route.fit))
+    used = set(taste.place_ids) | set(nearby.place_ids)
+    fresh = min(routes, key=lambda route: (len(used.intersection(route.place_ids)), -route.taste))
 
-
-def shortest_alternative(points: tuple[Coordinates, ...]) -> tuple[int, ...] | None:
-    """Try every permutation of the stops to find the shortest visiting order.
-
-    Return the shorter order if it saves at least 1 km or at least 20% of the
-    original total distance. Otherwise return None to avoid suggesting a
-    reorder for trivial savings.
-
-    With latitude 0 and longitudes (0, 0.036, 0.018), the distance drops from
-    about 6.00 km to 4.00 km. The 2.00 km savings exceed 1 km, so suggest a reorder.
-    With longitudes (0, 0.0855, 0.081) at the same latitude, the distance drops
-    from about 10.01 km to 9.51 km. The 0.50 km savings are below 1 km and 5% is
-    below 20%, so keep the original order.
-    """
-
-    def distance(order: tuple[int, ...]) -> float:
-        return sum(leg_distances(tuple(points[index] for index in order)))
-
-    original = tuple(range(len(points)))
-    shortest = min(permutations(original), key=distance)
-    total = distance(original)
-    savings = total - distance(shortest)
-    if savings > 0 and (savings >= 1 or savings >= 0.2 * total):
-        return shortest
-    return None
-
-
-def maps_url(points: tuple[Coordinates, ...]) -> str | None:
-    if len(points) < 2:
-        return None
-    coords = [f"{lat},{lng}" for lat, lng in points]
-    params = {"api": "1", "origin": coords[0], "destination": coords[-1]}
-    if len(coords) > 2:
-        params["waypoints"] = "|".join(coords[1:-1])
-    return "https://www.google.com/maps/dir/?" + urlencode(params)
+    # Bước 3: A different assignment of the same venues is still the same set of places.
+    first_kind: OptionKind = "rated" if cold_start else "taste"
+    strategies: tuple[tuple[OptionKind, _Route], ...] = ((first_kind, taste), ("nearby", nearby), ("fresh", fresh))
+    seen: set[frozenset[str]] = set()
+    options = []
+    for kind, route in strategies:
+        places = frozenset(route.place_ids)
+        if places not in seen:
+            ids = iter(route.place_ids)
+            options.append(Option(kind, tuple(next(ids) if group else None for group in groups)))
+            seen.add(places)
+    return options

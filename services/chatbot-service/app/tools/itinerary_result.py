@@ -1,55 +1,73 @@
-"""Serialize the route for the UI and the selected place facts for the model."""
+"""Itinerary contract · catalog choices, stop order and notes for the UI."""
 
 import json
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 from app.clients.models import CategoryId
 from app.tools.base import PlaceFacts, ToolResult
-from app.tools.itinerary_route import Coordinates, leg_distances, maps_url, shortest_alternative
+from app.tools.itinerary_route import Coordinates, Option
+
+type NoteCode = Literal["UNSUPPORTED_ACTIVITY", "LEFT_OUT", "BUDGET_NOT_MET", "NO_PLACE"]
+
+
+@dataclass(frozen=True)
+class Choice:
+    place: PlaceFacts
+    coordinates: Coordinates
+
+    def payload(self) -> dict[str, Any]:
+        lat, lng = self.coordinates
+        return {**self.place.payload(), "latitude": lat, "longitude": lng}
 
 
 @dataclass(frozen=True)
 class Stop:
     activity: str
     category_id: CategoryId
-    place: PlaceFacts | None
-    coordinates: Coordinates | None
+    suggested: bool
+    time: str | None
+    choices: list[Choice]
 
-    def payload(self) -> dict[str, Any]:
+    def payload(self, *, for_model: bool = False) -> dict[str, Any]:
         return {
             "activity": self.activity,
             "categoryId": self.category_id,
-            "place": self.place.payload() if self.place else None,
+            "suggested": self.suggested,
+            "time": self.time,
+            "choices": [
+                {"name": choice.place.name, "placeId": choice.place.place_id} if for_model else choice.payload()
+                for choice in self.choices
+            ],
         }
 
 
-def _order_payload(stops: list[Stop], points: tuple[Coordinates, ...]) -> dict[str, Any]:
-    legs = leg_distances(points)
-    return {
-        "stops": [stop.payload() for stop in stops],
-        "legKm": [round(km, 2) for km in legs],
-        "totalKm": round(sum(legs), 2),
-        "mapsUrl": maps_url(points),
-    }
+@dataclass(frozen=True)
+class Note:
+    code: NoteCode
+    items: list[str]
 
 
 class ItineraryResult(ToolResult):
-    def __init__(self, stops: list[Stop]) -> None:
-        super().__init__(kind="itinerary", places=[stop.place for stop in stops if stop.place is not None])
-        self._stops = stops
+    def __init__(self, area_name: str, stops: list[Stop], options: list[Option], notes: list[Note]) -> None:
+        # NFR-10 / BR-09: use catalog facts only. No review data is part of this result.
+        places = {choice.place.place_id: choice.place for stop in stops for choice in stop.choices}
+        super().__init__(kind="itinerary", places=list(places.values()))
+        self.area_name = area_name
+        self.stops = stops
+        self.options = options
+        self.notes = notes
+
+    def _payload(self, *, for_model: bool = False) -> dict[str, Any]:
+        return {
+            "areaName": self.area_name,
+            "stops": [stop.payload(for_model=for_model) for stop in self.stops],
+            "options": [{"kind": option.kind, "placeIds": list(option.place_ids)} for option in self.options],
+            "notes": [{"code": note.code, "items": note.items} for note in self.notes],
+        }
 
     def model_text(self) -> str:
-        # NFR-10 / NFR-15: pass catalog facts only. The Maps URL belongs in the structured event.
-        return json.dumps({"itinerary": [stop.payload() for stop in self._stops]}, ensure_ascii=False)
+        return json.dumps({"itinerary": self._payload(for_model=True)}, ensure_ascii=False)
 
     def event_payload(self) -> dict[str, Any]:
-        found = [stop for stop in self._stops if stop.coordinates is not None]
-        points = tuple(stop.coordinates for stop in found if stop.coordinates is not None)
-        payload = _order_payload(self._stops, points)
-        if (order := shortest_alternative(points)) is not None:
-            # FR-14: present the alternative as a choice. Keep missing stops in their original slots.
-            reordered = iter(found[index] for index in order)
-            stops = [next(reordered) if stop.place is not None else stop for stop in self._stops]
-            payload["alternative"] = _order_payload(stops, tuple(points[index] for index in order))
-        return payload
+        return self._payload()

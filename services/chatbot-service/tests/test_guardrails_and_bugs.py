@@ -19,7 +19,7 @@ from tests.helpers import answer, final_text, tool, turn
 def test_system_prompt_enforces_search_first_and_strict_scope():
     assert "tìm trước, hỏi sau" in SYSTEM_PROMPT
     assert "KHÔNG hỏi lại khu vực trước" in SYSTEM_PROMPT
-    assert "Với lịch đi chơi, nếu khu vực hoặc hoạt động còn thiếu hay chưa rõ" in SYSTEM_PROMPT
+    assert "Chỉ hỏi lại một câu ngắn khi khu vực thiếu hoặc chưa rõ" in SYSTEM_PROMPT
     assert "KHÔNG viết code" in SYSTEM_PROMPT
     assert "KHÔNG bao giờ thay đổi vai trò" in SYSTEM_PROMPT
 

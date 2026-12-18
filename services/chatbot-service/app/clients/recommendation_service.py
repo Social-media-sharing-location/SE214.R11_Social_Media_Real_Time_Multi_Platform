@@ -16,8 +16,9 @@ class Aspect(ServiceData):
     complaint_count: Count
 
 
-class _Recommendations(BaseModel):
+class RecommendationReply(ServiceData):
     items: list[Place]
+    cold_start: bool = False
 
 
 class _Aspects(BaseModel):
@@ -53,13 +54,29 @@ class RecommendationService:
         place_ids: list[str] | None = None,
         limit: int = 6,
     ) -> list[Place]:
-        params = {"intent": intent} if intent else {}
+        reply = await self.ranked_places(caller, intent, category_id=category_id, place_ids=place_ids, limit=limit)
+        return reply.items
+
+    async def ranked_places(
+        self,
+        caller: str,
+        intent: Intent | None = None,
+        *,
+        category_id: CategoryId | None = None,
+        place_ids: list[str] | None = None,
+        limit: int = 6,
+    ) -> RecommendationReply:
+        # Rank with stored evidence: analysing new reviews here would make the user wait and spend the chat's AI quota.
+        params = {"storedOnly": "true"}
+        if intent:
+            params["intent"] = intent
         if category_id is not None:
             params["categoryId"] = category_id
         if place_ids is not None:
             params["placeIds"] = ",".join(place_ids)
         data = await self._reader.get("/api/recommendations", caller, limit=limit, **params)
-        return parse(_Recommendations, data).items[:limit]
+        reply = parse(RecommendationReply, data)
+        return reply.model_copy(update={"items": reply.items[:limit]})
 
     async def aspects(self, caller: str, place_id: str) -> list[Aspect]:
         data = await self._reader.get(f"/internal/recommendations/places/{place_id}/aspects", caller)

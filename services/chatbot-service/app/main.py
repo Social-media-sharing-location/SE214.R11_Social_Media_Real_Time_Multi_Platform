@@ -1,4 +1,9 @@
-"""Composition · app wiring · connect adapters, policies, agent and routes at startup."""
+"""Composition · app wiring.
+
+Bước 1: Open the HTTP and Redis clients and wire the agent.
+Bước 2: Register and warm downstream discovery.
+Bước 3: Stop discovery and release clients at shutdown.
+"""
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -106,9 +111,17 @@ def create_app(
                 else None
             )
             registration = await eureka.register(settings) if settings.eureka_enabled else None
+            directory.start(
+                {
+                    "POST-SERVICE": settings.post_service_url,
+                    "USER-SERVICE": settings.user_service_url,
+                    "RECOMMENDATION-SERVICE": settings.recommendation_service_url,
+                }
+            )
             try:
                 yield
             finally:
+                await directory.stop()
                 if registration is not None:
                     await registration.stop()
 
