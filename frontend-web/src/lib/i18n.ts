@@ -107,6 +107,9 @@ const VI_DICTIONARY = {
 
   "feed.title": "Bảng tin",
   "feed.filterRecents": "Mới nhất",
+  "feed.recommendationTaste": "Hợp gu của bạn",
+  "feed.recommendationFriend": "Bạn bè đánh giá {score}★",
+  "post.unknownAuthor": "Người dùng",
   "feed.filterFriends": "Bạn bè",
   "feed.filterPopular": "Phổ biến",
   "feed.catAll": "Tất cả",
@@ -981,6 +984,9 @@ const EN_DICTIONARY: Record<CopyKey, string> = {
 
   "feed.title": "Feed",
   "feed.filterRecents": "Recents",
+  "feed.recommendationTaste": "Matches your taste",
+  "feed.recommendationFriend": "Rated {score}★ by a friend",
+  "post.unknownAuthor": "User",
   "feed.filterFriends": "Friends",
   "feed.filterPopular": "Popular",
   "feed.catAll": "All",

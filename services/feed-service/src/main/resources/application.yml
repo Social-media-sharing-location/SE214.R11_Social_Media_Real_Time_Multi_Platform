@@ -12,6 +12,9 @@ spring:
           default:
             connect-timeout: 3000
             read-timeout: 10000
+          recommendation-service:
+            connect-timeout: 500
+            read-timeout: 1500
       circuitbreaker:
         enabled: true
         group:
@@ -72,7 +75,17 @@ resilience4j:
         base-config: default
       post-service:
         base-config: default
+      recommendation-service:
+        base-config: default
   timelimiter:
     configs:
       default:
         timeout-duration: 11s
+    instances:
+      recommendation-service:
+        timeout-duration: 2s
+
+feed:
+  recommendation:
+    ratio: 0.30
+    friend-boost: 1.5

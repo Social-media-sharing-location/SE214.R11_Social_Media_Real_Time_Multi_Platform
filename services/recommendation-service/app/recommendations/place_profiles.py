@@ -115,6 +115,19 @@ class PlaceProfiles:
         )
         return {place_id: _aggregate(rows, analyses) for place_id, rows in reviews.items()}
 
+    def stored_profiles(self, places: list[PlaceInput], blocked_ids: set[str]) -> dict[str, PlaceProfile]:
+        # Feed reads use current stored profiles and never refresh missing or stale signals.
+        cached = self._store.profiles({place.place_id for place in places})
+        current = [
+            place
+            for place in places
+            if place.place_id in cached and cached[place.place_id].fingerprint == _fingerprint(place)
+        ]
+        if blocked_ids:
+            # BR-09: the shared profile can include blocked or anonymous authors.
+            return self.group_profiles(current, blocked_ids)
+        return {place.place_id: cached[place.place_id].profile for place in current}
+
     def card_reviews(
         self, places: list[PlaceInput], blocked_ids: set[str], allowed_friends_reviews: set[str]
     ) -> dict[str, list[CardReview]]:
