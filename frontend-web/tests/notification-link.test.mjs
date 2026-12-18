@@ -112,3 +112,31 @@ test('SE214-45 chat request and Fanpage DM notification links', () => {
     '/messages/dm-page%3Afp-1%3Au-4?fanpage=fp-1',
   );
 });
+
+test('C-06: accepted friend request, discarded post, comment with postId, and message actorId deep-links', () => {
+  // Accepted friend request carries targetType=USER -> profile instead of /friends/requests
+  assert.equal(
+    notificationHref({ type: 'FRIEND_REQUEST', targetType: 'USER', targetId: 'alice', actorId: 'alice' }),
+    '/profile/alice',
+  );
+  // Pending friend request without targetType=USER still opens /friends/requests
+  assert.equal(
+    notificationHref({ type: 'FRIEND_REQUEST', targetType: 'FRIENDSHIP', targetId: 'req-1', actorId: 'alice' }),
+    '/friends/requests',
+  );
+  // Discarded post navigates to /proposals
+  assert.equal(
+    notificationHref({ type: 'POST_DISCARDED', targetType: 'PROPOSAL', targetId: 'prop-9' }),
+    '/proposals',
+  );
+  // Comment notification carrying postId opens /post/{postId}
+  assert.equal(
+    notificationHref({ type: 'COMMENT', targetType: 'COMMENT', targetId: 'c-1', postId: 'post-77' }),
+    '/post/post-77',
+  );
+  // Personal MESSAGE without explicit peer falls back to actorId
+  assert.equal(
+    notificationHref({ type: 'MESSAGE', targetType: 'CONVERSATION', targetId: 'c-9', actorId: 'bob' }),
+    '/messages/bob',
+  );
+});

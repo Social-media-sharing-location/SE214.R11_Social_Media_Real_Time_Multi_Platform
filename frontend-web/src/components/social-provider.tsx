@@ -42,8 +42,17 @@ import type { CommentDto, ConversationDto, FollowStatusDto, FriendshipDto, Frien
 import { NO_RELATION, mapRelationshipError, parseFollowStatus, parseFriendshipStatus, revokedPostIds, type FriendshipRelation } from "@/lib/social-relationship-contract";
 import { parseSavedItemList, type ToggleSaveResult } from "@/lib/saved-contract";
 import { DEFAULT_LOCALE, loadStoredLocale, normalizeLocale, saveStoredLocale, type Locale } from "@/lib/i18n";
+import { sanitizeUiError } from "@/lib/ui-error";
 import { AppShellSkeleton } from "@/components/ui/skeleton";
 import type { Attachment, ComposerDraft, Conversation, Message, Person, Post, Preview } from "@/lib/types";
+
+function safeUiErrorMessage(cause: unknown, fallbackVi: string, fallbackEn: string, locale: Locale): string {
+  const fallback = locale === "en" ? fallbackEn : fallbackVi;
+  if (typeof sanitizeUiError === "function") {
+    return sanitizeUiError(cause, fallback, locale);
+  }
+  return cause instanceof Error && cause.message ? cause.message : fallback;
+}
 
 /** Drafts persisted by older sessions may lack the typed fields; fill them before merging. */
 function typedDraftOf(draft: ComposerDraft): ComposerDraft & TypedPostDraft {
@@ -114,6 +123,7 @@ function useSocialState() {
   const feedPage = useRef(0), feedPending = useRef(false);
   const [conversations, setConversations] = useState<Record<string, Conversation>>({});
   const [friends, setFriends] = useState<string[]>([]), [requests, setRequests] = useState<string[]>([]), [following, setFollowing] = useState<string[]>([]);
+  const followingRef = useRef<string[]>([]);
   const [saved, setSaved] = useState<string[]>([]);
   const [savedSynced, setSavedSynced] = useState(false);
   const savedRef = useRef<string[]>([]);
@@ -177,7 +187,19 @@ function useSocialState() {
   const [composerSignal, setComposerSignal] = useState(0);
   const [messageDrafts, setMessageDrafts] = useState<Record<string, string>>({}), [draftAccount, setDraftAccount] = useState("");
   const [storageError, setStorageError] = useState("");
-  const [toast, writeToast] = useState("");
+  const toastSeqRef = useRef(0);
+  const [toastState, setToastState] = useState<{ id: number; text: string }>({ id: 0, text: "" });
+  const toast = toastState.text;
+  const toastId = toastState.id;
+  const writeToast = useCallback((message: string) => {
+    const trimmed = typeof message === "string" ? message.trim() : "";
+    if (!trimmed) {
+      setToastState(current => (current.text ? { id: current.id, text: "" } : current));
+      return;
+    }
+    toastSeqRef.current += 1;
+    setToastState({ id: toastSeqRef.current, text: trimmed });
+  }, []);
   const [preview, writePreview] = useState<Preview | null>(null);
   const previewFocus = useRef<HTMLElement | null>(null);
   const [shareFlight, setShareFlight] = useState<{ id: number; from: { x: number; y: number } } | null>(null), shareCounter = useRef(0);
@@ -190,6 +212,11 @@ function useSocialState() {
   const blockedRef = useRef(new Set<string>());
   const requestCache = useRef(new Map<string, FriendshipDto>());
   const conversationIndex = useRef(new Map<string, string>());
+  const peerConversationIds = useRef(new Map<string, string>());
+  const seenPostIdsRef = useRef(new Set<string>());
+  const seenQueueRef = useRef(new Set<string>());
+  const seenFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const draftSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const knownMessageIds = useRef(new Set<string>());
   const chatSocket = useRef<StompConnection | null>(null), notificationSocket = useRef<StompConnection | null>(null);
   const bootRealtimeRef = useRef<(() => Promise<void>) | null>(null);
@@ -208,12 +235,25 @@ function useSocialState() {
         clearTimeout(partialRetryTimer.current);
         partialRetryTimer.current = null;
       }
+      if (seenFlushTimerRef.current) {
+        clearTimeout(seenFlushTimerRef.current);
+        seenFlushTimerRef.current = null;
+      }
+      if (draftSaveTimerRef.current) {
+        clearTimeout(draftSaveTimerRef.current);
+        draftSaveTimerRef.current = null;
+      }
     };
   }, []);
-  const setToast = useCallback((message: string, always = false) => { if (always || preferences.notifications) writeToast(message); }, [preferences.notifications]);
+  const setToast = useCallback((message: string, always = false) => { if (always || preferences.notifications) writeToast(message); }, [preferences.notifications, writeToast]);
   const perform = useCallback(async <T,>(operation: () => Promise<T>) => {
-    try { return await operation(); } catch (failure) { if (!(failure instanceof SessionChangedError)) writeToast(failure instanceof Error ? failure.message : "Thao tác thất bại."); throw failure; }
-  }, []);
+    try { return await operation(); } catch (failure) {
+      if (!(failure instanceof SessionChangedError)) {
+        writeToast(safeUiErrorMessage(failure, "Thao tác thất bại. Vui lòng thử lại.", "Action failed. Please try again.", localeRef.current));
+      }
+      throw failure;
+    }
+  }, [writeToast]);
   const syncPeople = useCallback(() => {
     const id = api.getSession()?.accountId, list = [...profileCache.current.values()];
     setPeople([list.find(person => person.id === id) || emptySelf, ...list.filter(person => person.id !== id)]);
@@ -296,11 +336,11 @@ function useSocialState() {
     } catch (failure) {
       const status = (failure as { status?: unknown } | null)?.status;
       if (!(failure instanceof SessionChangedError) && status !== 403 && status !== 404) {
-        writeToast(failure instanceof Error ? failure.message : "Thao tác thất bại.");
+        writeToast(safeUiErrorMessage(failure, "Không thể tải bài viết. Vui lòng thử lại.", "Could not load post. Please try again.", localeRef.current));
       }
       throw failure;
     }
-  }, [hydratePosts]);
+  }, [hydratePosts, writeToast]);
   const loadPlaceSummary = useCallback(async (placeId: string, version: number): Promise<ResolvedPlaceSummary | null> => {
     const encodedId = encodeURIComponent(placeId);
     const anonymous = !api.getSession();
@@ -565,12 +605,17 @@ function useSocialState() {
       const participantId = fpId ? (fpTarget?.recipientId || item.participantIds.find(id => id !== fpId) || selfId) : threadKey;
       const reading = isReadingThread(threadKey);
       conversationIndex.current.set(item.id, threadKey);
+      if (!fpId) peerConversationIds.current.set(threadKey, item.id);
+      const previewText = typeof item.lastMessagePreview === "string" ? item.lastMessagePreview : undefined;
+      const lastAt = typeof item.lastMessageAt === "string" ? item.lastMessageAt : undefined;
       if (!reading) {
         return [threadKey, {
           id: item.id,
           participantId,
           ...(fpId ? { fanpageId: fpId } : {}),
           ...(item.chatRequestId ? { chatRequestId: item.chatRequestId } : {}),
+          ...(previewText !== undefined ? { lastMessagePreview: previewText } : {}),
+          ...(lastAt !== undefined ? { lastMessageAt: lastAt } : {}),
           unread: typeof item.unreadCount === "number" ? item.unreadCount : undefined,
           messages: null as Message[] | null,
         }] as const;
@@ -578,13 +623,17 @@ function useSocialState() {
       const msgs = await pages<MessageDto>(`/api/chat/conversations/${encodeURIComponent(item.id)}/messages`);
       await api.request(`/api/chat/conversations/${encodeURIComponent(item.id)}/read`, { method: "POST" });
       msgs.forEach(message => knownMessageIds.current.add(message.id));
+      const mapped = msgs.slice().reverse().map(message => toMessage(message, selfId));
+      const lastMapped = mapped[mapped.length - 1];
       return [threadKey, {
         id: item.id,
         participantId,
         ...(fpId ? { fanpageId: fpId } : {}),
         ...(item.chatRequestId ? { chatRequestId: item.chatRequestId } : {}),
+        ...(previewText !== undefined || lastMapped?.text ? { lastMessagePreview: previewText ?? lastMapped?.text } : {}),
+        ...(lastAt !== undefined || lastMapped?.sentAt ? { lastMessageAt: lastAt ?? lastMapped?.sentAt } : {}),
         unread: 0,
-        messages: msgs.slice().reverse().map(message => toMessage(message, selfId)),
+        messages: mapped,
       }] as const;
     }));
     setConversations(current => {
@@ -593,24 +642,32 @@ function useSocialState() {
         const existing = current[key];
         const live = existing?.messages || [];
         const reading = isReadingThread(key);
+        const lastMessagePreview = snapshot.lastMessagePreview ?? existing?.lastMessagePreview;
+        const lastMessageAt = snapshot.lastMessageAt ?? existing?.lastMessageAt;
         if (snapshot.messages === null) {
           next[key] = {
             id: snapshot.id,
             participantId: snapshot.participantId,
             ...(snapshot.fanpageId ? { fanpageId: snapshot.fanpageId } : {}),
             ...(snapshot.chatRequestId ? { chatRequestId: snapshot.chatRequestId } : {}),
+            ...(lastMessagePreview !== undefined ? { lastMessagePreview } : {}),
+            ...(lastMessageAt !== undefined ? { lastMessageAt } : {}),
             messages: live,
             unread: reading ? 0 : (snapshot.unread ?? existing?.unread ?? 0),
           };
           continue;
         }
         const ids = new Set(snapshot.messages.map(message => message.id));
+        const merged = mergeMessages(live, snapshot.messages);
+        const latest = merged[merged.length - 1];
         next[key] = {
           id: snapshot.id,
           participantId: snapshot.participantId,
           ...(snapshot.fanpageId ? { fanpageId: snapshot.fanpageId } : {}),
           ...(snapshot.chatRequestId ? { chatRequestId: snapshot.chatRequestId } : {}),
-          messages: mergeMessages(live, snapshot.messages),
+          ...(latest?.text || lastMessagePreview !== undefined ? { lastMessagePreview: latest?.text ?? lastMessagePreview } : {}),
+          ...(latest?.sentAt || lastMessageAt !== undefined ? { lastMessageAt: latest?.sentAt ?? lastMessageAt } : {}),
+          messages: merged,
           unread: reading ? 0 : (snapshot.unread ?? 0) + live.filter(message => !message.own && !ids.has(message.id)).length,
         };
       }
@@ -663,13 +720,23 @@ function useSocialState() {
         if (reading) await api.request(`/api/chat/conversations/${encodeURIComponent(item.id)}/read`, { method: "POST" });
         msgs.forEach(message => knownMessageIds.current.add(message.id));
         conversationIndex.current.set(item.id, item.id);
+        const mapped = msgs.slice().reverse().map(message => toMessage(message, fanpageId));
+        const latest = mapped[mapped.length - 1];
+        const previewText = typeof item.lastMessagePreview === "string" ? item.lastMessagePreview : latest?.text;
+        const lastAt = typeof item.lastMessageAt === "string" ? item.lastMessageAt : latest?.sentAt;
         return [item.id, {
           id: item.id,
           participantId: recipientId,
           fanpageId,
           ...(item.chatRequestId ? { chatRequestId: item.chatRequestId } : {}),
-          unread: reading ? 0 : msgs.filter(message => message.senderId !== fanpageId && !message.readBy?.includes(fanpageId)).length,
-          messages: msgs.slice().reverse().map(message => toMessage(message, fanpageId)),
+          ...(previewText !== undefined ? { lastMessagePreview: previewText } : {}),
+          ...(lastAt !== undefined ? { lastMessageAt: lastAt } : {}),
+          unread: reading
+            ? 0
+            : typeof item.unreadCount === "number"
+              ? item.unreadCount
+              : msgs.filter(message => message.senderId !== fanpageId && !message.readBy?.includes(fanpageId)).length,
+          messages: mapped,
         }] as const;
       }));
       setFanpageConversations(current => {
@@ -705,7 +772,7 @@ function useSocialState() {
       const code = failure instanceof ApiError ? failure.code : undefined;
       throw new ApiError(translated, status, code);
     }
-  }, [chatRequestApi, ensureFanpageProfile, ensureProfiles, isReadingThread]);
+  }, [chatRequestApi, ensureFanpageProfile, ensureProfiles, isReadingThread, writeToast]);
   const refreshData = useCallback(async () => {
     if (!api.getSession()) return;
     const version = api.getVersion(); if (refreshPending.current?.version === version) return refreshPending.current.promise;
@@ -765,6 +832,8 @@ function useSocialState() {
         }
         // Limit follow-status polling concurrency to avoid tripping gateway rate limits on boot.
         const followTargetIds = [...profileCache.current.keys()].filter(id => id !== self.id && !blockedSet.has(id));
+        const friendIdSet = new Set(activeFriends.map(profile => profile.id));
+        const incomingIdSet = new Set(activeIncoming.map(item => item.requesterId));
         let followCursor = 0;
         let followFailed = false;
         const pollFollowBatch = async () => {
@@ -778,6 +847,20 @@ function useSocialState() {
                 setFollowing(current => status.following ? [...new Set([...current, id])] : current.filter(user => user !== id));
               } catch {
                 followFailed = true;
+              }
+              // Restore PENDING_SENT friend requests across full reloads without inventing NONE entries.
+              if (!friendIdSet.has(id) && !incomingIdSet.has(id) && !blockedSet.has(id)) {
+                try {
+                  const relation = parseFriendshipStatus(
+                    await api.request<FriendshipStatusDto>(`/api/users/${encodeURIComponent(id)}/friendship-status`),
+                  );
+                  if (version !== api.getVersion()) return;
+                  if (relation?.status === "PENDING_SENT") {
+                    setFriendshipStatuses(current => ({ ...current, [id]: relation }));
+                  }
+                } catch {
+                  /* Non-fatal: profile revisit will still resolve exact friendship status. */
+                }
               }
             }
           });
@@ -812,10 +895,76 @@ function useSocialState() {
         } else {
           partialRetryCount.current = 0;
         }
-      } catch (failure) { if (version === api.getVersion()) setError(failure instanceof Error ? failure.message : "Không thể kết nối máy chủ. Vui lòng thử lại."); throw failure; }
+      } catch (failure) {
+        if (version === api.getVersion()) {
+          setError(safeUiErrorMessage(failure, "Không thể kết nối máy chủ. Vui lòng thử lại.", "Could not reach the server. Please try again.", localeRef.current));
+        }
+        throw failure;
+      }
       finally { if (version === api.getVersion()) setLoading(false); if (refreshPending.current?.version === version) refreshPending.current = null; }
     })(); refreshPending.current = { version, promise }; return promise;
   }, [ensureProfiles, hydratePosts, hydrateSavedIds, updateSaved, refreshNotifications, loadConversations, refreshChatRequests]);
+  const refreshSocialConnections = useCallback(async () => {
+    if (!api.getSession()) return;
+    const version = api.getVersion();
+    const [friendsRes, reqsRes] = await Promise.allSettled([
+      pages<ProfileDto>("/api/users/me/friends"),
+      pages<FriendshipDto>("/api/users/me/friend-requests"),
+    ]);
+    if (version !== api.getVersion()) return;
+    const blockedSet = blockedRef.current;
+    if (friendsRes.status === "fulfilled") {
+      const activeFriends = friendsRes.value.filter(profile => !blockedSet.has(profile.id));
+      activeFriends.forEach(profile => profileCache.current.set(profile.id, toPerson(profile)));
+      syncPeople();
+      setFriends(activeFriends.map(profile => profile.id));
+      setFriendshipStatuses(current => {
+        const next = { ...current };
+        for (const profile of activeFriends) {
+          next[profile.id] = { status: "FRIENDS", friendshipId: current[profile.id]?.friendshipId ?? null };
+        }
+        return next;
+      });
+    }
+    if (reqsRes.status === "fulfilled") {
+      const activeIncoming = reqsRes.value.filter(item => !blockedSet.has(item.requesterId));
+      requestCache.current = new Map(activeIncoming.map(item => [item.requesterId, item]));
+      setRequests(activeIncoming.map(item => item.requesterId));
+      await ensureProfiles(activeIncoming.map(item => item.requesterId)).catch(() => {});
+      if (version !== api.getVersion()) return;
+      setFriendshipStatuses(current => {
+        const next = { ...current };
+        for (const req of activeIncoming) {
+          next[req.requesterId] = { status: "PENDING_RECEIVED", friendshipId: req.id };
+        }
+        return next;
+      });
+    }
+  }, [ensureProfiles, syncPeople]);
+  const markFeedSeen = useCallback((postIds: readonly string[]) => {
+    if (!api.getSession() || !postIds.length) return;
+    let added = false;
+    for (const rawId of postIds) {
+      const id = typeof rawId === "string" ? rawId.trim() : "";
+      if (!id || seenPostIdsRef.current.has(id)) continue;
+      seenPostIdsRef.current.add(id);
+      seenQueueRef.current.add(id);
+      added = true;
+    }
+    if (!added || seenFlushTimerRef.current) return;
+    seenFlushTimerRef.current = setTimeout(() => {
+      seenFlushTimerRef.current = null;
+      if (!api.getSession() || seenQueueRef.current.size === 0) {
+        seenQueueRef.current.clear();
+        return;
+      }
+      const batch = [...seenQueueRef.current].slice(0, 100);
+      batch.forEach(id => seenQueueRef.current.delete(id));
+      void api.request("/api/feed/seen", { method: "POST", body: { postIds: batch } }).catch(() => {
+        /* Impression tracking is best-effort and never blocks reading. */
+      });
+    }, 800);
+  }, []);
   useEffect(() => { refreshDataRef.current = refreshData; }, [refreshData]);
   const loadMoreFeed = useCallback(() => perform(async () => {
     if (feedPending.current) return;
@@ -828,14 +977,24 @@ function useSocialState() {
   const uploadMedia = useCallback((file: File, purpose: string) => perform(async (): Promise<Attachment> => {
     const previous = uploadedFiles.current.get(file)?.get(purpose);
     if (previous) return previous;
+    const isEn = localeRef.current === "en";
     // MediaService.java:56-61 keeps AVATAR/COVER image-only at <= 10 MB; fail here, not at the servlet.
     if (purpose === "AVATAR" || purpose === "COVER") {
-      const rejection = validateProfileImageFile(file, purpose);
+      const rejection = validateProfileImageFile(file, purpose, localeRef.current);
       if (rejection) throw new ApiError(rejection, 0);
     }
     const image = ["image/jpeg", "image/png", "image/gif", "image/webp"].includes(file.type), video = ["video/mp4", "video/webm", "video/quicktime"].includes(file.type);
-    if (file.size >= 50 * 1024 * 1024 - 65536) throw new ApiError("Tệp phải nhỏ hơn 50 MB để gửi multipart.", 0);
-    if (purpose !== "CHAT" && !image && !video) throw new ApiError("Mục này chỉ nhận ảnh JPEG/PNG/GIF/WebP hoặc video MP4/WebM/MOV.", 0);
+    if (file.size >= 50 * 1024 * 1024 - 65536) {
+      throw new ApiError(isEn ? "File must be smaller than 50 MB." : "Tệp phải nhỏ hơn 50 MB.", 0);
+    }
+    if (purpose !== "CHAT" && !image && !video) {
+      throw new ApiError(
+        isEn
+          ? "Only JPEG/PNG/GIF/WebP images or MP4/WebM/MOV videos are supported."
+          : "Mục này chỉ nhận ảnh JPEG/PNG/GIF/WebP hoặc video MP4/WebM/MOV.",
+        0,
+      );
+    }
     const body = new FormData(); body.append("file", file); body.append("purpose", purpose);
     const uploaded = await api.request<{ id: string; url: string }>("/api/media/upload", { method: "POST", body });
     const attachment: Attachment = { url: uploaded.url, mediaId: uploaded.id, name: file.name, type: image ? "image" : video ? "video" : "document" };
@@ -843,17 +1002,40 @@ function useSocialState() {
     cached.set(purpose, attachment); uploadedFiles.current.set(file, cached);
     return attachment;
   }), [perform]);
+  const prependSelfProfilePost = useCallback((post: Post) => {
+    const selfId = api.getSession()?.accountId;
+    if (!selfId || post.authorId !== selfId) return;
+    setProfilePostIds(current => {
+      const existing = current[selfId];
+      if (!existing) return { ...current, [selfId]: [post.id] };
+      return { ...current, [selfId]: [post.id, ...existing.filter(id => id !== post.id)] };
+    });
+  }, []);
   const createPost = useCallback((input: { text: string; attachment: Attachment | null; location?: string; audience?: string }) => perform(async () => {
     const attachment = input.attachment?.file ? await uploadMedia(input.attachment.file, "POST") : input.attachment;
-    if (attachment?.url.startsWith("blob:")) throw new ApiError("Tệp chưa được upload lên server.", 0);
+    if (attachment?.url.startsWith("blob:")) {
+      throw new ApiError(localeRef.current === "en" ? "File has not finished uploading." : "Tệp chưa hoàn tất tải lên.", 0);
+    }
     const dto = await api.request<PostDto>("/api/posts", { method: "POST", body: { content: input.text.trim(), mediaUrls: attachment ? [attachment.url] : [], privacy: privacyToApi(input.audience) } });
-    const [post] = await hydratePosts([dto]); setFeedIds(current => [post.id, ...current.filter(id => id !== post.id)]); return post;
-  }), [perform, uploadMedia, hydratePosts]);
+    const [post] = await hydratePosts([dto]);
+    if (post) {
+      setFeedIds(current => [post.id, ...current.filter(id => id !== post.id)]);
+      prependSelfProfilePost(post);
+    }
+    return post;
+  }), [perform, uploadMedia, hydratePosts, prependSelfProfilePost]);
   const createTypedPost = useCallback((body: CreateTypedPostBody, idempotencyKey: string) => perform(async (): Promise<TypedPostCreatedResponse> => {
     const created = parseTypedPostCreated(await api.request<unknown>("/api/posts", {
       method: "POST", headers: { "Idempotency-Key": idempotencyKey }, body,
     }));
-    if (!created) throw new ApiError("Máy chủ trả kết quả tạo bài không hợp lệ.", 0);
+    if (!created) {
+      throw new ApiError(
+        localeRef.current === "en"
+          ? "Received an unexpected response while creating the post."
+          : "Máy chủ trả kết quả tạo bài không hợp lệ.",
+        0,
+      );
+    }
     // PENDING_PLACE stays out of the public Feed until the proposal is approved.
     if (created.publishStatus === "PUBLISHED" && created.placeId) {
       bumpPlaceRevision(created.placeId);
@@ -862,15 +1044,22 @@ function useSocialState() {
         const raw = await api.request<PostDto>(`/api/posts/${encodeURIComponent(created.postId)}`);
         // The read-back PostFull carries the real version; fall back to the create response.
         const [post] = await hydratePosts([{ ...raw, version: raw?.version ?? created.version }]);
-        if (post) setFeedIds(current => [post.id, ...current.filter(id => id !== post.id)]);
+        if (post) {
+          setFeedIds(current => [post.id, ...current.filter(id => id !== post.id)]);
+          prependSelfProfilePost(post);
+        }
       } catch (failure) {
         if (failure instanceof SessionChangedError) throw failure;
         // The post exists on the server; a failed read must not invite a duplicate create.
-        setToast("Đã tạo bài viết. Chưa tải lại được nội dung từ backend.");
+        setToast(
+          localeRef.current === "en"
+            ? "Post published. Could not refresh the post view right now."
+            : "Đã tạo bài viết. Chưa thể tải lại nội dung ngay lúc này.",
+        );
       }
     }
     return created;
-  }), [perform, bumpPlaceRevision, refreshPlaceSummary, hydratePosts, setToast]);
+  }), [perform, bumpPlaceRevision, refreshPlaceSummary, hydratePosts, prependSelfProfilePost, setToast]);
   const upgradePostVisibility = useCallback((postId: string, expectedVersion: number, idempotencyKey: string) => perform(async () => {
     const updated = await api.request<{ version?: number } | undefined>(`/api/posts/${encodeURIComponent(postId)}/visibility`, {
       method: "PATCH", headers: { "Idempotency-Key": idempotencyKey }, body: { visibility: "PUBLIC", expectedVersion },
@@ -975,7 +1164,19 @@ function useSocialState() {
   const deletePost = useCallback((id: string) => perform(async () => {
     const placeId = postCache.current.posts.find(post => post.id === id)?.placeId;
     await api.request(`/api/posts/${encodeURIComponent(id)}`, { method: "DELETE" });
-    setPosts(current => current.filter(post => post.id !== id)); setFeedIds(current => current.filter(post => post !== id)); updateSaved(current => current.filter(post => post !== id));
+    setPosts(current => current.filter(post => post.id !== id));
+    setFeedIds(current => current.filter(post => post !== id));
+    updateSaved(current => current.filter(post => post !== id));
+    setProfilePostIds(current => {
+      let changed = false;
+      const next: Record<string, string[]> = {};
+      for (const [ownerId, ids] of Object.entries(current)) {
+        const filtered = ids.filter(postId => postId !== id);
+        if (filtered.length !== ids.length) changed = true;
+        next[ownerId] = filtered;
+      }
+      return changed ? next : current;
+    });
     if (placeId) {
       bumpPlaceRevision(placeId);
       void refreshPlaceSummary(placeId).catch(() => null);
@@ -987,8 +1188,12 @@ function useSocialState() {
     const comment = toComment(dto, [...profileCache.current.values()]);
     setPosts(current => current.map(item => item.id === postId ? { ...item, comments: unique([...item.comments, comment]), commentCount: (item.commentCount ?? item.comments.length) + 1 } : item));
     // The POST is confirmed. A failed synchronization must not invite a duplicate POST.
-    void loadComments(postId).catch(failure => { if (!(failure instanceof SessionChangedError)) writeToast("Đã lưu bình luận. Chưa tải lại được danh sách từ backend."); });
-  }), [perform, loadComments]);
+    void loadComments(postId).catch(failure => {
+      if (!(failure instanceof SessionChangedError)) {
+        writeToast(localeRef.current === "en" ? "Comment saved. Could not refresh the list right now." : "Đã lưu bình luận. Chưa tải lại được danh sách ngay lúc này.");
+      }
+    });
+  }), [perform, loadComments, writeToast]);
   const editComment = useCallback((postId: string, commentId: string, text: string) => perform(async () => {
     const dto = await api.request<CommentDto>(`/api/comments/${encodeURIComponent(commentId)}`, { method: "PUT", body: { content: text.trim() } });
     const comment = toComment(dto, [...profileCache.current.values()]);
@@ -997,62 +1202,91 @@ function useSocialState() {
   }), [perform]);
   const deleteComment = useCallback((postId: string, commentId: string) => perform(async () => {
     await api.request(`/api/comments/${encodeURIComponent(commentId)}`, { method: "DELETE" });
-    setPosts(current => current.map(post => post.id === postId ? { ...post, comments: post.comments.filter(comment => comment.id !== commentId) } : post));
+    setPosts(current => current.map(post => {
+      if (post.id !== postId) return post;
+      const removedIds = new Set<string>([commentId]);
+      let expanded = true;
+      while (expanded) {
+        expanded = false;
+        for (const comment of post.comments) {
+          if (comment.parentId && removedIds.has(comment.parentId) && !removedIds.has(comment.id)) {
+            removedIds.add(comment.id);
+            expanded = true;
+          }
+        }
+      }
+      const nextComments = post.comments.filter(comment => !removedIds.has(comment.id));
+      const removedCount = Math.max(1, post.comments.length - nextComments.length);
+      const baseCount = typeof post.commentCount === "number" ? post.commentCount : post.comments.length;
+      return { ...post, comments: nextComments, commentCount: Math.max(0, baseCount - removedCount) };
+    }));
   }), [perform]);
   const reactToPost = useCallback((id: string, reaction: string) => perform(async () => {
-    const target = query({ targetType: "POST", targetId: id }), current = await api.request<{ type: string } | undefined>(`/api/reactions/me?${target}`), remove = current?.type === reaction.toUpperCase();
-    await api.request(`/api/reactions${remove ? `?${target}` : ""}`, { method: remove ? "DELETE" : "PUT", body: remove ? undefined : { targetType: "POST", targetId: id, type: reaction.toUpperCase() } });
-    setPosts(posts => posts.map(post => post.id === id ? { ...post, likes: Math.max(0, post.likes + (remove ? -1 : current ? 0 : 1)), reaction: remove ? undefined : reaction } : post));
+    const version = api.getVersion();
+    const target = query({ targetType: "POST", targetId: id });
+    const existing = postCache.current.posts.find(post => post.id === id);
+    const prevReaction = existing?.reaction;
+    const prevLikes = existing?.likes ?? 0;
+    const normalized = reaction.toLowerCase();
+    const remove = prevReaction?.toLowerCase() === normalized;
+    const nextLikes = Math.max(0, prevLikes + (remove ? -1 : prevReaction ? 0 : 1));
+    const nextReaction = remove ? undefined : normalized;
+
+    setPosts(current => current.map(post => post.id === id ? { ...post, likes: nextLikes, reaction: nextReaction } : post));
     try {
-      const summary = await api.request<{ total: number }>(`/api/reactions/summary?${target}`);
-      setPosts(posts => posts.map(post => post.id === id ? { ...post, likes: summary.total } : post));
+      await api.request(`/api/reactions${remove ? `?${target}` : ""}`, {
+        method: remove ? "DELETE" : "PUT",
+        body: remove ? undefined : { targetType: "POST", targetId: id, type: reaction.toUpperCase() },
+      });
     } catch (failure) {
-      if (failure instanceof SessionChangedError) throw failure;
-      writeToast("Đã lưu phản ứng. Tổng số sẽ được cập nhật khi tải lại.");
+      if (version === api.getVersion()) {
+        setPosts(current => current.map(post => post.id === id ? { ...post, likes: prevLikes, reaction: prevReaction } : post));
+      }
+      throw failure;
     }
+    void api.request<{ total: number }>(`/api/reactions/summary?${target}`)
+      .then(summary => {
+        if (version === api.getVersion() && typeof summary?.total === "number") {
+          setPosts(current => current.map(post => post.id === id ? { ...post, likes: summary.total } : post));
+        }
+      })
+      .catch(() => { /* Optimistic count already applied; background reconciliation is best-effort. */ });
   }), [perform]);
   const toggleSave = useCallback((id: string): Promise<ToggleSaveResult> => {
     const inFlight = savedInFlightRef.current.get(id);
     if (inFlight) return inFlight;
     const flight = perform(async (): Promise<ToggleSaveResult> => {
       const version = api.getVersion();
-      const wasSaved = savedRef.current.includes(id);
+      const prevSaved = [...savedRef.current];
+      const wasSaved = prevSaved.includes(id);
       const placeId = postCache.current.posts.find(post => post.id === id)?.placeId;
       const target = query({ targetType: "POST", targetId: id });
-      let existing: { id: string } | undefined;
+
+      // Optimistic toggle before network write (eliminates redundant pre-GET /api/saved/me).
+      if (wasSaved) {
+        updateSaved(current => current.filter(postId => postId !== id));
+      } else {
+        updateSaved(current => [id, ...current.filter(postId => postId !== id)]);
+      }
+
       try {
-        existing = await api.request<{ id: string } | undefined>(`/api/saved/me?${target}`);
-      } catch (lookupErr) {
-        if (lookupErr instanceof ApiError && lookupErr.status === 404 && wasSaved) {
+        if (wasSaved) {
           try {
             await api.request(`/api/saved?${target}`, { method: "DELETE" });
           } catch (delErr) {
             if (!(delErr instanceof ApiError && delErr.status === 404)) throw delErr;
           }
-          if (version === api.getVersion()) {
-            updateSaved(current => current.filter(postId => postId !== id));
-          }
-          return { saved: false };
-        }
-        throw lookupErr;
-      }
-      try {
-        if (existing) {
-          await api.request(`/api/saved?${target}`, { method: "DELETE" });
-          if (version === api.getVersion()) {
-            updateSaved(current => current.filter(postId => postId !== id));
-          }
           return { saved: false };
         }
         await api.request("/api/saved", { method: "PUT", body: { targetType: "POST", targetId: id } });
-        if (version === api.getVersion()) {
-          updateSaved(current => [id, ...current.filter(postId => postId !== id)]);
-          if (!postCache.current.posts.some(post => post.id === id)) {
-            void loadPost(id).catch(() => null);
-          }
+        if (version === api.getVersion() && !postCache.current.posts.some(post => post.id === id)) {
+          void loadPost(id).catch(() => null);
         }
         return { saved: true };
       } catch (mutErr) {
+        if (version === api.getVersion()) {
+          updateSaved(prevSaved);
+        }
         if (mutErr instanceof ApiError && mutErr.code === "PLACE_CLOSED" && placeId) {
           await refreshPlaceSummary(placeId).catch(() => null);
         }
@@ -1064,19 +1298,28 @@ function useSocialState() {
     savedInFlightRef.current.set(id, flight);
     return flight;
   }, [perform, updateSaved, loadPost, refreshPlaceSummary]);
-  const reportPost = useCallback((id: string, reason: string, details: string) => perform(async () => {
-    await api.request("/api/moderation/reports", { method: "POST", body: { targetType: "POST", targetId: id, reason: ({ Spam: "SPAM", Harassment: "HARASSMENT", "Inappropriate content": "OTHER" } as Record<string, string>)[reason] || reason, description: details } });
+  const reportTarget = useCallback((targetType: "POST" | "COMMENT" | "USER" | "FANPAGE" | "FANPAGE_PROMOTION", targetId: string, reason: string, details: string) => perform(async () => {
+    await api.request("/api/moderation/reports", {
+      method: "POST",
+      body: {
+        targetType,
+        targetId,
+        reason: ({ Spam: "SPAM", Harassment: "HARASSMENT", "Inappropriate content": "OTHER" } as Record<string, string>)[reason] || reason,
+        description: details,
+      },
+    });
   }), [perform]);
+  const reportPost = useCallback((id: string, reason: string, details: string) => reportTarget("POST", id, reason, details), [reportTarget]);
   const updateProfile = useCallback((input: ProfileUpdateInput) => perform(async () => {
     // Review Focus #1: never let `dob: ""` / `gender: ""` reach Spring's `LocalDate` / `Gender` binding.
-    const built = buildProfileUpdatePayload(input);
+    const built = buildProfileUpdatePayload(input, localeRef.current);
     if (!built.ok) throw new ApiError(built.error, 0);
     const dto = await api.request<ProfileDto>("/api/users/me", { method: "PUT", body: built.payload }); profileCache.current.set(dto.id, toPerson(dto)); syncPeople();
     setPosts(current => current.map(post => ({ ...post, author: profileCache.current.get(post.authorId || "")?.name || post.author, comments: post.comments.map(comment => ({ ...comment, author: profileCache.current.get(comment.authorId || "")?.name || comment.author })) })));
   }), [perform, syncPeople]);
   /** `POST /api/media/upload (purpose=AVATAR)` then `PUT /api/users/me/avatar`. */
   const updateAvatar = useCallback((file: File) => perform(async () => {
-    const rejection = validateProfileImageFile(file, "AVATAR");
+    const rejection = validateProfileImageFile(file, "AVATAR", localeRef.current);
     if (rejection) throw new ApiError(rejection, 0);
     const attachment = await uploadMedia(file, "AVATAR");
     const dto = await api.request<ProfileDto>("/api/users/me/avatar", { method: "PUT", body: { mediaUrl: attachment.url } });
@@ -1084,14 +1327,34 @@ function useSocialState() {
   }), [perform, syncPeople, uploadMedia]);
   /** `POST /api/media/upload (purpose=COVER)` then `PUT /api/users/me/cover`. */
   const updateCover = useCallback((file: File) => perform(async () => {
-    const rejection = validateProfileImageFile(file, "COVER");
+    const rejection = validateProfileImageFile(file, "COVER", localeRef.current);
     if (rejection) throw new ApiError(rejection, 0);
     const attachment = await uploadMedia(file, "COVER");
     const dto = await api.request<ProfileDto>("/api/users/me/cover", { method: "PUT", body: { mediaUrl: attachment.url } });
     profileCache.current.set(dto.id, toPerson(dto)); syncPeople();
   }), [perform, syncPeople, uploadMedia]);
   const toggleFollow = useCallback((id: string) => perform(async () => {
-    const status = await api.request<{ following: boolean }>(`/api/users/${encodeURIComponent(id)}/follow-status`); await api.request(`/api/users/${encodeURIComponent(id)}/follow`, { method: status.following ? "DELETE" : "POST" }); setFollowing(current => status.following ? current.filter(user => user !== id) : [...new Set([...current, id])]);
+    const version = api.getVersion();
+    const wasFollowing = followingRef.current.includes(id);
+    const nextList = wasFollowing
+      ? followingRef.current.filter(user => user !== id)
+      : [...new Set([...followingRef.current, id])];
+    followingRef.current = nextList;
+    setFollowing(nextList);
+    try {
+      await api.request(`/api/users/${encodeURIComponent(id)}/follow`, { method: wasFollowing ? "DELETE" : "POST" });
+    } catch (failure) {
+      if (version === api.getVersion()) {
+        setFollowing(current => {
+          const rolled = wasFollowing
+            ? [...new Set([...current, id])]
+            : current.filter(user => user !== id);
+          followingRef.current = rolled;
+          return rolled;
+        });
+      }
+      throw failure;
+    }
   }), [perform]);
   /**
    * Review Focus #2: accept/decline/cancel all address the same row. `FriendshipService.decline`
@@ -1123,8 +1386,9 @@ function useSocialState() {
   }), [perform, friendshipIdOf, setRelation]);
   const requestFriend = useCallback((id: string) => perform(async () => {
     const dto = await api.request<FriendshipDto>(`/api/users/${encodeURIComponent(id)}/friend-request`, { method: "POST" });
-    setRelation(id, { status: "PENDING_SENT", friendshipId: dto?.id || null }); writeToast("Đã gửi lời mời kết bạn.");
-  }), [perform, setRelation]);
+    setRelation(id, { status: "PENDING_SENT", friendshipId: dto?.id || null });
+    writeToast(localeRef.current === "en" ? "Friend request sent." : "Đã gửi lời mời kết bạn.");
+  }), [perform, setRelation, writeToast]);
   // AC2: a revoked relationship must drop what Backend just hid, not merely stop painting it.
   // The ids are read from the latest committed cache and the writes are functional, so a
   // hydratePosts/loadProfile commit that lands while the request is in flight survives.
@@ -1162,8 +1426,12 @@ function useSocialState() {
     // AT-37: `conversations[id]` is deliberately untouched — prior chat history stays readable.
     purgeRelationship(id, "block");
     void refreshData().catch(() => { /* the purge already removed what Backend revoked */ });
-    writeToast("Đã chặn người dùng. Tin nhắn và bình luận trước đó vẫn được giữ lại.");
-  }), [perform, setRelation, purgeRelationship, refreshData]);
+    writeToast(
+      localeRef.current === "en"
+        ? "User blocked. Earlier messages and comments are preserved."
+        : "Đã chặn người dùng. Tin nhắn và bình luận trước đó vẫn được giữ lại.",
+    );
+  }), [perform, setRelation, purgeRelationship, refreshData, writeToast]);
   const unblockUser = useCallback((id: string) => perform(async () => {
     await api.request(`/api/users/${encodeURIComponent(id)}/block`, { method: "DELETE" });
     blockedRef.current.delete(id);
@@ -1180,8 +1448,8 @@ function useSocialState() {
       return changed ? next : current;
     });
     void refreshData().catch(() => { /* the blocked list already dropped the row */ });
-    writeToast("Đã bỏ chặn người dùng.");
-  }), [perform, refreshData]);
+    writeToast(localeRef.current === "en" ? "User unblocked." : "Đã bỏ chặn người dùng.");
+  }), [perform, refreshData, writeToast]);
   const openConversation = useCallback((targetKey: string) => perform(async () => {
     const selfId = api.getSession()?.accountId || "";
     const fpTarget = parseFanpageConversationId(targetKey);
@@ -1249,10 +1517,26 @@ function useSocialState() {
       const data = await pages<MessageDto>(`/api/chat/conversations/${encodeURIComponent(dto.id)}/messages`);
       await api.request(`/api/chat/conversations/${encodeURIComponent(dto.id)}/read`, { method: "POST" });
       conversationIndex.current.set(dto.id, targetKey);
+      peerConversationIds.current.set(targetKey, dto.id);
       data.forEach(message => knownMessageIds.current.add(message.id));
       clearChatLock([targetKey, dto.id], "CHAT_REQUEST_REQUIRED");
+      const mapped = data.slice().reverse().map(message => toMessage(message, selfId));
       // ponytail: existing UI renders full history; add windowed pagination when conversations grow.
-      setConversations(current => ({ ...current, [targetKey]: { id: dto.id, participantId: targetKey, unread: 0, messages: mergeMessages(current[targetKey]?.messages || [], data.slice().reverse().map(message => toMessage(message, selfId))) } }));
+      setConversations(current => {
+        const merged = mergeMessages(current[targetKey]?.messages || [], mapped);
+        const latest = merged[merged.length - 1];
+        return {
+          ...current,
+          [targetKey]: {
+            id: dto.id,
+            participantId: targetKey,
+            unread: 0,
+            ...(latest?.text || dto.lastMessagePreview ? { lastMessagePreview: latest?.text ?? dto.lastMessagePreview } : {}),
+            ...(latest?.sentAt || dto.lastMessageAt ? { lastMessageAt: latest?.sentAt ?? dto.lastMessageAt } : {}),
+            messages: merged,
+          },
+        };
+      });
     } catch (failure) {
       if (failure instanceof SessionChangedError) throw failure;
       if (failure instanceof ApiError && failure.status === 403 && failure.code === "CHAT_REQUEST_REQUIRED") {
@@ -1267,7 +1551,27 @@ function useSocialState() {
       }
       throw failure;
     }
-  }), [perform, ensureProfiles, ensureFanpageProfile, clearChatLock, refreshChatRequests]);
+  }), [perform, ensureProfiles, ensureFanpageProfile, clearChatLock, refreshChatRequests, writeToast]);
+  const removeOptimisticMessage = useCallback((targetKey: string, clientMessageId: string, fanpageId?: string, isCustomer = true) => {
+    if (fanpageId && !isCustomer) {
+      setFanpageConversations(current => {
+        const fpMap = current[fanpageId];
+        const chat = fpMap?.[targetKey];
+        if (!chat) return current;
+        const nextMessages = chat.messages.filter(item => item.id !== clientMessageId);
+        if (nextMessages.length === chat.messages.length) return current;
+        return { ...current, [fanpageId]: { ...fpMap, [targetKey]: { ...chat, messages: nextMessages } } };
+      });
+      return;
+    }
+    setConversations(current => {
+      const chat = current[targetKey];
+      if (!chat) return current;
+      const nextMessages = chat.messages.filter(item => item.id !== clientMessageId);
+      if (nextMessages.length === chat.messages.length) return current;
+      return { ...current, [targetKey]: { ...chat, messages: nextMessages } };
+    });
+  }, []);
   const receiveMessage = useCallback(async (dto: MessageDto) => {
     const selfId = api.getSession()?.accountId; if (!selfId) return;
     const fpTarget = parseFanpageConversationId(dto.conversationId);
@@ -1286,49 +1590,91 @@ function useSocialState() {
         : (dto.senderId !== fanpageId && !dto.readBy?.includes(fanpageId));
       if (reading && isUnread) {
         void api.request(`/api/chat/conversations/${encodeURIComponent(dto.conversationId)}/read`, { method: "POST" }).catch(failure => {
-          if (!(failure instanceof SessionChangedError)) writeToast("Đã nhận tin. Chưa đồng bộ được trạng thái đã đọc.");
+          if (!(failure instanceof SessionChangedError)) {
+            writeToast(localeRef.current === "en" ? "Message received, but read status could not be synced." : "Đã nhận tin. Chưa đồng bộ được trạng thái đã đọc.");
+          }
         });
       }
+      const pending = pendingSends.current.get(dto.conversationId);
+      const matchedPending = Boolean(
+        pending && !pending.knownIds.has(dto.id) && dto.senderId === pending.ownIdentityId && (dto.content || "") === pending.text && (dto.mediaUrl || undefined) === pending.mediaUrl,
+      );
       if (isCustomer) {
         setConversations(current => {
           const chat = current[dto.conversationId] || { id: dto.conversationId, participantId: recipientId, fanpageId, unread: 0, messages: [] };
           if (chat.messages.some(item => item.id === dto.id)) return current;
-          return { ...current, [dto.conversationId]: { ...chat, messages: [...chat.messages, message], unread: reading ? 0 : chat.unread + (isUnread ? 1 : 0) } };
+          const baseMessages = matchedPending && pending ? chat.messages.filter(item => item.id !== pending.clientMessageId) : chat.messages;
+          return {
+            ...current,
+            [dto.conversationId]: {
+              ...chat,
+              lastMessagePreview: message.text,
+              lastMessageAt: message.sentAt,
+              messages: [...baseMessages, message],
+              unread: reading ? 0 : chat.unread + (isUnread ? 1 : 0),
+            },
+          };
         });
       } else {
         setFanpageConversations(current => {
           const fpMap = current[fanpageId] || {};
           const chat = fpMap[dto.conversationId] || { id: dto.conversationId, participantId: recipientId, fanpageId, unread: 0, messages: [] };
           if (chat.messages.some(item => item.id === dto.id)) return current;
+          const baseMessages = matchedPending && pending ? chat.messages.filter(item => item.id !== pending.clientMessageId) : chat.messages;
           return {
             ...current,
             [fanpageId]: {
               ...fpMap,
-              [dto.conversationId]: { ...chat, messages: [...chat.messages, message], unread: reading ? 0 : chat.unread + (isUnread ? 1 : 0) },
+              [dto.conversationId]: {
+                ...chat,
+                lastMessagePreview: message.text,
+                lastMessageAt: message.sentAt,
+                messages: [...baseMessages, message],
+                unread: reading ? 0 : chat.unread + (isUnread ? 1 : 0),
+              },
             },
           };
         });
       }
-      const pending = pendingSends.current.get(dto.conversationId);
-      if (pending && !pending.knownIds.has(dto.id) && dto.senderId === pending.ownIdentityId && (dto.content || "") === pending.text && (dto.mediaUrl || undefined) === pending.mediaUrl) {
+      if (matchedPending && pending) {
         clearTimeout(pending.timeout); pending.resolve(); pendingSends.current.delete(dto.conversationId);
       }
       return;
     }
 
     let userId = conversationIndex.current.get(dto.conversationId); if (!userId) { await loadConversations(); userId = conversationIndex.current.get(dto.conversationId); } if (!userId) return;
+    peerConversationIds.current.set(userId, dto.conversationId);
     const key = userId, message = toMessage(dto, selfId);
     knownMessageIds.current.add(dto.id);
     const reading = isReadingThread(key);
     if (reading && !message.own) {
       void api.request(`/api/chat/conversations/${encodeURIComponent(dto.conversationId)}/read`, { method: "POST" }).catch(failure => {
-        if (!(failure instanceof SessionChangedError)) writeToast("Đã nhận tin. Chưa đồng bộ được trạng thái đã đọc.");
+        if (!(failure instanceof SessionChangedError)) {
+          writeToast(localeRef.current === "en" ? "Message received, but read status could not be synced." : "Đã nhận tin. Chưa đồng bộ được trạng thái đã đọc.");
+        }
       });
     }
-    setConversations(current => { const chat = current[key] || { id: dto.conversationId, participantId: key, unread: 0, messages: [] }; if (chat.messages.some(item => item.id === dto.id)) return current; return { ...current, [key]: { ...chat, messages: [...chat.messages, message], unread: reading ? 0 : chat.unread + (message.own ? 0 : 1) } }; });
     const pending = pendingSends.current.get(dto.conversationId);
-    if (pending && !pending.knownIds.has(dto.id) && dto.senderId === pending.ownIdentityId && (dto.content || "") === pending.text && (dto.mediaUrl || undefined) === pending.mediaUrl) { clearTimeout(pending.timeout); pending.resolve(); pendingSends.current.delete(dto.conversationId); }
-  }, [loadConversations, ensureFanpageProfile, ensureProfiles, isReadingThread]);
+    const matchedPending = Boolean(
+      pending && !pending.knownIds.has(dto.id) && dto.senderId === pending.ownIdentityId && (dto.content || "") === pending.text && (dto.mediaUrl || undefined) === pending.mediaUrl,
+    );
+    setConversations(current => {
+      const chat = current[key] || { id: dto.conversationId, participantId: key, unread: 0, messages: [] };
+      if (chat.messages.some(item => item.id === dto.id)) return current;
+      const baseMessages = matchedPending && pending ? chat.messages.filter(item => item.id !== pending.clientMessageId) : chat.messages;
+      return {
+        ...current,
+        [key]: {
+          ...chat,
+          lastMessagePreview: message.text,
+          lastMessageAt: message.sentAt,
+          messages: [...baseMessages, message],
+          unread: reading ? 0 : chat.unread + (message.own ? 0 : 1),
+        },
+      };
+    });
+    if (matchedPending && pending) { clearTimeout(pending.timeout); pending.resolve(); pendingSends.current.delete(dto.conversationId); }
+  }, [loadConversations, ensureFanpageProfile, ensureProfiles, isReadingThread, writeToast]);
   const receiveChatError = useCallback((raw: unknown) => {
     const err = parseChatSendError(raw);
     if (!err) return;
@@ -1368,7 +1714,7 @@ function useSocialState() {
       pendingSends.current.delete(matchedKey);
       matchedPending.reject(new ApiError(translated, err.status, err.code ?? undefined));
     }
-  }, []);
+  }, [writeToast]);
   const receiveChatRequest = useCallback((raw: unknown) => {
     const req = parseChatRequest(raw);
     if (!req) return;
@@ -1432,7 +1778,7 @@ function useSocialState() {
       }
       throw new ApiError(translated, status, code);
     }
-  }, [chatRequestApi]);
+  }, [chatRequestApi, writeToast]);
   const acceptChatRequest = useCallback(async (id: string) => {
     try {
       const accepted = await chatRequestApi.acceptChatRequest(id);
@@ -1460,7 +1806,7 @@ function useSocialState() {
       writeToast(translated);
       throw new ApiError(translated, status, code);
     }
-  }, [chatRequestApi, clearChatLock, ensureFanpageProfile, loadConversations]);
+  }, [chatRequestApi, clearChatLock, ensureFanpageProfile, loadConversations, writeToast]);
   const rejectChatRequest = useCallback(async (id: string) => {
     try {
       const rejected = await chatRequestApi.rejectChatRequest(id);
@@ -1474,7 +1820,7 @@ function useSocialState() {
       writeToast(translated);
       throw new ApiError(translated, status, code);
     }
-  }, [chatRequestApi]);
+  }, [chatRequestApi, writeToast]);
   const reconnectChat = useCallback(async () => {
     if (chatSocket.current) {
       void notificationSocket.current?.reconnect().catch(() => {});
@@ -1486,35 +1832,109 @@ function useSocialState() {
   const sendMessage = useCallback((targetKey: string, text: string, metadata: { mediaUrl?: string } = {}) => perform(async () => {
     const selfId = api.getSession()?.accountId || "";
     const fpTarget = parseFanpageConversationId(targetKey);
+    const isCustomer = fpTarget ? fpTarget.recipientId === selfId : true;
     let conversationId = targetKey;
     let ownIdentityId = selfId;
     if (fpTarget) {
-      ownIdentityId = fpTarget.recipientId === selfId ? selfId : fpTarget.fanpageId;
+      ownIdentityId = isCustomer ? selfId : fpTarget.fanpageId;
     } else {
       await ensureProfiles([targetKey]);
-      try {
-        const conversation = await api.request<ConversationDto>("/api/chat/conversations", { method: "POST", body: { participantIds: [targetKey] } });
-        conversationId = conversation.id;
+      const cachedConvId = peerConversationIds.current.get(targetKey);
+      if (cachedConvId) {
+        conversationId = cachedConvId;
         conversationIndex.current.set(conversationId, targetKey);
-      } catch (failure) {
-        if (failure instanceof SessionChangedError) throw failure;
-        if (failure instanceof ApiError && failure.status === 403 && (failure.code === "CHAT_REQUEST_REQUIRED" || failure.code === "BLOCKED")) {
-          const code = failure.code;
-          setThreadLocks(current => ({ ...current, [targetKey]: code }));
-          throw new ApiError(mapChatRequestError(failure, "send_message", localeRef.current), 403, code);
+      } else {
+        try {
+          const conversation = await api.request<ConversationDto>("/api/chat/conversations", { method: "POST", body: { participantIds: [targetKey] } });
+          conversationId = conversation.id;
+          conversationIndex.current.set(conversationId, targetKey);
+          peerConversationIds.current.set(targetKey, conversationId);
+        } catch (failure) {
+          if (failure instanceof SessionChangedError) throw failure;
+          if (failure instanceof ApiError && failure.status === 403 && (failure.code === "CHAT_REQUEST_REQUIRED" || failure.code === "BLOCKED")) {
+            const code = failure.code;
+            setThreadLocks(current => ({ ...current, [targetKey]: code }));
+            throw new ApiError(mapChatRequestError(failure, "send_message", localeRef.current), 403, code);
+          }
+          throw failure;
         }
-        throw failure;
       }
     }
-    const socket = chatSocket.current; if (!socket) throw new ApiError("Chat đang khởi tạo kết nối. Nội dung vẫn được giữ lại, hãy thử lại.", 0); await socket.connect();
-    if (pendingSends.current.has(conversationId)) throw new ApiError("Tin nhắn trước đang chờ backend xác nhận.", 0);
+    const isEn = localeRef.current === "en";
+    const socket = chatSocket.current;
+    if (!socket) {
+      throw new ApiError(
+        isEn
+          ? "Chat is still connecting. Your draft is safe; please try again."
+          : "Chat đang khởi tạo kết nối. Nội dung vẫn được giữ lại, hãy thử lại.",
+        0,
+      );
+    }
+    await socket.connect();
+    if (pendingSends.current.has(conversationId)) {
+      throw new ApiError(
+        isEn ? "Previous message is still being sent." : "Tin nhắn trước đang chờ xác nhận.",
+        0,
+      );
+    }
+    const trimmed = text.trim();
     const clientMessageId = globalThis.crypto?.randomUUID?.() ?? `cm-${Date.now()}-${++sendSeqRef.current}`;
-    await new Promise<void>((resolve, reject) => {
-      const timeout = setTimeout(() => { pendingSends.current.delete(conversationId); reject(new ApiError("Chưa nhận được xác nhận gửi tin. Hãy kiểm tra lịch sử trước khi thử lại.", 0)); }, 12_000);
-      pendingSends.current.set(conversationId, { clientMessageId, ownIdentityId, text: text.trim(), ...metadata, knownIds: new Set(knownMessageIds.current), resolve, reject, timeout });
-      try { socket.send("/app/chat.send", { conversationId, content: text.trim(), ...metadata, clientMessageId }); } catch (failure) { clearTimeout(timeout); pendingSends.current.delete(conversationId); reject(failure); }
-    });
-  }), [perform, ensureProfiles]);
+    const optimisticBubble: Message = {
+      id: clientMessageId,
+      conversationId,
+      senderId: ownIdentityId,
+      text: trimmed || (metadata.mediaUrl ? (isEn ? "Attachment" : "Tệp đính kèm") : ""),
+      own: true,
+      pending: true,
+      sentAt: new Date().toISOString(),
+      ...(metadata.mediaUrl ? { mediaUrl: metadata.mediaUrl } : {}),
+    };
+    if (fpTarget && !isCustomer) {
+      const fpId = fpTarget.fanpageId;
+      setFanpageConversations(current => {
+        const fpMap = current[fpId] || {};
+        const chat = fpMap[targetKey] || { id: conversationId, participantId: fpTarget.recipientId, fanpageId: fpId, unread: 0, messages: [] };
+        return { ...current, [fpId]: { ...fpMap, [targetKey]: { ...chat, messages: [...chat.messages, optimisticBubble] } } };
+      });
+    } else {
+      setConversations(current => {
+        const chat = current[targetKey] || {
+          id: conversationId,
+          participantId: fpTarget ? fpTarget.recipientId : targetKey,
+          ...(fpTarget ? { fanpageId: fpTarget.fanpageId } : {}),
+          unread: 0,
+          messages: [],
+        };
+        return { ...current, [targetKey]: { ...chat, messages: [...chat.messages, optimisticBubble] } };
+      });
+    }
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const timeout = setTimeout(() => {
+          pendingSends.current.delete(conversationId);
+          reject(
+            new ApiError(
+              isEn
+                ? "Did not receive delivery confirmation. Check chat history before retrying."
+                : "Chưa nhận được xác nhận gửi tin. Hãy kiểm tra lịch sử trước khi thử lại.",
+              0,
+            ),
+          );
+        }, 12_000);
+        pendingSends.current.set(conversationId, { clientMessageId, ownIdentityId, text: trimmed, ...metadata, knownIds: new Set(knownMessageIds.current), resolve, reject, timeout });
+        try {
+          socket.send("/app/chat.send", { conversationId, content: trimmed, ...metadata, clientMessageId });
+        } catch (failure) {
+          clearTimeout(timeout);
+          pendingSends.current.delete(conversationId);
+          reject(failure);
+        }
+      });
+    } catch (failure) {
+      removeOptimisticMessage(targetKey, clientMessageId, fpTarget?.fanpageId, isCustomer);
+      throw failure;
+    }
+  }), [perform, ensureProfiles, removeOptimisticMessage]);
   const sharePost = useCallback((id: string, recipients: string[], from: { x: number; y: number }) => perform(async () => {
     const link = `${window.location.origin}/post/${encodeURIComponent(id)}`; for (const recipient of [...new Set(recipients)]) await sendMessage(recipient, link); setShareFlight({ id: ++shareCounter.current, from }); return true;
   }), [perform, sendMessage]);
@@ -1539,7 +1959,12 @@ function useSocialState() {
     const urls = objectURLs.current;
     void Promise.resolve().then(async () => {
       if (!active) return;
-      profileCache.current.clear(); profilePending.current.clear(); profileLoadSeqRef.current.clear(); blockedRef.current.clear(); conversationIndex.current.clear(); requestCache.current.clear();
+      profileCache.current.clear(); profilePending.current.clear(); profileLoadSeqRef.current.clear(); blockedRef.current.clear(); conversationIndex.current.clear(); peerConversationIds.current.clear(); requestCache.current.clear();
+      seenPostIdsRef.current.clear(); seenQueueRef.current.clear();
+      if (seenFlushTimerRef.current) {
+        clearTimeout(seenFlushTimerRef.current);
+        seenFlushTimerRef.current = null;
+      }
       fanpageProfileCache.current.clear(); fanpageProfilePending.current.clear(); loadedFanpageIdsRef.current.clear();
       fetchedPlaceIds.current.clear();
       if (partialRetryTimer.current) {
@@ -1564,7 +1989,13 @@ function useSocialState() {
         setMessageDrafts(stored.messages && typeof stored.messages === "object" ? Object.fromEntries(Object.entries(stored.messages).filter((entry): entry is [string, string] => typeof entry[1] === "string")) : {});
         if (stored.preferences && typeof stored.preferences.audience === "string") setPreferences({ audience: normalizeAudiencePreference(stored.preferences.audience), notifications: stored.preferences.notifications !== false });
         setThemeState(localStorage.getItem("vibesocial.theme.mode") === "light" ? "light" : "dark");
-      } catch { setStorageError("Không đọc được tùy chọn trình duyệt. Dữ liệu server không bị ảnh hưởng."); }
+      } catch {
+        setStorageError(
+          localeRef.current === "en"
+            ? "Could not read browser preferences. Your account data is unaffected."
+            : "Không đọc được tùy chọn trình duyệt. Dữ liệu tài khoản không bị ảnh hưởng.",
+        );
+      }
       setDraftAccount(session.accountId);
       try { await refreshData(); } catch { /* Retry banner displays errors; failed authentication clears the session. */ }
     });
@@ -1633,7 +2064,7 @@ function useSocialState() {
           // so the reason has to be attached to every in-flight send before onStatus(false) overwrites it
           // with the generic disconnect copy. A real network drop never carries a reason.
           onError: message => {
-            const translated = mapRelationshipError(message, "message");
+            const translated = mapRelationshipError(message, "message", localeRef.current);
             writeToast(translated);
             const status = /block|blocked|chặn/i.test(message) ? 403 : 0;
             pendingSends.current.forEach(pending => { clearTimeout(pending.timeout); pending.reject(new ApiError(translated, status)); });
@@ -1644,15 +2075,34 @@ function useSocialState() {
           url: () => endpoint("/ws-notifications"),
           beforeConnect: prepareRealtimeAuth,
           destination: "/user/queue/notifications",
-          onMessage: () => { void refreshNotifications().catch(() => {}); },
+          onMessage: data => {
+            void refreshNotifications().catch(() => {});
+            const type =
+              data && typeof data === "object" && "type" in data && typeof (data as { type?: unknown }).type === "string"
+                ? (data as { type: string }).type
+                : "";
+            if (
+              type === "FRIEND_REQUEST" ||
+              type === "FRIEND_REQUEST_ACCEPTED" ||
+              type === "FRIEND_ACCEPTED" ||
+              type === "FOLLOW"
+            ) {
+              void refreshSocialConnections().catch(() => {});
+            } else if (type === "CHAT_REQUEST" || type === "CHAT_REQUEST_ACCEPTED") {
+              void refreshChatRequests().catch(() => {});
+            }
+          },
         });
         chatSocket.current = chat; notificationSocket.current = notify; void chat.connect().catch(() => {}); void notify.connect().catch(() => {});
       }).catch(failure => {
         if (!active || !api.getSession()) return;
         if (!(failure instanceof SessionChangedError) && !bootFailedOnce) {
           bootFailedOnce = true;
-          const statusNote = failure instanceof ApiError && failure.status > 0 ? ` (HTTP ${failure.status})` : "";
-          writeToast(`Chưa kết nối được realtime${statusNote}. Đang thử lại; bản nháp vẫn được giữ.`);
+          writeToast(
+            localeRef.current === "en"
+              ? "Realtime connection is temporarily unavailable. Retrying; your drafts are safe."
+              : "Chưa kết nối được thời gian thực. Đang thử lại; bản nháp vẫn được giữ.",
+          );
         }
         bootRetry = setTimeout(() => { void boot(); }, 5000);
       }).finally(() => {
@@ -1694,13 +2144,27 @@ function useSocialState() {
       sends.forEach(pending => { clearTimeout(pending.timeout); pending.reject(new SessionChangedError()); }); sends.clear();
     };
     // Reconnect reads the latest token; do not restart sockets on token refresh.
-  }, [ready, session?.accountId, receiveMessage, receiveChatError, receiveChatRequest, refreshNotifications, loadConversations, refreshChatRequests, loadFanpageInbox]);
+  }, [ready, session?.accountId, receiveMessage, receiveChatError, receiveChatRequest, refreshNotifications, refreshSocialConnections, loadConversations, refreshChatRequests, loadFanpageInbox, writeToast]);
   useEffect(() => {
     if (!draftAccount || draftAccount !== session?.accountId) return;
-    try { localStorage.setItem(`vibesocial.drafts.${draftAccount}`, JSON.stringify({ text: composerDraft.text, audience: composerDraft.audience, messages: messageDrafts, preferences })); }
-    catch { /* A failed draft save must never replace server data. */ }
+    if (draftSaveTimerRef.current) {
+      clearTimeout(draftSaveTimerRef.current);
+      draftSaveTimerRef.current = null;
+    }
+    const payload = JSON.stringify({ text: composerDraft.text, audience: composerDraft.audience, messages: messageDrafts, preferences });
+    draftSaveTimerRef.current = setTimeout(() => {
+      draftSaveTimerRef.current = null;
+      try { localStorage.setItem(`vibesocial.drafts.${draftAccount}`, payload); }
+      catch { /* A failed draft save must never replace server data. */ }
+    }, 300);
+    return () => {
+      if (draftSaveTimerRef.current) {
+        clearTimeout(draftSaveTimerRef.current);
+        draftSaveTimerRef.current = null;
+      }
+    };
   }, [draftAccount, session?.accountId, composerDraft.text, composerDraft.audience, messageDrafts, preferences]);
-  useEffect(() => { postCache.current = { posts, feedIds, profilePostIds }; savedRef.current = saved; }, [posts, feedIds, profilePostIds, saved]);
+  useEffect(() => { postCache.current = { posts, feedIds, profilePostIds }; savedRef.current = saved; followingRef.current = following; }, [posts, feedIds, profilePostIds, saved, following]);
   useEffect(() => {
     if (!ready) return;
     const missingPlaceIds = [...new Set(
@@ -1723,7 +2187,7 @@ function useSocialState() {
   }, [ready, posts, loadPlaceSummary]);
   useEffect(() => { document.documentElement.dataset.theme = theme; document.documentElement.classList.toggle("dark", theme === "dark"); }, [theme]);
   useEffect(() => { localeRef.current = locale; document.documentElement.lang = locale; }, [locale]);
-  useEffect(() => { if (!toast) return; const timer = setTimeout(() => writeToast(""), 4200); return () => clearTimeout(timer); }, [toast]);
+  useEffect(() => { if (!toastState.text) return; const timer = setTimeout(() => writeToast(""), 4200); return () => clearTimeout(timer); }, [toastState.id, toastState.text, writeToast]);
   const setPreview = useCallback((value: Preview | null) => { if (value) previewFocus.current = document.activeElement as HTMLElement; writePreview(value); }, []);
   const trackObjectURL = useCallback((url: string, blob: Blob) => { objectURLs.current.set(url, blob); }, []);
   const releaseObjectURL = useCallback((url: string) => { if (objectURLs.current.delete(url)) URL.revokeObjectURL(url); }, []);
@@ -1747,25 +2211,48 @@ function useSocialState() {
         .filter((post): post is Post => !!post),
     [feedIds, enrichedPosts],
   );
-  return {
-    session, ready, loading: loading || (!!session && !error && people[0].id !== session.accountId), error, refreshData, login, register, logout,
-    people, self: people.find(person => person.id === session?.accountId) || emptySelf,
+  const selfPerson = useMemo(
+    () => people.find(person => person.id === session?.accountId) || emptySelf,
+    [people, session?.accountId],
+  );
+  const resolvedLoading = loading || (!!session && !error && people[0].id !== session.accountId);
+  const storageStatus =
+    locale === "en"
+      ? "Drafts & preferences stay in this browser; account and social data stay synced automatically."
+      : "Bản nháp và tùy chọn được lưu trên trình duyệt; dữ liệu tài khoản được đồng bộ tự động.";
+  return useMemo(() => ({
+    session, ready, loading: resolvedLoading, error, refreshData, login, register, logout,
+    people, self: selfPerson,
     posts: enrichedPosts, feedPosts, placesById, placeRevisions, reviewRatingRevisions, hasMoreFeed, loadMoreFeed, conversations, friends, requests, following, saved, savedSynced, refreshSaved,
     blocked, friendshipStatuses, profilePostIds,
     notifications, preferences, setPreferences, theme, setTheme, locale, setLocale,
     preview, setPreview, previewFocus, composerDraft, setComposerDraft, messageDrafts, setMessageDrafts,
-    storageStatus: locale === "en"
-      ? "Drafts & preferences stay in this browser; account and social data stay synced automatically."
-      : "Bản nháp và tùy chọn được lưu trên trình duyệt; dữ liệu tài khoản được đồng bộ tự động.", storageError,
-    toast, setToast, shareFlight, clearShareFlight, chatConnected, chatConnectionState,
+    storageStatus, storageError,
+    toast, toastId, setToast, shareFlight, clearShareFlight, chatConnected, chatConnectionState,
     incomingChatRequests, outgoingChatRequests, fanpageOutgoingChatRequests, threadLocks, fanpageProfiles, fanpageConversations,
     refreshChatRequests, sendChatRequest, acceptChatRequest, rejectChatRequest, loadFanpageInbox, reconnectChat, ensureFanpageProfile,
     createPost, createTypedPost, upgradePostVisibility, openComposer, openComposerForPlace, composerSignal,
-    editPost, editSharePost, editReviewPost, submitCommunityRating, refreshPlaceSummary, deletePost, addComment, loadComments, editComment, deleteComment, reactToPost, toggleSave, reportPost,
-    loadPost, loadProfile, clearProfilePosts, searchPeople, updateProfile, updateAvatar, updateCover, toggleFollow, acceptFriend, declineFriend, cancelFriendRequest, requestFriend, removeFriend, blockUser, unblockUser,
+    editPost, editSharePost, editReviewPost, submitCommunityRating, refreshPlaceSummary, deletePost, addComment, loadComments, editComment, deleteComment, reactToPost, toggleSave, reportPost, reportTarget, markFeedSeen,
+    loadPost, loadProfile, clearProfilePosts, searchPeople, ensureProfiles, updateProfile, updateAvatar, updateCover, toggleFollow, acceptFriend, declineFriend, cancelFriendRequest, requestFriend, removeFriend, blockUser, unblockUser,
     openConversation, sendMessage, sharePost, readNotifications,
     uploadMedia, trackObjectURL, releaseObjectURL,
-  };
+  }), [
+    session, ready, resolvedLoading, error, refreshData, login, register, logout,
+    people, selfPerson,
+    enrichedPosts, feedPosts, placesById, placeRevisions, reviewRatingRevisions, hasMoreFeed, loadMoreFeed, conversations, friends, requests, following, saved, savedSynced, refreshSaved,
+    blocked, friendshipStatuses, profilePostIds,
+    notifications, preferences, theme, setTheme, locale, setLocale,
+    preview, setPreview, composerDraft, messageDrafts,
+    storageStatus, storageError,
+    toast, toastId, setToast, shareFlight, clearShareFlight, chatConnected, chatConnectionState,
+    incomingChatRequests, outgoingChatRequests, fanpageOutgoingChatRequests, threadLocks, fanpageProfiles, fanpageConversations,
+    refreshChatRequests, sendChatRequest, acceptChatRequest, rejectChatRequest, loadFanpageInbox, reconnectChat, ensureFanpageProfile,
+    createPost, createTypedPost, upgradePostVisibility, openComposer, openComposerForPlace, composerSignal,
+    editPost, editSharePost, editReviewPost, submitCommunityRating, refreshPlaceSummary, deletePost, addComment, loadComments, editComment, deleteComment, reactToPost, toggleSave, reportPost, reportTarget, markFeedSeen,
+    loadPost, loadProfile, clearProfilePosts, searchPeople, ensureProfiles, updateProfile, updateAvatar, updateCover, toggleFollow, acceptFriend, declineFriend, cancelFriendRequest, requestFriend, removeFriend, blockUser, unblockUser,
+    openConversation, sendMessage, sharePost, readNotifications,
+    uploadMedia, trackObjectURL, releaseObjectURL,
+  ]);
 }
 type RawSocialState = ReturnType<typeof useSocialState>;
 export type SocialContextValue = Omit<
@@ -1782,6 +2269,10 @@ export type SocialContextValue = Omit<
   | "savedSynced"
   | "refreshSaved"
   | "toggleSave"
+  | "toastId"
+  | "reportTarget"
+  | "markFeedSeen"
+  | "ensureProfiles"
   | "incomingChatRequests"
   | "outgoingChatRequests"
   | "fanpageOutgoingChatRequests"
@@ -1809,6 +2300,10 @@ export type SocialContextValue = Omit<
   savedSynced?: RawSocialState["savedSynced"];
   refreshSaved?: RawSocialState["refreshSaved"];
   toggleSave: (id: string) => Promise<ToggleSaveResult | void>;
+  toastId?: RawSocialState["toastId"];
+  reportTarget?: RawSocialState["reportTarget"];
+  markFeedSeen?: RawSocialState["markFeedSeen"];
+  ensureProfiles?: RawSocialState["ensureProfiles"];
   incomingChatRequests?: RawSocialState["incomingChatRequests"];
   outgoingChatRequests?: RawSocialState["outgoingChatRequests"];
   fanpageOutgoingChatRequests?: RawSocialState["fanpageOutgoingChatRequests"];
@@ -1827,6 +2322,20 @@ export type SocialContextValue = Omit<
 const SocialContext = createContext<SocialContextValue | null>(null);
 export function SocialProvider({ children }: { children: ReactNode }) {
   const state = useSocialState();
-  return <SocialContext.Provider value={state}><MotionConfig reducedMotion="user">{state.ready ? children : <AppShellSkeleton />}</MotionConfig></SocialContext.Provider>;
+  const isAuthRoute =
+    typeof window !== "undefined" && /^\/(login|register)(\/|$)/.test(window.location?.pathname || "");
+  return (
+    <SocialContext.Provider value={state}>
+      <MotionConfig reducedMotion="user">
+        {state.ready ? (
+          children
+        ) : isAuthRoute ? (
+          <div className="min-h-screen" style={{ backgroundColor: "var(--surface-canvas)" }} aria-busy="true" />
+        ) : (
+          <AppShellSkeleton />
+        )}
+      </MotionConfig>
+    </SocialContext.Provider>
+  );
 }
 export function useSocial() { const state = useContext(SocialContext); if (!state) throw new Error("SocialProvider missing"); return state; }

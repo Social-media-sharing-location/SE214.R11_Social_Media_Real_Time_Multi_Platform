@@ -1,4 +1,6 @@
+import type { Locale } from "./i18n.ts";
 import type { Post } from "./types.ts";
+import { sanitizeUiError } from "./ui-error.ts";
 
 /**
  * Client mirror of `FriendshipService.relationshipStatus` (user-service
@@ -173,6 +175,30 @@ const CONFLICT_COPY: Record<RelationshipActionContext, string> = {
   interact: "Bài viết vừa thay đổi. Hãy tải lại rồi thử lại.",
 };
 
+const BLOCKED_COPY_EN: Record<RelationshipActionContext, string> = {
+  friend: "Cannot send a friend request while a block exists between these accounts. Unblock first.",
+  follow: "Cannot follow this account while a block exists between these accounts.",
+  block: "Could not block this user. Please refresh and try again.",
+  message: "Cannot send new messages while a block exists. Earlier messages are preserved.",
+  interact: "Cannot comment or react while a block exists. Earlier activity is preserved.",
+};
+
+const FORBIDDEN_COPY_EN: Record<RelationshipActionContext, string> = {
+  friend: "You do not have permission to send a friend request to this user.",
+  follow: "You do not have permission to follow this user.",
+  block: "You do not have permission to block this user.",
+  message: "You cannot send messages in this conversation.",
+  interact: "You do not have permission to comment or react on this post.",
+};
+
+const CONFLICT_COPY_EN: Record<RelationshipActionContext, string> = {
+  friend: "Friendship status changed. Please reload to view the latest state.",
+  follow: "Follow status changed. Please reload and try again.",
+  block: "Block status changed. Please reload and try again.",
+  message: "This conversation changed. Please reopen it to see the latest state.",
+  interact: "This post changed. Please reload and try again.",
+};
+
 const BLOCK_ERROR_CODES = new Set(["USER_BLOCKED", "BLOCKED", "RELATIONSHIP_BLOCKED"]);
 const codeOf = (error: unknown): string => {
   if (isRecord(error) && typeof error.code === "string") return error.code;
@@ -192,15 +218,28 @@ const messageOf = (error: unknown): string => {
 
 /**
  * AC3 / AT-37 — Backend block rejections (`403`/`409` from user-service and
- * SE214-64) land as clear Vietnamese copy. Never wipes local history: the
+ * SE214-64) land as clear localized copy. Never wipes local history: the
  * caller keeps existing comments, reactions and messages.
  */
-export function mapRelationshipError(error: unknown, context: RelationshipActionContext): string {
+export function mapRelationshipError(
+  error: unknown,
+  context: RelationshipActionContext,
+  locale: Locale = "vi",
+): string {
+  const isEn = locale === "en";
   const code = codeOf(error).trim().toUpperCase();
   const message = messageOf(error).trim();
   const status = statusOf(error);
-  if (BLOCK_ERROR_CODES.has(code) || /block|blocked|chặn/i.test(message)) return BLOCKED_COPY[context];
-  if (status === 403) return FORBIDDEN_COPY[context];
-  if (status === 409) return message || CONFLICT_COPY[context];
-  return message || "Thao tác không thực hiện được. Hãy thử lại.";
+  if (BLOCK_ERROR_CODES.has(code) || /block|blocked|chặn/i.test(message)) {
+    return isEn ? BLOCKED_COPY_EN[context] : BLOCKED_COPY[context];
+  }
+  if (status === 403) return isEn ? FORBIDDEN_COPY_EN[context] : FORBIDDEN_COPY[context];
+  const conflictFallback = isEn ? CONFLICT_COPY_EN[context] : CONFLICT_COPY[context];
+  if (status === 409) {
+    return message ? sanitizeUiError({ status, message }, conflictFallback, locale) : conflictFallback;
+  }
+  const genericFallback = isEn
+    ? "Action could not be completed. Please try again."
+    : "Thao tác không thực hiện được. Hãy thử lại.";
+  return message ? sanitizeUiError({ status, message }, genericFallback, locale) : genericFallback;
 }

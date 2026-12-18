@@ -1,6 +1,6 @@
 "use client";
 import Link from "next/link";
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { Bookmark, Heart, ImagePlus, Lock, MapPin, MessageCircle, MoreHorizontal, Send, Share2, Star, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -28,7 +28,11 @@ import { useSocial } from "./social-provider";
 import type { Post, PostComment, Attachment } from "@/lib/types";
 import type { ApiError } from "@/lib/api-client";
 import { assetUrl } from "@/lib/adapters";
+
+const useSafeMemo: typeof useMemo =
+  typeof useMemo === "function" ? useMemo : ((factory) => factory());
 import { DEFAULT_LOCALE, resolveLocaleTools, translate, type CopyKey, type Locale } from "@/lib/i18n";
+import { sanitizeUiError } from "@/lib/ui-error";
 import { SecureImage, SecureVideo } from "./secure-media";
 import { ReviewCommunityRating } from "./review-community-rating";
 import { FanpageRepliesList } from "./fanpage-review-replies";
@@ -208,7 +212,7 @@ function PostVideo({
   );
 }
 
-export function PostCard({
+function PostCardImpl({
   post,
   isActive = false,
   onFocusPlace,
@@ -234,12 +238,22 @@ export function PostCard({
     editComment,
     deleteComment,
     reportPost,
+    reportTarget,
     addComment,
     loadComments,
     upgradePostVisibility,
+    fanpageProfiles,
+    ensureFanpageProfile,
   } = social;
 
   const own = !!self.id && post.authorId === self.id;
+  const fanpageId = post.pageId || undefined;
+  const fanpageProfile = fanpageId ? fanpageProfiles?.[fanpageId] : undefined;
+  useEffect(() => {
+    if (fanpageId && !fanpageProfile && typeof ensureFanpageProfile === "function") {
+      void ensureFanpageProfile(fanpageId).catch(() => null);
+    }
+  }, [fanpageId, fanpageProfile, ensureFanpageProfile]);
   const person = own ? self : people.find((p) => p.id === post.authorId);
   const isReview = post.postType === "REVIEW";
   const isTypedPost = post.postType === "SHARE" || post.postType === "REVIEW";
@@ -260,18 +274,40 @@ export function PostCard({
     placeClosed: placeInteractionClosed,
   });
   const [liveRatingSummary, setLiveRatingSummary] = useState<ReviewRatingSummary | null>(null);
-  const [pending, setPending] = useState("");
-  const pendingRef = useRef(false);
+  const [busyActions, setBusyActions] = useState<Record<string, boolean>>({});
+  const busyRef = useRef<Record<string, boolean>>({});
+  const isBusy = (key: string) => Boolean(busyActions[key]);
+  const setActionBusy = (key: string, value: boolean) => {
+    if (value) busyRef.current[key] = true;
+    else delete busyRef.current[key];
+    setBusyActions((current) => {
+      if (Boolean(current[key]) === value) return current;
+      const next = { ...current };
+      if (value) next[key] = true;
+      else delete next[key];
+      return next;
+    });
+  };
   const [actionError, setActionError] = useState("");
+  const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    return () => {
+      if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
+    };
+  }, []);
+
+  const defaultActionFallback =
+    locale === "en"
+      ? "Could not complete this action. Please try again."
+      : "Thao tác không thực hiện được. Vui lòng thử lại.";
 
   async function runAction(
     key: string,
     action: () => Promise<unknown>,
     context?: RelationshipActionContext,
   ): Promise<boolean> {
-    if (pendingRef.current) return false;
-    pendingRef.current = true;
-    setPending(key);
+    if (busyRef.current[key]) return false;
+    setActionBusy(key, true);
     setActionError("");
     try {
       return (await action()) !== false;
@@ -293,17 +329,20 @@ export function PostCard({
         setToast(closedMsg, true);
         return false;
       }
-      const message = context
-        ? mapRelationshipError(cause, context)
+      const rawMessage = context
+        ? mapRelationshipError(cause, context, locale)
         : cause instanceof Error && cause.message.trim()
           ? cause.message
-          : "Thao tác không thực hiện được. Vui lòng thử lại.";
+          : defaultActionFallback;
+      const message =
+        typeof sanitizeUiError === "function"
+          ? sanitizeUiError(rawMessage, defaultActionFallback, locale)
+          : rawMessage;
       setActionError(message);
       setToast(message, true);
       return false;
     } finally {
-      pendingRef.current = false;
-      setPending("");
+      setActionBusy(key, false);
     }
   }
 
@@ -333,13 +372,12 @@ export function PostCard({
   );
 
   async function upgradeVisibility() {
-    if (pendingRef.current) return;
+    if (busyRef.current.visibility) return;
     if (typeof post.version !== "number" || !Number.isSafeInteger(post.version) || post.version < 1) return;
     const expectedVersion = post.version;
     const scope = `${post.id}:${expectedVersion}`;
     if (upgradeKey.current?.scope !== scope) upgradeKey.current = { scope, key: createIdempotencyKey() };
-    pendingRef.current = true;
-    setPending("visibility");
+    setActionBusy("visibility", true);
     try {
       await upgradePostVisibility(post.id, expectedVersion, upgradeKey.current.key);
       upgradeKey.current = null;
@@ -355,15 +393,14 @@ export function PostCard({
       }
       setToast(mapTypedPostError(cause, "visibility", locale), true);
     } finally {
-      pendingRef.current = false;
-      setPending("");
+      setActionBusy("visibility", false);
     }
   }
 
   const moreRef = useRef<HTMLButtonElement>(null),
     commentTriggerRef = useRef<HTMLButtonElement>(null),
     shareSubmitRef = useRef<HTMLButtonElement>(null),
-    closingDialog = useRef<"comments" | "copy" | "delete" | "report" | "edit" | null>(null),
+    closingDialog = useRef<"comments" | "copy" | "delete" | "report" | "report-comment" | "edit" | null>(null),
     deleting = useRef(false);
   const [comment, setComment] = useState("");
   const [replyTo, setReplyTo] = useState<string | null>(null);
@@ -419,11 +456,11 @@ export function PostCard({
     editIdemRef.current = null;
     if (!isTypedPost) {
       setEditText(post.text);
-      setDialog("edit");
+      openDialog("edit");
       return;
     }
     seedEditDraft(post, place?.primaryCategoryId ?? null);
-    setDialog("edit");
+    openDialog("edit");
     const needsPostHydration =
       post.publishStatus === undefined ||
       post.editCount === undefined ||
@@ -441,7 +478,8 @@ export function PostCard({
       ]);
       const resolvedPost = hydratedPost ?? post;
       if (resolvedPost.publishStatus !== undefined && resolvedPost.publishStatus !== "PUBLISHED") {
-        setDialog(null);
+        setDialogOpen(false);
+        setDialogKind(null);
         setToast(mapTypedPostError(new Error(""), "edit", locale), true);
         return;
       }
@@ -453,10 +491,9 @@ export function PostCard({
 
   async function submitTypedEdit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (pendingRef.current || editHydrating) return;
+    if (busyRef.current.edit || editHydrating) return;
     setEditError("");
-    pendingRef.current = true;
-    setPending("edit");
+    setActionBusy("edit", true);
     try {
       if (post.postType === "SHARE") {
         const previewMediaIds = editMedia
@@ -477,7 +514,7 @@ export function PostCard({
           return;
         }
         if (!precheck.body) {
-          setDialog(null);
+          closeDialog();
           setToast(t("post.editNoChanges"));
           return;
         }
@@ -513,7 +550,7 @@ export function PostCard({
           return;
         }
         if (!built.body) {
-          setDialog(null);
+          closeDialog();
           setToast(t("post.editNoChanges"));
           return;
         }
@@ -523,7 +560,7 @@ export function PostCard({
         }
         await social.editSharePost?.(post.id, built.body, editIdemRef.current.key);
         editIdemRef.current = null;
-        setDialog(null);
+        closeDialog();
         setToast(t("post.editUpdatedToast"));
         return;
       }
@@ -543,7 +580,7 @@ export function PostCard({
         return;
       }
       if (!built.body) {
-        setDialog(null);
+        closeDialog();
         setToast(t("post.editNoChanges"));
         return;
       }
@@ -553,7 +590,7 @@ export function PostCard({
       }
       await social.editReviewPost?.(post.id, built.body, editIdemRef.current.key);
       editIdemRef.current = null;
-      setDialog(null);
+      closeDialog();
       setToast(t("post.editUpdatedToast"));
     } catch (cause) {
       const apiErr = cause as ApiError;
@@ -566,8 +603,7 @@ export function PostCard({
       }
       setEditError(mapTypedPostError(cause, "edit", locale));
     } finally {
-      pendingRef.current = false;
-      setPending("");
+      setActionBusy("edit", false);
     }
   }
   const commentInputRef = useRef<HTMLInputElement>(null);
@@ -578,7 +614,19 @@ export function PostCard({
   const [shareRecipients, setShareRecipients] = useState<string[]>([]);
   const [picker, setPicker] = useState(false),
     [dismissed, setDismissed] = useState(false);
-  const [dialog, setDialog] = useState<"report" | "copy" | "delete" | "comments" | "edit" | null>(null);
+  const [dialogOpen, setDialogOpen] = useState(false);
+  const [dialogKind, setDialogKind] = useState<
+    "report" | "report-comment" | "copy" | "delete" | "comments" | "edit" | null
+  >(null);
+  const [reportingCommentId, setReportingCommentId] = useState<string | null>(null);
+  function openDialog(kind: "report" | "report-comment" | "copy" | "delete" | "comments" | "edit") {
+    setActionError("");
+    setDialogKind(kind);
+    setDialogOpen(true);
+  }
+  function closeDialog() {
+    setDialogOpen(false);
+  }
   const [floatKey, setFloatKey] = useState(0);
   const likeRef = useRef<HTMLButtonElement>(null),
     reactionRef = useRef<HTMLDivElement>(null);
@@ -616,7 +664,7 @@ export function PostCard({
       await navigator.clipboard.writeText(`${location.origin}/post/${encodeURIComponent(post.id)}`);
       setToast(t("post.linkCopied"));
     } catch {
-      setDialog("copy");
+      openDialog("copy");
     }
   }
 
@@ -658,28 +706,39 @@ export function PostCard({
     }
   }
 
-  const replies = new Map<string, PostComment[]>();
-  for (const item of post.comments) {
-    if (item.parentId) replies.set(item.parentId, [...(replies.get(item.parentId) || []), item]);
-  }
-  const orderedComments = post.comments
-    .map((commentItem, index) => ({ comment: commentItem, index }))
-    .filter(({ comment: item }) => !item.parentId)
-    .sort(({ comment: a, index: aIndex }, { comment: b, index: bIndex }) => {
-      if (commentSort === "all") return aIndex - bIndex;
-      const newestFirst = Date.parse(b.createdAt) - Date.parse(a.createdAt);
-      if (commentSort === "newest") return newestFirst || aIndex - bIndex;
-      return (replies.get(b.id)?.length || 0) - (replies.get(a.id)?.length || 0) || newestFirst || aIndex - bIndex;
-    });
+  const { replies, orderedComments } = useSafeMemo(() => {
+    if (!dialogOpen || dialogKind !== "comments") {
+      return {
+        replies: new Map<string, PostComment[]>(),
+        orderedComments: [] as { comment: PostComment; index: number }[],
+      };
+    }
+    const nextReplies = new Map<string, PostComment[]>();
+    for (const item of post.comments) {
+      if (item.parentId) nextReplies.set(item.parentId, [...(nextReplies.get(item.parentId) || []), item]);
+    }
+    const ordered = post.comments
+      .map((commentItem, index) => ({ comment: commentItem, index }))
+      .filter(({ comment: item }) => !item.parentId)
+      .sort(({ comment: a, index: aIndex }, { comment: b, index: bIndex }) => {
+        if (commentSort === "all") return aIndex - bIndex;
+        const newestFirst = Date.parse(b.createdAt) - Date.parse(a.createdAt);
+        if (commentSort === "newest") return newestFirst || aIndex - bIndex;
+        return (nextReplies.get(b.id)?.length || 0) - (nextReplies.get(a.id)?.length || 0) || newestFirst || aIndex - bIndex;
+      });
+    return { replies: nextReplies, orderedComments: ordered };
+  }, [dialogOpen, dialogKind, post.comments, commentSort]);
+
+  const commentActionBusy = isBusy("comment") || isBusy("delete-comment");
 
   function renderComment(item: PostComment, depth = 0) {
     const children = replies.get(item.id);
-    const isPostAuthor = Boolean(item.authorId && item.authorId === post.authorId);
+    const isPostAuthor = Boolean(!fanpageId && item.authorId && item.authorId === post.authorId);
     const commenter =
       item.authorId && item.authorId === self.id
         ? self
         : people.find((p) => p.id === item.authorId);
-    const commenterName = item.author?.trim() || commenter?.name || "User";
+    const commenterName = item.author?.trim() || commenter?.name || (locale === "en" ? "User" : "Người dùng");
     const commentAvatarSrc = resolveAvatarSrc(commenter?.avatar, commenterName);
     return (
       <article
@@ -689,7 +748,7 @@ export function PostCard({
         data-comment-id={item.id}
         data-comment-author={item.author}
         data-parent-id={item.parentId}
-        aria-label={`Comment by ${item.author}`}
+        aria-label={locale === "en" ? `Comment by ${commenterName}` : `Bình luận của ${commenterName}`}
       >
         <div className="comment-bubble rounded-2xl p-3" style={{ backgroundColor: "var(--surface-subtle)" }}>
           <div className="flex items-center gap-2 min-w-0">
@@ -721,11 +780,11 @@ export function PostCard({
           <div className="flex flex-wrap items-center gap-1 mt-1">
             {canComment && (
               <Button
-                disabled={!!pending}
+                disabled={commentActionBusy}
                 type="button"
                 variant="ghost"
                 className="comment-reply-btn"
-                aria-label={`Reply to ${item.author}`}
+                aria-label={locale === "en" ? `Reply to ${commenterName}` : `Trả lời ${commenterName}`}
                 onClick={() => {
                   setEditingComment(null);
                   setReplyTo(item.id);
@@ -738,12 +797,12 @@ export function PostCard({
             )}
             {canComment && item.authorId === self.id && (
               <Button
-                disabled={!!pending}
+                disabled={commentActionBusy}
                 type="button"
                 variant="ghost"
                 className="comment-reply-btn"
                 data-action="edit-comment"
-                aria-label={`Edit comment by ${item.author}`}
+                aria-label={locale === "en" ? `Edit comment by ${commenterName}` : `Sửa bình luận của ${commenterName}`}
                 onClick={() => {
                   setReplyTo(null);
                   setEditingComment(item.id);
@@ -756,12 +815,12 @@ export function PostCard({
             )}
             {item.authorId === self.id && (
               <Button
-                disabled={!!pending}
+                disabled={commentActionBusy}
                 type="button"
                 variant="ghost"
                 className="comment-reply-btn"
                 data-action="delete-comment"
-                aria-label={`Delete comment by ${item.author}`}
+                aria-label={locale === "en" ? `Delete comment by ${commenterName}` : `Xóa bình luận của ${commenterName}`}
                 onClick={(event) => {
                   commentDeleteTrigger.current = event.currentTarget;
                   setDeletingComment(item.id);
@@ -770,12 +829,32 @@ export function PostCard({
                 {t("comments.delete")}
               </Button>
             )}
+            {isAuthenticated && item.authorId !== self.id && typeof reportTarget === "function" && (
+              <Button
+                disabled={commentActionBusy}
+                type="button"
+                variant="ghost"
+                className="comment-reply-btn"
+                data-action="report-comment"
+                aria-label={locale === "en" ? `Report comment by ${commenterName}` : `Báo cáo bình luận của ${commenterName}`}
+                onClick={() => {
+                  setReportingCommentId(item.id);
+                  openDialog("report-comment");
+                }}
+              >
+                {t("post.report")}
+              </Button>
+            )}
           </div>
           {deletingComment === item.id && (
-            <div role="group" aria-label="Confirm comment deletion" className="mt-2 flex flex-wrap items-center gap-2">
+            <div
+              role="group"
+              aria-label={locale === "en" ? "Confirm comment deletion" : "Xác nhận xóa bình luận"}
+              className="mt-2 flex flex-wrap items-center gap-2"
+            >
               <p className="m-0 text-xs">{locale === "en" ? "Delete this comment?" : "Xóa bình luận này?"}</p>
               <Button
-                disabled={!!pending}
+                disabled={commentActionBusy}
                 type="button"
                 variant="outline"
                 size="sm"
@@ -788,7 +867,7 @@ export function PostCard({
                 {t("post.cancel")}
               </Button>
               <Button
-                disabled={!!pending}
+                disabled={commentActionBusy}
                 type="button"
                 variant="destructive"
                 size="sm"
@@ -819,6 +898,8 @@ export function PostCard({
   const imageMedia = (post.media ?? [])
     .map((media, index) => ({ media, index }))
     .filter(({ media }) => media.type === "image");
+  const visibleImages = imageMedia.slice(0, 4);
+  const extraImageCount = Math.max(0, imageMedia.length - 4);
   const audienceLabel =
     post.audience === "Friends"
       ? t("post.visibilityFriends")
@@ -826,11 +907,16 @@ export function PostCard({
         ? t("post.visibilityPublic")
         : post.audience;
 
-  const authorDisplayName = (own ? self.name : post.author) || person?.name || "User";
-  const authorAvatarSrc = resolveAvatarSrc(
-    person?.avatar ?? (post as { avatar?: string }).avatar,
-    authorDisplayName,
-  );
+  const isFanpagePost = Boolean(fanpageId);
+  const authorDisplayName = isFanpagePost
+    ? fanpageProfile?.name || post.author || "Fanpage"
+    : (own ? self.name : post.author) || person?.name || (locale === "en" ? "User" : "Người dùng");
+  const authorAvatarSrc = isFanpagePost
+    ? resolveAvatarSrc(fanpageProfile?.avatarUrl, authorDisplayName)
+    : resolveAvatarSrc(person?.avatar ?? (post as { avatar?: string }).avatar, authorDisplayName);
+  const authorHref = isFanpagePost
+    ? `/pages/${encodeURIComponent(fanpageId!)}`
+    : `/profile/${encodeURIComponent(post.authorId || "")}`;
   const authorAvatarImg = (
     <img
       className="author-avatar w-10 h-10 rounded-full object-cover block shrink-0 border"
@@ -849,21 +935,40 @@ export function PostCard({
       id={`post${post.id}`}
       data-post-variant={variant}
       onMouseEnter={() => {
-        if (post.placeId) onFocusPlace?.(post.placeId);
+        if (!post.placeId || !onFocusPlace) return;
+        if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
+        hoverTimerRef.current = setTimeout(() => {
+          hoverTimerRef.current = null;
+          onFocusPlace(post.placeId!);
+        }, 150);
+      }}
+      onMouseLeave={() => {
+        if (hoverTimerRef.current) {
+          clearTimeout(hoverTimerRef.current);
+          hoverTimerRef.current = null;
+        }
       }}
       onFocus={() => {
         if (post.placeId) onFocusPlace?.(post.placeId);
       }}
-      className={`feed-card post-card bento-shell w-full flex flex-col ${isActive ? "is-active" : ""}${own ? " new-post" : ""}`}
+      className={`feed-card post-card bento-shell w-full flex flex-col ${isActive ? "is-active" : ""}`}
     >
       <div className="bento-core p-5 sm:p-6 flex-1 flex flex-col gap-3.5 min-w-0">
         {/* Card Header: Author + Variant Pill + Score Ring (REVIEW) + Menu */}
         <div className="flex items-start justify-between gap-2.5 min-w-0">
           <div className="flex items-center gap-2.5 min-w-0 flex-1">
-            {canViewAuthor ? (
+            {canViewAuthor || isFanpagePost ? (
               <Link
-                href={`/profile/${encodeURIComponent(post.authorId || "")}`}
-                aria-label={`View ${authorDisplayName} profile`}
+                href={authorHref}
+                aria-label={
+                  isFanpagePost
+                    ? locale === "en"
+                      ? `View ${authorDisplayName} page`
+                      : `Xem trang ${authorDisplayName}`
+                    : locale === "en"
+                      ? `View ${authorDisplayName} profile`
+                      : `Xem trang cá nhân ${authorDisplayName}`
+                }
                 className={`shrink-0 ${isReview ? "vibe-avatar-ring inline-flex" : ""}`}
               >
                 {authorAvatarImg}
@@ -876,16 +981,24 @@ export function PostCard({
 
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-1.5 flex-wrap min-w-0">
-                {canViewAuthor ? (
+                {canViewAuthor || isFanpagePost ? (
                   <Link
                     className="author-name text-sm font-bold truncate max-w-full"
-                    href={`/profile/${encodeURIComponent(post.authorId || "")}`}
+                    href={authorHref}
                   >
-                    {own ? self.name : post.author}
+                    {authorDisplayName}
                   </Link>
                 ) : (
                   <span className="author-name text-sm font-bold truncate max-w-full">
-                    {own ? self.name : post.author}
+                    {authorDisplayName}
+                  </span>
+                )}
+                {isFanpagePost && (
+                  <span
+                    className="inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-bold uppercase shrink-0"
+                    style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent-ink)" }}
+                  >
+                    Official
                   </span>
                 )}
                 <span
@@ -917,7 +1030,7 @@ export function PostCard({
                   className="card-more-btn h-8 w-8 rounded-full"
                   aria-label={t("post.moreActions")}
                   data-post-id={post.id}
-                  disabled={!!pending}
+                  disabled={isBusy("delete") || isBusy("visibility") || isBusy("edit")}
                 >
                   <MoreHorizontal size={16} />
                 </Button>
@@ -928,22 +1041,24 @@ export function PostCard({
                 </DropdownMenuItem>
                 <DropdownMenuItem
                   data-menu-action="save"
-                  disabled={!!pending || !saveEligibility.allowed}
+                  disabled={isBusy("save") || !saveEligibility.allowed}
                   title={saveEligibility.reasonCode === "PLACE_CLOSED" ? t("saved.closedPlaceDisabled") : undefined}
                   onSelect={() => void handleToggleSave()}
                 >
                   {isSaved ? t("post.unsave") : t("post.save")}
                 </DropdownMenuItem>
-                <DropdownMenuItem data-menu-action="report" onSelect={() => setDialog("report")}>
-                  {t("post.report")}
-                </DropdownMenuItem>
+                {!own && (
+                  <DropdownMenuItem data-menu-action="report" onSelect={() => openDialog("report")}>
+                    {t("post.report")}
+                  </DropdownMenuItem>
+                )}
                 {own && (
                   <>
                     {canUpgrade && (
                       <DropdownMenuItem
                         data-menu-action="upgrade"
                         data-testid="post-upgrade-visibility"
-                        disabled={!!pending}
+                        disabled={isBusy("visibility")}
                         onSelect={() => void upgradeVisibility()}
                       >
                         {t("post.upgradeVisibility")}
@@ -960,7 +1075,7 @@ export function PostCard({
                     {showTypedEdit && typedEditEligibility && (
                       <DropdownMenuItem
                         data-menu-action="edit"
-                        disabled={!typedEditEligibility.allowed || !!pending}
+                        disabled={!typedEditEligibility.allowed || isBusy("edit")}
                         onSelect={() => {
                           if (typedEditEligibility.allowed) void openEditDialog();
                         }}
@@ -974,7 +1089,7 @@ export function PostCard({
                               : t("post.edit")}
                       </DropdownMenuItem>
                     )}
-                    <DropdownMenuItem data-menu-action="delete" onSelect={() => setDialog("delete")}>
+                    <DropdownMenuItem data-menu-action="delete" onSelect={() => openDialog("delete")}>
                       {t("post.delete")}
                     </DropdownMenuItem>
                   </>
@@ -1074,19 +1189,32 @@ export function PostCard({
         {imageMedia.length > 0 && (
           <div
             className="post-photo-row bento-media-grid relative"
-            data-count={Math.min(3, imageMedia.length)}
+            data-count={imageMedia.length >= 4 ? 2 : Math.min(3, imageMedia.length)}
             role="group"
-            aria-label="Post photos"
+            aria-label={locale === "en" ? "Post photos" : "Ảnh bài viết"}
           >
-            {imageMedia.map(({ media, index }) => (
+            {visibleImages.map(({ media, index }, visibleIdx) => (
               <motion.button
                 layoutId={`post-${post.id}-${index}`}
                 className="post-media post-photo-thumbnail bento-media-item"
                 key={media.url}
-                aria-label={`Open ${media.name}`}
+                aria-label={locale === "en" ? `Open ${media.name}` : `Mở ${media.name}`}
                 onClick={() => setPreview(withPostSource(media, `post-${post.id}-${index}`))}
               >
                 <SecureImage src={media.url} alt={media.name} />
+                {visibleIdx === 3 && extraImageCount > 0 && (
+                  <span
+                    data-testid="post-photo-overflow-badge"
+                    aria-label={
+                      locale === "en"
+                        ? `${extraImageCount} more photo${extraImageCount > 1 ? "s" : ""}`
+                        : `Còn ${extraImageCount} ảnh khác`
+                    }
+                    className="absolute inset-0 flex items-center justify-center bg-black/55 text-white font-bold text-xl tabular-nums"
+                  >
+                    +{extraImageCount}
+                  </span>
+                )}
               </motion.button>
             ))}
             {!isReview && post.location?.trim() && (
@@ -1193,22 +1321,26 @@ export function PostCard({
               id={`likeBtn${post.id}`}
               data-reaction={post.reaction || ""}
               data-likes={post.likes}
-              disabled={!!pending || !canReact}
+              disabled={isBusy("reaction") || !canReact}
               aria-pressed={!!selected}
               aria-expanded={picker && !dismissed}
               aria-label={
                 selected
-                  ? `${selected[2]} reaction selected. Click to remove`
-                  : "React to post. Focus or hover for reactions"
+                  ? locale === "en"
+                    ? `${selected[2]} reaction selected. Click to remove`
+                    : `Đã thả cảm xúc ${selected[2]}. Nhấn để bỏ`
+                  : locale === "en"
+                    ? "React to post. Focus or hover for reactions"
+                    : "Thả cảm xúc cho bài viết"
               }
               onClick={(e) => {
                 if (!canReact) return;
-                if ((e.nativeEvent as PointerEvent).pointerType === "touch") {
+                if ((e.nativeEvent as PointerEvent).pointerType === "touch" && !selected) {
                   setDismissed(false);
                   setPicker(true);
                   return;
                 }
-                react(post.reaction || "love");
+                void react(post.reaction || "love");
               }}
             >
               <AnimatePresence mode="wait" initial={false}>
@@ -1232,7 +1364,11 @@ export function PostCard({
               {canReact && picker && !dismissed && (
                 <motion.div
                   role="group"
-                  aria-label={`React to ${post.author}'s post`}
+                  aria-label={
+                    locale === "en"
+                      ? `React to ${authorDisplayName}'s post`
+                      : `Thả cảm xúc bài viết của ${authorDisplayName}`
+                  }
                   className="post-reaction-picker motion-picker"
                   initial={{ opacity: 0, y: 8, scale: 0.94 }}
                   animate={{ opacity: 1, y: 0, scale: 1 }}
@@ -1251,9 +1387,9 @@ export function PostCard({
                         className="reaction-option"
                         aria-label={label}
                         data-reaction={key}
-                        disabled={!!pending || !canReact}
+                        disabled={isBusy("reaction") || !canReact}
                         aria-pressed={post.reaction === key}
-                        onClick={() => react(key)}
+                        onClick={() => void react(key)}
                       >
                         {emoji}
                       </Button>
@@ -1284,11 +1420,10 @@ export function PostCard({
             variant="ghost"
             className="action-btn comment-btn rounded-full h-8 px-2 sm:px-2.5 gap-1 sm:gap-1.5 text-xs font-semibold whitespace-nowrap shrink-0"
             data-testid="post-comment-trigger"
-            aria-expanded={dialog === "comments"}
+            aria-expanded={dialogOpen && dialogKind === "comments"}
             aria-label={t("post.comment")}
-            disabled={!!pending}
             onClick={() => {
-              setDialog("comments");
+              openDialog("comments");
               void runAction("load-comments", () => loadComments(post.id));
             }}
           >
@@ -1302,7 +1437,7 @@ export function PostCard({
           <Popover
             open={shareOpen}
             onOpenChange={(open) => {
-              if (pendingRef.current) return;
+              if (busyRef.current.share) return;
               setShareOpen(open);
               if (!open) setShareRecipients([]);
             }}
@@ -1313,7 +1448,7 @@ export function PostCard({
                 className="action-btn share-post-trigger rounded-full h-8 px-2 sm:px-2.5 gap-1 sm:gap-1.5 text-xs font-semibold whitespace-nowrap shrink-0"
                 data-testid="share-post-trigger"
                 aria-label={t("post.share")}
-                disabled={!!pending}
+                disabled={isBusy("share")}
               >
                 <Share2 className="action-svg shrink-0" size={15} aria-hidden="true" />
                 <span className="btn-text">{t("post.share")}</span>
@@ -1327,13 +1462,19 @@ export function PostCard({
               {friends.length ? (
                 <form className="share-post-form" onSubmit={submitShare}>
                   <div className="share-recipient-list">
-                    {friends.map((friend) => (
+                    {friends.map((friend) => {
+                      const friendName =
+                        people.find((personItem) => personItem.id === friend)?.name ||
+                        (locale === "en" ? "Friend" : "Bạn bè");
+                      return (
                       <label className="share-recipient" key={friend}>
                         <input
                           type="checkbox"
                           data-share-recipient={friend}
-                          aria-label={`Share with ${people.find((personItem) => personItem.id === friend)?.name || friend}`}
-                          disabled={!!pending}
+                          aria-label={
+                            locale === "en" ? `Share with ${friendName}` : `Chia sẻ cho ${friendName}`
+                          }
+                          disabled={isBusy("share")}
                           checked={shareRecipients.includes(friend)}
                           onChange={(event) =>
                             setShareRecipients((current) =>
@@ -1343,16 +1484,17 @@ export function PostCard({
                             )
                           }
                         />
-                        <span>{people.find((personItem) => personItem.id === friend)?.name || friend}</span>
+                        <span>{friendName}</span>
                       </label>
-                    ))}
+                      );
+                    })}
                   </div>
                   <div className="share-post-actions">
                     <Button
                       type="button"
                       variant="ghost"
                       data-testid="share-post-cancel"
-                      disabled={!!pending}
+                      disabled={isBusy("share")}
                       onClick={() => {
                         setShareRecipients([]);
                         setShareOpen(false);
@@ -1364,7 +1506,7 @@ export function PostCard({
                       ref={shareSubmitRef}
                       type="submit"
                       data-testid="share-post-submit"
-                      disabled={!!pending || !shareRecipients.length}
+                      disabled={isBusy("share") || !shareRecipients.length}
                     >
                       <Send aria-hidden="true" />
                       {t("post.shareSend")}
@@ -1394,7 +1536,7 @@ export function PostCard({
                     ? t("post.unsave")
                     : t("post.save")
               }
-              disabled={!!pending || !saveEligibility.allowed}
+              disabled={isBusy("save") || !saveEligibility.allowed}
               onClick={() => void handleToggleSave()}
               className={`action-btn save-btn sm:ml-auto rounded-full h-8 px-2 sm:px-2.5 gap-1 sm:gap-1.5 text-xs font-semibold whitespace-nowrap shrink-0 ${isSaved ? "saved" : ""}`}
               style={isSaved ? { backgroundColor: "var(--accent-soft)", color: "var(--accent-ink)" } : undefined}
@@ -1426,22 +1568,22 @@ export function PostCard({
 
       {/* Contextual Side-Sheet Comments & Post Action Dialogs */}
       <Dialog
-        open={dialog !== null}
+        open={dialogOpen}
         onOpenChange={(open) => {
-          if (pendingRef.current) return;
+          if (busyRef.current.edit || busyRef.current.delete || busyRef.current.report) return;
           if (!open) {
-            closingDialog.current = dialog;
-            setDialog(null);
+            closingDialog.current = dialogKind;
+            closeDialog();
           }
         }}
       >
         <DialogContent
           className={
-            dialog === "comments"
+            dialogKind === "comments"
               ? "platform-dialog comments-dialog comment-side-sheet top-auto right-0 bottom-0 left-0 md:top-0 md:right-0 md:bottom-0 md:left-auto translate-x-0 translate-y-0 max-w-full sm:max-w-[460px]"
               : "platform-dialog"
           }
-          data-testid={dialog === "comments" ? "comment-dialog" : undefined}
+          data-testid={dialogKind === "comments" ? "comment-dialog" : undefined}
           onCloseAutoFocus={(event) => {
             event.preventDefault();
             const closing = closingDialog.current;
@@ -1460,39 +1602,59 @@ export function PostCard({
             }
           }}
         >
-          <DialogHeader className={dialog === "comments" ? "pr-11" : undefined}>
+          <DialogHeader className={dialogKind === "comments" ? "pr-11" : undefined}>
             <DialogTitle>
-              {dialog === "comments"
+              {dialogKind === "comments"
                 ? t("comments.title")
-                : dialog === "copy"
+                : dialogKind === "copy"
                   ? t("post.copyLink")
-                  : dialog === "delete"
+                  : dialogKind === "delete"
                     ? t("post.deleteDialogTitle")
-                    : dialog === "edit"
+                    : dialogKind === "edit"
                       ? t("post.editDialogTitle")
-                      : t("post.reportDialogTitle")}
+                      : dialogKind === "report-comment"
+                        ? locale === "en"
+                          ? "Report comment"
+                          : "Báo cáo bình luận"
+                        : dialogKind === "report"
+                          ? t("post.reportDialogTitle")
+                          : ""}
             </DialogTitle>
             <DialogDescription className="sr-only">
-              {dialog === "comments"
-                ? `Comments on ${post.author}'s post.`
-                : "Review this post action before submitting."}
+              {dialogKind === "comments"
+                ? locale === "en"
+                  ? `Comments on ${authorDisplayName}'s post.`
+                  : `Bình luận trên bài viết của ${authorDisplayName}.`
+                : locale === "en"
+                  ? "Review this post action before submitting."
+                  : "Xem lại thao tác trước khi xác nhận."}
             </DialogDescription>
           </DialogHeader>
 
           {actionError && (
             <div role="alert">
               <p>{actionError}</p>
-              {dialog === "comments" && (
-                <Button disabled={!!pending} onClick={() => void runAction("load-comments", () => loadComments(post.id))}>
+              {dialogKind === "comments" && (
+                <Button disabled={isBusy("load-comments")} onClick={() => void runAction("load-comments", () => loadComments(post.id))}>
                   {t("shell.retry")}
                 </Button>
               )}
             </div>
           )}
 
-          {dialog === "comments" ? (
+          {dialogKind === "comments" ? (
             <>
-              {pending === "load-comments" && <p role="status">{t("feed.loading")}</p>}
+              {isBusy("load-comments") && (
+                <div role="status" className="space-y-2 py-2" aria-busy="true">
+                  <p className="m-0 text-xs" style={{ color: "var(--text-sub)" }}>
+                    {t("comments.loading")}
+                  </p>
+                  <div className="space-y-2 animate-pulse" aria-hidden="true">
+                    <div className="h-12 rounded-2xl" style={{ backgroundColor: "var(--surface-subtle)" }} />
+                    <div className="h-12 rounded-2xl w-5/6" style={{ backgroundColor: "var(--surface-subtle)" }} />
+                  </div>
+                </div>
+              )}
               <label className="comment-sort-label pr-11 text-xs font-semibold flex items-center justify-between gap-2">
                 <span>{t("comments.sortLabel")}</span>
                 <select
@@ -1515,7 +1677,7 @@ export function PostCard({
                 data-testid="comment-list"
                 style={{ overflowY: "auto", flex: "1 1 auto", minHeight: 0 }}
               >
-                {orderedComments.length === 0 && (
+                {!isBusy("load-comments") && orderedComments.length === 0 && (
                   <p className="comment-empty text-sm" style={{ color: "var(--text-sub)" }}>
                     {t("comments.empty")}
                   </p>
@@ -1530,7 +1692,7 @@ export function PostCard({
                         {t("comments.replyingTo", { name: replyTarget.author })}
                       </span>
                       <Button
-                        disabled={!!pending}
+                        disabled={commentActionBusy}
                         type="button"
                         variant="ghost"
                         aria-label={t("comments.cancelReply")}
@@ -1547,7 +1709,7 @@ export function PostCard({
                     <div className="comment-reply-context" aria-live="polite">
                       <span>{locale === "en" ? "Editing your comment" : "Đang sửa bình luận"}</span>
                       <Button
-                        disabled={!!pending}
+                        disabled={commentActionBusy}
                         type="button"
                         variant="ghost"
                         onClick={() => {
@@ -1579,13 +1741,13 @@ export function PostCard({
                       }
                       maxLength={2000}
                       value={comment}
-                      disabled={!!pending}
+                      disabled={commentActionBusy}
                       onChange={(event) => setComment(event.target.value)}
                     />
                     <Button
                       className="comment-send-btn"
                       type="submit"
-                      disabled={!!pending || !comment.trim()}
+                      disabled={commentActionBusy || !comment.trim()}
                     >
                       {editingComment ? t("comments.save") : t("comments.send")}
                     </Button>
@@ -1601,7 +1763,7 @@ export function PostCard({
                 </div>
               )}
             </>
-          ) : dialog === "edit" ? (
+          ) : dialogKind === "edit" ? (
             canEdit ? (
               <form
                 className="grid gap-4"
@@ -1609,13 +1771,13 @@ export function PostCard({
                   event.preventDefault();
                   if (!canEdit) return;
                   if (await runAction("edit", () => editPost(post.id, editText))) {
-                    setDialog(null);
+                    closeDialog();
                     setToast(locale === "en" ? "Post updated" : "Đã cập nhật bài viết");
                   }
                 }}
               >
                 <Textarea
-                  disabled={!!pending}
+                  disabled={isBusy("edit")}
                   data-testid="edit-post-textarea"
                   aria-label={t("post.editTextareaLabel")}
                   value={editText}
@@ -1624,13 +1786,13 @@ export function PostCard({
                   autoFocus
                 />
                 <div className="flex justify-end gap-2">
-                  <Button disabled={!!pending} type="button" variant="outline" onClick={() => setDialog(null)}>
+                  <Button disabled={isBusy("edit")} type="button" variant="outline" onClick={closeDialog}>
                     {t("post.cancel")}
                   </Button>
                   <Button
                     type="submit"
                     data-testid="save-post-edit"
-                    disabled={!!pending || (!editText.trim() && !post.media?.length)}
+                    disabled={isBusy("edit") || (!editText.trim() && !post.media?.length)}
                   >
                     {t("post.editSave")}
                   </Button>
@@ -1671,7 +1833,7 @@ export function PostCard({
                   onSubmit={(event) => void submitTypedEdit(event)}
                 >
                   <Textarea
-                    disabled={!!pending || editHydrating}
+                    disabled={isBusy("edit") || editHydrating}
                     data-testid="edit-post-textarea"
                     aria-label={t("post.editTextareaLabel")}
                     value={editText}
@@ -1694,7 +1856,7 @@ export function PostCard({
                           className="sr-only"
                           data-testid="edit-media-input"
                           aria-label={t("post.editAddMedia")}
-                          disabled={!!pending || editHydrating || editMedia.length >= MAX_POST_MEDIA}
+                          disabled={isBusy("edit") || editHydrating || editMedia.length >= MAX_POST_MEDIA}
                           onChange={(event) => {
                             const files = Array.from(event.target.files ?? []);
                             if (!files.length) return;
@@ -1717,7 +1879,7 @@ export function PostCard({
                           type="button"
                           size="sm"
                           variant="outline"
-                          disabled={!!pending || editHydrating || editMedia.length >= MAX_POST_MEDIA}
+                          disabled={isBusy("edit") || editHydrating || editMedia.length >= MAX_POST_MEDIA}
                           onClick={() => editMediaInputRef.current?.click()}
                         >
                           <ImagePlus size={14} aria-hidden="true" />
@@ -1738,7 +1900,7 @@ export function PostCard({
                                 variant="ghost"
                                 data-remove-edit-media={idx}
                                 aria-label={t("composer.removeAttachment")}
-                                disabled={!!pending || editHydrating}
+                                disabled={isBusy("edit") || editHydrating}
                                 onClick={() => setEditMedia((current) => current.filter((_, i) => i !== idx))}
                               >
                                 <X size={14} aria-hidden="true" />
@@ -1763,7 +1925,7 @@ export function PostCard({
                               variant={editScore === star ? "default" : "outline"}
                               data-edit-author-score={star}
                               aria-pressed={editScore === star}
-                              disabled={!!pending || editHydrating}
+                              disabled={isBusy("edit") || editHydrating}
                               className="h-8 rounded-full px-2.5 text-xs tabular-nums"
                               onClick={() => setEditScore(star)}
                             >
@@ -1778,7 +1940,7 @@ export function PostCard({
                         categoryId={editCategoryId}
                         rows={editAttributes}
                         onChange={setEditAttributes}
-                        disabled={!!pending || editHydrating}
+                        disabled={isBusy("edit") || editHydrating}
                         locale={locale}
                       />
 
@@ -1789,13 +1951,13 @@ export function PostCard({
                   )}
 
                   <div className="flex justify-end gap-2">
-                    <Button disabled={!!pending} type="button" variant="outline" onClick={() => setDialog(null)}>
+                    <Button disabled={isBusy("edit")} type="button" variant="outline" onClick={closeDialog}>
                       {t("post.cancel")}
                     </Button>
                     <Button
                       type="submit"
                       data-testid="save-post-edit"
-                      disabled={!!pending || editHydrating}
+                      disabled={isBusy("edit") || editHydrating}
                     >
                       {t("post.editSave")}
                     </Button>
@@ -1803,21 +1965,21 @@ export function PostCard({
                 </form>
               </div>
             ) : null
-          ) : dialog === "delete" ? (
+          ) : dialogKind === "delete" ? (
             <div className="grid gap-4">
               <p>{t("post.deleteDialogBody")}</p>
               <div className="flex justify-end gap-2">
-                <Button disabled={!!pending} variant="outline" onClick={() => setDialog(null)}>
+                <Button disabled={isBusy("delete")} variant="outline" onClick={closeDialog}>
                   {t("post.cancel")}
                 </Button>
                 <Button
                   variant="destructive"
                   data-testid="delete-post-confirm"
-                  disabled={!!pending}
+                  disabled={isBusy("delete")}
                   onClick={async () => {
                     if (!(await runAction("delete", () => deletePost(post.id)))) return;
                     deleting.current = true;
-                    setDialog(null);
+                    closeDialog();
                     setToast(locale === "en" ? "Post deleted" : "Đã xóa bài viết");
                     requestAnimationFrame(() =>
                       document.getElementById("mainContent")?.focus({ preventScroll: true }),
@@ -1828,37 +1990,50 @@ export function PostCard({
                 </Button>
               </div>
             </div>
-          ) : dialog === "copy" ? (
+          ) : dialogKind === "copy" ? (
             <>
               <p>{locale === "en" ? "Copy this link to open the post directly." : "Sao chép liên kết bên dưới để mở trực tiếp bài viết."}</p>
               <Input
-                aria-label="Post link"
+                aria-label={locale === "en" ? "Post link" : "Liên kết bài viết"}
                 readOnly
                 value={typeof location === "undefined" ? "" : `${location.origin}/post/${post.id}`}
               />
             </>
-          ) : (
+          ) : dialogKind === "report" || dialogKind === "report-comment" ? (
             <form
               className="grid gap-4"
               onSubmit={async (e) => {
                 e.preventDefault();
                 const formData = new FormData(e.currentTarget);
                 const reason = String(formData.get("reason"));
+                const details = String(formData.get("details") ?? "").trim().slice(0, 500);
                 if (!reason) return;
+                if (dialogKind === "report-comment" && reportingCommentId && typeof reportTarget === "function") {
+                  if (
+                    !(await runAction("report", () =>
+                      reportTarget("COMMENT", reportingCommentId, reason, details),
+                    ))
+                  )
+                    return;
+                  setReportingCommentId(null);
+                  closeDialog();
+                  setToast(locale === "en" ? "Report submitted" : "Đã gửi báo cáo");
+                  return;
+                }
                 if (
                   !(await runAction("report", () =>
-                    reportPost(post.id, reason, String(formData.get("details") ?? "").trim().slice(0, 500)),
+                    reportPost(post.id, reason, details),
                   ))
                 )
                   return;
-                setDialog(null);
+                closeDialog();
                 setToast(locale === "en" ? "Report submitted" : "Đã gửi báo cáo");
               }}
             >
               <p>{locale === "en" ? "Send this report to the moderation team." : "Gửi báo cáo này đến đội ngũ kiểm duyệt."}</p>
               <label>
                 {locale === "en" ? "Reason" : "Lý do"}
-                <select name="reason" required disabled={!!pending}>
+                <select name="reason" required disabled={isBusy("report")}>
                   <option value="">{locale === "en" ? "Select a reason" : "Chọn lý do"}</option>
                   <option value="SPAM">Spam</option>
                   <option value="HARASSMENT">{locale === "en" ? "Harassment" : "Quấy rối"}</option>
@@ -1874,17 +2049,19 @@ export function PostCard({
                 <textarea
                   name="details"
                   maxLength={500}
-                  disabled={!!pending}
+                  disabled={isBusy("report")}
                   placeholder={locale === "en" ? "Optional context" : "Thông tin bổ sung (tùy chọn)"}
                 />
               </label>
-              <Button type="submit" disabled={!!pending} className="primary-btn">
+              <Button type="submit" disabled={isBusy("report")} className="primary-btn">
                 {t("post.reportSubmit")}
               </Button>
             </form>
-          )}
+          ) : null}
         </DialogContent>
       </Dialog>
     </article>
   );
 }
+
+export const PostCard = typeof memo === "function" ? memo(PostCardImpl) : PostCardImpl;

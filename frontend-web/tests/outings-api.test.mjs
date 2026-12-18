@@ -99,3 +99,40 @@ test("renders only encoded internal routes and HTTPS map links", () => {
   assert.equal(googleMapHref("https://www.google.com.attacker.invalid/maps/"), null);
   assert.equal(googleMapHref("javascript:alert(1)"), null);
 });
+
+test("C-16: validates participants/cancelled fields and routes cancel & addInvitees endpoints", async () => {
+  const withRsvp = {
+    ...outing,
+    participants: [
+      { userId: "owner", status: "joined" },
+      { userId: "friend-1", status: "invited" },
+      { userId: "friend-2", status: "declined" },
+    ],
+    cancelled: false,
+    cancelledAt: null,
+  };
+  assert.equal(isOuting(withRsvp), true);
+  assert.equal(
+    isOuting({ ...withRsvp, cancelled: true, cancelledAt: "2026-12-18T02:00:00Z" }),
+    true,
+  );
+  assert.equal(
+    isOuting({ ...withRsvp, participants: [{ userId: "owner", status: "bogus" }] }),
+    false,
+  );
+
+  const calls = [];
+  const client = createOutingsApi({
+    request: async (path, options) => {
+      calls.push([path, options.method ?? "GET", options.body]);
+      return { ...withRsvp, cancelled: path.endsWith("/cancel") };
+    },
+  });
+  const cancelledOuting = await client.cancel("group/session");
+  assert.equal(cancelledOuting.cancelled, true);
+  await client.addInvitees("group/session", ["friend-3", "friend-4"]);
+  assert.deepEqual(calls, [
+    ["/api/recommendations/outings/group%2Fsession/cancel", "POST", {}],
+    ["/api/recommendations/outings/group%2Fsession/invitees", "POST", { inviteeIds: ["friend-3", "friend-4"] }],
+  ]);
+});

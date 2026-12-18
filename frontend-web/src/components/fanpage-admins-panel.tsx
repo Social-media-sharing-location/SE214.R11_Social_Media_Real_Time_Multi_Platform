@@ -76,8 +76,12 @@ export function FanpageAdminsPanel({
   const social = useSocial();
   const { locale, t } = safeLocale(social);
   const selfId = social?.self?.id ?? "";
+  const ensureProfiles = social?.ensureProfiles;
   const systemAdmin = useSystemAdminAccess();
   const canReadRoster = isOwner || isManager || systemAdmin.authorized;
+
+  const isUuidLike = (value: string) =>
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value.trim());
 
   const [userQuery, setUserQuery] = useState("");
   const [searchResults, setSearchResults] = useState<ProfileDto[]>([]);
@@ -113,6 +117,9 @@ export function FanpageAdminsPanel({
       .then((list) => {
         if (!alive) return;
         setRosterData({ key: targetKey, admins: list, errorCause: null });
+        if (list.length > 0 && typeof ensureProfiles === "function") {
+          void ensureProfiles(list.map((item) => item.userId)).catch(() => {});
+        }
       })
       .catch((cause) => {
         if (!alive) return;
@@ -121,7 +128,7 @@ export function FanpageAdminsPanel({
     return () => {
       alive = false;
     };
-  }, [page.id, isOwner, isManager, systemAdmin.authorized, rosterReload]);
+  }, [page.id, isOwner, isManager, systemAdmin.authorized, rosterReload, ensureProfiles]);
 
   const admins = canReadRoster && rosterData ? rosterData.admins : [];
   const rosterLoading = Boolean(canReadRoster && rosterData?.key !== rosterKey);
@@ -328,6 +335,26 @@ export function FanpageAdminsPanel({
     ? mapFanpageError(rosterErrorCause, "general", locale)
     : "";
 
+  const knownNames = new Map<string, string>();
+  if (social?.self?.id && social?.self?.name) knownNames.set(social.self.id, social.self.name);
+  if (Array.isArray(social?.people)) {
+    for (const p of social.people) {
+      if (p?.id && p?.name) knownNames.set(p.id, p.name);
+    }
+  }
+  for (const u of [...searchResults, ...transferSearchResults]) {
+    if (u?.id && u?.fullName) knownNames.set(u.id, u.fullName);
+  }
+  function resolveMemberLabel(targetId: string, ownerFallback = false): string {
+    const resolved = knownNames.get(targetId);
+    if (resolved) return resolved;
+    if (isUuidLike(targetId)) {
+      if (ownerFallback) return locale === "en" ? "Page owner" : "Chủ trang";
+      return locale === "en" ? `Member #${targetId.slice(0, 8)}` : `Thành viên #${targetId.slice(0, 8)}`;
+    }
+    return targetId;
+  }
+
   return (
     <div className="bento-shell">
       <section className="bento-core p-4 sm:p-5 flex flex-col gap-4">
@@ -366,7 +393,7 @@ export function FanpageAdminsPanel({
             <div className="flex items-center gap-2 min-w-0">
               <Crown size={15} className="shrink-0" style={{ color: "var(--accent-ink)" }} aria-hidden="true" />
               <span className="text-sm font-bold fanpage-wrap tabular-nums">
-                {page.ownerId}
+                {resolveMemberLabel(page.ownerId, true)}
               </span>
             </div>
             <span className="fanpage-status-pill" data-status="APPROVED">
@@ -428,7 +455,7 @@ export function FanpageAdminsPanel({
                   <div className="flex items-center gap-2 min-w-0">
                     <Crown size={15} className="shrink-0" style={{ color: "var(--accent-ink)" }} aria-hidden="true" />
                     <span className="text-sm font-bold fanpage-wrap tabular-nums">
-                      {admin.userId}
+                      {resolveMemberLabel(admin.userId, true)}
                     </span>
                   </div>
                   <span className="fanpage-status-pill" data-status="APPROVED">
@@ -447,7 +474,7 @@ export function FanpageAdminsPanel({
                 >
                   <div className="flex items-center gap-2 min-w-0">
                     <span className="text-sm font-semibold tabular-nums fanpage-wrap">
-                      {admin.userId}
+                      {resolveMemberLabel(admin.userId)}
                     </span>
                     <span className="fanpage-status-pill" data-status="PENDING">
                       {admin.role}
@@ -514,7 +541,7 @@ export function FanpageAdminsPanel({
                     className="rounded-full"
                     disabled={pending}
                     onClick={() => void handleSelfLeaveConfirm()}
-                    style={{ backgroundColor: "var(--danger)", color: "#ffffff" }}
+                    style={{ backgroundColor: "var(--danger)", color: "var(--danger-hover-text)" }}
                   >
                     {t("fanpage.adminsSelfLeaveConfirm")}
                   </Button>
@@ -583,7 +610,7 @@ export function FanpageAdminsPanel({
                         color: "var(--text-main)",
                       }}
                     >
-                      {user.fullName ? `${user.fullName} (${user.id})` : user.id}
+                      {user.fullName || resolveMemberLabel(user.id)}
                     </button>
                   ))}
                 </div>
@@ -610,7 +637,7 @@ export function FanpageAdminsPanel({
                     data-testid="fanpage-admin-userid-input"
                     value={userId}
                     onChange={(event) => setUserId(event.target.value)}
-                    placeholder="user-2"
+                    placeholder={t("fanpage.adminsUserIdPlaceholder")}
                     className="fanpage-input"
                     disabled={pending}
                   />
@@ -741,7 +768,7 @@ export function FanpageAdminsPanel({
                         color: "var(--text-main)",
                       }}
                     >
-                      {user.fullName ? `${user.fullName} (${user.id})` : user.id}
+                      {user.fullName || resolveMemberLabel(user.id)}
                     </button>
                   ))}
                 </div>
@@ -762,7 +789,7 @@ export function FanpageAdminsPanel({
                   data-testid="fanpage-owner-transfer-userid"
                   value={transferNewOwnerId}
                   onChange={(event) => setTransferNewOwnerId(event.target.value)}
-                  placeholder="user-2"
+                  placeholder={t("fanpage.adminsUserIdPlaceholder")}
                   className="fanpage-input"
                   disabled={pending}
                 />

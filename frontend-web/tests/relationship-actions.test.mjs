@@ -218,3 +218,19 @@ test('AC1 / AC2: fetched friendshipStatuses NONE overrides a stale friends entry
   assert.equal(h.text(h.byAction('friend-request')), 'Kết bạn');
   assert.equal(h.byAction('unfriend'), undefined, 'unfriend control is gone once status is NONE');
 });
+
+test('B-02: closing Unfriend confirmation preserves Unfriend title instead of flashing Block copy', async () => {
+  const h = relationshipHarness({ friendshipStatuses: { 'user-2': { status: 'FRIENDS', friendshipId: 'friendship-2' } } });
+  h.render();
+  await h.activate('unfriend');
+  assert.equal(h.nodes.find(node => node.type === 'dialog').props.open, true);
+  assert.match(h.html(), /Hủy kết bạn/);
+
+  // Close dialog without confirming
+  h.nodes.find(node => node.type === 'dialog').props.onOpenChange(false);
+  h.render();
+  assert.equal(h.nodes.find(node => node.type === 'dialog').props.open, false);
+  const titleNode = h.nodes.find(node => node.type === 'dialog-title');
+  assert.match(h.text(titleNode), /Hủy kết bạn/, 'closing Unfriend must not flash Block title');
+  assert.doesNotMatch(h.text(titleNode), /Chặn người dùng/);
+});

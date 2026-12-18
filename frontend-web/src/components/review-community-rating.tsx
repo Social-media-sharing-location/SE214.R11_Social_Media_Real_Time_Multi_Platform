@@ -73,6 +73,7 @@ export function ReviewCommunityRating({
   const onRatedRef = useRef(onRated);
   const latestKeyRef = useRef(summaryKey);
   const pendingKeyRef = useRef<{ reviewId: string; score: number; key: string } | null>(null);
+  const submitLockRef = useRef<string | null>(null);
   const fetchSeqRef = useRef(0);
 
   useEffect(() => {
@@ -121,9 +122,10 @@ export function ReviewCommunityRating({
   if (effectiveReviewScore === null && !summary) return null;
 
   async function handleRate(score: number) {
-    if (!interactive || submitting) return;
+    if (!interactive || submitting || submitLockRef.current === summaryKey) return;
     const targetReviewId = reviewId;
     const targetKey = summaryKey;
+    submitLockRef.current = targetKey;
     setUiState({ key: targetKey, submitting: true, error: "", savedNotice: "" });
     const key =
       pendingKeyRef.current?.reviewId === targetReviewId && pendingKeyRef.current.score === score
@@ -165,6 +167,9 @@ export function ReviewCommunityRating({
           : prev,
       );
     } finally {
+      if (submitLockRef.current === targetKey) {
+        submitLockRef.current = null;
+      }
       if (latestKeyRef.current === targetKey) {
         setUiState(prev => (prev.key === targetKey && prev.submitting ? { ...prev, submitting: false } : prev));
       }

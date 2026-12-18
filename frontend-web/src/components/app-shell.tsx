@@ -1,11 +1,13 @@
 "use client";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { createContext, useContext, useEffect, useRef, useState, type Context, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type Context, type ReactNode } from "react";
 import { motion, useAnimationControls } from "motion/react";
 import { Modal as AntModal } from "antd";
 import {
   BarChart3,
+  Bot,
+  CalendarDays,
   ChevronDown,
   ChevronRight,
   Compass,
@@ -13,6 +15,7 @@ import {
   Globe,
   Loader2,
   Mail,
+  Sparkles,
   Users,
   Bell,
   Settings,
@@ -40,6 +43,7 @@ import { decodeRoute } from "@/lib/route";
 import { assetUrl } from "@/lib/adapters";
 import { monogramAvatarDataUrl, resolveAvatarSrc } from "@/lib/avatar";
 import { DEFAULT_LOCALE, resolveLocaleTools, translate, type CopyKey, type Locale } from "@/lib/i18n";
+import { sanitizeUiError } from "@/lib/ui-error";
 import { useProposalAdminAccess } from "./proposal-admin-access";
 import { useSystemAdminAccess } from "./system-admin-access";
 import { FanpageAdminNavItem } from "./fanpage-admin-nav";
@@ -107,6 +111,45 @@ export function isPublicPlacePath(pathname: string): boolean {
   );
 }
 
+const KNOWN_APP_SECTIONS = new Set([
+  "",
+  "places",
+  "friends",
+  "messages",
+  "notifications",
+  "settings",
+  "profile",
+  "post",
+  "pages",
+  "proposals",
+  "admin",
+  "for-you",
+  "outings",
+  "assistant",
+  "taste",
+  "media",
+]);
+
+export function isKnownProtectedPath(pathname: string): boolean {
+  const section = pathname.split("/")[1] || "";
+  return KNOWN_APP_SECTIONS.has(section);
+}
+
+function safeErrorText(raw: string, fallback: string, locale: Locale): string {
+  if (typeof sanitizeUiError === "function") return sanitizeUiError(raw, fallback, locale);
+  return raw || fallback;
+}
+
+function useFallbackSystemAdminAccess(): { authorized: boolean; loading: boolean; error: string } {
+  return { authorized: false, loading: false, error: "" };
+}
+
+const useSafeSystemAdminAccess: () => { authorized: boolean; loading: boolean; error: string } =
+  typeof useSystemAdminAccess === "function" ? useSystemAdminAccess : useFallbackSystemAdminAccess;
+
+const useSafeMemo: typeof useMemo =
+  typeof useMemo === "function" ? useMemo : ((factory) => factory());
+
 function detailRoute(path: string) {
   const [, section, segment] = path.split("/");
   return (
@@ -122,6 +165,9 @@ function detailRoute(path: string) {
 const socialDestinations: readonly (readonly [string, CopyKey, typeof Compass])[] = [
   ["", "nav.feed", Compass],
   ["places", "nav.places", MapPin],
+  ["for-you", "nav.forYou", Sparkles],
+  ["outings", "nav.outings", CalendarDays],
+  ["assistant", "nav.assistant", Bot],
   ["friends", "nav.friends", Users],
   ["pages", "nav.pages", Store],
   ["proposals", "nav.proposals", Flag],
@@ -257,7 +303,7 @@ function MobileAdminDrawerLinks({
   fanpageLabel: string;
   onClose: () => void;
 }) {
-  const { authorized } = useSystemAdminAccess();
+  const { authorized } = useSafeSystemAdminAccess();
   if (!authorized) return null;
   return (
     <>
@@ -291,6 +337,7 @@ function MobileAdminDrawerLinks({
 
 export function AppShell({ children }: { children: ReactNode }) {
   const proposalAdmin = useProposalAdminAccess();
+  const systemAdmin = useSafeSystemAdminAccess();
   const social = useSocial();
   const { locale, setLocale, t } = safeLocale(social);
   const {
@@ -299,12 +346,14 @@ export function AppShell({ children }: { children: ReactNode }) {
     requests,
     incomingChatRequests,
     conversations,
+    fanpageConversations = {},
     fanpageProfiles = {},
     notifications,
     readNotifications,
     theme,
     setTheme,
     toast,
+    toastId,
     shareFlight,
     clearShareFlight,
     storageError,
@@ -323,8 +372,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     mainRef = useRef<HTMLElement>(null),
     navRef = useRef<HTMLElement>(null),
     currentPath = useRef(pathname),
-    returning = useRef(false),
-    screenMotion = useAnimationControls();
+    returning = useRef(false);
 
   const [returnPaths, setReturnPaths] = useState<Record<string, string>>({});
   const [pending, setPending] = useState("");
@@ -349,7 +397,10 @@ export function AppShell({ children }: { children: ReactNode }) {
     return { src, onError };
   };
 
-  const spatialFocus: SpatialFocusValue = { activePlaceId, setActivePlaceId };
+  const spatialFocus = useSafeMemo<SpatialFocusValue>(
+    () => ({ activePlaceId, setActivePlaceId }),
+    [activePlaceId],
+  );
 
   async function runAction(key: string, action: () => Promise<void>) {
     if (pendingRef.current) return;
@@ -365,11 +416,20 @@ export function AppShell({ children }: { children: ReactNode }) {
     }
   }
 
+  const isUnknownGuestRoute = !isPublicPlacePath(pathname) && !isKnownProtectedPath(pathname);
+
   useEffect(() => {
-    if (ready && !session && pathname !== "/login" && pathname !== "/register" && !isPublicPlacePath(pathname)) {
+    if (
+      ready &&
+      !session &&
+      pathname !== "/login" &&
+      pathname !== "/register" &&
+      !isPublicPlacePath(pathname) &&
+      !isUnknownGuestRoute
+    ) {
       router.replace("/login");
     }
-  }, [ready, session, pathname, router]);
+  }, [ready, session, pathname, router, isUnknownGuestRoute]);
 
   const returnSource = internalPath(returnPaths[pathname]);
   const section = pathname.split("/")[1];
@@ -406,7 +466,6 @@ export function AppShell({ children }: { children: ReactNode }) {
         ? returnSource
         : "/pages";
     if (section === "outings" && pathname !== "/outings") return "/outings";
-    if (section === "messages" && pathname !== "/messages") return "/messages";
     return null;
   })();
 
@@ -428,6 +487,9 @@ export function AppShell({ children }: { children: ReactNode }) {
         messages: t("messages.title"),
         friends: t("friends.title"),
         outings: t("nav.outings"),
+        "for-you": t("nav.forYou"),
+        assistant: t("nav.assistant"),
+        taste: t("taste.title"),
         notifications: t("notifications.title"),
         settings: t("settings.title"),
         profile: isEditProfile
@@ -441,7 +503,12 @@ export function AppShell({ children }: { children: ReactNode }) {
         proposals: pathname === "/proposals/admin" ? t("proposals.adminTitle") : t("proposals.pageTitle"),
         admin: t("admin.pageTitle"),
       } as Record<string, string>
-    )[section] || t("post.notFound");
+    )[section] || t("nav.notFound");
+
+  const isRestrictedAdminRoute =
+    (pathname === "/admin" && !systemAdmin.authorized) ||
+    (pathname === "/pages/verifications/admin" && !systemAdmin.authorized) ||
+    (pathname === "/proposals/admin" && !proposalAdmin.authorized);
 
   useEffect(() => {
     mainRef.current?.focus({ preventScroll: true });
@@ -540,21 +607,42 @@ export function AppShell({ children }: { children: ReactNode }) {
     };
   }, [pathname, router, setTheme]);
 
-  const unread = Object.values(conversations).reduce((total, c) => total + c.unread, 0);
-  const messageBadgeCount = unread + (incomingChatRequests?.length ?? 0);
+  const personalUnread = Object.values(conversations).reduce((total, c) => total + (c.unread || 0), 0);
+  const fanpageUnread = Object.values(fanpageConversations ?? {}).reduce(
+    (total, inbox) =>
+      total +
+      Object.entries(inbox).reduce(
+        (inner, [convKey, conv]) => inner + (conversations[convKey] ? 0 : (conv.unread || 0)),
+        0,
+      ),
+    0,
+  );
+  const messageBadgeCount = personalUnread + fanpageUnread + (incomingChatRequests?.length ?? 0);
   const unreadNotifications = notifications.filter((item) => item.unread).length;
 
   const recentConversations = Object.entries(conversations)
     .map(([key, conv]) => {
       const last = conv.messages[conv.messages.length - 1];
-      const partner = people.find((item) => item.id === (conv.participantId || key));
       const fanpage = conv.fanpageId ? fanpageProfiles[conv.fanpageId] : undefined;
-      const name = partner?.name || fanpage?.name || key;
-      const avatar = partner?.avatar || fanpage?.avatarUrl || "";
+      const partner = !conv.fanpageId
+        ? people.find((item) => item.id === (conv.participantId || key))
+        : undefined;
+      const fallbackName = conv.fanpageId
+        ? "Fanpage"
+        : locale === "en"
+          ? "Conversation"
+          : "Cuộc trò chuyện";
+      const name = fanpage?.name || partner?.name || fallbackName;
+      const avatar = fanpage?.avatarUrl || partner?.avatar || "";
       const preview = last
-        ? last.text.trim() || (last.mediaUrl ? (locale === "en" ? "Sent an attachment" : "Đã gửi tệp đính kèm") : (locale === "en" ? "Shared a post" : "Đã chia sẻ bài viết"))
-        : (locale === "en" ? "No messages yet" : "Chưa có tin nhắn");
-      const time = last?.sentAt ? new Date(last.sentAt).getTime() : 0;
+        ? last.text.trim() ||
+          (last.mediaUrl
+            ? (locale === "en" ? "Sent an attachment" : "Đã gửi tệp đính kèm")
+            : (locale === "en" ? "Shared a post" : "Đã chia sẻ bài viết"))
+        : conv.lastMessagePreview?.trim() ||
+          (locale === "en" ? "No messages yet" : "Chưa có tin nhắn");
+      const timestampRaw = last?.sentAt || conv.lastMessageAt;
+      const time = timestampRaw ? new Date(timestampRaw).getTime() : 0;
       return { key, name, avatar, preview, unread: conv.unread, own: Boolean(last?.own), time };
     })
     .sort((a, b) => b.time - a.time)
@@ -574,7 +662,11 @@ export function AppShell({ children }: { children: ReactNode }) {
       toggle.click();
     }
     const dock = document.getElementById("shareDock");
-    dock?.scrollIntoView({ behavior: "smooth", block: "center" });
+    const reducedMotion =
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    dock?.scrollIntoView({ behavior: reducedMotion ? "auto" : "smooth", block: "center" });
     if (typeof requestAnimationFrame === "function") {
       requestAnimationFrame(() => document.getElementById("shareTextInput")?.focus());
     } else {
@@ -590,7 +682,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     );
   }
 
-  if (ready && !session && isPublicPlacePath(pathname)) {
+  if (ready && !session && (isPublicPlacePath(pathname) || isUnknownGuestRoute)) {
     return (
       <>
         {storageError && <p role="alert" className="storage-warning">{storageError}</p>}
@@ -648,7 +740,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             tabIndex={-1}
             className="w-full min-w-0 break-words [overflow-wrap:anywhere]"
           >
-            <h1 className="sr-only">{t("shell.guestPlaceHeading")}</h1>
+            {isPublicPlacePath(pathname) && <h1 className="sr-only">{t("shell.guestPlaceHeading")}</h1>}
             {children}
           </main>
         </div>
@@ -678,7 +770,9 @@ export function AppShell({ children }: { children: ReactNode }) {
           className="w-full max-w-md rounded-2xl border p-6 flex flex-col gap-4 items-center text-center"
           style={{ backgroundColor: "var(--surface-card)", borderColor: "var(--border-subtle)" }}
         >
-          <p role="alert" className="m-0 text-sm" style={{ color: "var(--text-main)" }}>{error}</p>
+          <p role="alert" className="m-0 text-sm" style={{ color: "var(--text-main)" }}>
+            {safeErrorText(error, t("shell.loadFailed"), locale)}
+          </p>
           <div className="flex flex-wrap items-center justify-center gap-2">
             <Button
               data-testid="shell-retry-btn"
@@ -823,7 +917,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                   <span
                     className="top-icon-badge tabular-nums"
                     id="notificationsBadge"
-                    style={{ backgroundColor: "var(--danger)", color: "#ffffff" }}
+                    style={{ backgroundColor: "var(--danger)", color: "var(--danger-hover-text)" }}
                   >
                     {unreadNotifications}
                   </span>
@@ -880,7 +974,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 
                   {(incomingChatRequests?.length ?? 0) > 0 && (
                     <Link
-                      href="/messages"
+                      href="/messages?tab=requests"
                       onClick={() => setOpenTopMenu(null)}
                       className="top-popover-banner"
                     >
@@ -1243,14 +1337,16 @@ export function AppShell({ children }: { children: ReactNode }) {
               );
             })}
 
-            <div
-              aria-hidden="true"
-              className="w-full h-px my-2.5"
-              style={{ backgroundColor: "var(--border-subtle)" }}
-            />
+            {(systemAdmin.authorized || proposalAdmin.authorized) && (
+              <div
+                aria-hidden="true"
+                className="w-full h-px my-2.5"
+                style={{ backgroundColor: "var(--border-subtle)" }}
+              />
+            )}
 
             {/* Group 2: Conditional Admin Tools */}
-            <div className="flex flex-col gap-0.5 w-full min-w-0 pt-2">
+            <div className={`flex flex-col gap-0.5 w-full min-w-0 ${systemAdmin.authorized || proposalAdmin.authorized ? "pt-2" : ""}`}>
               <FanpageAdminNavItem
                 active={pathname === "/pages/verifications/admin"}
                 label={t("nav.fanpageAdmin")}
@@ -1281,7 +1377,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             tabIndex={-1}
             className={`min-w-0 w-full flex flex-col gap-5 ${
               isFeedRoute && mobileShowMap ? "hidden lg:flex" : "flex"
-            } ${pathname.startsWith("/post/") ? "max-w-[680px] mx-auto" : !isFeedRoute ? "max-w-5xl mx-auto" : ""}`}
+            } ${pathname.startsWith("/post/") ? "max-w-[680px] mx-auto" : pathname === "/settings" || pathname === "/profile/edit" ? "max-w-3xl mx-auto" : !isFeedRoute ? "max-w-5xl mx-auto" : ""}`}
           >
           {isFeedRoute && error && (
             <div
@@ -1290,7 +1386,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               className="bento-core p-4 flex flex-wrap items-center justify-between gap-3 border"
               style={{ borderColor: "var(--border-strong)" }}
             >
-              <p className="m-0 text-sm">{error}</p>
+              <p className="m-0 text-sm">{safeErrorText(error, t("shell.loadFailed"), locale)}</p>
               <Button
                 data-testid="shell-retry-btn"
                 aria-busy={isRetryingBoot}
@@ -1303,7 +1399,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             </div>
           )}
 
-          {!isFeedRoute && section !== "for-you" && section !== "assistant" && section !== "outings" && (
+          {!isFeedRoute && !isRestrictedAdminRoute && section !== "for-you" && section !== "assistant" && section !== "outings" && (
             <div className="flex items-center justify-between gap-3 flex-wrap">
               <div className="flex items-center gap-3 min-w-0">
                 {backHref && (
@@ -1332,14 +1428,13 @@ export function AppShell({ children }: { children: ReactNode }) {
 
           {composerVisible && <Composer visible={composerVisible} />}
 
-          <motion.div
+          <div
             className={isFeedRoute ? "min-w-0" : "screen-content min-w-0"}
             id={isFeedRoute ? undefined : "screenContent"}
             data-testid="screen-content"
-            animate={screenMotion}
           >
             {children}
-          </motion.div>
+          </div>
         </main>
 
         {isFeedRoute && (
@@ -1359,7 +1454,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         data-testid="mobile-bottom-nav"
         className="lg:hidden fixed bottom-0 inset-x-0 z-40 border-t"
         style={{
-          backgroundColor: "var(--surface-card)",
+          backgroundColor: "var(--surface-solid)",
           borderColor: "var(--border-subtle)",
           paddingBottom: "env(safe-area-inset-bottom, 0px)",
         }}
@@ -1437,7 +1532,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             aria-label={locale === "en" ? "More destinations" : "Menu mở rộng"}
             className="rounded-t-2xl border-t p-3.5 space-y-1 max-h-[85dvh] overflow-y-auto"
             style={{
-              backgroundColor: "var(--surface-card)",
+              backgroundColor: "var(--surface-solid)",
               borderColor: "var(--border-subtle)",
               overscrollBehavior: "contain",
               paddingBottom: "calc(72px + env(safe-area-inset-bottom, 0px))",
@@ -1466,6 +1561,9 @@ export function AppShell({ children }: { children: ReactNode }) {
             </div>
             {(
               [
+                ["for-you", "nav.forYou", Sparkles, 0],
+                ["outings", "nav.outings", CalendarDays, 0],
+                ["assistant", "nav.assistant", Bot, 0],
                 ["friends", "nav.friends", Users, requests.length],
                 ["notifications", "nav.notifications", Bell, unreadNotifications],
                 ["proposals", "nav.proposals", Flag, 0],
@@ -1539,13 +1637,13 @@ export function AppShell({ children }: { children: ReactNode }) {
         footer={null}
         centered
         width={600}
-        zIndex={40}
+        zIndex={70}
         destroyOnHidden
         title={<span className="font-editorial text-base font-semibold">{t("composer.title")}</span>}
       >
         {composerModalOpen && (
           <div data-testid="composer-modal" className="pt-2">
-            <Composer visible initialExpanded onPublished={closeComposerModal} />
+            <Composer visible initialExpanded modal onPublished={closeComposerModal} />
           </div>
         )}
       </AntModal>
@@ -1554,7 +1652,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       <ShareFlightOverlay flight={shareFlight} onComplete={clearShareFlight} />
       {toast && (
         <div className="toast-container" role="status">
-          <div className="toast">{toast}</div>
+          <div key={toastId ?? toast} className="toast">{toast}</div>
         </div>
       )}
     </SpatialFocusContext.Provider>

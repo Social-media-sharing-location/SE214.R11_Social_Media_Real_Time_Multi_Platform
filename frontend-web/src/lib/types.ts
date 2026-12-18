@@ -29,6 +29,7 @@ export type Message = {
   mediaUrl?: string;
   text: string;
   own: boolean;
+  pending?: boolean;
   sharedPost?: SharedPost;
 };
 export type Conversation = {
@@ -38,6 +39,8 @@ export type Conversation = {
   chatRequestId?: string;
   lockedReason?: ThreadLockReason;
   unread: number;
+  lastMessagePreview?: string;
+  lastMessageAt?: string;
   messages: Message[];
 };
 export type Attachment = {
@@ -68,6 +71,7 @@ export type PostPermissions = {
 export type Post = {
   permissions?: PostPermissions;
   authorId?: string;
+  pageId?: string;
   postType?: "SHARE" | "REVIEW";
   placeId?: string;
   placeProposalId?: string;

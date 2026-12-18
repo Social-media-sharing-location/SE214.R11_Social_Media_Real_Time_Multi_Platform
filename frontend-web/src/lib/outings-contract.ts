@@ -46,6 +46,11 @@ export type OutingRound = {
   result: OutingOption | null;
 };
 
+export type OutingParticipant = {
+  userId: string;
+  status: MembershipStatus;
+};
+
 export type Outing = {
   id: string;
   creatorId: string;
@@ -57,6 +62,9 @@ export type Outing = {
   invitedCount: number;
   joinedCount: number;
   consentedCount: number;
+  participants?: OutingParticipant[];
+  cancelled?: boolean;
+  cancelledAt?: string | null;
   round: OutingRound | null;
   shortage: string | null;
 };
@@ -110,13 +118,23 @@ function isRound(value: unknown): value is OutingRound {
     (value.result == null || isOption(value.result));
 }
 
+function isMemberStatus(value: unknown): value is MembershipStatus {
+  return value === "invited" || value === "joined" || value === "declined" || value === "withdrawn";
+}
+
+function isParticipant(value: unknown): value is OutingParticipant {
+  return isRecord(value) && typeof value.userId === "string" && !!value.userId && isMemberStatus(value.status);
+}
+
 export function isOuting(value: unknown): value is Outing {
   return isRecord(value) && typeof value.id === "string" && !!value.id && typeof value.creatorId === "string" &&
     isCriteria(value.criteria) && isDate(value.createdAt) &&
-    (value.memberStatus === "invited" || value.memberStatus === "joined" ||
-      value.memberStatus === "declined" || value.memberStatus === "withdrawn") &&
+    isMemberStatus(value.memberStatus) &&
     typeof value.useTasteProfile === "boolean" && isTextList(value.preferences) &&
     isCount(value.invitedCount) && isCount(value.joinedCount) && isCount(value.consentedCount) &&
+    (value.participants === undefined || (Array.isArray(value.participants) && value.participants.every(isParticipant))) &&
+    (value.cancelled === undefined || typeof value.cancelled === "boolean") &&
+    (value.cancelledAt === undefined || value.cancelledAt === null || isDate(value.cancelledAt)) &&
     (value.round == null || isRound(value.round)) && (value.shortage == null || typeof value.shortage === "string");
 }
 

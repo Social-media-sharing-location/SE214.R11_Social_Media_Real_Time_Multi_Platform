@@ -17,6 +17,7 @@ import { useSocial } from "@/components/social-provider";
 import { motion, useAnimationControls } from "motion/react";
 import { PostCard } from "@/components/post-card";
 import { MediaGrid } from "@/components/viewers";
+import { SecureImage, SecureVideo } from "@/components/secure-media";
 import { ChatRequestGate } from "@/components/chat-request-gate";
 import { ChatRequestInbox } from "@/components/chat-request-inbox";
 import { Button } from "@/components/ui/button";
@@ -56,7 +57,10 @@ import {
 } from "@/lib/profile-contract";
 import { assetUrl } from "@/lib/adapters";
 import { orderSavedPosts } from "@/lib/saved-contract";
+import { getSavedPlaces, setSavedPlace } from "@/lib/recommendation-api";
+import type { PlaceSummary } from "@/lib/recommendation-contract";
 import { DEFAULT_LOCALE, normalizeLocale, resolveLocaleTools, translate, type CopyKey, type Locale } from "@/lib/i18n";
+import { sanitizeUiError } from "@/lib/ui-error";
 import type { Person, Post } from "@/lib/types";
 
 function safeLocale(social: unknown): {
@@ -84,12 +88,15 @@ const matches = (text: string, query: string) =>
 function useAsyncAction(
   context?: RelationshipActionContext,
   formatError?: (cause: unknown, override?: RelationshipActionContext) => string,
+  locale: Locale = DEFAULT_LOCALE,
 ) {
   const [pending, setPending] = useState("");
   const [error, setError] = useState("");
   const formatErrorRef = useRef(formatError);
+  const localeRef = useRef(locale);
   useEffect(() => {
     formatErrorRef.current = formatError;
+    localeRef.current = locale;
   });
   // `override` covers a screen whose row mixes contexts (friend, follow, block) behind one hook.
   const run = useCallback(async (key: string, action: () => Promise<unknown>, override?: RelationshipActionContext) => {
@@ -98,12 +105,21 @@ function useAsyncAction(
     const forError = override ?? context;
     try { await action(); }
     catch (cause) {
+      const activeLocale = localeRef.current;
+      const fallback = activeLocale === "en" ? "Please try again." : "Vui lòng thử lại.";
       const formatter = formatErrorRef.current;
-      if (formatter) {
-        setError(formatter(cause, forError));
-      } else {
-        setError(forError ? mapRelationshipError(cause, forError) : cause instanceof Error ? cause.message : "Please try again.");
-      }
+      const raw = formatter
+        ? formatter(cause, forError)
+        : forError
+          ? mapRelationshipError(cause, forError, activeLocale)
+          : cause instanceof Error
+            ? cause.message
+            : fallback;
+      setError(
+        typeof sanitizeUiError === "function"
+          ? sanitizeUiError(raw, fallback, activeLocale)
+          : raw || fallback,
+      );
     }
     finally { setPending(""); }
   }, [context]);
@@ -128,6 +144,8 @@ function Screen({ children }: { children: ReactNode }) {
   return <div className="screen-content min-w-0">{children}</div>;
 }
 
+const AVATAR_TONES = ["#4F4685", "#383D5B", "#274B6E", "#646982"] as const;
+
 function monogramInitials(name?: string): string {
   const parts = (name || "").trim().split(/\s+/).filter(Boolean);
   if (!parts.length) return "VS";
@@ -136,8 +154,14 @@ function monogramInitials(name?: string): string {
 }
 
 function monogramDataUrl(name?: string): string {
-  const initials = monogramInitials(name).replace(/[<>&"']/g, "");
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96"><rect width="96" height="96" rx="48" fill="#2a2723"/><text x="50%" y="53%" dominant-baseline="middle" text-anchor="middle" fill="#f4f1ec" font-family="system-ui,-apple-system,sans-serif" font-size="34" font-weight="700" letter-spacing="1">${initials}</text></svg>`;
+  const safeName = (name || "").trim() || "VS";
+  const initials = monogramInitials(safeName).replace(/[<>&"']/g, "");
+  let hash = 0;
+  for (let i = 0; i < safeName.length; i++) {
+    hash = (hash * 31 + safeName.charCodeAt(i)) >>> 0;
+  }
+  const bg = AVATAR_TONES[hash % AVATAR_TONES.length];
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96"><rect width="96" height="96" rx="48" fill="${bg}"/><text x="50%" y="53%" dominant-baseline="middle" text-anchor="middle" fill="#ffffff" font-family="system-ui,-apple-system,sans-serif" font-size="34" font-weight="700" letter-spacing="1">${initials}</text></svg>`;
   return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
 }
 
@@ -183,10 +207,11 @@ function Avatar({ person }: { person: Person }) {
  * rather than rendered as blank rows, and a profile with nothing to show renders no list at all.
  */
 function ProfileMeta({ person, isEn = false }: { person: Person; isEn?: boolean }) {
+  const loc: Locale = isEn ? "en" : "vi";
   const entries = [
     [isEn ? "Workplace" : "Nơi làm việc", person.workplace?.trim() || ""],
     [isEn ? "Location" : "Vị trí", person.location.trim()],
-    [isEn ? "Gender" : "Giới tính", genderLabel(person.gender)],
+    [isEn ? "Gender" : "Giới tính", genderLabel(person.gender, loc)],
     [isEn ? "Birthday" : "Ngày sinh", formatProfileDob(person.dob)],
   ].filter(([, value]) => value !== "");
   if (!entries.length) return null;
@@ -265,18 +290,23 @@ function Tabs({
   page,
   items,
   selected,
+  ariaLabel,
 }: {
   page: string;
   items: [string, string][];
   selected: string;
+  ariaLabel?: string;
 }) {
   return (
-    <nav className="screen-tabs" aria-label={`${page} filters`}>
+    <nav
+      className="screen-tabs overflow-x-auto no-scrollbar flex-nowrap max-w-full"
+      aria-label={ariaLabel || `${page} filters`}
+    >
       {items.map(([value, label]) => (
         <Link
           key={value}
           href={path(page, value)}
-          className={`tab-link${value === selected ? " active" : ""}`}
+          className={`tab-link shrink-0 whitespace-nowrap${value === selected ? " active" : ""}`}
           aria-current={value === selected ? "page" : undefined}
         >
           {label}
@@ -341,26 +371,115 @@ export function MessagesScreen({
   } = social;
 
   const formatChatError = (cause: unknown, override?: RelationshipActionContext) => {
-    if (override === "block") return mapRelationshipError(cause, "block");
+    if (override === "block") return mapRelationshipError(cause, "block", locale);
     const rec = typeof cause === "object" && cause !== null ? (cause as { code?: unknown; status?: unknown }) : {};
     const code = typeof rec.code === "string" ? rec.code.trim().toUpperCase() : "";
     const status = typeof rec.status === "number" ? rec.status : 0;
     if (isFanpageRevokedError(cause, name) || CHAT_REQUEST_CODES.has(code) || status === 503) {
       return mapChatRequestError(cause, "send_message", locale, name || null);
     }
-    return mapRelationshipError(cause, override ?? "message");
+    return mapRelationshipError(cause, override ?? "message", locale);
   };
 
-  const action = useAsyncAction("message", formatChatError);
+  const action = useAsyncAction("message", formatChatError, locale);
   const { run } = action;
   const [query, setQuery] = useState("");
-  const message = messageDrafts[name] ?? "";
-  const setMessage = (text: string) => setMessageDrafts((drafts) => ({ ...drafts, [name]: text }));
-  const [pickerOpen, setPickerOpen] = useState(false);
+  const draftFromProvider = messageDrafts[name] ?? "";
+  const [localMessage, setLocalMessage] = useState(draftFromProvider);
+  const lastDraftKeyRef = useRef(name);
+  const lastSyncedDraftRef = useRef(draftFromProvider);
+  const localMessageRef = useRef(localMessage);
+  const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const syncMessageDraftNow = useCallback(
+    (targetName: string, text: string) => {
+      if (draftTimerRef.current && typeof clearTimeout === "function") {
+        clearTimeout(draftTimerRef.current);
+        draftTimerRef.current = null;
+      }
+      localMessageRef.current = text;
+      lastSyncedDraftRef.current = text;
+      setMessageDrafts((drafts) => (drafts[targetName] === text ? drafts : { ...drafts, [targetName]: text }));
+    },
+    [setMessageDrafts],
+  );
+  const setMessage = (text: string) => {
+    setLocalMessage(text);
+    localMessageRef.current = text;
+    const activeKey = name;
+    if (typeof setTimeout !== "function") {
+      syncMessageDraftNow(activeKey, text);
+      return;
+    }
+    if (draftTimerRef.current && typeof clearTimeout === "function") {
+      clearTimeout(draftTimerRef.current);
+    }
+    draftTimerRef.current = setTimeout(() => {
+      draftTimerRef.current = null;
+      lastSyncedDraftRef.current = text;
+      setMessageDrafts((drafts) => (drafts[activeKey] === text ? drafts : { ...drafts, [activeKey]: text }));
+    }, 300);
+  };
+  useEffect(() => {
+    localMessageRef.current = localMessage;
+  }, [localMessage]);
+  useEffect(() => {
+    if (lastDraftKeyRef.current !== name) {
+      const prevKey = lastDraftKeyRef.current;
+      if (draftTimerRef.current) {
+        clearTimeout(draftTimerRef.current);
+        draftTimerRef.current = null;
+        const pendingVal = localMessageRef.current;
+        setMessageDrafts((drafts) => (drafts[prevKey] === pendingVal ? drafts : { ...drafts, [prevKey]: pendingVal }));
+      }
+      lastDraftKeyRef.current = name;
+      lastSyncedDraftRef.current = draftFromProvider;
+      setLocalMessage(draftFromProvider);
+      return;
+    }
+    if (draftFromProvider !== lastSyncedDraftRef.current) {
+      if (draftTimerRef.current) {
+        clearTimeout(draftTimerRef.current);
+        draftTimerRef.current = null;
+      }
+      lastSyncedDraftRef.current = draftFromProvider;
+      setLocalMessage(draftFromProvider);
+    }
+  }, [name, draftFromProvider, setMessageDrafts]);
+  useEffect(() => {
+    return () => {
+      if (draftTimerRef.current) {
+        clearTimeout(draftTimerRef.current);
+        draftTimerRef.current = null;
+        const targetKey = lastDraftKeyRef.current;
+        const latest = localMessageRef.current;
+        if (latest !== lastSyncedDraftRef.current) {
+          setMessageDrafts((drafts) => (drafts[targetKey] === latest ? drafts : { ...drafts, [targetKey]: latest }));
+        }
+      }
+    };
+  }, [setMessageDrafts]);
+  const message = localMessage;
+  const [pickerOpen, setPickerOpenState] = useState(false);
+  const [pickerEverOpened, setPickerEverOpened] = useState(false);
+  const setPickerOpen = (next: boolean) => {
+    if (next) setPickerEverOpened(true);
+    setPickerOpenState(next);
+  };
   const [pickerQuery, setPickerQuery] = useState("");
+  const resolvedInitialTab: "chats" | "requests" = (() => {
+    if (initialTab === "requests") return "requests";
+    if (typeof window !== "undefined") {
+      try {
+        if (new URLSearchParams(window.location.search || "").get("tab") === "requests") return "requests";
+      } catch {
+        // Ignore synthetic location objects.
+      }
+    }
+    return initialTab;
+  })();
   const [tabOverride, setTabOverride] = useState<{ base: "chats" | "requests"; value: "chats" | "requests" } | null>(null);
-  const sidebarTab = tabOverride && tabOverride.base === initialTab ? tabOverride.value : initialTab;
-  const setSidebarTab = (next: "chats" | "requests") => setTabOverride({ base: initialTab, value: next });
+  const sidebarTab = tabOverride && tabOverride.base === resolvedInitialTab ? tabOverride.value : resolvedInitialTab;
+  const setSidebarTab = (next: "chats" | "requests") => setTabOverride({ base: resolvedInitialTab, value: next });
   const [fanpageOverride, setFanpageOverride] = useState<{ base: string; value: string } | null>(null);
   const activeFanpageId = fanpageOverride && fanpageOverride.base === initialFanpageId ? fanpageOverride.value : initialFanpageId;
   const setActiveFanpageId = (next: string) => setFanpageOverride({ base: initialFanpageId, value: next });
@@ -368,7 +487,12 @@ export function MessagesScreen({
   const [managedPagesLoaded, setManagedPagesLoaded] = useState(false);
   const [sessionDecided, setSessionDecided] = useState<ChatRequestView[]>([]);
   const [requestPendingId, setRequestPendingId] = useState("");
-  const [fanpagePickerOpen, setFanpagePickerOpen] = useState(false);
+  const [fanpagePickerOpen, setFanpagePickerOpenState] = useState(false);
+  const [fanpagePickerEverOpened, setFanpagePickerEverOpened] = useState(false);
+  const setFanpagePickerOpen = (next: boolean) => {
+    if (next) setFanpagePickerEverOpened(true);
+    setFanpagePickerOpenState(next);
+  };
   const [fanpagePickerRecipient, setFanpagePickerRecipient] = useState("");
   const [fanpagePickerNote, setFanpagePickerNote] = useState("");
   const [fanpagePickerQuery, setFanpagePickerQuery] = useState("");
@@ -452,10 +576,28 @@ export function MessagesScreen({
         : fanpageConversations[fanpageTarget.fanpageId]?.[name])
     : (person ? conversations[person.id] : undefined);
 
+  const nearBottomRef = useRef(true);
+  const prevThreadRef = useRef(name);
+  const prevMsgCountRef = useRef(0);
+
   useEffect(() => {
-    if (history.current)
-      history.current.scrollTop = history.current.scrollHeight;
-  }, [name, chat?.messages.length]);
+    const el = history.current;
+    const count = chat?.messages.length ?? 0;
+    const switchedThread = prevThreadRef.current !== name;
+    const lastMessageOwn = Boolean(chat?.messages[count - 1]?.own);
+    const added = count > prevMsgCountRef.current;
+    prevThreadRef.current = name;
+    prevMsgCountRef.current = count;
+    if (!el) return;
+    if (switchedThread) {
+      nearBottomRef.current = true;
+      el.scrollTop = el.scrollHeight;
+      return;
+    }
+    if (added && (nearBottomRef.current || lastMessageOwn)) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [name, chat?.messages]);
 
   const blockTargetId = fanpageTarget ? fanpageTarget.recipientId : (person?.id || name);
   const isBlocked = Boolean(blockTargetId && blocked.includes(blockTargetId));
@@ -515,10 +657,11 @@ export function MessagesScreen({
     const fpParsed = parseFanpageConversationId(id);
     const displayName = fpParsed
       ? (effectiveFanpageId
-          ? (people.find((item) => item.id === fpParsed.recipientId)?.name || fpParsed.recipientId)
-          : (fanpageProfiles[fpParsed.fanpageId]?.name || fpParsed.fanpageId))
+          ? (people.find((item) => item.id === fpParsed.recipientId)?.name || (isEn ? "Customer" : "Khách hàng"))
+          : (fanpageProfiles[fpParsed.fanpageId]?.name || t("fanpage.officialBadge")))
       : (people.find((item) => item.id === id)?.name || "");
-    return matches(`${displayName} ${conversation.messages.at(-1)?.text || ""}`, query);
+    const previewText = conversation.messages.at(-1)?.text || conversation.lastMessagePreview || "";
+    return matches(`${displayName} ${previewText}`, query);
   });
 
   // AT-37: a blocked user cannot start a new conversation; the existing one stays readable above.
@@ -532,17 +675,27 @@ export function MessagesScreen({
     (item) =>
       item.id !== self.id &&
       !blocked.includes(item.id) &&
-      matches(`${item.name} ${item.id} ${item.location}`, fanpagePickerQuery),
+      matches(`${item.name} ${item.location}`, fanpagePickerQuery),
   );
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const targetKey = fanpageTarget ? name : person?.id;
-    if (!targetKey || !message.trim() || threadState.kind !== "active") return;
+    const textToSend = localMessageRef.current;
+    if (!targetKey || !textToSend.trim() || threadState.kind !== "active") return;
+    setLocalMessage("");
+    localMessageRef.current = "";
+    syncMessageDraftNow(name, "");
     void run("send", async () => {
-      await sendMessage(targetKey, message.slice(0, 2000));
-      setMessage("");
-      input.current?.focus();
+      try {
+        await sendMessage(targetKey, textToSend.slice(0, 2000));
+        input.current?.focus();
+      } catch (err) {
+        setLocalMessage(textToSend);
+        localMessageRef.current = textToSend;
+        syncMessageDraftNow(name, textToSend);
+        throw err;
+      }
     });
   }
 
@@ -642,16 +795,20 @@ export function MessagesScreen({
   }
 
   const fanpageHeaderName = fanpageProfile?.name || t("fanpage.officialBadge");
+  const fallbackCustomerLabel = isEn ? "Customer" : "Khách hàng";
+  const fallbackConversationLabel = isEn ? "Conversation" : "Cuộc trò chuyện";
   const panelAriaLabel = fanpageTarget
     ? (viewerRole === "customer"
-        ? `Conversation with ${fanpageHeaderName}`
-        : `Conversation with ${customerProfile?.name || fanpageTarget.recipientId}`)
-    : (person ? `Conversation with ${person.name}` : t("messages.conversations"));
+        ? (isEn ? `Conversation with ${fanpageHeaderName}` : `Trò chuyện với ${fanpageHeaderName}`)
+        : (isEn ? `Conversation with ${customerProfile?.name || fallbackCustomerLabel}` : `Trò chuyện với ${customerProfile?.name || fallbackCustomerLabel}`))
+    : (person
+        ? (isEn ? `Conversation with ${person.name}` : `Trò chuyện với ${person.name}`)
+        : t("messages.conversations"));
   const activeHeaderTitle = fanpageTarget
     ? (viewerRole === "customer"
         ? fanpageHeaderName
-        : (customerProfile?.name || fanpageTarget.recipientId))
-    : (person?.name || name);
+        : (customerProfile?.name || fallbackCustomerLabel))
+    : (person?.name || fallbackConversationLabel);
   const requestBadgeCount = effectiveFanpageId
     ? (fanpageOutgoingChatRequests[effectiveFanpageId] ?? []).length
     : incomingChatRequests.length;
@@ -814,13 +971,17 @@ export function MessagesScreen({
                   const fpProfile = fpParsed ? fanpageProfiles[fpParsed.fanpageId] : undefined;
                   const rowTitle = fpParsed
                     ? (effectiveFanpageId
-                        ? (contact?.name || fpParsed.recipientId)
+                        ? (contact?.name || fallbackCustomerLabel)
                         : (fpProfile?.name || t("fanpage.officialBadge")))
-                    : (contact?.name || (isEn ? "Conversation" : "Cuộc trò chuyện"));
+                    : (contact?.name || fallbackConversationLabel);
                   const isSelected = id === (fanpageTarget ? name : (person?.id || name));
                   const rowHref = effectiveFanpageId
                     ? `${path("messages", id)}?fanpage=${encodeURIComponent(effectiveFanpageId)}`
                     : path("messages", id);
+                  const rowPreview =
+                    conversation.messages.at(-1)?.text ||
+                    conversation.lastMessagePreview ||
+                    (isEn ? "Start a conversation" : "Bắt đầu cuộc trò chuyện");
                   return (
                     <Link
                       key={id}
@@ -833,15 +994,16 @@ export function MessagesScreen({
                       {contact && <Avatar person={contact} />}
                       <div className="row-copy">
                         <strong>{rowTitle}</strong>
-                        <p>
-                          {conversation.messages.at(-1)?.text ||
-                            (isEn ? "Start a conversation" : "Bắt đầu cuộc trò chuyện")}
-                        </p>
+                        <p>{rowPreview}</p>
                       </div>
                       {conversation.unread > 0 ? (
                         <span
                           className="count-badge tabular-nums"
-                          aria-label={`${conversation.unread} unread messages`}
+                          aria-label={
+                            isEn
+                              ? `${conversation.unread} unread messages`
+                              : `${conversation.unread} tin nhắn chưa đọc`
+                          }
                         >
                           {conversation.unread}
                         </span>
@@ -962,30 +1124,60 @@ export function MessagesScreen({
                     ref={history}
                     className="chat-history"
                     role="log"
-                    aria-label="Message history"
+                    aria-label={isEn ? "Message history" : "Lịch sử tin nhắn"}
                     aria-live="polite"
                     aria-relevant="additions text"
+                    onScroll={(event) => {
+                      const el = event.currentTarget;
+                      nearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+                    }}
                   >
                     {chat?.messages.length ? (
                       chat.messages.map((messageItem, index) => {
+                        const sentStatus = messageItem.pending
+                          ? (isEn ? "sending…" : "đang gửi…")
+                          : (isEn ? "sent" : "đã gửi");
                         const senderLabel = fanpageTarget
                           ? (viewerRole === "customer"
                               ? (messageItem.own
-                                  ? (isEn ? "You · sent" : "Bạn · đã gửi")
+                                  ? `${isEn ? "You" : "Bạn"} · ${sentStatus}`
                                   : fanpageHeaderName)
                               : (messageItem.own
-                                  ? `${fanpageHeaderName} · ${isEn ? "sent" : "đã gửi"}`
-                                  : (customerProfile?.name || (isEn ? "Customer" : "Khách hàng"))))
+                                  ? `${fanpageHeaderName} · ${sentStatus}`
+                                  : (customerProfile?.name || fallbackCustomerLabel)))
                           : (messageItem.own
-                              ? (isEn ? "You · sent" : "Bạn · đã gửi")
-                              : (person?.name || name));
+                              ? `${isEn ? "You" : "Bạn"} · ${sentStatus}`
+                              : (person?.name || fallbackConversationLabel));
+                        const mediaUrl = messageItem.mediaUrl?.trim();
+                        const isVideoAttachment = Boolean(mediaUrl && /\.(mp4|webm|mov)(?:$|[?#])/i.test(mediaUrl));
                         return (
                           <div
                             key={messageItem.id || index}
-                            className={`message-bubble border border-[var(--border-subtle)]${messageItem.own ? " outgoing border-transparent" : ""}${messageItem.sharedPost ? " shared-post-message" : ""}`}
+                            className={`message-bubble border border-[var(--border-subtle)]${messageItem.own ? " outgoing border-transparent" : ""}${messageItem.sharedPost ? " shared-post-message" : ""}${messageItem.pending ? " opacity-75" : ""}`}
                             data-testid={messageItem.sharedPost ? "shared-post-message" : undefined}
+                            data-pending={messageItem.pending ? "true" : undefined}
                           >
-                            <MessageText text={messageItem.text} />
+                            {messageItem.text && <MessageText text={messageItem.text} />}
+                            {mediaUrl && (
+                              <div className="mt-1.5 overflow-hidden rounded-xl" data-testid="chat-media-attachment">
+                                {isVideoAttachment ? (
+                                  <SecureVideo
+                                    src={mediaUrl}
+                                    controls
+                                    playsInline
+                                    preload="metadata"
+                                    className="max-h-[240px] max-w-[260px] rounded-xl"
+                                    aria-label={isEn ? "Chat video attachment" : "Video đính kèm"}
+                                  />
+                                ) : (
+                                  <SecureImage
+                                    src={mediaUrl}
+                                    alt={isEn ? "Chat attachment" : "Ảnh đính kèm"}
+                                    className="max-h-[240px] max-w-[260px] rounded-xl object-cover"
+                                  />
+                                )}
+                              </div>
+                            )}
                             {messageItem.sharedPost && (
                               <Link
                                 className="shared-post-link"
@@ -1134,23 +1326,26 @@ export function MessagesScreen({
             onChange={setPickerQuery}
           />
           <div className="new-chat-list">
-            {pickerOpen &&
-              choices.map((choice) => (
-                <Link
-                  key={choice.id}
-                  className="person-choice"
-                  href={path("messages", choice.id)}
-                  onClick={(event) => {
-                    event.preventDefault();
-                    setPickerOpen(false);
-                    router.push(path("messages", choice.id));
-                  }}
-                >
-                  <Avatar person={choice} />
-                  <span className="min-w-0 truncate font-medium">{choice.name}</span>
-                </Link>
-              ))}
-            {pickerOpen && !choices.length && <NoMatches isEn={isEn} />}
+            {(pickerOpen || pickerEverOpened) && (
+              <>
+                {choices.map((choice) => (
+                  <Link
+                    key={choice.id}
+                    className="person-choice"
+                    href={path("messages", choice.id)}
+                    onClick={(event) => {
+                      event.preventDefault();
+                      setPickerOpen(false);
+                      router.push(path("messages", choice.id));
+                    }}
+                  >
+                    <Avatar person={choice} />
+                    <span className="min-w-0 truncate font-medium">{choice.name}</span>
+                  </Link>
+                ))}
+                {!choices.length && <NoMatches isEn={isEn} />}
+              </>
+            )}
           </div>
         </DialogContent>
       </Dialog>
@@ -1170,7 +1365,7 @@ export function MessagesScreen({
           <DialogDescription>
             {activeFanpage?.name || t("fanpage.officialBadge")}
           </DialogDescription>
-          {fanpagePickerOpen && (
+          {(fanpagePickerOpen || fanpagePickerEverOpened) && (
             <form className="chat-gate-form" onSubmit={(e) => void handleSendFanpageRequest(e)}>
               <Search
                 label={t("messages.fanpageRecipientPlaceholder")}
@@ -1188,7 +1383,7 @@ export function MessagesScreen({
                 <option value="">{t("messages.fanpageRecipientPlaceholder")}</option>
                 {fanpageChoices.map((choice) => (
                   <option key={choice.id} value={choice.id}>
-                    {choice.name} ({choice.id})
+                    {choice.location ? `${choice.name} · ${choice.location}` : choice.name}
                   </option>
                 ))}
               </select>
@@ -1242,9 +1437,10 @@ export function FriendsScreen({ filter = "all" }: { filter?: string }) {
     removeFriend,
     unblockUser,
     searchPeople,
+    ensureProfiles,
     toggleFollow,
   } = social;
-  const action = useAsyncAction("friend");
+  const action = useAsyncAction("friend", undefined, locale);
   const { run } = action;
   const [query, setQuery] = useState("");
   const selected = ["all", "requests", "suggestions", "following", "blocked"].includes(
@@ -1252,6 +1448,11 @@ export function FriendsScreen({ filter = "all" }: { filter?: string }) {
   )
     ? filter
     : "all";
+  useEffect(() => {
+    if (selected === "following" && following.length && typeof ensureProfiles === "function") {
+      void ensureProfiles(following).catch(() => {});
+    }
+  }, [selected, following, ensureProfiles]);
   // AT-37: a blocked user is reachable only from its own tab, never mixed into a relationship tab.
   const list = people
     .filter((person) => person.id !== self.id)
@@ -1285,6 +1486,7 @@ export function FriendsScreen({ filter = "all" }: { filter?: string }) {
         <div className="bento-core p-4 sm:p-5 space-y-4">
           <Tabs
             page="friends"
+            ariaLabel={isEn ? "Friends filters" : "Bộ lọc bạn bè"}
             selected={selected}
             items={[
               ["all", t("friends.tabAll")],
@@ -1298,7 +1500,7 @@ export function FriendsScreen({ filter = "all" }: { filter?: string }) {
           <ActionFeedback {...action} isEn={isEn} />
           {selected === "following" && (
             <p className="muted">
-              {isEn ? "Following among loaded profiles." : "Đang theo dõi trong danh sách đã tải."}
+              {isEn ? "Following accounts" : "Tài khoản bạn đang theo dõi."}
             </p>
           )}
           <div className="person-list">
@@ -1307,7 +1509,7 @@ export function FriendsScreen({ filter = "all" }: { filter?: string }) {
                 <article className="person-row">
                   <Link
                     href={path("profile", person.id)}
-                    aria-label={`View ${person.name} profile`}
+                    aria-label={isEn ? `View ${person.name} profile` : `Xem trang cá nhân ${person.name}`}
                   >
                     <Avatar person={person} />
                   </Link>
@@ -1427,7 +1629,7 @@ export function NotificationsScreen() {
   const { locale, t } = safeLocale(social);
   const isEn = locale === "en";
   const { notifications, readNotifications, people } = social;
-  const action = useAsyncAction();
+  const action = useAsyncAction(undefined, undefined, locale);
   const { run } = action;
   const [unreadOnly, setUnreadOnly] = useState(false);
   const unread = notifications.filter((item) => item.unread);
@@ -1453,7 +1655,7 @@ export function NotificationsScreen() {
             </Button>
           </div>
           <ActionFeedback {...action} isEn={isEn} />
-          <nav className="screen-tabs" aria-label="Notification filters">
+          <nav className="screen-tabs" aria-label={isEn ? "Notification filters" : "Bộ lọc thông báo"}>
             {([false, true] as const).map((value) => (
               <Button
                 key={String(value)}
@@ -1490,7 +1692,11 @@ export function NotificationsScreen() {
                     <span>{!placeRecommendation && <><strong>{item.name}</strong> </>}{item.text}</span>
                     <p className="line-clamp-2">{item.detail}</p>
                   </div>
-                  {item.unread && <span className="notification-dot"><span className="sr-only">Unread</span></span>}
+                  {item.unread && (
+                    <span className="notification-dot">
+                      <span className="sr-only">{isEn ? "Unread" : "Chưa đọc"}</span>
+                    </span>
+                  )}
                 </Link>
               );
             })}
@@ -1526,10 +1732,12 @@ export function ProfileScreen({ name = "" }: { name?: string }) {
     loadProfile,
     clearProfilePosts,
   } = social;
-  const action = useAsyncAction();
+  const action = useAsyncAction(undefined, undefined, locale);
   const { run } = action;
-  const savedAction = useAsyncAction();
+  const savedAction = useAsyncAction(undefined, undefined, locale);
   const { run: runSaved } = savedAction;
+  const [savedPlaces, setSavedPlaces] = useState<PlaceSummary[]>([]);
+  const [savedPlacesLoading, setSavedPlacesLoading] = useState(false);
   const profileId = name || self.id;
   useEffect(() => {
     if (!profileId) return;
@@ -1554,8 +1762,31 @@ export function ProfileScreen({ name = "" }: { name?: string }) {
   const isBlocked = !!person && blocked.includes(person.id);
   const effectiveTab = !isSelf && tab === "saved" ? "posts" : tab;
   useEffect(() => {
-    if (!isSelf || effectiveTab !== "saved" || typeof refreshSaved !== "function") return;
-    void runSaved("saved", () => refreshSaved());
+    if (!isSelf || effectiveTab !== "saved") return;
+    if (typeof refreshSaved === "function") {
+      void runSaved("saved", () => refreshSaved());
+    }
+    if (typeof getSavedPlaces === "function") {
+      const controller = new AbortController();
+      let active = true;
+      void (async () => {
+        await Promise.resolve();
+        if (!active) return;
+        setSavedPlacesLoading(true);
+        try {
+          const places = await getSavedPlaces(controller.signal);
+          if (active) setSavedPlaces(places);
+        } catch {
+          // Non-blocking saved places lookup.
+        } finally {
+          if (active) setSavedPlacesLoading(false);
+        }
+      })();
+      return () => {
+        active = false;
+        controller.abort();
+      };
+    }
   }, [isSelf, effectiveTab, refreshSaved, runSaved]);
   const contentMotion = useAnimationControls();
   const previousTab = useRef(effectiveTab);
@@ -1603,40 +1834,40 @@ export function ProfileScreen({ name = "" }: { name?: string }) {
                 className="profile-cover"
                 style={{
                   position: "relative",
-                  background: "#16171d",
+                  background: "linear-gradient(135deg, var(--surface-tray), var(--accent-soft))",
                 }}
               >
                 <svg
                   aria-hidden="true"
                   viewBox="0 0 800 180"
-                  preserveAspectRatio="none"
+                  preserveAspectRatio="xMidYMid slice"
                   style={{
                     position: "absolute",
                     inset: 0,
                     width: "100%",
                     height: "100%",
-                    opacity: 0.28,
+                    opacity: 0.32,
                     pointerEvents: "none",
                   }}
                 >
                   <path
                     d="M0 132 C 160 90, 320 156, 480 108 S 680 68, 800 96"
                     fill="none"
-                    stroke="#5eead4"
+                    stroke="var(--accent)"
                     strokeWidth="2.5"
                   />
                   <path
                     d="M0 60 H800 M0 120 H800 M160 0 V180 M360 0 V180 M580 0 V180"
-                    stroke="rgba(255,255,255,0.18)"
+                    stroke="var(--border-strong)"
                     strokeWidth="1"
                   />
-                  <circle cx="580" cy="88" r="7" fill="#5eead4" />
-                  <circle cx="580" cy="88" r="18" fill="#5eead4" opacity="0.22" />
+                  <circle cx="580" cy="88" r="7" fill="var(--accent)" />
+                  <circle cx="580" cy="88" r="18" fill="var(--accent)" opacity="0.22" />
                 </svg>
                 <img
                   key={person.cover || "default"}
                   src={assetUrl(person.cover || "/assets/post1_photo3.png")}
-                  alt="Profile cover"
+                  alt={isEn ? "Profile cover" : "Ảnh bìa trang cá nhân"}
                   style={{
                     position: "relative",
                     zIndex: 1,
@@ -1683,8 +1914,17 @@ export function ProfileScreen({ name = "" }: { name?: string }) {
                 {isBlocked ? (
                   <div className="relationship-notice" role="status">
                     <p>
-                      <strong>Bạn đã chặn {person.name}.</strong> Lời mời kết bạn, theo dõi, bình luận cảm xúc và tin
-                      nhắn mới đang bị dừng. Lịch sử trước đó vẫn được giữ lại.
+                      {isEn ? (
+                        <>
+                          <strong>You blocked {person.name}.</strong> Friend requests, follows, reactions, comments, and
+                          new messages are paused. Earlier history remains preserved.
+                        </>
+                      ) : (
+                        <>
+                          <strong>Bạn đã chặn {person.name}.</strong> Lời mời kết bạn, theo dõi, bình luận cảm xúc và tin
+                          nhắn mới đang bị dừng. Lịch sử trước đó vẫn được giữ lại.
+                        </>
+                      )}
                     </p>
                   </div>
                 ) : (
@@ -1739,7 +1979,7 @@ export function ProfileScreen({ name = "" }: { name?: string }) {
             </div>
           ) : (
             <>
-              <nav className="screen-tabs" aria-label="Profile sections">
+              <nav className="screen-tabs" aria-label={isEn ? "Profile sections" : "Mục trang cá nhân"}>
                 {[
                   ["posts", t("profile.postsTitle")],
                   ["photos", isEn ? "Photos" : "Ảnh"],
@@ -1817,15 +2057,94 @@ export function ProfileScreen({ name = "" }: { name?: string }) {
                         </Button>
                       </div>
                     </div>
-                  ) : savedAction.pending === "saved" && !savedPosts.length && savedSynced === false ? (
+                  ) : savedAction.pending === "saved" && !savedPosts.length && !savedPlaces.length && savedSynced === false ? (
                     <div role="status" aria-label={t("saved.loading")}>
                       <PostCardSkeleton count={2} />
                     </div>
-                  ) : savedPosts.length ? (
-                    <div data-testid="saved-posts-list" className="space-y-4">
-                      {savedPosts.map((post) => (
-                        <PostCard key={post.id} post={post} />
-                      ))}
+                  ) : savedPosts.length || savedPlaces.length ? (
+                    <div className="space-y-5">
+                      {savedPlaces.length > 0 && (
+                        <section
+                          aria-label={t("forYou.savedTitle")}
+                          data-testid="saved-places-section"
+                          className="bento-shell"
+                        >
+                          <div className="bento-core p-4 sm:p-5 space-y-3">
+                            <div className="flex items-center justify-between gap-2">
+                              <h2 className="m-0 text-sm font-bold" style={{ color: "var(--text-main)" }}>
+                                {t("forYou.savedTitle")} ({savedPlaces.length})
+                              </h2>
+                              <Link
+                                href="/for-you"
+                                className="text-xs font-semibold no-underline"
+                                style={{ color: "var(--accent-ink)" }}
+                              >
+                                {t("nav.forYou")} →
+                              </Link>
+                            </div>
+                            <ul className="m-0 p-0 list-none grid gap-2 sm:grid-cols-2">
+                              {savedPlaces.map((placeItem) => (
+                                <li
+                                  key={placeItem.placeId}
+                                  className="flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5"
+                                  style={{
+                                    backgroundColor: "var(--surface-subtle)",
+                                    borderColor: "var(--border-subtle)",
+                                  }}
+                                >
+                                  <Link
+                                    href={`/places/${encodeURIComponent(placeItem.placeId)}`}
+                                    className="min-w-0 flex-1 no-underline"
+                                  >
+                                    <div
+                                      className="text-sm font-semibold truncate"
+                                      style={{ color: "var(--text-main)" }}
+                                    >
+                                      {placeItem.name}
+                                    </div>
+                                    <div className="text-xs truncate" style={{ color: "var(--text-sub)" }}>
+                                      {placeItem.categoryName}
+                                      {placeItem.rating != null ? ` · ★ ${placeItem.rating.toFixed(1)}` : ""}
+                                    </div>
+                                  </Link>
+                                  {typeof setSavedPlace === "function" && (
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="ghost"
+                                      className="rounded-full text-xs shrink-0"
+                                      disabled={savedPlacesLoading}
+                                      aria-label={t("forYou.unsaveAria", { name: placeItem.name })}
+                                      onClick={() => {
+                                        const removed = placeItem;
+                                        setSavedPlaces((curr) =>
+                                          curr.filter((item) => item.placeId !== removed.placeId),
+                                        );
+                                        void setSavedPlace(removed.placeId, false).catch(() => {
+                                          setSavedPlaces((curr) =>
+                                            curr.some((item) => item.placeId === removed.placeId)
+                                              ? curr
+                                              : [removed, ...curr],
+                                          );
+                                        });
+                                      }}
+                                    >
+                                      {t("forYou.unsave")}
+                                    </Button>
+                                  )}
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        </section>
+                      )}
+                      {savedPosts.length > 0 && (
+                        <div data-testid="saved-posts-list" className="space-y-4">
+                          {savedPosts.map((post) => (
+                            <PostCard key={post.id} post={post} />
+                          ))}
+                        </div>
+                      )}
                     </div>
                   ) : (
                     <Empty title={t("saved.emptyTitle")}>
@@ -1886,7 +2205,7 @@ export function EditProfileScreen() {
   const { locale, t } = safeLocale(social);
   const isEn = locale === "en";
   const { self, updateProfile, updateAvatar, updateCover } = social;
-  const action = useAsyncAction();
+  const action = useAsyncAction(undefined, undefined, locale);
   const { run } = action;
   const [status, setStatus] = useState<"idle" | "dirty" | "saved">("idle");
   const displayStatus =
@@ -1904,7 +2223,7 @@ export function EditProfileScreen() {
   // Review Focus #2: validate here so a video or a >10 MB frame never reaches `/api/media/upload`.
   async function upload(kind: "AVATAR" | "COVER", file: File | undefined, apply: (file: File) => Promise<void>) {
     if (!file) return;
-    const rejection = validateProfileImageFile(file, kind);
+    const rejection = validateProfileImageFile(file, kind, locale);
     if (rejection) { setMedia({ tone: "alert", text: rejection }); return; }
     const label = kind === "AVATAR"
       ? (isEn ? "avatar" : "ảnh đại diện")
@@ -1915,7 +2234,7 @@ export function EditProfileScreen() {
       await apply(file);
       setMedia({ tone: "status", text: isEn ? `Updated ${label}.` : `Đã cập nhật ${label}.` });
     } catch (cause) {
-      setMedia({ tone: "alert", text: mapProfileError(cause, kind === "AVATAR" ? "avatar" : "cover") });
+      setMedia({ tone: "alert", text: mapProfileError(cause, kind === "AVATAR" ? "avatar" : "cover", locale) });
     } finally { setUploading(""); }
   }
 
@@ -1932,15 +2251,18 @@ export function EditProfileScreen() {
     const data = new FormData(event.currentTarget);
     // Review Focus #1: a blank `dob` / `gender` is omitted, never sent as "" to Spring's
     // `LocalDate` / `Gender` binding, which answers HTTP 400 for an empty string.
-    const built = buildProfileUpdatePayload({
-      name: String(data.get("name") || ""),
-      bio: String(data.get("bio") || ""),
-      location: String(data.get("location") || ""),
-      workplace: String(data.get("workplace") || ""),
-      dob: String(data.get("dob") || ""),
-      gender: String(data.get("gender") || ""),
-      readReceiptsEnabled: self.readReceiptsEnabled ?? true,
-    });
+    const built = buildProfileUpdatePayload(
+      {
+        name: String(data.get("name") || ""),
+        bio: String(data.get("bio") || ""),
+        location: String(data.get("location") || ""),
+        workplace: String(data.get("workplace") || ""),
+        dob: String(data.get("dob") || ""),
+        gender: String(data.get("gender") || ""),
+        readReceiptsEnabled: self.readReceiptsEnabled ?? true,
+      },
+      locale,
+    );
     if (!built.ok) { setFormError(built.error); return; }
     setFormError("");
     const { fullName, ...profileFields } = built.payload;
@@ -1956,7 +2278,7 @@ export function EditProfileScreen() {
 
   return (
     <Screen>
-      <div className="max-w-[780px] mx-auto w-full flex flex-col gap-5 pb-8">
+      <div className="w-full flex flex-col gap-5 pb-8">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <p className="page-intro m-0 text-sm" style={{ color: "var(--text-sub)" }}>
             {isEn
@@ -1984,16 +2306,19 @@ export function EditProfileScreen() {
             <div
               className="profile-media-frame relative h-36 sm:h-44 w-full overflow-hidden border-b"
               data-kind="cover"
-              style={{ backgroundColor: "#14151b", borderColor: "var(--border-subtle)" }}
+              style={{
+                background: "linear-gradient(135deg, var(--surface-tray), var(--accent-soft))",
+                borderColor: "var(--border-subtle)",
+              }}
             >
               <svg
                 aria-hidden="true"
                 viewBox="0 0 820 176"
-                preserveAspectRatio="none"
-                className="absolute inset-0 w-full h-full opacity-25 pointer-events-none"
+                preserveAspectRatio="xMidYMid slice"
+                className="absolute inset-0 w-full h-full opacity-30 pointer-events-none"
               >
-                <path d="M0 132 Q 220 84, 430 116 T 820 76" fill="none" stroke="#d6b685" strokeWidth="1.25" />
-                <circle cx="660" cy="54" r="22" fill="none" stroke="#d6b685" strokeWidth="1" opacity="0.6" />
+                <path d="M0 132 Q 220 84, 430 116 T 820 76" fill="none" stroke="var(--accent)" strokeWidth="1.25" />
+                <circle cx="660" cy="54" r="22" fill="none" stroke="var(--accent)" strokeWidth="1" opacity="0.6" />
               </svg>
               <img
                 key={self.cover || "default"}
@@ -2048,7 +2373,7 @@ export function EditProfileScreen() {
                     className="profile-media-frame block w-20 h-20 rounded-full overflow-hidden border-4 relative"
                     data-kind="avatar"
                     style={{
-                      backgroundColor: "#181920",
+                      backgroundColor: "var(--accent-soft)",
                       borderColor: "var(--surface-solid)",
                     }}
                   >
@@ -2232,7 +2557,7 @@ export function EditProfileScreen() {
                   <option value="">{isEn ? "Not specified" : "Chưa chọn"}</option>
                   {PROFILE_GENDERS.map((gender) => (
                     <option key={gender} value={gender}>
-                      {genderLabel(gender)}
+                      {genderLabel(gender, locale)}
                     </option>
                   ))}
                 </select>
@@ -2288,7 +2613,7 @@ export function SettingsScreen() {
     self, updateProfile, preferences, setPreferences, theme, setTheme,
     storageStatus, storageError, logout,
   } = social;
-  const action = useAsyncAction();
+  const action = useAsyncAction(undefined, undefined, locale);
   const { run } = action;
   const [status, setStatus] = useState<"idle" | "dirty" | "saved">("idle");
   const displayStatus =
@@ -2317,15 +2642,18 @@ export function SettingsScreen() {
     if (!["light", "dark"].includes(nextTheme) || !["Public", "Friends"].includes(audience)) return;
 
     const nextReadReceipts = data.has("readReceiptsEnabled");
-    const built = buildProfileUpdatePayload({
-      name: self.name || "",
-      bio: self.bio || "",
-      location: self.location || "",
-      workplace: self.workplace || "",
-      dob: self.dob || "",
-      gender: self.gender || "",
-      readReceiptsEnabled: nextReadReceipts,
-    });
+    const built = buildProfileUpdatePayload(
+      {
+        name: self.name || "",
+        bio: self.bio || "",
+        location: self.location || "",
+        workplace: self.workplace || "",
+        dob: self.dob || "",
+        gender: self.gender || "",
+        readReceiptsEnabled: nextReadReceipts,
+      },
+      locale,
+    );
     if (!built.ok) { setFormError(built.error); return; }
     setFormError("");
     const { fullName, ...profileFields } = built.payload;
@@ -2346,7 +2674,7 @@ export function SettingsScreen() {
 
   return (
     <Screen>
-      <div className="max-w-[780px] mx-auto w-full flex flex-col gap-5 pb-8">
+      <div className="w-full flex flex-col gap-5 pb-8">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <p className="page-intro m-0 text-sm" style={{ color: "var(--text-sub)" }}>
             {isEn
@@ -2392,7 +2720,7 @@ export function SettingsScreen() {
               </div>
             </div>
 
-            <div className="flex flex-col divide-y" style={{ borderColor: "var(--border-subtle)" }}>
+            <div className="flex flex-col divide-y divide-[var(--border-subtle)]">
               <div
                 className="py-3.5 first:pt-1 flex flex-wrap items-center justify-between gap-3"
                 onChange={(event) => event.stopPropagation()}
@@ -2511,7 +2839,7 @@ export function SettingsScreen() {
               </div>
             </div>
 
-            <div className="flex flex-col divide-y" style={{ borderColor: "var(--border-subtle)" }}>
+            <div className="flex flex-col divide-y divide-[var(--border-subtle)]">
               <div className="py-3.5 first:pt-1 flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <p id="settings-audience-label" className="m-0 text-sm font-medium" style={{ color: "var(--text-main)" }}>

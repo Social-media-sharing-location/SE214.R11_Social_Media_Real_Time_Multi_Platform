@@ -1,4 +1,5 @@
 import type { CopyKey, Locale } from "./i18n.ts";
+import { sanitizeUiError } from "./ui-error.ts";
 
 export const REPORT_STATUSES = ["PENDING", "DISMISSED", "ACTION_TAKEN"] as const;
 export type ReportStatus = (typeof REPORT_STATUSES)[number];
@@ -461,11 +462,14 @@ export function mapAdminError(cause: unknown, locale: Locale = "vi"): string {
       : "Không tìm thấy báo cáo hoặc tài khoản được yêu cầu.";
   }
 
+  const fallback =
+    locale === "en"
+      ? "Administrative request failed. Please verify the inputs and try again."
+      : "Thao tác quản trị thất bại. Vui lòng kiểm tra thông tin và thử lại.";
+
   if (rawMessage) {
-    return rawMessage;
+    return sanitizeUiError({ status, message: rawMessage }, fallback, locale);
   }
 
-  return locale === "en"
-    ? "Administrative request failed. Please verify the inputs and try again."
-    : "Thao tác quản trị thất bại. Vui lòng kiểm tra thông tin và thử lại.";
+  return fallback;
 }

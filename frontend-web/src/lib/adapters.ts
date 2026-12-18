@@ -60,6 +60,7 @@ export function toPost(dto: PostDto, people: Person[], currentUserId: string): P
     }
   }
   return {
+    ...(dto.pageId ? { pageId: dto.pageId } : {}),
     ...(dto.postType ? { postType: dto.postType } : {}),
     ...(dto.placeId ? { placeId: dto.placeId } : {}),
     ...(dto.placeProposalId ? { placeProposalId: dto.placeProposalId } : {}),

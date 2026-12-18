@@ -178,7 +178,7 @@ export function deriveSpatialSpots(
       address: resolvedAddress || entry.address,
       latitude: hasCoords ? rawLat : null,
       longitude: hasCoords ? rawLng : null,
-      score: avg ?? fallbackScore,
+      score: fallbackScore ?? avg,
       reviewCount: Math.max(entry.count, fallbackReviews),
       businessStatus: resolvedStatus,
       statusLabel: localizeBusinessStatus(resolvedStatus, safeLoc, openLabel),
@@ -256,6 +256,7 @@ export function SpatialMapRail({
     feedPosts = [],
     placesById = {},
     people = [],
+    friends = [],
     following = [],
     blocked = [],
     toggleFollow,
@@ -283,7 +284,14 @@ export function SpatialMapRail({
   const isClosedSpot = Boolean(activeSpot?.businessStatus && activeSpot.businessStatus !== "ACTIVE");
 
   const suggestions = people
-    .filter(person => person.id && person.id !== self.id && !blocked.includes(person.id))
+    .filter(
+      person =>
+        person.id &&
+        person.id !== self.id &&
+        !blocked.includes(person.id) &&
+        !friends.includes(person.id) &&
+        !following.includes(person.id),
+    )
     .slice(0, 4);
 
   const directionsUrl = activeSpot
@@ -297,7 +305,7 @@ export function SpatialMapRail({
     try {
       await toggleFollow(userId);
     } catch (cause) {
-      setToast(mapRelationshipError(cause, "follow"), true);
+      setToast(mapRelationshipError(cause, "follow", locale), true);
     } finally {
       pendingRef.current = false;
       setPendingUser("");
