@@ -46,6 +46,7 @@ public class ModerationService {
 
     static final String AUDIT_TARGET_REPORT = "REPORT";
     public static final String REPORT_ALREADY_RESOLVED = "REPORT_ALREADY_RESOLVED";
+    public static final String DUPLICATE_PENDING_REPORT = "DUPLICATE_PENDING_REPORT";
     private static final String EVENT_PUBLISH_FAILED = "EVENT_PUBLISH_FAILED";
     /** Longest wait for the broker to acknowledge ContentRemovedEvent. */
     private static final Duration PUBLISH_TIMEOUT = Duration.ofSeconds(10);
@@ -58,6 +59,11 @@ public class ModerationService {
         String reporterId = requireUserId();
         if (request.targetType() != null && RETIRED_TARGETS.contains(request.targetType())) {
             throw new BadRequestException("Reports on " + request.targetType() + " are no longer accepted");
+        }
+        if (reportRepository.existsByReporterIdAndTargetTypeAndTargetIdAndStatus(
+                reporterId, request.targetType(), request.targetId(), ReportStatus.PENDING)) {
+            throw new ConflictException(DUPLICATE_PENDING_REPORT,
+                    "You already have a pending report for this target");
         }
 
         Report report = Report.builder()
@@ -137,6 +143,14 @@ public class ModerationService {
                     AdminAuditEvent.OUTCOME_FAILED, request.note(), "RETIRED_TARGET_TYPE");
             throw new BadRequestException("Cannot remove " + report.getTargetType()
                     + " content: this feature was removed; dismiss the report instead");
+        }
+        if (remove && report.getTargetType() == ReportTargetType.USER) {
+            // Account sanctions must be applied through the admin account ban action,
+            // not ContentRemovedEvent (which has no consumer for USER targets).
+            auditService.recordLocal(actorId, action, AUDIT_TARGET_REPORT, id,
+                    AdminAuditEvent.OUTCOME_FAILED, request.note(), "UNSUPPORTED_USER_REMOVAL");
+            throw new BadRequestException(
+                    "Cannot remove a USER via content removal; ban the account in account management or dismiss the report instead");
         }
 
         ReportStatus newStatus = remove ? ReportStatus.ACTION_TAKEN : ReportStatus.DISMISSED;

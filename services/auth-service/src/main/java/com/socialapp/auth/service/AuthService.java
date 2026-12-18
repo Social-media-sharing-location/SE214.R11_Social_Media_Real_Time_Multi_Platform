@@ -16,8 +16,10 @@ import com.socialapp.common.event.KafkaTopics;
 import com.socialapp.common.event.UserRegisteredEvent;
 import com.socialapp.common.exception.BadRequestException;
 import com.socialapp.common.exception.ConflictException;
+import com.socialapp.common.exception.ForbiddenException;
 import com.socialapp.common.exception.ResourceNotFoundException;
 import com.socialapp.common.exception.UnauthorizedException;
+import com.socialapp.common.security.CurrentUserContext;
 import com.socialapp.common.security.JwtTokenProvider;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -179,8 +181,15 @@ public class AuthService {
 
     @Transactional
     public void logout(RefreshRequest request) {
+        String currentUserId = CurrentUserContext.getUserId();
+        if (currentUserId == null || currentUserId.isBlank()) {
+            throw new UnauthorizedException("Not authenticated");
+        }
         RefreshToken tokenRow = refreshTokenRepository.findByToken(request.refreshToken())
                 .orElseThrow(() -> new UnauthorizedException("Invalid refresh token"));
+        if (!currentUserId.equals(tokenRow.getAccountId())) {
+            throw new ForbiddenException("Refresh token does not belong to current user");
+        }
         tokenRow.setRevoked(true);
         refreshTokenRepository.save(tokenRow);
     }

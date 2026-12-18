@@ -44,17 +44,25 @@ class MediaServiceTest {
 
     private static final String BUCKET = "social-media";
     private static final String PUBLIC_ENDPOINT = "http://localhost:9000";
+    private static final byte[] PNG_BYTES = new byte[]{(byte) 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00};
+    private static final byte[] JPEG_BYTES = new byte[]{(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE0, 0x00};
+    private static final byte[] GIF_BYTES = new byte[]{'G', 'I', 'F', '8', '9', 'a', 0x01, 0x00};
+    private static final byte[] WEBP_BYTES = new byte[]{'R', 'I', 'F', 'F', 0x00, 0x00, 0x00, 0x00, 'W', 'E', 'B', 'P'};
 
     @Mock
     private ObjectStorageClient objectStorageClient;
     @Mock
     private MediaFileRepository mediaFileRepository;
+    @Mock
+    private com.socialapp.media.privatecontent.PostMediaAccessClient postAccess;
+    @Mock
+    private com.socialapp.media.privatecontent.ChatMediaAccessClient chatAccess;
 
     private MediaService mediaService;
 
     @BeforeEach
     void setUp() {
-        mediaService = new MediaService(objectStorageClient, mediaFileRepository, org.mockito.Mockito.mock(com.socialapp.media.privatecontent.PostMediaAccessClient.class));
+        mediaService = new MediaService(objectStorageClient, mediaFileRepository, postAccess, chatAccess);
         ReflectionTestUtils.setField(mediaService, "publicEndpoint", PUBLIC_ENDPOINT);
         ReflectionTestUtils.setField(mediaService, "bucket", BUCKET);
         ReflectionTestUtils.setField(mediaService, "privateBucket", "post-private");
@@ -77,7 +85,7 @@ class MediaServiceTest {
 
     @Test
     void upload_authenticatedWithFile_putsObjectAndSavesRow() throws Exception {
-        MultipartFile file = new MockMultipartFile("file", "photo.png", "image/png", "hello".getBytes());
+        MultipartFile file = new MockMultipartFile("file", "photo.png", "image/png", PNG_BYTES);
         when(mediaFileRepository.save(any(MediaFile.class))).thenAnswer(inv -> inv.getArgument(0));
 
         UploadResponse response = mediaService.upload("user-1", file, "avatar");
@@ -100,7 +108,7 @@ class MediaServiceTest {
 
     @Test
     void upload_purposeIsCaseInsensitiveAndTrimmed() throws Exception {
-        MultipartFile file = new MockMultipartFile("file", "pic.jpg", "image/jpeg", "data".getBytes());
+        MultipartFile file = new MockMultipartFile("file", "pic.jpg", "image/jpeg", JPEG_BYTES);
         when(mediaFileRepository.save(any(MediaFile.class))).thenAnswer(inv -> inv.getArgument(0));
 
         mediaService.upload("user-1", file, "  post ");
@@ -112,7 +120,7 @@ class MediaServiceTest {
 
     @Test
     void upload_sanitizesUnsafeCharactersInFilename() throws Exception {
-        MultipartFile file = new MockMultipartFile("file", "my photo!@#.png", "image/png", "hello".getBytes());
+        MultipartFile file = new MockMultipartFile("file", "my photo!@#.png", "image/png", PNG_BYTES);
         when(mediaFileRepository.save(any(MediaFile.class))).thenAnswer(inv -> inv.getArgument(0));
 
         mediaService.upload("user-1", file, "avatar");
@@ -126,7 +134,7 @@ class MediaServiceTest {
 
     @Test
     void upload_postMediaKeyAndUrlCarryNeitherUploaderNorOriginalFilename() throws Exception {
-        MultipartFile file = new MockMultipartFile("file", "Nguyen Van A - CCCD.jpg", "image/jpeg", "hello".getBytes());
+        MultipartFile file = new MockMultipartFile("file", "Nguyen Van A - CCCD.jpg", "image/jpeg", JPEG_BYTES);
         when(mediaFileRepository.save(any(MediaFile.class))).thenAnswer(inv -> inv.getArgument(0));
 
         var response = mediaService.upload("user-1", file, "post");
@@ -195,14 +203,57 @@ class MediaServiceTest {
     }
 
     @Test
-    void upload_videoForVideoCapablePurpose_isAllowed() throws Exception {
-        MultipartFile file = new MockMultipartFile("file", "clip.mp4", "video/mp4", "hello".getBytes());
+    void upload_videoForVideoCapablePurpose_isAllowedAndChatRoutesToPrivateBucket() throws Exception {
+        MultipartFile file = new MockMultipartFile("file", "secret-clip.mp4", "video/mp4", "hello".getBytes());
         when(mediaFileRepository.save(any(MediaFile.class))).thenAnswer(inv -> inv.getArgument(0));
 
-        mediaService.upload("user-1", file, "chat");
+        UploadResponse response = mediaService.upload("user-1", file, "chat");
 
-        verify(objectStorageClient).putObject(eq(BUCKET), any(), any(InputStream.class),
+        ArgumentCaptor<String> keyCaptor = ArgumentCaptor.forClass(String.class);
+        verify(objectStorageClient).putObject(eq("post-private"), keyCaptor.capture(), any(InputStream.class),
                 eq(file.getSize()), eq(file.getContentType()));
+        assertThat(keyCaptor.getValue()).isEqualTo("CHAT/" + response.id() + ".mp4");
+        assertThat(response.url()).isEqualTo("/api/media/" + response.id() + "/content/media.mp4");
+        assertThat(keyCaptor.getValue() + response.url()).doesNotContain("user-1", "secret-clip");
+    }
+
+    @Test
+    void upload_chatImageAndAttachmentsRouteToPrivateBucketWithOpaqueKeys() throws Exception {
+        when(mediaFileRepository.save(any(MediaFile.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        MultipartFile img = new MockMultipartFile("file", "passport.png", "image/png", PNG_BYTES);
+        UploadResponse imgRes = mediaService.upload("user-1", img, "CHAT");
+        assertThat(imgRes.url()).isEqualTo("/api/media/" + imgRes.id() + "/content/media.png");
+
+        MultipartFile pdf = new MockMultipartFile("file", "contract.pdf", "application/pdf", "%PDF-1.4".getBytes());
+        UploadResponse pdfRes = mediaService.upload("user-1", pdf, "CHAT");
+        assertThat(pdfRes.url()).isEqualTo("/api/media/" + pdfRes.id() + "/content/media.pdf");
+
+        ArgumentCaptor<MediaFile> saved = ArgumentCaptor.forClass(MediaFile.class);
+        verify(mediaFileRepository, org.mockito.Mockito.times(2)).save(saved.capture());
+        assertThat(saved.getAllValues()).allSatisfy(row -> {
+            assertThat(row.getStorageBucket()).isEqualTo("post-private");
+            assertThat(row.getObjectKey()).startsWith("CHAT/").doesNotContain("user-1", "passport", "contract");
+        });
+    }
+
+    @Test
+    void upload_rejectsSpoofedImageMagicBytesAndAcceptsValidGifAndWebp() throws Exception {
+        byte[] fakeHtml = "<html><script>alert(1)</script></html>".getBytes();
+        for (String mime : new String[]{"image/png", "image/jpeg", "image/gif", "image/webp"}) {
+            MultipartFile spoofed = new MockMultipartFile("file", "evil.img", mime, fakeHtml);
+            assertThatThrownBy(() -> mediaService.upload("user-1", spoofed, "avatar"))
+                    .as("mime=%s", mime)
+                    .isInstanceOf(BadRequestException.class)
+                    .hasMessageContaining("does not match");
+        }
+        verify(objectStorageClient, never()).putObject(any(), any(), any(), anyLong(), any());
+        verify(mediaFileRepository, never()).save(any());
+
+        when(mediaFileRepository.save(any(MediaFile.class))).thenAnswer(inv -> inv.getArgument(0));
+        mediaService.upload("user-1", new MockMultipartFile("file", "anim.gif", "image/gif", GIF_BYTES), "avatar");
+        mediaService.upload("user-1", new MockMultipartFile("file", "pic.webp", "image/webp", WEBP_BYTES), "avatar");
+        verify(mediaFileRepository, org.mockito.Mockito.times(2)).save(any(MediaFile.class));
     }
 
     @org.junit.jupiter.params.ParameterizedTest
@@ -234,7 +285,7 @@ class MediaServiceTest {
 
     @Test
     void upload_minioPutObjectThrows_wrapsAsBadRequestAndNeverSaves() throws Exception {
-        MultipartFile file = new MockMultipartFile("file", "photo.png", "image/png", "hello".getBytes());
+        MultipartFile file = new MockMultipartFile("file", "photo.png", "image/png", PNG_BYTES);
         doThrow(new RuntimeException("storage unavailable")).when(objectStorageClient)
                 .putObject(any(), any(), any(), anyLong(), any());
 
