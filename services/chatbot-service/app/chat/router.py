@@ -19,7 +19,7 @@ from redis.exceptions import RedisError
 
 from app.agent.events import ProgressEvent
 from app.agent.loop import Agent
-from app.chat.events import answer_events, encode_event
+from app.chat.events import done_event, encode_event
 from app.errors import ChatError, DataUnavailableError, ErrorCode
 from app.identity import current_user_id
 from app.llm.base import ProviderError
@@ -46,7 +46,6 @@ async def _stream(caller: str, body: ChatBody, inputs: Chain[Input], agent: Agen
             turn = Input(caller, body.message, body.history, resources)
             await inputs.run(turn)
             assert turn.budget is not None
-            answer = ""
             async with (
                 asyncio.timeout(TURN_TIMEOUT_SECONDS),
                 aclosing(agent.run(caller, turn.message, turn.history, turn.budget)) as events,
@@ -55,11 +54,10 @@ async def _stream(caller: str, body: ChatBody, inputs: Chain[Input], agent: Agen
                     if isinstance(event, ProgressEvent):
                         yield encode_event(event.name, event.data)
                     else:
-                        answer = event
+                        yield encode_event("delta", {"text": event})
             usage = turn.budget.usage
 
-        for frame in answer_events(answer, usage):
-            yield frame
+        yield done_event(usage)
     except ChatError as failure:
         yield encode_event("error", {"code": failure.code})
     except TimeoutError as failure:

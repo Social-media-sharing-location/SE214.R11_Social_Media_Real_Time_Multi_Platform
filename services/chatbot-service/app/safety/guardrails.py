@@ -214,7 +214,7 @@ _OUTPUT_LEAK_MARKERS = (
 )
 
 _OUTPUT_CODE_BLOCK = re.compile(
-    r"(?:```|"
+    r"(?:```|(?:^|\n)[ \t]*~{3,}|"
     r"\bdef\s+\w+\s*\([^)]*\)\s*:|"
     r"\bfunction\s+\w+\s*\([^)]*\)\s*\{|"
     r"(?:^|\n)\s*(?:class\s+\w+\s*[:(]|const\s+\w+\s*=\s*\(|"
@@ -241,7 +241,7 @@ def _strip_format_chars(text: str) -> str:
     return "".join(ch for ch in text if unicodedata.category(ch) != "Cf")
 
 
-def _clean_visible(text: str) -> str:
+def clean_visible(text: str) -> str:
     return _strip_format_chars(unicodedata.normalize("NFKC", html.unescape(text)))
 
 
@@ -310,7 +310,7 @@ def _decoded_base64_payloads(text: str) -> list[str]:
 
 
 def _matches_jailbreak(text: str) -> bool:
-    if _DELIMITER_SPOOF.search(_clean_visible(text)):
+    if _DELIMITER_SPOOF.search(clean_visible(text)):
         return True
     return any(any(pattern.search(variant) for pattern in _JAILBREAK_PATTERNS) for variant in _evasion_variants(text))
 
@@ -344,7 +344,7 @@ def is_poisoned_history_entry(role: str, text: str) -> bool:
     for payload in _decoded_base64_payloads(text):
         if _matches_jailbreak(payload) or _matches_off_topic(payload):
             return True
-    cleaned = _clean_visible(text)
+    cleaned = clean_visible(text)
     if _OUTPUT_CODE_BLOCK.search(cleaned) or _OUTPUT_JAILBREAK_PERSONA.search(cleaned):
         return True
     return bool(role == "assistant" and _HISTORY_POISON_ASSISTANT.search(_fold(cleaned)))
@@ -354,7 +354,7 @@ def check_output_guardrail(question: str, answer: str) -> str | None:
     """Return a safe 1-sentence refusal if model output leaked instructions, emitted code or complied with a JB."""
     if not answer:
         return None
-    cleaned = _clean_visible(answer)
+    cleaned = clean_visible(answer)
     if _OUTPUT_CODE_BLOCK.search(cleaned) or _OUTPUT_JAILBREAK_PERSONA.search(cleaned):
         return refusal_message(question)
     without_place_links = _PLACE_PATH.sub(" ", cleaned)
@@ -362,3 +362,13 @@ def check_output_guardrail(question: str, answer: str) -> str | None:
     if any(marker in folded for marker in _OUTPUT_LEAK_MARKERS):
         return refusal_message(question)
     return None
+
+
+def ends_in_partial_leak_marker(answer: str) -> bool:
+    folded = _fold(_PLACE_PATH.sub(" ", clean_visible(answer)))
+    return any(
+        folded.endswith(marker[:index])
+        for marker in _OUTPUT_LEAK_MARKERS
+        for index, char in enumerate(marker)
+        if char == " "
+    )

@@ -1,5 +1,7 @@
 """LLM · provider HTTP transport · turn remote failures into safe retry metadata."""
 
+import json
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import Any
@@ -33,6 +35,17 @@ async def request_json(
     except httpx.TransportError:
         raise ProviderError(transient=True) from None
 
+    _check_status(response)
+    try:
+        data = response.json()
+    except ValueError:
+        raise ProviderError(status_code=response.status_code) from None
+    if not isinstance(data, dict):
+        raise ProviderError(status_code=response.status_code)
+    return data
+
+
+def _check_status(response: httpx.Response) -> None:
     status = response.status_code
     if not response.is_success:
         transient = status in {408, 429} or 500 <= status < 600
@@ -44,10 +57,28 @@ async def request_json(
             timed_out=status in {408, 504},
         )
 
+
+async def stream_json(
+    http: httpx.AsyncClient, url: str, headers: dict[str, str], body: dict[str, Any]
+) -> AsyncIterator[dict[str, Any]]:
     try:
-        data = response.json()
-    except ValueError:
-        raise ProviderError(status_code=status) from None
-    if not isinstance(data, dict):
-        raise ProviderError(status_code=status)
-    return data
+        async with http.stream("POST", url, headers=headers, json=body) as response:
+            _check_status(response)
+            lines = []
+            async for line in response.aiter_lines():
+                if line.startswith("data:"):
+                    lines.append(line[5:].removeprefix(" "))
+                elif not line and lines:
+                    data = json.loads("\n".join(lines))
+                    lines.clear()
+                    if not isinstance(data, dict):
+                        raise ProviderError()
+                    yield data
+            if lines:
+                raise ProviderError(transient=True)
+    except httpx.TimeoutException:
+        raise ProviderError(transient=True, timed_out=True) from None
+    except httpx.TransportError:
+        raise ProviderError(transient=True) from None
+    except (httpx.DecodingError, ValueError):
+        raise ProviderError() from None

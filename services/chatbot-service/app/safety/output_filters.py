@@ -17,6 +17,7 @@ class Output:
     answer: str
     results: list[ToolResult]
     blocked: bool = False
+    stable_answer: str | None = None
 
     @property
     def places(self) -> list[PlaceFacts]:
@@ -47,6 +48,7 @@ class GroundedNumbers(Handler[Output]):
             return
 
         comparison = next((result.places for result in reversed(context.results) if result.kind == "comparison"), [])
+        context.stable_answer = ""
         context.answer = grounded_answer(comparison or places[:6])
         if lost_context and (follow_up := remaining_follow_up(answer)):
             context.answer += "\n\n" + follow_up
@@ -68,6 +70,8 @@ class PlaceMentions(Handler[Output]):
             return
 
         references = [place_reference(place.link, name) for place, name in zip(places[:6], names[:6], strict=True)]
+        if context.stable_answer is None:
+            context.stable_answer = context.answer
         context.answer += "\n\nĐịa điểm: " + ", ".join(references)
 
 
@@ -76,4 +80,5 @@ class ReviewAttribution(Handler[Output]):
         if context.blocked:
             return
         if (answer := review_attribution(context.question, context.results)) is not None:
+            context.stable_answer = ""
             context.answer = answer
