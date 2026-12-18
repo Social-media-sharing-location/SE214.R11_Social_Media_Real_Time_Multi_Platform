@@ -4,6 +4,7 @@ import com.socialapp.fanpage.dto.FanpagePlaceAccessResponse;
 import com.socialapp.fanpage.dto.FanpagePlaceMergeResult;
 import com.socialapp.fanpage.service.FanpageService;
 import com.socialapp.fanpage.service.FanpageVerificationService;
+import io.swagger.v3.oas.annotations.Hidden;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -16,6 +17,7 @@ import org.springframework.web.bind.annotation.RestController;
  * Private service-to-service authorization API. It intentionally lives outside
  * the public /api/pages route so the API gateway does not expose it.
  */
+@Hidden
 @RestController
 @RequestMapping("/internal/pages")
 @RequiredArgsConstructor

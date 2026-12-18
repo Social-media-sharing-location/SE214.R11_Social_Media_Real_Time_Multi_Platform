@@ -11,6 +11,7 @@ import com.socialapp.common.exception.UnauthorizedException;
 import com.socialapp.common.security.CurrentUserContext;
 import com.socialapp.post.dto.CreatePostRequest;
 import com.socialapp.post.dto.PlaceLinkedPostPayload;
+import com.socialapp.post.dto.PostView;
 import com.socialapp.post.dto.ShareRequest;
 import com.socialapp.post.dto.UpdatePostRequest;
 import com.socialapp.post.entity.Post;
@@ -108,12 +109,13 @@ public class PostController {
     }
 
     @GetMapping("/search")
-    public ResponseEntity<ApiResponse<PageResponse<Post>>> search(
+    public ResponseEntity<ApiResponse<PageResponse<PostView>>> search(
             @RequestParam String q,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size) {
+        validatePagination(page, size);
         Pageable pageable = PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, "createdAt"));
-        return ResponseEntity.ok(ApiResponse.success(PageResponse.from(postService.searchPublicPosts(q, pageable))));
+        return ResponseEntity.ok(ApiResponse.success(PageResponse.from(postService.searchPublicPostViews(q, pageable))));
     }
 
     @PutMapping("/{id}")
@@ -134,7 +136,13 @@ public class PostController {
                 return ResponseEntity.ok(ApiResponse.success("Post updated", placeLinkedPosts.updateReview(id, body, key)));
             }
             String currentUser = CurrentUserContext.getUserId();
-            if ("REVIEW".equals(storedType) && currentUser != null && !currentUser.isBlank()
+            if (currentUser == null || currentUser.isBlank()) {
+                throw new UnauthorizedException("Authentication required");
+            }
+            if (!placeLinkedPosts.canActorReadTypedPost(id, currentUser)) {
+                throw new com.socialapp.post.service.PostPayloadFailure(404, "RESOURCE_NOT_FOUND", "Post not found");
+            }
+            if ("REVIEW".equals(storedType)
                     && placeLinkedPosts.postAuthor(id).map(author -> !author.equals(currentUser)).orElse(false)) {
                 throw new ForbiddenException("PERMISSION_DENIED", "Only the author can update this review");
             }
@@ -182,13 +190,14 @@ public class PostController {
     }
 
     @GetMapping("/author/{authorId}")
-    public ResponseEntity<ApiResponse<PageResponse<Post>>> getByAuthor(
+    public ResponseEntity<ApiResponse<PageResponse<PostView>>> getByAuthor(
             @PathVariable String authorId,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size) {
+        validatePagination(page, size);
         Pageable pageable = PageRequest.of(page, size,
                 Sort.by(Sort.Order.desc("pinned"), Sort.Order.desc("createdAt")));
-        return ResponseEntity.ok(ApiResponse.success(PageResponse.from(postService.getPostsByAuthor(authorId, pageable))));
+        return ResponseEntity.ok(ApiResponse.success(PageResponse.from(postService.getPostViewsByAuthor(authorId, pageable))));
     }
 
     @PutMapping("/{id}/pin")
@@ -208,20 +217,27 @@ public class PostController {
     }
 
     @GetMapping("/page/{pageId}")
-    public ResponseEntity<ApiResponse<PageResponse<Post>>> getByPage(
+    public ResponseEntity<ApiResponse<PageResponse<PostView>>> getByPage(
             @PathVariable String pageId,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size) {
+        validatePagination(page, size);
         Pageable pageable = PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, "createdAt"));
-        return ResponseEntity.ok(ApiResponse.success(PageResponse.from(postService.getPostsByPage(pageId, pageable))));
+        return ResponseEntity.ok(ApiResponse.success(PageResponse.from(postService.getPostViewsByPage(pageId, pageable))));
     }
 
     @GetMapping("/batch")
-    public ResponseEntity<ApiResponse<List<Post>>> getBatch(@RequestParam String ids) {
+    public ResponseEntity<ApiResponse<List<PostView>>> getBatch(@RequestParam String ids) {
         List<String> idList = Arrays.stream(ids.split(","))
                 .map(String::trim)
                 .filter(s -> !s.isEmpty())
                 .toList();
-        return ResponseEntity.ok(ApiResponse.success(postService.getVisiblePostsByIds(idList, CurrentUserContext.getUserId())));
+        return ResponseEntity.ok(ApiResponse.success(postService.getVisiblePostViewsByIds(idList, CurrentUserContext.getUserId())));
+    }
+
+    private static void validatePagination(int page, int size) {
+        if (page < 0 || size < 1 || size > 100) {
+            throw new BadRequestException("Invalid pagination parameters: page must be >= 0 and size must be between 1 and 100");
+        }
     }
 }

@@ -16,9 +16,12 @@ import com.socialapp.common.event.KafkaTopics;
 import com.socialapp.common.event.UserRegisteredEvent;
 import com.socialapp.common.exception.BadRequestException;
 import com.socialapp.common.exception.ConflictException;
+import com.socialapp.common.exception.ForbiddenException;
 import com.socialapp.common.exception.ResourceNotFoundException;
 import com.socialapp.common.exception.UnauthorizedException;
+import com.socialapp.common.security.CurrentUserContext;
 import com.socialapp.common.security.JwtTokenProvider;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -73,6 +76,11 @@ class AuthServiceTest {
         AdminBootstrapToken adminBootstrapToken = new AdminBootstrapToken("test-bootstrap-token-value-with-32-bytes-or-more");
         authService = new AuthService(accountRepository, refreshTokenRepository, passwordEncoder,
                 jwtTokenProvider, kafkaTemplate, adminBootstrapToken);
+    }
+
+    @AfterEach
+    void tearDown() {
+        CurrentUserContext.clearForTests();
     }
 
     private Account activeAccount(String id, String email, String hash) {
@@ -335,6 +343,7 @@ class AuthServiceTest {
                 .thenReturn(Optional.of(activeAccount("acc-2", "bob@social.app", "hashed")));
         when(jwtTokenProvider.generateAccessToken(eq("acc-2"), anyList())).thenReturn("second-access");
         RefreshRequest firstRequest = new RefreshRequest("first-refresh");
+        CurrentUserContext.setForTests("acc-1", List.of("USER"));
 
         authService.logout(firstRequest);
 
@@ -345,6 +354,32 @@ class AuthServiceTest {
 
         assertThat(authService.refresh(new RefreshRequest("second-refresh")).accessToken()).isEqualTo("second-access");
         assertThat(secondSession.isRevoked()).isFalse();
+    }
+
+    @Test
+    void logout_mismatchedCaller_throwsForbiddenAndDoesNotRevokeOtherUsersToken() {
+        RefreshToken victimsToken = RefreshToken.builder()
+                .id("rt-victim").accountId("acc-victim").token("victim-refresh")
+                .expiresAt(Instant.now().plusSeconds(3600)).revoked(false).build();
+        when(refreshTokenRepository.findByToken("victim-refresh")).thenReturn(Optional.of(victimsToken));
+        CurrentUserContext.setForTests("acc-attacker", List.of("USER"));
+
+        assertThatThrownBy(() -> authService.logout(new RefreshRequest("victim-refresh")))
+                .isInstanceOf(ForbiddenException.class);
+
+        assertThat(victimsToken.isRevoked()).isFalse();
+        verify(refreshTokenRepository, never()).save(any());
+    }
+
+    @Test
+    void logout_unauthenticatedCaller_throwsUnauthorizedAndDoesNotRevokeToken() {
+        CurrentUserContext.clearForTests();
+
+        assertThatThrownBy(() -> authService.logout(new RefreshRequest("some-refresh")))
+                .isInstanceOf(UnauthorizedException.class);
+
+        verify(refreshTokenRepository, never()).findByToken(any());
+        verify(refreshTokenRepository, never()).save(any());
     }
 
     @Test

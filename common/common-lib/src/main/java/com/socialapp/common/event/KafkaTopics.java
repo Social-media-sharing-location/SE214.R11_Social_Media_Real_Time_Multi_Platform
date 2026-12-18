@@ -14,12 +14,14 @@ public final class KafkaTopics {
     public static final String PLACE_RECOMMENDATION = "place-recommendation-events";
     public static final String FANPAGE_PLACE_VERIFIED = "fanpage-place-verified-events";
     public static final String COMMENT_CREATED = "comment-created-events";
+    public static final String COMMENT_DELETED = "comment-deleted-events";
     public static final String REACTION = "reaction-events";
     public static final String PAGE = "page-events";
     public static final String MESSAGE = "message-events";
     public static final String CONTENT_REMOVED = "content-removed-events";
     public static final String POST_TAGGED = "post-tagged-events";
     public static final String FOLLOW = "follow-events";
+    public static final String UNFOLLOW = "unfollow-events";
     public static final String ADMIN_AUDIT = "admin-audit-events";
     public static final String CHAT_REQUEST = "chat-request-events";
 }

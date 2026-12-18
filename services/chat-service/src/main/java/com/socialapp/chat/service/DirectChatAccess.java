@@ -67,6 +67,43 @@ public class DirectChatAccess {
         return relationship;
     }
 
+    /**
+     * Presence block check (#226): returns {@code true} if a block exists in either direction
+     * OR if user-service cannot be reached (fail-closed -> hide online status).
+     */
+    public boolean isBlockedOrUnavailable(String viewerId, String targetUserId) {
+        if (viewerId == null || viewerId.isBlank() || targetUserId == null || targetUserId.isBlank()) {
+            return false;
+        }
+        if (viewerId.equals(targetUserId)) {
+            return false;
+        }
+        try {
+            UserRelationshipClient.Relationship relationship = relationships.get(viewerId, targetUserId);
+            return relationship == null || relationship.blocked();
+        } catch (RuntimeException failure) {
+            log.warn("Could not check block status for presence ({} -> {}): {}", viewerId, targetUserId, failure.toString());
+            return true;
+        }
+    }
+
+    /**
+     * C-12: checks whether a personal user has read receipts enabled. Fails safe to {@code true}
+     * (the default UserProfile preference) when user-service is unreachable so chat reading never breaks.
+     */
+    public boolean isReadReceiptsEnabled(String userId) {
+        if (userId == null || userId.isBlank()) {
+            return true;
+        }
+        try {
+            UserRelationshipClient.ReadReceipts response = relationships.readReceipts(userId);
+            return response == null || response.readReceiptsEnabled();
+        } catch (RuntimeException failure) {
+            log.warn("Could not check readReceiptsEnabled for {}: {}", userId, failure.toString());
+            return true;
+        }
+    }
+
     /** A personal 1-1 conversation may be opened by friends, or after a chat request was accepted. */
     public void requireCanOpenPersonal(String userA, String userB) {
         UserRelationshipClient.Relationship relationship = requireNotBlocked(userA, userB);

@@ -219,12 +219,15 @@ class ChatStompControllerTest {
         verify(messagingTemplate, never()).convertAndSendToUser(eq("m"), eq("/queue/messages"), any());
         verify(messagingTemplate, never()).convertAndSendToUser(eq("page"), anyString(), any());
 
-        // The user's reply has no personal recipient to notify and goes to current managers only.
+        // C-05: customer's reply notifies current Official Fanpage managers (colleague) and never a removed manager (m).
         clearInvocations(kafkaTemplate, messagingTemplate);
+        doReturn(List.of("colleague", "m2")).when(access).fanpageManagers("page");
         controller.sendMessage(new ChatSendRequest("dm-page:page:u", "cảm ơn", null), new StompPrincipal("u"));
-        verify(kafkaTemplate).send(eq(KafkaTopics.MESSAGE), eq("dm-page:page:u"), event.capture());
-        assertThat(event.getValue().senderId()).isEqualTo("u");
-        assertThat(event.getValue().recipientId()).isNull();
+        ArgumentCaptor<MessageEvent> managerEvents = ArgumentCaptor.forClass(MessageEvent.class);
+        verify(kafkaTemplate, times(2)).send(eq(KafkaTopics.MESSAGE), eq("dm-page:page:u"), managerEvents.capture());
+        assertThat(managerEvents.getAllValues()).extracting(MessageEvent::senderId).containsOnly("u");
+        assertThat(managerEvents.getAllValues()).extracting(MessageEvent::recipientId)
+                .containsExactlyInAnyOrder("colleague", "m2");
         verify(messagingTemplate, never()).convertAndSendToUser(eq("m"), anyString(), any());
     }
 

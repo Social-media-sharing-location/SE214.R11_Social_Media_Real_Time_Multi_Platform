@@ -72,6 +72,8 @@ resilience4j:
     instances:
       post-service:
         base-config: default
+      chat-service:
+        base-config: default
   timelimiter:
     configs:
       default:

@@ -2,6 +2,7 @@ package com.socialapp.notification.controller;
 
 import com.socialapp.common.dto.ApiResponse;
 import com.socialapp.common.dto.PageResponse;
+import com.socialapp.common.exception.BadRequestException;
 import com.socialapp.common.security.CurrentUserContext;
 import com.socialapp.common.exception.UnauthorizedException;
 import com.socialapp.notification.dto.NotificationResponse;
@@ -41,6 +42,12 @@ public class NotificationController {
     public ResponseEntity<ApiResponse<PageResponse<NotificationResponse>>> getMine(
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size) {
+        if (page < 0) {
+            throw new BadRequestException("page must be >= 0");
+        }
+        if (size < 1 || size > 100) {
+            throw new BadRequestException("size must be between 1 and 100");
+        }
         Pageable pageable = PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, "createdAt"));
         return ResponseEntity.ok(ApiResponse.success(
                 PageResponse.from(notificationService.getMyNotifications(currentUser(), pageable))));

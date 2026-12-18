@@ -3,6 +3,7 @@
 import re
 from collections import Counter
 
+from app.safety.guardrails import is_vietnamese
 from app.safety.links import clean_label
 from app.safety.text import fold
 from app.tools.base import ToolResult
@@ -23,17 +24,33 @@ _AUTHOR_QUESTION = re.compile(rf"\b(?:{_AUTHOR_PHRASE}|{_VI_REVIEW_SUBJECT} noi 
 _GENERIC_AUTHOR_QUESTION = re.compile(
     rf"(?:(?:cho minh hoi|cho minh biet|ban co biet) )?{_AUTHOR_PHRASE}(?: (?:vay|the))?"
 )
-# One template and one pattern, so the answer and its redaction from LLM history cannot drift apart.
-_ATTRIBUTION_TEMPLATE = "Review này do {name} viết."
-# Matches "Review này do Minh An viết." Skips text without that exact sentence shape.
-ATTRIBUTION_SENTENCE = re.compile(r"Review này do [^\n]*? viết\.")
-NAMELESS_ATTRIBUTION = "Mình đã trả lời người viết review này."
+# Derive history redaction from the same templates used to display visible authors.
+_ATTRIBUTION = {
+    True: "Review này do {name} viết.",
+    False: "This review was written by {name}.",
+}
+_ATTRIBUTION_REDACTIONS = (
+    (
+        re.compile(re.escape(_ATTRIBUTION[True]).replace(r"\{name\}", r"[^\n]*?")),
+        "Mình đã trả lời người viết review này.",
+    ),
+    (
+        re.compile(re.escape(_ATTRIBUTION[False]).replace(r"\{name\}", r"[^\n]*")),
+        "I answered who wrote this review.",
+    ),
+)
 # Matches "quan" and "1" separately in "quan_1". Skips "_".
 _REVIEW_WORD = re.compile(r"[^\W_]+")
 
 
 def _normalize_review_text(text: str) -> str:
     return " ".join(_REVIEW_WORD.findall(fold(text)))
+
+
+def redact_attribution(text: str) -> str:
+    for pattern, replacement in _ATTRIBUTION_REDACTIONS:
+        text = pattern.sub(replacement, text)
+    return text
 
 
 def review_attribution(raw_question: str, results: list[ToolResult]) -> str | None:
@@ -61,8 +78,9 @@ def review_attribution(raw_question: str, results: list[ToolResult]) -> str | No
     if not matches and _GENERIC_AUTHOR_QUESTION.fullmatch(question):
         matches = list(reviews.values())
     name = clean_label(matches[0].author_name or "") if len(matches) == 1 else ""
-    return (
-        _ATTRIBUTION_TEMPLATE.format(name=name)
-        if name
-        else "Mình không thể xác định ai viết review này từ thông tin bạn được phép xem."
-    )
+    vietnamese = is_vietnamese(raw_question)
+    if name:
+        return _ATTRIBUTION[vietnamese].format(name=name)
+    if vietnamese:
+        return "Mình không thể xác định ai viết review này từ thông tin bạn được phép xem."
+    return "I can't identify the author of this review from the information you can see."

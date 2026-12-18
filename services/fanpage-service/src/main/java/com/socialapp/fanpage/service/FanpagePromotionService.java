@@ -1152,7 +1152,12 @@ public class FanpagePromotionService {
                     HttpStatus.UNPROCESSABLE_ENTITY, "INVALID_MEDIA",
                     "Only valid JPEG, PNG, GIF, or WebP images are accepted");
         }
-        if (blank(media.ownerId()) || (!actor.equals(media.ownerId()) && !isPageManager(fanpageId, media.ownerId()))) {
+        boolean isOwnMedia = !blank(media.ownerId()) && actor.equals(media.ownerId());
+        boolean isPagePurposedColleagueMedia = !blank(media.ownerId())
+                && !isOwnMedia
+                && isPageManager(fanpageId, media.ownerId())
+                && "PAGE".equalsIgnoreCase(trimOrNull(media.purpose()));
+        if (!isOwnMedia && !isPagePurposedColleagueMedia) {
             throw new FanpageProfileException(
                     HttpStatus.FORBIDDEN, "PERMISSION_DENIED",
                     "Cannot attach media belonging to another account");

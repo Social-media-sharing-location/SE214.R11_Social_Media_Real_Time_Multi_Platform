@@ -10,10 +10,12 @@ import com.socialapp.common.exception.UnauthorizedException;
 import com.socialapp.common.security.CurrentUserContext;
 import com.socialapp.fanpage.dto.AddAdminRequest;
 import com.socialapp.fanpage.dto.CreateFanpageRequest;
+import com.socialapp.fanpage.dto.UpdateFanpageRequest;
 import com.socialapp.fanpage.entity.AdminRole;
 import com.socialapp.fanpage.entity.Fanpage;
 import com.socialapp.fanpage.entity.PageAdmin;
 import com.socialapp.fanpage.entity.PageFollower;
+import com.socialapp.fanpage.repository.FanpagePlaceVerificationRepository;
 import com.socialapp.fanpage.repository.FanpageRepository;
 import com.socialapp.fanpage.repository.PageAdminRepository;
 import com.socialapp.fanpage.repository.PageFollowerRepository;
@@ -56,6 +58,8 @@ class FanpageServiceTest {
     private PageFollowerRepository pageFollowerRepository;
     @Mock
     private PageAdminRepository pageAdminRepository;
+    @Mock
+    private FanpagePlaceVerificationRepository verificationRepository;
 
     private KafkaTemplate<String, Object> kafkaTemplate;
     private FanpageService fanpageService;
@@ -64,6 +68,7 @@ class FanpageServiceTest {
     void setUp() {
         kafkaTemplate = mock(KafkaTemplate.class);
         fanpageService = new FanpageService(fanpageRepository, pageFollowerRepository, pageAdminRepository, kafkaTemplate);
+        fanpageService.setVerificationRepository(verificationRepository);
     }
 
     @AfterEach
@@ -501,12 +506,13 @@ class FanpageServiceTest {
     // ---------- removeForModeration ----------
 
     @Test
-    void removeForModeration_existing_deletesPageAndFollowersAndAdmins() {
+    void removeForModeration_existing_deletesPageVerificationsFollowersAndAdmins() {
         Fanpage page = existingPage("page-1", "owner-1", 5);
         when(fanpageRepository.findById("page-1")).thenReturn(Optional.of(page));
 
         fanpageService.removeForModeration("page-1");
 
+        verify(verificationRepository).deleteByFanpageId("page-1");
         verify(pageFollowerRepository).deleteByPageId("page-1");
         verify(pageAdminRepository).deleteByPageId("page-1");
         verify(fanpageRepository).delete(page);
@@ -518,8 +524,75 @@ class FanpageServiceTest {
 
         fanpageService.removeForModeration("missing");
 
+        verify(verificationRepository, never()).deleteByFanpageId(anyString());
         verify(pageFollowerRepository, never()).deleteByPageId(anyString());
         verify(pageAdminRepository, never()).deleteByPageId(anyString());
         verify(fanpageRepository, never()).delete(any(Fanpage.class));
+    }
+
+    // ---------- C-13: updatePage & deletePage ----------
+
+    @Test
+    void updatePage_ownerOrAdminCanUpdateAllowedFields_editorAndOutsiderForbidden() {
+        Fanpage page = existingPage("page-1", "owner-1", 3);
+        when(fanpageRepository.findById("page-1")).thenReturn(Optional.of(page));
+        when(fanpageRepository.save(any(Fanpage.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(pageAdminRepository.findByPageIdAndUserId("page-1", "admin-1"))
+                .thenReturn(Optional.of(existingAdmin("page-1", "admin-1", AdminRole.ADMIN)));
+        when(pageAdminRepository.findByPageIdAndUserId("page-1", "editor-1"))
+                .thenReturn(Optional.of(existingAdmin("page-1", "editor-1", AdminRole.EDITOR)));
+
+        CurrentUserContext.setForTests("admin-1", List.of("USER"));
+        Fanpage updated = fanpageService.updatePage("page-1", new UpdateFanpageRequest(
+                "Updated Cafe", "Fresh brew", "Cafe", "/api/media/av-1/content/a.png", "https://cdn.example.com/c.jpg"));
+        assertThat(updated.getName()).isEqualTo("Updated Cafe");
+        assertThat(updated.getDescription()).isEqualTo("Fresh brew");
+        assertThat(updated.getCategory()).isEqualTo("Cafe");
+        assertThat(updated.getAvatarUrl()).isEqualTo("/api/media/av-1/content/a.png");
+        assertThat(updated.getCoverUrl()).isEqualTo("https://cdn.example.com/c.jpg");
+
+        // Unsafe URL scheme rejected
+        assertThatThrownBy(() -> fanpageService.updatePage("page-1",
+                new UpdateFanpageRequest(null, null, null, "javascript:alert(1)", null)))
+                .isInstanceOf(BadRequestException.class);
+
+        // Blank name rejected
+        assertThatThrownBy(() -> fanpageService.updatePage("page-1",
+                new UpdateFanpageRequest("   ", null, null, null, null)))
+                .isInstanceOf(BadRequestException.class);
+
+        // EDITOR forbidden
+        CurrentUserContext.setForTests("editor-1", List.of("USER"));
+        assertThatThrownBy(() -> fanpageService.updatePage("page-1",
+                new UpdateFanpageRequest("Hacked", null, null, null, null)))
+                .isInstanceOf(ForbiddenException.class);
+    }
+
+    @Test
+    void deletePage_ownerOnly_cleansVerificationsAndDependentRows() {
+        Fanpage page = existingPage("page-1", "owner-1", 3);
+        when(fanpageRepository.findById("page-1")).thenReturn(Optional.of(page));
+        when(pageAdminRepository.findByPageIdAndUserId("page-1", "admin-1"))
+                .thenReturn(Optional.of(existingAdmin("page-1", "admin-1", AdminRole.ADMIN)));
+        when(pageAdminRepository.findByPageIdAndUserId("page-1", "owner-1"))
+                .thenReturn(Optional.of(existingAdmin("page-1", "owner-1", AdminRole.OWNER)));
+
+        // ADMIN cannot delete page -> 403
+        CurrentUserContext.setForTests("admin-1", List.of("USER"));
+        assertThatThrownBy(() -> fanpageService.deletePage("page-1"))
+                .isInstanceOf(ForbiddenException.class);
+        verify(fanpageRepository, never()).delete(any());
+
+        // OWNER deletes page -> cleans verifications, followers, admins, and emits DELETED
+        CurrentUserContext.setForTests("owner-1", List.of("USER"));
+        fanpageService.deletePage("page-1");
+
+        verify(verificationRepository).deleteByFanpageId("page-1");
+        verify(pageFollowerRepository).deleteByPageId("page-1");
+        verify(pageAdminRepository).deleteByPageId("page-1");
+        verify(fanpageRepository).delete(page);
+        ArgumentCaptor<PageEvent> eventCaptor = ArgumentCaptor.forClass(PageEvent.class);
+        verify(kafkaTemplate).send(eq(KafkaTopics.PAGE), eventCaptor.capture());
+        assertThat(eventCaptor.getValue().type()).isEqualTo("DELETED");
     }
 }

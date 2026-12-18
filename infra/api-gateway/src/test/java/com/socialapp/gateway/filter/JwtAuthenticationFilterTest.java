@@ -475,4 +475,56 @@ class JwtAuthenticationFilterTest {
         }
         verify(chain, never()).filter(any());
     }
+
+    @Test
+    void actuatorOnlyPermitsHealthAndInfoPubliclyAndBlocksGatewayAndPrometheus() {
+        for (String publicActuator : List.of("/actuator/health", "/actuator/info")) {
+            var ex = MockServerWebExchange.from(MockServerHttpRequest.get(publicActuator)
+                    .header("X-User-Id", "forged")
+                    .header("X-User-Roles", "ADMIN")
+                    .build());
+            filter.filter(ex, chain).block();
+            assertThat(ex.getResponse().getStatusCode()).isNotEqualTo(HttpStatus.UNAUTHORIZED);
+        }
+        verify(chain, org.mockito.Mockito.times(2)).filter(any());
+
+        for (String blockedActuator : List.of(
+                "/actuator/gateway/routes",
+                "/actuator/gateway/refresh",
+                "/actuator/prometheus",
+                "/actuator/env")) {
+            var ex = MockServerWebExchange.from(MockServerHttpRequest.get(blockedActuator).build());
+            filter.filter(ex, chain).block();
+            assertThat(ex.getResponse().getStatusCode()).as("path=%s", blockedActuator).isEqualTo(HttpStatus.UNAUTHORIZED);
+        }
+        verify(chain, org.mockito.Mockito.times(2)).filter(any());
+    }
+
+    @Test
+    void rejectsQueryTokenOnRestEndpointsEvenWithValidAccessJwt() {
+        String validToken = tokenProvider.generateAccessToken("alice", List.of("USER"));
+        for (String path : List.of(
+                "/api/users/me?token=" + validToken,
+                "/api/posts?token=" + validToken,
+                "/api/places?token=" + validToken,
+                "/api/media/m-1/content/media.jpg?token=" + validToken)) {
+            var ex = MockServerWebExchange.from(MockServerHttpRequest.get(path).build());
+            filter.filter(ex, chain).block();
+            assertThat(ex.getResponse().getStatusCode()).as("path=%s", path).isEqualTo(HttpStatus.UNAUTHORIZED);
+        }
+        verify(chain, never()).filter(any());
+    }
+
+    @Test
+    void stillAllowsQueryTokenOnWebSocketRoutes() {
+        String validToken = tokenProvider.generateAccessToken("alice", List.of("USER"));
+        for (String wsPath : List.of(
+                "/ws/websocket?token=" + validToken,
+                "/ws-notifications/websocket?token=" + validToken)) {
+            var ex = MockServerWebExchange.from(MockServerHttpRequest.get(wsPath).build());
+            filter.filter(ex, chain).block();
+            assertThat(ex.getResponse().getStatusCode()).isNotEqualTo(HttpStatus.UNAUTHORIZED);
+        }
+        verify(chain, org.mockito.Mockito.times(2)).filter(any());
+    }
 }

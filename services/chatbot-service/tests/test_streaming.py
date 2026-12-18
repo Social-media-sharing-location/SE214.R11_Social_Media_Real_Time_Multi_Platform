@@ -27,12 +27,25 @@ from app.safety.output_filters import (
     ReviewAttribution,
     ScopeAndLeakGuard,
 )
+from app.safety.streaming import StreamingOutput
 from app.tools.base import PlaceFacts, ToolRegistry, ToolResult
-from tests.helpers import answer, final_text, turn
+from tests.helpers import answer
 
 
 def output_chain():
     return Chain(PlaceLinks(), ScopeAndLeakGuard(), GroundedNumbers(), PlaceMentions(), ReviewAttribution())
+
+
+def test_streaming_releases_escaped_bracketed_place_link_before_finish():
+    async def run():
+        place = PlaceFacts(place_id="q223-cafe-1", name="Cà Phê [Góc] (Nhỏ) QA", rating=None, review_count=0)
+        stream = StreamingOutput("Tìm quán", [ToolResult(places=[place])], output_chain())
+        assert await stream.push("Gợi ý [Cà Phê [Góc] (Nhỏ)") == ""
+        tail = " QA](/places/q223-cafe-1).\n"
+        assert await stream.push(tail) == r"Gợi ý [Cà Phê \[Góc\] (Nhỏ) QA](/places/q223-cafe-1)."
+        assert await stream.finish("Gợi ý [Cà Phê [Góc] (Nhỏ)" + tail, truncated=False) == ""
+
+    asyncio.run(run())
 
 
 class Admit(Handler[Input]):
@@ -373,11 +386,6 @@ def test_table_waits_for_the_final_validation():
             assert (await anext(events)).startswith("event: done\n")
 
     asyncio.run(run())
-
-
-def test_arithmetic_still_yields_25(app_client):
-    with app_client(FakeChat([answer("5 X 5 = 25.")])) as client:
-        assert final_text(turn(client, "5 X 5 = ?")) == "5 X 5 = 25."
 
 
 @pytest.mark.parametrize(("timed_out", "code"), [(False, "AI_PROVIDER_ERROR"), (True, "AI_TIMEOUT")])

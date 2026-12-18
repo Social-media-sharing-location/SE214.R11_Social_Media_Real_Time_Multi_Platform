@@ -1,6 +1,7 @@
 package com.socialapp.fanpage.controller;
 
 import com.socialapp.fanpage.service.FanpageChatAccessService;
+import io.swagger.v3.oas.annotations.Hidden;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -14,6 +15,7 @@ import java.util.List;
  * Private service-to-service endpoints used by chat-service to verify Official Fanpage status
  * and current manager roles for Fanpage chat requests and live delivery (SE214-44).
  */
+@Hidden
 @RestController
 @RequestMapping("/internal/fanpages")
 @RequiredArgsConstructor

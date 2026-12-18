@@ -136,7 +136,10 @@ def test_coverage_consent_and_private_access(harness):
     other = _call(harness, "GET", path, "person-17")
     assert other["preferences"] == []
     assert other["useTasteProfile"] is False
-    assert "person-1" not in json.dumps(other)
+    assert "quiet" not in json.dumps(other)
+    assert len(other["participants"]) == 18
+    assert all(set(row.keys()) == {"userId", "status"} for row in other["participants"])
+    assert other["participants"][0] == {"userId": "host", "status": "joined"}
     assert other["round"]["canVote"] is True
     ballot_path = path + "/rounds/1/ballot"
     _call(harness, "PUT", ballot_path, "person-17", {"optionIds": ["a", "b"]})
@@ -344,3 +347,83 @@ def test_ballot_change_while_revalidating_winner_requires_a_new_draw(harness, mo
             changed.set()
         draw.result(timeout=10)
     assert _call(harness, "POST", final_path, "host")["round"]["result"]["placeId"] == "b"
+
+
+def test_participants_roster_and_creator_cancel_before_finalization(harness):
+    path = _outing(harness, 4, joined=2)
+    _call(harness, "POST", path + "/membership", "person-2", {"status": "declined"})
+    view = _call(harness, "GET", path, "person-1")
+    assert view["cancelled"] is False
+    assert view["cancelledAt"] is None
+    assert view["participants"] == [
+        {"userId": "host", "status": "joined"},
+        {"userId": "person-1", "status": "joined"},
+        {"userId": "person-2", "status": "declined"},
+        {"userId": "person-3", "status": "invited"},
+    ]
+
+    # Non-creator and outsider cannot cancel.
+    _call(harness, "POST", path + "/cancel", "person-1", status=403)
+    _call(harness, "POST", path + "/cancel", "outsider", status=404)
+
+    # Open a voting round, then creator cancels before finalization.
+    _call(harness, "POST", path + "/rounds", "host", {})
+    cancelled = _call(harness, "POST", path + "/cancel", "host")
+    assert cancelled["cancelled"] is True
+    assert cancelled["cancelledAt"] is not None
+    assert cancelled["round"]["canVote"] is False
+    assert cancelled["round"]["canFinalize"] is False
+
+    # Cancel is idempotent for the creator.
+    cancelled_again = _call(harness, "POST", path + "/cancel", "host")
+    assert cancelled_again["cancelled"] is True
+    assert cancelled_again["cancelledAt"] == cancelled["cancelledAt"]
+
+    # Cancelled outings block further mutations.
+    _call(harness, "POST", path + "/membership", "person-3", {"status": "joined"}, status=409)
+    _call(harness, "POST", path + "/rounds", "host", {}, status=409)
+    _call(harness, "PUT", path + "/rounds/1/ballot", "host", {"optionIds": ["a"]}, status=409)
+    _call(harness, "POST", path + "/rounds/1/finalize", "host", status=409)
+    _call(harness, "POST", path + "/invitees", "host", {"inviteeIds": ["person-5"]}, status=409)
+
+
+def test_cannot_cancel_after_finalization(harness):
+    path = _outing(harness, 2)
+    _call(harness, "POST", path + "/rounds", "host", {})
+    _call(harness, "PUT", path + "/rounds/1/ballot", "host", {"optionIds": ["a"]})
+    _call(harness, "PUT", path + "/rounds/1/ballot", "person-1", {"optionIds": ["a"]})
+    _call(harness, "POST", path + "/rounds/1/finalize", "host")
+    _call(harness, "POST", path + "/cancel", "host", status=409)
+    _call(harness, "POST", path + "/invitees", "host", {"inviteeIds": ["person-2"]}, status=409)
+
+
+def test_creator_can_invite_additional_unblocked_friends_only(harness):
+    path = _outing(harness, 3, joined=2)
+    # Non-creator cannot invite.
+    _call(harness, "POST", path + "/invitees", "person-1", {"inviteeIds": ["person-4"]}, status=403)
+    # Rejects self, duplicates, non-friends, blocked users, and already-invited members.
+    _call(harness, "POST", path + "/invitees", "host", {"inviteeIds": ["host"]}, status=400)
+    _call(harness, "POST", path + "/invitees", "host", {"inviteeIds": ["person-4", "person-4"]}, status=400)
+    _call(harness, "POST", path + "/invitees", "host", {"inviteeIds": ["stranger"]}, status=400)
+    _call(harness, "POST", path + "/invitees", "host", {"inviteeIds": ["blocked"]}, status=400)
+    _call(harness, "POST", path + "/invitees", "host", {"inviteeIds": ["person-1"]}, status=409)
+
+    updated = _call(harness, "POST", path + "/invitees", "host", {"inviteeIds": ["person-5", "person-4"]})
+    assert updated["invitedCount"] == 4
+    assert updated["participants"] == [
+        {"userId": "host", "status": "joined"},
+        {"userId": "person-1", "status": "joined"},
+        {"userId": "person-2", "status": "invited"},
+        {"userId": "person-4", "status": "invited"},
+        {"userId": "person-5", "status": "invited"},
+    ]
+
+    # Newly invited friends can view and join, and received an 'invited' notification outbox entry.
+    joined = _call(harness, "POST", path + "/membership", "person-4", {"status": "joined"})
+    assert joined["memberStatus"] == "joined"
+    assert joined["joinedCount"] == 3
+    with harness.sessions() as session:
+        invited_recipients = set(
+            session.scalars(select(OutingNotification.recipient_id).where(OutingNotification.kind == "invited")).all()
+        )
+        assert {"person-1", "person-2", "person-4", "person-5"} == invited_recipients

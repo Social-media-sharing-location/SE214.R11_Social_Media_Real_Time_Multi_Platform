@@ -179,4 +179,22 @@ class ModerationControllerTest {
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.code").value("PERMISSION_DENIED"));
     }
+
+    @Test
+    void myReports_clampsOversizedPageSizeAndDropsArbitrarySort() throws Exception {
+        ArgumentCaptor<Pageable> captor = ArgumentCaptor.forClass(Pageable.class);
+        when(moderationService.getMyReports(captor.capture())).thenReturn(Page.empty());
+
+        mvc.perform(get("/api/moderation/reports/mine")
+                        .param("page", "1")
+                        .param("size", "999")
+                        .param("sort", "nonExistentColumn,desc"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true));
+
+        Pageable passed = captor.getValue();
+        assertThat(passed.getPageNumber()).isEqualTo(1);
+        assertThat(passed.getPageSize()).isEqualTo(ModerationController.MAX_AUDIT_PAGE_SIZE);
+        assertThat(passed.getSort().isUnsorted()).isTrue();
+    }
 }

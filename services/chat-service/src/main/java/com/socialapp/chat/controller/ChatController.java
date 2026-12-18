@@ -2,12 +2,14 @@ package com.socialapp.chat.controller;
 
 import com.socialapp.chat.document.Conversation;
 import com.socialapp.chat.document.Message;
+import com.socialapp.chat.dto.ConversationSummaryDto;
 import com.socialapp.chat.dto.CreateConversationRequest;
 import com.socialapp.chat.dto.PresenceBatchRequest;
 import com.socialapp.chat.service.ChatService;
 import com.socialapp.common.dto.ApiResponse;
 import com.socialapp.common.dto.PageResponse;
 import com.socialapp.common.exception.BadRequestException;
+import com.socialapp.common.exception.UnauthorizedException;
 import com.socialapp.common.security.CurrentUserContext;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.PageRequest;
@@ -42,7 +44,7 @@ public class ChatController {
 
     /** The caller's conversations, or with {@code fanpageId} the inbox of a Fanpage the caller manages now (SE214-44). */
     @GetMapping("/conversations")
-    public ResponseEntity<ApiResponse<List<Conversation>>> getConversations(
+    public ResponseEntity<ApiResponse<List<ConversationSummaryDto>>> getConversations(
             @RequestParam(required = false) String fanpageId,
             @RequestHeader(value = "X-Fanpage-Id", required = false) String fanpageHeader) {
         if (!isBlank(fanpageId) && !isBlank(fanpageHeader) && !fanpageId.trim().equals(fanpageHeader.trim())) {
@@ -60,6 +62,12 @@ public class ChatController {
             @PathVariable String id,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size) {
+        if (page < 0) {
+            throw new BadRequestException("page must be >= 0");
+        }
+        if (size < 1 || size > 100) {
+            throw new BadRequestException("size must be between 1 and 100");
+        }
         Pageable pageable = PageRequest.of(page, size);
         return ResponseEntity.ok(ApiResponse.success(
                 PageResponse.from(chatService.getMessages(id, CurrentUserContext.getUserId(), pageable))));
@@ -79,13 +87,24 @@ public class ChatController {
 
     @GetMapping("/presence/{userId}")
     public ResponseEntity<ApiResponse<Map<String, Boolean>>> getPresence(@PathVariable String userId) {
-        return ResponseEntity.ok(ApiResponse.success(Map.of("online", chatService.isOnline(userId))));
+        String viewerId = requireAuthenticatedUser();
+        return ResponseEntity.ok(ApiResponse.success(Map.of("online", chatService.isOnline(viewerId, userId))));
     }
 
     @PostMapping("/presence/batch")
-    public ResponseEntity<ApiResponse<Map<String, Boolean>>> getPresenceBatch(@RequestBody PresenceBatchRequest request) {
-        List<String> userIds = request.userIds() != null ? request.userIds() : List.of();
-        return ResponseEntity.ok(ApiResponse.success(chatService.onlineStatuses(userIds)));
+    public ResponseEntity<ApiResponse<Map<String, Boolean>>> getPresenceBatch(
+            @RequestBody(required = false) PresenceBatchRequest request) {
+        String viewerId = requireAuthenticatedUser();
+        List<String> userIds = (request != null && request.userIds() != null) ? request.userIds() : List.of();
+        return ResponseEntity.ok(ApiResponse.success(chatService.onlineStatuses(viewerId, userIds)));
+    }
+
+    private static String requireAuthenticatedUser() {
+        String userId = CurrentUserContext.getUserId();
+        if (isBlank(userId)) {
+            throw new UnauthorizedException("Authentication required");
+        }
+        return userId.trim();
     }
 
     private static boolean isBlank(String value) {

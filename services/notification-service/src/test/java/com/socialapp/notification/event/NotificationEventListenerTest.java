@@ -122,6 +122,8 @@ class NotificationEventListenerTest {
         verify(notificationRepository).insert(captor.capture());
         assertThat(captor.getValue().getRecipientId()).isEqualTo("alice");
         assertThat(captor.getValue().getActorId()).isEqualTo("bob");
+        assertThat(captor.getValue().getTargetType()).isEqualTo("USER");
+        assertThat(captor.getValue().getTargetId()).isEqualTo("bob");
         assertThat(captor.getValue().getMessage()).isEqualTo("Your friend request was accepted");
     }
 
@@ -302,8 +304,8 @@ class NotificationEventListenerTest {
         assertThat(saved.getRecipientId()).isEqualTo("author-1");
         assertThat(saved.getActorId()).isEqualTo("admin-1");
         assertThat(saved.getType()).isEqualTo(NotificationType.POST_DISCARDED);
-        assertThat(saved.getTargetType()).isEqualTo("POST");
-        assertThat(saved.getTargetId()).isEqualTo("post-pending-1");
+        assertThat(saved.getTargetType()).isEqualTo("PROPOSAL");
+        assertThat(saved.getTargetId()).isEqualTo("proposal-1");
         assertThat(saved.getMessage()).isEqualTo("Không xác minh được địa điểm");
         ArgumentCaptor<NotificationResponse> pushed = ArgumentCaptor.forClass(NotificationResponse.class);
         verify(messagingTemplate).convertAndSendToUser(eq("author-1"), eq("/queue/notifications"), pushed.capture());
@@ -483,5 +485,107 @@ class NotificationEventListenerTest {
         assertThat(captor.getAllValues()).extracting(Notification::getType)
                 .containsOnly(NotificationType.CHAT_REQUEST_ACCEPTED);
         assertThat(captor.getAllValues()).extracting(Notification::getTargetId).containsOnly("dm-page:page-1:bob");
+    }
+
+    @Test
+    void onReaction_commentReactionPreservesParentPostTargetWhenAvailable() {
+        stubSaveEcho();
+        Instant at = Instant.parse("2026-12-01T08:00:00Z");
+
+        // 1. Self-comment remembered in cache -> later reaction deep-links to parent POST
+        listener.onCommentCreated(new CommentCreatedEvent("c-self", "POST", "post-99", "alice", "alice", null, at));
+        listener.onReaction(new ReactionEvent("r-self", "COMMENT", "c-self", "alice", "bob", "LIKE", false, at));
+
+        // 2. Stored comment notification in Mongo -> reaction resolves parent POST from repository
+        when(notificationRepository.findById("comment:c-stored")).thenReturn(Optional.of(
+                Notification.builder().id("comment:c-stored").targetType("POST").targetId("post-77").build()));
+        listener.onReaction(new ReactionEvent("r-stored", "COMMENT", "c-stored", "carol", "bob", "LOVE", false, at));
+
+        // 3. Unknown legacy comment -> falls back cleanly to COMMENT target
+        when(notificationRepository.findById("comment:c-legacy")).thenReturn(Optional.empty());
+        listener.onReaction(new ReactionEvent("r-legacy", "COMMENT", "c-legacy", "dave", "bob", "LIKE", false, at));
+
+        ArgumentCaptor<Notification> captor = ArgumentCaptor.forClass(Notification.class);
+        verify(notificationRepository, times(3)).insert(captor.capture());
+
+        Notification first = captor.getAllValues().get(0);
+        assertThat(first.getTargetType()).isEqualTo("POST");
+        assertThat(first.getTargetId()).isEqualTo("post-99");
+        assertThat(first.getMessage()).isEqualTo("Someone reacted to your comment");
+
+        Notification second = captor.getAllValues().get(1);
+        assertThat(second.getTargetType()).isEqualTo("POST");
+        assertThat(second.getTargetId()).isEqualTo("post-77");
+        assertThat(second.getMessage()).isEqualTo("Someone reacted to your comment");
+
+        Notification third = captor.getAllValues().get(2);
+        assertThat(third.getTargetType()).isEqualTo("COMMENT");
+        assertThat(third.getTargetId()).isEqualTo("c-legacy");
+    }
+
+    @Test
+    void onMessage_fanpageConversationFanout_usesPerRecipientIdsSoAllManagersAreNotified() {
+        stubSaveEcho();
+        Instant at = Instant.parse("2026-12-01T09:00:00Z");
+
+        listener.onMessage(new MessageEvent("msg-fp-1", "dm-page:page-1:cust-1", "cust-1", "mgr-1", "Quán mở cửa không?", at));
+        listener.onMessage(new MessageEvent("msg-fp-1", "dm-page:page-1:cust-1", "cust-1", "mgr-2", "Quán mở cửa không?", at));
+
+        ArgumentCaptor<Notification> captor = ArgumentCaptor.forClass(Notification.class);
+        verify(notificationRepository, times(2)).insert(captor.capture());
+        assertThat(captor.getAllValues()).extracting(Notification::getId)
+                .containsExactly("message:msg-fp-1:mgr-1", "message:msg-fp-1:mgr-2");
+        assertThat(captor.getAllValues()).extracting(Notification::getRecipientId)
+                .containsExactly("mgr-1", "mgr-2");
+        assertThat(captor.getAllValues()).extracting(Notification::getTargetId)
+                .containsOnly("dm-page:page-1:cust-1");
+    }
+
+    @Test
+    void notifyCommentReply_notifiesParentAuthorWithoutDuplicateOrSelfNotification() {
+        stubSaveEcho();
+        Instant at = Instant.parse("2026-12-01T10:00:00Z");
+
+        // Post owner (alice) replies to bob's comment -> bob gets notified
+        CommentCreatedEvent ownerReply = new CommentCreatedEvent("c2", "POST", "post-1", "alice", "alice", "c1", at);
+        listener.notifyCommentReply(ownerReply, "bob");
+
+        // Self-reply -> skipped
+        listener.notifyCommentReply(ownerReply, "alice");
+
+        // Parent author is already post owner (targetOwnerId) -> skipped (avoids duplicate with post-owner comment notif)
+        CommentCreatedEvent thirdPartyReplyToOwner = new CommentCreatedEvent("c3", "POST", "post-1", "carol", "alice", "c1", at);
+        listener.notifyCommentReply(thirdPartyReplyToOwner, "alice");
+
+        ArgumentCaptor<Notification> captor = ArgumentCaptor.forClass(Notification.class);
+        verify(notificationRepository, times(1)).insert(captor.capture());
+        assertThat(captor.getValue().getId()).isEqualTo("comment-reply:c2:bob");
+        assertThat(captor.getValue().getRecipientId()).isEqualTo("bob");
+        assertThat(captor.getValue().getActorId()).isEqualTo("alice");
+        assertThat(captor.getValue().getTargetType()).isEqualTo("POST");
+        assertThat(captor.getValue().getTargetId()).isEqualTo("post-1");
+        assertThat(captor.getValue().getMessage()).isEqualTo("Someone replied to your comment");
+    }
+
+    @Test
+    void onCommentCreated_withParentAuthorId_notifiesBothPostOwnerAndParentCommentAuthor() {
+        stubSaveEcho();
+        Instant at = Instant.parse("2026-12-01T11:00:00Z");
+
+        // carol replies to bob's comment on alice's post -> alice gets COMMENT, bob gets comment-reply
+        CommentCreatedEvent reply = new CommentCreatedEvent(
+                "c-reply-1", "POST", "post-42", "carol", "alice", "c-parent-1", "bob", at);
+        listener.onCommentCreated(reply);
+
+        ArgumentCaptor<Notification> captor = ArgumentCaptor.forClass(Notification.class);
+        verify(notificationRepository, times(2)).insert(captor.capture());
+        assertThat(captor.getAllValues()).extracting(Notification::getId)
+                .containsExactly("comment:c-reply-1", "comment-reply:c-reply-1:bob");
+        assertThat(captor.getAllValues()).extracting(Notification::getRecipientId)
+                .containsExactly("alice", "bob");
+        assertThat(captor.getAllValues()).extracting(Notification::getActorId)
+                .containsOnly("carol");
+        assertThat(captor.getAllValues()).extracting(Notification::getTargetId)
+                .containsOnly("post-42");
     }
 }
