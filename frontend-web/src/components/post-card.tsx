@@ -210,10 +210,12 @@ function PostVideo({
 
 export function PostCard({
   post,
+  inFeed = false,
   isActive = false,
   onFocusPlace,
 }: {
   post: Post;
+  inFeed?: boolean;
   isActive?: boolean;
   onFocusPlace?: (placeId: string | null) => void;
 }) {
@@ -826,7 +828,15 @@ export function PostCard({
         ? t("post.visibilityPublic")
         : post.audience;
 
-  const authorDisplayName = (own ? self.name : post.author) || person?.name || "User";
+  const authorName = own ? self.name : post.author;
+  const authorDisplayName = (authorName !== post.authorId && authorName)
+    || (person?.name !== post.authorId && person?.name)
+    || t("post.unknownAuthor");
+  const recommendationLabel = !inFeed ? null
+    : post.recommendationReason === "TASTE" ? t("feed.recommendationTaste")
+      : post.recommendationReason === "FRIEND_RATED" && (post.authorScore === 4 || post.authorScore === 5)
+        ? t("feed.recommendationFriend", { score: post.authorScore })
+        : null;
   const authorAvatarSrc = resolveAvatarSrc(
     person?.avatar ?? (post as { avatar?: string }).avatar,
     authorDisplayName,
@@ -881,11 +891,11 @@ export function PostCard({
                     className="author-name text-sm font-bold truncate max-w-full"
                     href={`/profile/${encodeURIComponent(post.authorId || "")}`}
                   >
-                    {own ? self.name : post.author}
+                    {authorDisplayName}
                   </Link>
                 ) : (
                   <span className="author-name text-sm font-bold truncate max-w-full">
-                    {own ? self.name : post.author}
+                    {authorDisplayName}
                   </span>
                 )}
                 <span
@@ -902,6 +912,11 @@ export function PostCard({
                 {post.time}
                 {audienceLabel ? ` · ${audienceLabel}` : ""}
               </Link>
+              {recommendationLabel && (
+                <span className="block text-xs font-medium" data-testid="feed-recommendation-reason">
+                  {recommendationLabel}
+                </span>
+              )}
             </div>
           </div>
 
@@ -1232,7 +1247,7 @@ export function PostCard({
               {canReact && picker && !dismissed && (
                 <motion.div
                   role="group"
-                  aria-label={`React to ${post.author}'s post`}
+                  aria-label={`React to ${authorDisplayName}'s post`}
                   className="post-reaction-picker motion-picker"
                   initial={{ opacity: 0, y: 8, scale: 0.94 }}
                   animate={{ opacity: 1, y: 0, scale: 1 }}
@@ -1474,7 +1489,7 @@ export function PostCard({
             </DialogTitle>
             <DialogDescription className="sr-only">
               {dialog === "comments"
-                ? `Comments on ${post.author}'s post.`
+                ? `Comments on ${authorDisplayName}'s post.`
                 : "Review this post action before submitting."}
             </DialogDescription>
           </DialogHeader>

@@ -1,9 +1,9 @@
 """LLM · scripted Strategy · supply deterministic replies in tests."""
 
 from collections import deque
-from collections.abc import Iterable
+from collections.abc import AsyncIterator, Iterable
 
-from app.llm.base import Message, Reply, ToolSpec
+from app.llm.base import Message, Reply, StreamEvent, StreamState, ToolSpec
 
 
 class FakeChat:
@@ -17,3 +17,8 @@ class FakeChat:
         if isinstance(reply, Exception):
             raise reply
         return reply
+
+    async def stream(
+        self, messages: list[Message], tools: list[ToolSpec], state: StreamState
+    ) -> AsyncIterator[StreamEvent]:
+        yield await self.chat(messages, tools)

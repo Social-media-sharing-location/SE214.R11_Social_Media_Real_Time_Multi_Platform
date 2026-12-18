@@ -3,21 +3,27 @@
 Bước 1 Assemble server instructions, sanitized history and the new question.
 Bước 2 Check the budget and ask the chat Strategy to answer or pick tools.
 Bước 3 Execute validated Commands, emit structured results and append tool-result messages.
-Bước 4 Validate the final text through the output chain before returning it to the SSE route.
+Bước 4 Validate answer blocks through the output chain before sending them to the SSE route.
 """
 
+import asyncio
 import json
 from collections.abc import AsyncIterator
+from contextlib import aclosing
 from dataclasses import replace
+
+from anyio import CancelScope
 
 from app.agent.events import ProgressEvent
 from app.agent.prompts import SYSTEM_PROMPT
-from app.llm.base import ChatModel, Message, ToolCall
+from app.llm.base import ChatModel, Message, ProviderError, Reply, StreamState, ToolCall
 from app.quota.budget import TurnBudget
 from app.safety.chain import Chain
 from app.safety.guardrails import check_input_guardrail
 from app.safety.output_filters import Output
-from app.tools.base import ToolRegistry, ToolResult
+from app.safety.streaming import StreamingOutput
+from app.tools.base import ToolContext, ToolRegistry, ToolResult
+from app.tools.itinerary_route import Coordinates
 from app.tools.my_recommendations import infer_category_from_question
 
 MAX_STEPS = 4
@@ -49,40 +55,85 @@ class Agent:
         self._safety = safety
 
     async def run(
-        self, caller: str, question: str, history: list[Message], budget: TurnBudget
+        self,
+        caller: str,
+        question: str,
+        history: list[Message],
+        budget: TurnBudget,
+        *,
+        location: Coordinates | None = None,
     ) -> AsyncIterator[ProgressEvent | str]:
         if (refusal := check_input_guardrail(question)) is not None:
             yield refusal
             return
         inferred_category = infer_category_from_question(question)
+        context = ToolContext(caller, location)
         messages = [Message("system", SYSTEM_PROMPT), *history, Message("user", question)]
         specs = self._tools.specs
         results: list[ToolResult] = []
-        answer = ""
-        for _ in range(MAX_STEPS):
+        separator = ""
+        for step in range(MAX_STEPS + 1):
             # A previous model step may have spent the remaining allowance.
             budget.check()
-            reply = await self._model.chat(messages, specs)
+            step_specs = specs if step < MAX_STEPS else []
+            state = StreamState()
+            output = StreamingOutput(question, results, self._safety)
+            async with aclosing(self._model.stream(messages, step_specs, state)) as stream:
+                async for event in stream:
+                    if isinstance(event, Reply):
+                        reply = event
+                        break
+                    if event is None:
+                        output.reset()
+                    elif delta := await output.push(event):
+                        state.released = True
+                        yield separator + delta
+                        separator = ""
+                else:
+                    raise ProviderError("AI stream ended without a reply")
+
             budget.usage += reply.usage
             message = reply.message
+            if message.calls and step == MAX_STEPS:
+                raise ProviderError("AI returned unexpected function calls")
+            if (not message.calls or state.released) and (
+                delta := await output.finish(
+                    message.text, truncated=reply.finish_reason == "MAX_TOKENS", preamble=bool(message.calls)
+                )
+            ):
+                yield separator + delta
             if not message.calls:
-                answer = message.text.strip()[:4000]
-                break
+                return
+            if state.released:
+                separator = "\n\n"
+
             messages.append(message)
-            for index, call in enumerate(message.calls):
-                if index >= MAX_CALLS_PER_STEP:
-                    result = ToolResult(error="TOO_MANY_TOOL_CALLS")
-                else:
-                    status = self._tools.status(call.name)
-                    if status:
-                        yield ProgressEvent("status", {"message": status})
-                    effective_call = _inject_recommendation_category(call, inferred_category)
-                    result = await self._tools.execute(effective_call, caller)
+            calls = message.calls[:MAX_CALLS_PER_STEP]
+            for call in calls:
+                if status := self._tools.status(call.name):
+                    yield ProgressEvent("status", {"message": status})
+            completed = await self._execute_tools(calls, context, inferred_category)
+            completed.extend(ToolResult(error="TOO_MANY_TOOL_CALLS") for _ in message.calls[len(calls) :])
+            for call, result in zip(message.calls, completed, strict=True):
                 messages.append(Message("tool", result.model_text(), tool_call=call))
                 if result.error is None:
                     results.append(result)
                     yield ProgressEvent(result.kind, result.event_payload())
 
-        output = Output(question, answer, results)
-        await self._safety.run(output)
-        yield output.answer
+    async def _execute_tools(
+        self, calls: tuple[ToolCall, ...], context: ToolContext, inferred_category: str | None
+    ) -> list[ToolResult]:
+        tasks = [
+            asyncio.create_task(self._tools.execute(_inject_recommendation_category(call, inferred_category), context))
+            for call in calls
+        ]
+        try:
+            # Gather preserves call order for Gemini's grouped function responses.
+            return await asyncio.gather(*tasks)
+        except BaseException:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            with CancelScope(shield=True):
+                await asyncio.gather(*tasks, return_exceptions=True)
+            raise

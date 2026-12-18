@@ -7,7 +7,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useSocial } from "@/components/social-provider";
 import { outingsApi } from "@/lib/outings-api";
 import { outingHref, type Outing } from "@/lib/outings-contract";
-import { CriteriaFields, formatOutingDate, purposeLabel, readCriteria } from "./outing-criteria";
+import { CriteriaFields, formatOutingDate, purposeLabel, readCriteria, useOutingArea } from "./outing-criteria";
 import { errorMessage, LoadingPanel } from "./outing-shared";
 import styles from "./outings.module.css";
 
@@ -85,6 +85,7 @@ function NewOutingForm() {
   const [purpose, setPurpose] = useState("chill");
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState("");
+  const area = useOutingArea();
   const running = useRef(false);
   const friendIds = new Set(friends);
   const allFriends = people.filter(person => friendIds.has(person.id));
@@ -93,7 +94,7 @@ function NewOutingForm() {
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (running.current) return;
+    if (running.current || !area.canSubmit) return;
     setFormError("");
     if (activeSelected.length === 0) {
       setFormError("Hãy chọn ít nhất một người bạn.");
@@ -147,10 +148,10 @@ function NewOutingForm() {
         </fieldset>
         <fieldset disabled={saving}>
           <legend>Thông tin cuộc hẹn</legend>
-          <CriteriaFields suggestedSize={activeSelected.length + 1} purpose={purpose} onPurposeChange={setPurpose} />
+          <CriteriaFields area={area} suggestedSize={activeSelected.length + 1} purpose={purpose} onPurposeChange={setPurpose} />
         </fieldset>
         {formError && <p className={styles.error} role="alert">{formError}</p>}
-        <button className={styles.primary} type="submit" disabled={saving || allFriends.length === 0}>
+        <button className={styles.primary} type="submit" disabled={saving || !area.canSubmit || allFriends.length === 0}>
           {saving ? "Đang gửi lời mời…" : "Tạo và gửi lời mời"}<ArrowRight size={16} aria-hidden="true" />
         </button>
       </form>

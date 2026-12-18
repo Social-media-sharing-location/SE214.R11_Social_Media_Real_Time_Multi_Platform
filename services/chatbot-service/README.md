@@ -63,10 +63,10 @@ Modules can import peers and lower layers, including shared modules.
 
 - Bước 1. The gateway supplies the authenticated caller ID. The chat route validates the request envelope and checks model configuration.
 - Bước 2. The input chain checks message length, acquires the caller's Redis turn lease, checks quota and admits only recent, capped user and assistant text.
-- Bước 3. The agent builds the prompt and checks the remaining budget before each model step. A turn has at most four steps.
-- Bước 4. Tool Commands validate arguments and forward the caller's identity to app services. Structured results can stream immediately. Untrusted review text reaches the model only as bounded tool-result JSON, with author identity kept server-side (NFR-10).
+- Bước 3. The agent checks the budget before each model step. If all four tool-enabled steps request tools, the agent makes a final call with tools disabled.
+- Bước 4. Tool Commands in a step run concurrently. The route sends their statuses before execution and forwards results in call order. Untrusted review text reaches the model only as bounded tool-result JSON, with author identity kept server-side (NFR-10).
 - Bước 5. The output chain verifies caller-visible place links and numeric claims, restores place references when needed and answers author questions from the BR-09 projection. Structured cards and tables carry ratings and review counts.
-- Bước 6. Redis records the providers' reported token usage and releases the lease. The route splits the validated answer into deltas and sends `done`. A failed turn ends with an `error` code.
+- Bước 6. The route forwards validated prose deltas as they become available. Gemini text from tool-enabled steps stays buffered until the candidate finishes without function calls. Redis records reported usage and releases the lease before `done`. A failed turn ends with an `error` code.
 
 | Pattern | Where | Why |
 | --- | --- | --- |

@@ -12,7 +12,7 @@ from pydantic import Field
 from app.clients.models import CategoryId
 from app.clients.post_service import PostService
 from app.clients.recommendation_service import RecommendationService
-from app.tools.base import Arguments, Command, PlaceFacts, ToolResult
+from app.tools.base import Arguments, Command, PlaceFacts, ToolContext, ToolResult
 from app.tools.itinerary_result import ItineraryResult, Stop
 from app.tools.itinerary_route import Candidate, Coordinates, best_choices
 from app.tools.search_places import resolve_area
@@ -44,15 +44,15 @@ class PlanItinerary(Command[ItineraryArguments]):
         self._post = post
         self._recommendations = recommendations
 
-    async def run(self, caller: str, arguments: ItineraryArguments) -> ToolResult:
+    async def run(self, context: ToolContext, arguments: ItineraryArguments) -> ToolResult:
         # Bước 1: resolve the area once, using the same catalog lookup as search_places.
-        area_id = await resolve_area(self._post, caller, arguments.area_id)
+        area_id = await resolve_area(self._post, context.caller, arguments.area_id)
         if area_id is None:
             return ToolResult(error="UNKNOWN_OR_AMBIGUOUS_AREA")
 
         # Bước 2: rank each requested category once, even when multiple stops share it.
         categories = list(dict.fromkeys(stop.category_id for stop in arguments.stops))
-        ranked = await asyncio.gather(*(self._ranked(caller, area_id, category) for category in categories))
+        ranked = await asyncio.gather(*(self._ranked(context.caller, area_id, category) for category in categories))
         by_category = dict(zip(categories, ranked, strict=True))
         groups = [by_category[stop.category_id][0] for stop in arguments.stops]
 
