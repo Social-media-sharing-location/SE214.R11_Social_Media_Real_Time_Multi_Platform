@@ -2,7 +2,7 @@
 
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
 
 from app.errors import success
 from app.identity import current_user_id
@@ -22,8 +22,11 @@ Service = Annotated[TasteProfileService, Depends(_service)]
 
 
 @router.get("")
-def my_taste(user_id: UserId, service: Service) -> dict[str, Any]:
-    return success(service.my_taste(user_id).model_dump(by_alias=True))
+def my_taste(
+    user_id: UserId, service: Service, stored_only: Annotated[bool, Query(alias="storedOnly")] = False
+) -> dict[str, Any]:
+    profile = service.snapshot(user_id, refresh_analysis=False).response if stored_only else service.my_taste(user_id)
+    return success(profile.model_dump(by_alias=True))
 
 
 @router.put("/aspects/{key}")
