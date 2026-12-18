@@ -57,6 +57,8 @@ class PostServiceTest {
     private UserServiceClient userServiceClient;
     @Mock
     private FanpageAuthorizationClient fanpageAuthorizationClient;
+    @Mock
+    private com.socialapp.post.client.PostRelationshipClient typedRelationships;
 
     private KafkaTemplate<String, Object> kafkaTemplate;
     private PostService postService;
@@ -66,6 +68,9 @@ class PostServiceTest {
         kafkaTemplate = mock(KafkaTemplate.class);
         postService = new PostService(postRepository, kafkaTemplate, userServiceClient,
                 fanpageAuthorizationClient);
+        org.mockito.Mockito.lenient().when(typedRelationships.get(anyString(), anyString()))
+                .thenReturn(new com.socialapp.post.client.PostRelationshipClient.Relationship(false, false));
+        org.springframework.test.util.ReflectionTestUtils.setField(postService, "typedRelationships", typedRelationships);
     }
 
     @AfterEach
@@ -77,7 +82,6 @@ class PostServiceTest {
     void typedPublicBatchHidesAuthorFromBlockedViewer() {
         var post = existingPost("typed", "author");
         when(postRepository.findByIdIn(List.of("typed"))).thenReturn(List.of(post));
-        when(postRepository.isPlaceLinked("typed")).thenReturn(true);
         var relationships = mock(com.socialapp.post.client.PostRelationshipClient.class);
         org.springframework.test.util.ReflectionTestUtils.setField(postService, "typedRelationships", relationships);
         when(relationships.get("author", "blocked"))
@@ -104,7 +108,6 @@ class PostServiceTest {
     void closedTypedPlaceDeniesCommentAndReactionAccessForOtherViewersWhileHistoryStaysReadable() {
         var post = existingPost("typed", "author");
         when(postRepository.findById("typed")).thenReturn(Optional.of(post));
-        when(postRepository.isPlaceLinked("typed")).thenReturn(true);
         when(postRepository.isInteractionClosed("typed")).thenReturn(true);
         var relationships = mock(com.socialapp.post.client.PostRelationshipClient.class);
         org.springframework.test.util.ReflectionTestUtils.setField(postService, "typedRelationships", relationships);
@@ -180,7 +183,6 @@ class PostServiceTest {
         Post friendsPost = existingPost("typed-friends", "author");
         friendsPost.setPrivacy(Privacy.FRIENDS);
         when(postRepository.findById("typed-friends")).thenReturn(Optional.of(friendsPost));
-        when(postRepository.isPlaceLinked("typed-friends")).thenReturn(true);
         when(postRepository.isInteractionClosed("typed-friends")).thenReturn(true);
         when(userServiceClient.getFriendIds("author")).thenReturn(List.of("friend", "blocked-friend"));
         var relationships = mock(com.socialapp.post.client.PostRelationshipClient.class);
@@ -523,6 +525,8 @@ class PostServiceTest {
         when(userServiceClient.getFriendIds("author-1")).thenReturn(List.of("friend-1"));
         when(relationships.get("author-1", "friend-1"))
                 .thenReturn(new com.socialapp.post.client.PostRelationshipClient.Relationship(false, true));
+        when(relationships.get("author-1", "stranger"))
+                .thenReturn(new com.socialapp.post.client.PostRelationshipClient.Relationship(false, false));
 
         Post updated = postService.updatePost("post-1", new UpdatePostRequest(null, null, Privacy.FRIENDS, null, null));
 
@@ -924,14 +928,14 @@ class PostServiceTest {
     }
 
     @Test
-    void sharePost_privatePostByOtherUser_throwsForbiddenAndNeverSaves() {
+    void sharePost_privatePostByOtherUser_returnsUniformNotFoundAndNeverSaves() {
         CurrentUserContext.setForTests("stranger", List.of("USER"));
         Post original = existingPost("post-1", "author-1");
         original.setPrivacy(Privacy.PRIVATE);
         when(postRepository.findById("post-1")).thenReturn(Optional.of(original));
 
         assertThatThrownBy(() -> postService.sharePost("post-1", new ShareRequest(null, Privacy.PUBLIC)))
-                .isInstanceOf(ForbiddenException.class);
+                .isInstanceOf(ResourceNotFoundException.class);
 
         verify(postRepository, never()).save(any());
         verify(kafkaTemplate, never()).send(any(), any(), any());
@@ -1021,7 +1025,6 @@ class PostServiceTest {
         String url = "/api/media/r-1/content/media.jpg";
         var review = Post.builder().id("review").authorId("alice").privacy(Privacy.FRIENDS).mediaUrls(List.of(url)).build();
         when(postRepository.findOwnedMediaPosts(url, "alice")).thenReturn(List.of(review));
-        when(postRepository.isPlaceLinked("review")).thenReturn(true);
         when(userServiceClient.getFriendIds("alice")).thenReturn(List.of("friend", "blocked-friend"));
         var relationships = mock(com.socialapp.post.client.PostRelationshipClient.class);
         org.springframework.test.util.ReflectionTestUtils.setField(postService, "typedRelationships", relationships);
@@ -1078,6 +1081,218 @@ class PostServiceTest {
 
     private boolean authenticatedMediaRead(String viewer) {
         return postService.canReadMedia("/api/media/x/content/x.png","alice",viewer);
+    }
+
+    // ---------- #226 2-way block on search & legacy posts + memoization ----------
+
+    @Test
+    void searchPublicPosts_passesCurrentUserAndHidesBlockedAuthorsWithMemoizedLookup_226() {
+        CurrentUserContext.setForTests("viewer-1", List.of("USER"));
+        Pageable pageable = PageRequest.of(0, 20);
+        Post blocked1 = existingPost("p-blk-1", "blocked-author");
+        Post blocked2 = existingPost("p-blk-2", "blocked-author");
+        Post visible1 = existingPost("p-ok-1", "friendly-author");
+        Post visible2 = existingPost("p-ok-2", "friendly-author");
+        when(postRepository.findByContentContainingIgnoreCaseAndPrivacy("coffee", Privacy.PUBLIC, pageable))
+                .thenReturn(new PageImpl<>(List.of(blocked1, blocked2, visible1, visible2)));
+        when(typedRelationships.get("blocked-author", "viewer-1"))
+                .thenReturn(new com.socialapp.post.client.PostRelationshipClient.Relationship(true, false));
+        when(typedRelationships.get("friendly-author", "viewer-1"))
+                .thenReturn(new com.socialapp.post.client.PostRelationshipClient.Relationship(false, false));
+
+        Page<Post> result = postService.searchPublicPosts("coffee", pageable);
+
+        assertThat(result.getContent()).containsExactly(visible1, visible2);
+        verify(typedRelationships, times(1)).get("blocked-author", "viewer-1");
+        verify(typedRelationships, times(1)).get("friendly-author", "viewer-1");
+    }
+
+    @Test
+    void legacyPublicAndCustomPostsEnforceTwoWayBlockAndMemoizeInBatch_226() {
+        Post pub1 = existingPost("pub-1", "author-1");
+        Post pub2 = existingPost("pub-2", "author-1");
+        Post custom = existingPost("custom-1", "author-1");
+        custom.setPrivacy(Privacy.CUSTOM);
+        custom.setCustomAudienceUserIds(List.of("blocked-viewer", "ok-viewer"));
+        when(postRepository.findByIdIn(List.of("pub-1", "pub-2", "custom-1"))).thenReturn(List.of(pub1, pub2, custom));
+        when(typedRelationships.get("author-1", "blocked-viewer"))
+                .thenReturn(new com.socialapp.post.client.PostRelationshipClient.Relationship(true, false));
+        when(typedRelationships.get("author-1", "ok-viewer"))
+                .thenReturn(new com.socialapp.post.client.PostRelationshipClient.Relationship(false, false));
+
+        assertThat(postService.getVisiblePostsByIds(List.of("pub-1", "pub-2", "custom-1"), "blocked-viewer")).isEmpty();
+        verify(typedRelationships, times(1)).get("author-1", "blocked-viewer");
+
+        assertThat(postService.getVisiblePostsByIds(List.of("pub-1", "pub-2", "custom-1"), "ok-viewer"))
+                .containsExactly(pub1, pub2, custom);
+        verify(typedRelationships, times(1)).get("author-1", "ok-viewer");
+    }
+
+    // ---------- #229 Fanpage post authorization ----------
+
+    @Test
+    void pagePost_updateDeletePinAuthorizeViaFanpageClientAndFailClosedOn503_229() {
+        Post pagePost = existingPost("page-post-1", "original-admin");
+        pagePost.setPageId("page-1");
+        when(postRepository.findById("page-post-1")).thenReturn(Optional.of(pagePost));
+        when(postRepository.save(any(Post.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        // Another current manager CAN update, pin, unpin, and delete
+        CurrentUserContext.setForTests("co-manager", List.of("USER"));
+        when(fanpageAuthorizationClient.canManagePosts("page-1", "co-manager")).thenReturn(true);
+        assertThat(postService.updatePost("page-post-1", new UpdatePostRequest("Page edit", null, null, null, null)).getContent())
+                .isEqualTo("Page edit");
+        assertThat(postService.pinPost("page-post-1").isPinned()).isTrue();
+        assertThat(postService.unpinPost("page-post-1").isPinned()).isFalse();
+        postService.deletePost("page-post-1");
+        verify(postRepository).delete(pagePost);
+
+        // Removed original author CANNOT update, pin, or delete
+        CurrentUserContext.setForTests("original-admin", List.of("USER"));
+        when(fanpageAuthorizationClient.canManagePosts("page-1", "original-admin")).thenReturn(false);
+        assertThatThrownBy(() -> postService.updatePost("page-post-1", new UpdatePostRequest("Stale edit", null, null, null, null)))
+                .isInstanceOf(ForbiddenException.class);
+        assertThatThrownBy(() -> postService.pinPost("page-post-1"))
+                .isInstanceOf(ForbiddenException.class);
+        assertThatThrownBy(() -> postService.deletePost("page-post-1"))
+                .isInstanceOf(ForbiddenException.class);
+
+        // Downstream 503 fails closed with ServiceUnavailableException
+        CurrentUserContext.setForTests("co-manager", List.of("USER"));
+        when(fanpageAuthorizationClient.canManagePosts("page-1", "co-manager"))
+                .thenThrow(new RuntimeException("fanpage-service down"));
+        assertThatThrownBy(() -> postService.updatePost("page-post-1", new UpdatePostRequest("Edit", null, null, null, null)))
+                .isInstanceOf(com.socialapp.common.exception.ServiceUnavailableException.class);
+        assertThatThrownBy(() -> postService.pinPost("page-post-1"))
+                .isInstanceOf(com.socialapp.common.exception.ServiceUnavailableException.class);
+        assertThatThrownBy(() -> postService.deletePost("page-post-1"))
+                .isInstanceOf(com.socialapp.common.exception.ServiceUnavailableException.class);
+    }
+
+    // ---------- #230 Uniform 404 on unreadable legacy update ----------
+
+    @Test
+    void updatePost_unreadablePrivateOrBlockedPostReturnsUniformNotFound_230() {
+        CurrentUserContext.setForTests("stranger", List.of("USER"));
+        Post privatePost = existingPost("priv-1", "author-1");
+        privatePost.setPrivacy(Privacy.PRIVATE);
+        when(postRepository.findById("priv-1")).thenReturn(Optional.of(privatePost));
+
+        assertThatThrownBy(() -> postService.updatePost("priv-1", new UpdatePostRequest("hack", null, null, null, null)))
+                .isInstanceOf(ResourceNotFoundException.class);
+
+        Post blockedPublic = existingPost("pub-blk", "author-1");
+        when(postRepository.findById("pub-blk")).thenReturn(Optional.of(blockedPublic));
+        when(typedRelationships.get("author-1", "stranger"))
+                .thenReturn(new com.socialapp.post.client.PostRelationshipClient.Relationship(true, false));
+
+        assertThatThrownBy(() -> postService.updatePost("pub-blk", new UpdatePostRequest("hack", null, null, null, null)))
+                .isInstanceOf(ResourceNotFoundException.class);
+        verify(postRepository, never()).save(any());
+    }
+
+    // ---------- #234 Typed projection on batch & author endpoints ----------
+
+    @Test
+    void projectPosts_enrichesTypedReviewAndShareWhilePreservingLegacyFields_234() {
+        var typedRepo = mock(com.socialapp.post.repository.PlaceLinkedPostRepository.class);
+        var displayNameClient = mock(com.socialapp.post.client.PostAuthorDisplayNameClient.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(postService, "placeLinkedPosts", typedRepo);
+        org.springframework.test.util.ReflectionTestUtils.setField(postService, "authorDisplayNames", displayNameClient);
+
+        Post reviewPost = existingPost("rev-1", "author-1");
+        reviewPost.setContent("Great coffee");
+        reviewPost.setReactionCount(7);
+        reviewPost.setCommentCount(3);
+        Post sharePost = existingPost("shr-1", "author-2");
+        sharePost.setContent("Check-in");
+        Post legacyPost = existingPost("leg-1", "author-3");
+        legacyPost.setPageId("page-9");
+
+        var now = java.time.Instant.parse("2026-12-18T10:00:00Z");
+        java.util.Map<String, Object> revMeta = new java.util.HashMap<>();
+        revMeta.put("id", "rev-1");
+        revMeta.put("post_type", "REVIEW");
+        revMeta.put("place_id", "place-1");
+        revMeta.put("publish_status", "PUBLISHED");
+        revMeta.put("published_at", java.sql.Timestamp.from(now));
+        revMeta.put("author_score", 5);
+        revMeta.put("effective_edits", 1);
+        revMeta.put("effective_version", 2L);
+
+        java.util.Map<String, Object> shrMeta = new java.util.HashMap<>();
+        shrMeta.put("id", "shr-1");
+        shrMeta.put("post_type", "SHARE");
+        shrMeta.put("place_id", "place-2");
+        shrMeta.put("publish_status", "PUBLISHED");
+        shrMeta.put("published_at", java.sql.Timestamp.from(now));
+        shrMeta.put("effective_edits", 0);
+        shrMeta.put("effective_version", 1L);
+
+        when(typedRepo.findTypedMetadataByIds(List.of("rev-1", "shr-1", "leg-1")))
+                .thenReturn(java.util.Map.of("rev-1", revMeta, "shr-1", shrMeta));
+        when(typedRepo.attributesByReviewIds(List.of("rev-1")))
+                .thenReturn(java.util.Map.of("rev-1", List.of(new com.socialapp.post.dto.PostView.ReviewAttributeView("wifi", 5))));
+        var reply = new com.socialapp.post.dto.FanpageReviewReplyResponse(
+                "rep-1", "rev-1", "place-1", "fp-1", "Cafe Official", true, "Thanks!", now, now);
+        when(typedRepo.fanpageRepliesByReviewIds(List.of("rev-1")))
+                .thenReturn(java.util.Map.of("rev-1", List.of(reply)));
+        when(typedRepo.interactivePlaceIds(any())).thenReturn(java.util.Set.of("place-1"));
+        when(displayNameClient.getDisplayNames("author-1,author-2"))
+                .thenReturn(java.util.Map.of("author-1", "Minh Anh", "author-2", "Gia Bảo"));
+
+        var views = postService.projectPosts(List.of(reviewPost, sharePost, legacyPost), "viewer-1");
+
+        assertThat(views).hasSize(3);
+        var rv = views.get(0);
+        assertThat(rv.id()).isEqualTo("rev-1");
+        assertThat(rv.postId()).isEqualTo("rev-1");
+        assertThat(rv.postType()).isEqualTo("REVIEW");
+        assertThat(rv.placeId()).isEqualTo("place-1");
+        assertThat(rv.publishStatus()).isEqualTo("PUBLISHED");
+        assertThat(rv.version()).isEqualTo(2L);
+        assertThat(rv.editCount()).isEqualTo(1);
+        assertThat(rv.reactionCount()).isEqualTo(7);
+        assertThat(rv.commentCount()).isEqualTo(3);
+        assertThat(rv.author().id()).isEqualTo("author-1");
+        assertThat(rv.author().displayName()).isEqualTo("Minh Anh");
+        assertThat(rv.review().authorScore()).isEqualTo(5);
+        assertThat(rv.review().attributes()).containsExactly(new com.socialapp.post.dto.PostView.ReviewAttributeView("wifi", 5));
+        assertThat(rv.fanpageReplies()).containsExactly(reply);
+        assertThat(rv.permissions().canRate()).isTrue();
+        assertThat(rv.permissions().canComment()).isTrue();
+
+        var sv = views.get(1);
+        assertThat(sv.postType()).isEqualTo("SHARE");
+        assertThat(sv.placeId()).isEqualTo("place-2");
+        assertThat(sv.review()).isNull();
+        assertThat(sv.fanpageReplies()).isNull();
+        assertThat(sv.permissions().canComment()).isFalse(); // place-2 not in interactivePlaces
+        assertThat(sv.permissions().canRate()).isFalse();
+        assertThat(sv.author().displayName()).isEqualTo("Gia Bảo");
+
+        var lv = views.get(2);
+        assertThat(lv.id()).isEqualTo("leg-1");
+        assertThat(lv.pageId()).isEqualTo("page-9");
+        assertThat(lv.postType()).isNull();
+        assertThat(lv.placeId()).isNull();
+        assertThat(lv.review()).isNull();
+    }
+
+    // ---------- #236 Comment count decrement ----------
+
+    @Test
+    void decrementCommentCount_decrementsAndFloorsAtZero_236() {
+        Post post = existingPost("post-1", "author-1");
+        post.setCommentCount(2);
+        when(postRepository.findById("post-1")).thenReturn(Optional.of(post));
+
+        postService.decrementCommentCount("post-1", 1);
+        assertThat(post.getCommentCount()).isEqualTo(1);
+
+        postService.decrementCommentCount("post-1", 5);
+        assertThat(post.getCommentCount()).isZero();
+        verify(postRepository, times(2)).save(post);
     }
 
 }

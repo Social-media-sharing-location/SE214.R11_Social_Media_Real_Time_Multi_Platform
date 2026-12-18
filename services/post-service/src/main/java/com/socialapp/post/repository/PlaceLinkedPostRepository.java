@@ -277,6 +277,72 @@ public class PlaceLinkedPostRepository {
                 (rs, row) -> Map.<String,Object>of("attributeId", rs.getString(1), "score", rs.getInt(2)), id);
     }
 
+    /** Batch-loads typed metadata for any place-linked posts among {@code ids}, keyed by post id. */
+    public Map<String, Map<String, Object>> findTypedMetadataByIds(List<String> ids) {
+        if (ids == null || ids.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        String placeholders = ids.stream().map(id -> "?").collect(Collectors.joining(", "));
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "select p.id, p.post_type, p.place_id, p.place_proposal_id, p.publish_status, p.published_at, "
+                        + "r.author_score, coalesce(r.edit_count, p.edit_count) as effective_edits, "
+                        + "coalesce(r.version, p.version) as effective_version "
+                        + "from " + schema + "posts p "
+                        + "left join " + schema + "review_data r on r.post_id = p.id "
+                        + "where p.id in (" + placeholders + ") and p.post_type is not null",
+                ids.toArray());
+        Map<String, Map<String, Object>> byId = new LinkedHashMap<>();
+        for (Map<String, Object> row : rows) {
+            String postId = (String) row.get("id");
+            if (postId != null) {
+                byId.put(postId, row);
+            }
+        }
+        return byId;
+    }
+
+    /** Batch-loads review attribute answers for multiple review posts, ordered by attribute_id per review. */
+    public Map<String, List<com.socialapp.post.dto.PostView.ReviewAttributeView>> attributesByReviewIds(List<String> reviewIds) {
+        if (reviewIds == null || reviewIds.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        String placeholders = reviewIds.stream().map(id -> "?").collect(Collectors.joining(", "));
+        Map<String, List<com.socialapp.post.dto.PostView.ReviewAttributeView>> grouped = new LinkedHashMap<>();
+        jdbc.query(
+                "select review_post_id, attribute_id, score from " + schema + "review_attribute_answers "
+                        + "where review_post_id in (" + placeholders + ") order by review_post_id, attribute_id",
+                rs -> {
+                    String reviewId = rs.getString("review_post_id");
+                    grouped.computeIfAbsent(reviewId, k -> new ArrayList<>())
+                            .add(new com.socialapp.post.dto.PostView.ReviewAttributeView(
+                                    rs.getString("attribute_id"),
+                                    rs.getInt("score")));
+                },
+                reviewIds.toArray());
+        return grouped;
+    }
+
+    /** Batch-checks which place IDs currently accept interactions (ACTIVE / TEMPORARILY_CLOSED). */
+    public java.util.Set<String> interactivePlaceIds(java.util.Collection<String> placeIds) {
+        if (placeIds == null || placeIds.isEmpty()) {
+            return Collections.emptySet();
+        }
+        List<String> distinct = placeIds.stream()
+                .filter(id -> id != null && !id.isBlank())
+                .distinct()
+                .toList();
+        if (distinct.isEmpty()) {
+            return Collections.emptySet();
+        }
+        String placeholders = distinct.stream().map(id -> "?").collect(Collectors.joining(", "));
+        List<String> found = jdbc.queryForList(
+                "select id from " + schema + "places where id in (" + placeholders + ") "
+                        + "and record_status = 'ACTIVE' and business_status in ('ACTIVE', 'TEMPORARILY_CLOSED')",
+                String.class,
+                distinct.toArray());
+        return new java.util.HashSet<>(found);
+    }
+
     /** Authors of REVIEWs published at the Place no later than {@code until}, each listed once. */
     public List<String> reviewAuthorsAt(String placeId, Instant until) {
         return jdbc.queryForList("select distinct author_id from " + schema + "posts where place_id=? and post_type='REVIEW' "

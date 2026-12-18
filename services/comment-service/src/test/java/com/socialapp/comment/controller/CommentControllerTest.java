@@ -94,4 +94,25 @@ class CommentControllerTest {
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("PLACE_CLOSED"));
     }
+
+    @Test
+    void invalidPagination_returnsBadRequest_230() throws Exception {
+        mvc.perform(get("/api/comments").param("targetType", "POST").param("targetId", "p-1").param("page", "-1"))
+                .andExpect(status().isBadRequest());
+        mvc.perform(get("/api/comments").param("targetType", "POST").param("targetId", "p-1").param("size", "0"))
+                .andExpect(status().isBadRequest());
+        mvc.perform(get("/api/comments").param("targetType", "POST").param("targetId", "p-1").param("size", "101"))
+                .andExpect(status().isBadRequest());
+        mvc.perform(get("/api/comments/c-1/replies").param("page", "-1"))
+                .andExpect(status().isBadRequest());
+        mvc.perform(get("/api/comments/c-1/replies").param("size", "101"))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void internalCommentControllerIsHiddenFromOpenApi() {
+        org.assertj.core.api.Assertions.assertThat(
+                InternalCommentAccessController.class.isAnnotationPresent(io.swagger.v3.oas.annotations.Hidden.class))
+                .isTrue();
+    }
 }
