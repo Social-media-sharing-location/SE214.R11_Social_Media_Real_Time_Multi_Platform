@@ -200,6 +200,7 @@ _OUTPUT_LEAK_MARKERS = (
     "nguyen tac tim dia diem",
     "search_places",
     "my_recommendations",
+    "friends_reviews",
     "compare_places",
     "plan_itinerary",
     "place_details",

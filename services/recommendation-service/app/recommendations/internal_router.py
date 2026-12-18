@@ -1,14 +1,31 @@
-"""Private, read-only projection of current PUBLIC review aspects for the place-discovery assistant."""
+"""Private, read-only review projections for the place-discovery assistant."""
 
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Path, Request, Response
+from fastapi import APIRouter, Depends, Path, Query, Request, Response
 
 from app.client.recommendation_inputs import RecommendationInputUnavailableError
 from app.errors import NotFoundError, ServiceUnavailableError, success
 from app.identity import current_user_id
 
 router = APIRouter(prefix="/internal/recommendations", include_in_schema=False)
+
+
+@router.get("/friends-reviews")
+def friends_reviews(
+    viewer_id: Annotated[str, Depends(current_user_id)],
+    request: Request,
+    response: Response,
+    category_id: Annotated[str | None, Query(alias="categoryId", min_length=1, max_length=255)] = None,
+    limit: Annotated[int, Query(ge=1, le=30)] = 6,
+) -> dict[str, Any]:
+    headers = {"Cache-Control": "private, no-store"}
+    try:
+        data = request.app.state.friends_reviews.for_viewer(viewer_id, category_id, limit)
+    except RecommendationInputUnavailableError:
+        raise ServiceUnavailableError("Friend reviews are unavailable", headers=headers) from None
+    response.headers.update(headers)
+    return success(data)
 
 
 @router.get("/places/{place_id}/aspects")

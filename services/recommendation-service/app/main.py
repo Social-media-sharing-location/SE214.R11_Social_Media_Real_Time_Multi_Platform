@@ -35,6 +35,7 @@ from app.outings.ranking import OutingRanker
 from app.outings.router import router as outing_router
 from app.outings.service import OutingService
 from app.recommendations.candidates import Composite, Friends, Nearby, NewPlaces, Quality, TasteMatch
+from app.recommendations.friends_reviews import FriendsReviews
 from app.recommendations.internal_router import router as recommendation_internal_router
 from app.recommendations.place_profiles import PlaceProfiles
 from app.recommendations.proactive import PLACE_MODERATION, POST_CREATED, ProactiveRecommendations, TopicDispatcher
@@ -113,6 +114,7 @@ def create_app(
         store = RecommendationStore(sessions)
         profiles = PlaceProfiles(analysis, store)
         app.state.place_catalog = catalog
+        app.state.friends_reviews = FriendsReviews(catalog, relationship_input)
         app.state.place_profiles = profiles
         app.state.training_service, active_model = compose_training(sessions)
         app.state.retrain_token = settings.recommendation_retrain_token.get_secret_value()

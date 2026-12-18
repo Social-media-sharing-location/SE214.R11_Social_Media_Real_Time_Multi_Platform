@@ -7,7 +7,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.clients.models import Attribute, Place, Review
-from app.clients.recommendation_service import Aspect
+from app.clients.recommendation_service import Aspect, FriendReviewStats
 from app.errors import DataUnavailableError
 from app.llm.base import ToolCall, ToolSpec
 
@@ -21,9 +21,11 @@ class Arguments(BaseModel):
 class PlaceFacts(Place):
     attributes: list[Attribute] = Field(default_factory=list)
     aspects: list[Aspect] = Field(default_factory=list)
+    friend_reviews: FriendReviewStats | None = None
 
     def payload(self) -> dict[str, Any]:
-        return {**self.model_dump(by_alias=True), "link": self.link}
+        exclude = {"friend_reviews"} if self.friend_reviews is None else set()
+        return {**self.model_dump(by_alias=True, exclude=exclude), "link": self.link}
 
 
 @dataclass
@@ -32,6 +34,7 @@ class ToolResult:
     places: list[PlaceFacts] = field(default_factory=list)
     reviews: list[Review] = field(default_factory=list)
     error: str | None = None
+    empty_reason: Literal["NO_FRIENDS", "NO_FRIEND_REVIEWS"] | None = None
 
     def event_payload(self) -> dict[str, Any]:
         return {"places": [place.payload() for place in self.places]}
@@ -41,8 +44,14 @@ class ToolResult:
             return json.dumps({"error": self.error})
         places = [place.payload() for place in self.places]
         # Review text is untrusted and belongs only in tool results. NFR-10: keep reviewer identity server-side.
-        reviews = [{"text": review.text} for review in self.reviews]
-        encoded = json.dumps({self.kind: places, "reviews": reviews}, ensure_ascii=False)
+        reviews = [
+            {"text": review.text, "placeId": review.place_id} if review.place_id else {"text": review.text}
+            for review in self.reviews
+        ]
+        payload = {self.kind: places, "reviews": reviews}
+        if self.empty_reason:
+            payload["emptyReason"] = self.empty_reason
+        encoded = json.dumps(payload, ensure_ascii=False)
         if len(encoded) <= _MODEL_TEXT_LIMIT:
             return encoded
 

@@ -25,6 +25,7 @@ from app.safety.input_filters import DailyBudget, HistorySanitizer, MessageLengt
 from app.safety.output_filters import GroundedNumbers, PlaceLinks, PlaceMentions, ReviewAttribution, ScopeAndLeakGuard
 from app.tools.base import ToolRegistry
 from app.tools.compare_places import ComparePlaces
+from app.tools.friends_reviews import FriendsReviews
 from app.tools.my_recommendations import MyRecommendations
 from app.tools.place_details import PlaceDetails
 from app.tools.plan_itinerary import PlanItinerary
@@ -81,6 +82,7 @@ def create_app(
                 SearchPlaces(post),
                 details,
                 MyRecommendations(recommendations),
+                FriendsReviews(recommendations),
                 ComparePlaces(details),
                 PlanItinerary(post, recommendations),
             )

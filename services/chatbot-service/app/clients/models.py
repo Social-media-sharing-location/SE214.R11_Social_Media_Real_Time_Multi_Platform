@@ -111,6 +111,7 @@ class Review(ServiceData):
     review_id: Identifier
     text: str
     author_name: str | None = None
+    place_id: Identifier | None = None
 
 
 def parse[T](schema: type[T], data: Any) -> T:
