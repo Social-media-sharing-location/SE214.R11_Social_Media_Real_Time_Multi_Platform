@@ -44,6 +44,11 @@ class GatewayRoutesAndCorsTest {
             assertThat(f.getArgs()).containsEntry("redis-rate-limiter.replenishRate", "100");
             assertThat(f.getArgs()).containsEntry("redis-rate-limiter.burstCapacity", "200");
         });
+        assertThat(routes.get(authServiceIdx).getFilters()).anySatisfy(f -> {
+            assertThat(f.getName()).isEqualTo("RequestRateLimiter");
+            assertThat(f.getArgs()).containsEntry("redis-rate-limiter.replenishRate", "5");
+            assertThat(f.getArgs()).containsEntry("redis-rate-limiter.burstCapacity", "10");
+        });
 
         assertThat(placeLifecycleIdx).isGreaterThanOrEqualTo(0);
         assertThat(routes.get(placeLifecycleIdx).getUri().toString()).isEqualTo("lb://POST-SERVICE");

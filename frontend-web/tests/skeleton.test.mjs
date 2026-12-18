@@ -52,15 +52,21 @@ test('Skeleton renders warm-tinted animate-pulse primitive with reduced-motion f
   assert.match(root.props.className, /\bw-32\b/);
 });
 
-test('AppShellSkeleton renders accessible status shell with topbar, sidebar, and feed skeletons', () => {
+test('AppShellSkeleton renders accessible status shell with topbar, spinner, sidebar, and feed skeletons', () => {
   const nodes = flatten(skeletons.AppShellSkeleton());
   const root = nodes.find(n => n.props?.['data-testid'] === 'app-shell-skeleton');
   assert.ok(root);
   assert.equal(root.props.role, 'status');
   assert.equal(root.props['aria-busy'], 'true');
   assert.ok(nodes.some(n => n.type === 'header' && String(n.props?.className).includes('pill-dock')));
+  assert.ok(nodes.some(n => n.props?.['data-testid'] === 'app-shell-spinner' && String(n.props?.className).includes('animate-spin')));
+  assert.ok(nodes.some(n => n.type === 'main' && n.props?.id !== 'mainContent'));
   assert.ok(nodes.some(n => n.type === 'aside' && String(n.props?.className).includes('social-left-rail')));
   assert.ok(nodes.some(n => n.props?.['data-testid'] === 'post-card-skeleton'));
+
+  const enNodes = flatten(skeletons.AppShellSkeleton({ label: 'Restoring session…' }));
+  const enRoot = enNodes.find(n => n.props?.['data-testid'] === 'app-shell-skeleton');
+  assert.equal(enRoot?.props['aria-label'], 'Restoring session…');
 });
 
 test('PostCardSkeleton and PlaceCardSkeleton render requested card counts with clamped bounds', () => {

@@ -131,9 +131,18 @@ test('FanpageRepliesList renders Tailwind-only official badge, fanpage link, <ti
   assert.ok(textOf(tree).includes(i18n.translate('en', 'fanpage.replyOfficialBadge')));
   assert.ok(textOf(tree).includes(sampleReply1.content));
   const link = nodes.find(n => n.type === 'a' && n.props?.href === '/pages/pg-1');
-  assert.ok(link, 'Renders /pages/{fanpageId} link');
+  assert.ok(link, 'Renders /pages/{fanpageId} link when authenticated');
   const time = nodes.find(n => n.type === 'time' && n.props?.dateTime === sampleReply1.createdAt);
   assert.ok(time, 'Renders <time dateTime={createdAt}>');
+
+  const guestTree = mod.FanpageRepliesList({ replies: [sampleReply1], locale: 'en', authenticated: false });
+  const guestNodes = flatten(guestTree);
+  assert.equal(
+    guestNodes.some(n => n.type === 'a' && String(n.props?.href ?? '').startsWith('/pages/')),
+    false,
+    'Guest view renders static fanpage name without /pages/ link',
+  );
+  assert.ok(textOf(guestTree).includes(sampleReply1.fanpageName));
 });
 
 test('FanpageReplyComposer validates, caches/rotates Idempotency-Key, and locks on 409 PLACE_CLOSED', async () => {

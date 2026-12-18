@@ -246,23 +246,31 @@ export function PlaceDetailSkeleton() {
  * Full-page application shell skeleton (topbar + left sidebar + main feed)
  * replacing blank boot/session-restore text.
  */
-export function AppShellSkeleton() {
+export function AppShellSkeleton({
+  label = "Đang khôi phục phiên…",
+}: {
+  label?: string;
+} = {}) {
   return (
     <div
       data-testid="app-shell-skeleton"
       role="status"
       aria-live="polite"
       aria-busy="true"
-      aria-label="Đang khôi phục phiên…"
+      aria-label={label}
       className="min-h-[100dvh] flex flex-col"
       style={{ backgroundColor: "var(--surface-canvas)" }}
     >
-      <span className="sr-only">Đang khôi phục phiên…</span>
+      <span className="sr-only">{label}</span>
 
       {/* Topbar */}
       <header className="pill-dock sticky top-0 z-30 h-14 px-4 lg:px-6 flex items-center justify-between gap-4">
         <div className="flex items-center gap-2.5">
-          <Skeleton className="h-7 w-7 rounded-lg" />
+          <span
+            data-testid="app-shell-spinner"
+            aria-hidden="true"
+            className="h-5 w-5 rounded-full border-2 border-[var(--border-strong)] border-t-[var(--accent)] animate-spin motion-reduce:animate-none shrink-0"
+          />
           <Skeleton className="h-4 w-24 rounded-md" />
         </div>
         <Skeleton className="hidden sm:block h-9 w-full max-w-sm rounded-full" />

@@ -54,7 +54,12 @@ export class ApiClient {
   private refreshFailures = 0;
   private refreshRetryAt = 0;
   private lastRefreshError: unknown = null;
-  private inflightAuthMe: { epoch: number; promise: Promise<unknown> } | null = null;
+  private inflightAuthMe: {
+    epoch: number;
+    controller: AbortController | null;
+    consumers: number;
+    promise: Promise<unknown>;
+  } | null = null;
   private static readonly MAX_READ_RATE_LIMIT_RETRIES = 3;
   private static readonly MAX_READ_NETWORK_RETRIES = 2;
   constructor(
@@ -99,7 +104,10 @@ export class ApiClient {
     this.epoch++;
     this.session = session;
     this.refreshPromise = null;
-    this.inflightAuthMe = null;
+    if (this.inflightAuthMe) {
+      this.inflightAuthMe.controller?.abort();
+      this.inflightAuthMe = null;
+    }
     this.resetRefreshBackoff();
     this.persist();
   }
@@ -230,21 +238,80 @@ export class ApiClient {
       path === "/api/auth/me" &&
       method === "GET" &&
       !options.anonymous &&
+      !options.headers &&
       options.retryAuth !== false &&
-      !options.signal &&
       Boolean(this.session);
     if (dedupeAuthMe) {
-      const epoch = this.epoch;
-      if (this.inflightAuthMe && this.inflightAuthMe.epoch === epoch) {
-        return this.inflightAuthMe.promise as Promise<T>;
+      if (options.signal?.aborted) {
+        return Promise.reject(options.signal.reason);
       }
-      const promise = this.executeRequest<T>(path, options).finally(() => {
-        if (this.inflightAuthMe?.promise === promise) {
-          this.inflightAuthMe = null;
+      const epoch = this.epoch;
+      let entry =
+        this.inflightAuthMe &&
+        this.inflightAuthMe.epoch === epoch &&
+        !this.inflightAuthMe.controller?.signal.aborted
+          ? this.inflightAuthMe
+          : null;
+      if (!entry) {
+        const controller = typeof AbortController === "function" ? new AbortController() : null;
+        const sharedOptions: RequestOptions = { ...options };
+        delete sharedOptions.signal;
+        if (controller) sharedOptions.signal = controller.signal;
+        const created: NonNullable<ApiClient["inflightAuthMe"]> = {
+          epoch,
+          controller,
+          consumers: 0,
+          promise: Promise.resolve(undefined),
+        };
+        created.promise = this.executeRequest<T>(path, sharedOptions).finally(() => {
+          if (this.inflightAuthMe === created) {
+            this.inflightAuthMe = null;
+          }
+        });
+        this.inflightAuthMe = created;
+        entry = created;
+      }
+      entry.consumers += 1;
+      const currentEntry = entry;
+      let released = false;
+      const release = () => {
+        if (released) return;
+        released = true;
+        currentEntry.consumers = Math.max(0, currentEntry.consumers - 1);
+        if (currentEntry.consumers === 0) {
+          currentEntry.controller?.abort();
+          if (this.inflightAuthMe === currentEntry) {
+            this.inflightAuthMe = null;
+          }
         }
+      };
+      const callerSignal = options.signal;
+      if (!callerSignal) {
+        return (currentEntry.promise as Promise<T>).finally(release);
+      }
+      return new Promise<T>((resolve, reject) => {
+        const onAbort = () => {
+          release();
+          reject(callerSignal.reason);
+        };
+        if (callerSignal.aborted) {
+          onAbort();
+          return;
+        }
+        callerSignal.addEventListener("abort", onAbort, { once: true });
+        (currentEntry.promise as Promise<T>).then(
+          value => {
+            callerSignal.removeEventListener("abort", onAbort);
+            release();
+            resolve(value);
+          },
+          err => {
+            callerSignal.removeEventListener("abort", onAbort);
+            release();
+            reject(err);
+          },
+        );
       });
-      this.inflightAuthMe = { epoch, promise };
-      return promise;
     }
     return this.executeRequest<T>(path, options);
   }

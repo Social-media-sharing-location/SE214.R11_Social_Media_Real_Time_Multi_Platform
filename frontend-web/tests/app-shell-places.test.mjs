@@ -49,6 +49,7 @@ function renderShell({ pathname, session = null, ready = true, selfId = '', loca
         if (name === '@/lib/route') return { decodeRoute: v => decodeURIComponent(v) };
         if (name === './proposal-admin-access') return { useProposalAdminAccess: () => ({ authorized: false }) };
         if (name === './ui/button') return { Button: 'button' };
+        if (name === './ui/skeleton') return { AppShellSkeleton: 'app-shell-skeleton' };
         if (name === './spatial-map-rail') return { SpatialMapRail: 'spatial-map-rail' };
         return new Proxy({}, { get: (_, key) => key });
       },
@@ -263,7 +264,39 @@ test('F1 & F6: AppShell suppresses global partial-boot error banner on /pages, s
   assert.ok(retryBtn, 'renders Retry button on / when boot error exists');
   assert.equal(retryBtn.props.disabled, true);
   assert.equal(retryBtn.props['aria-busy'], true);
-  assert.ok(JSON.stringify(retryBtn).includes('Đang thử lại…'));
+  assert.ok(JSON.stringify(retryBtn).includes('Thử lại'));
+  assert.equal(JSON.stringify(retryBtn).includes('Đang thử lại'), false, 'omits noisy Retrying copy');
+
+  const onProfileHydrating = renderShell({
+    pathname: '/',
+    session: { accountId: 'u1', accessToken: 'tok' },
+    ready: true,
+    selfId: '',
+    loading: true,
+    error: '',
+  });
+  assert.ok(
+    onProfileHydrating.nodes.some(n => n.type === 'app-shell-skeleton'),
+    'renders full AppShellSkeleton while refreshing/hydrating self profile',
+  );
+
+  const onProfileBootError = renderShell({
+    pathname: '/',
+    session: { accountId: 'u1', accessToken: 'tok' },
+    ready: true,
+    selfId: '',
+    loading: false,
+    error: 'Không thể kết nối máy chủ.',
+  });
+  assert.equal(
+    onProfileBootError.nodes.some(n => n.type === 'app-shell-skeleton'),
+    false,
+    'never traps user on AppShellSkeleton when /api/users/me fails with error',
+  );
+  assert.ok(
+    onProfileBootError.nodes.some(n => n.props?.['data-testid'] === 'shell-retry-btn'),
+    'renders accessible Retry button when boot profile fails',
+  );
 
   const avatarTrigger = onFeedRetrying.nodes.find(n => n.props?.['data-testid'] === 'account-menu-trigger');
   const avatarImg = flatten(avatarTrigger).find(n => n.type === 'img');

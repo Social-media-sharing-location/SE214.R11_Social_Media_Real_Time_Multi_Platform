@@ -787,9 +787,16 @@ function useSocialState() {
         setFollowing(current => { const kept = current.filter(id => !blockedSet.has(id)); return kept.length === current.length ? current : kept; });
         if (version !== api.getVersion()) throw new SessionChangedError();
         const failures = [...result.slice(1), ...extra].filter(entry => entry.status === "rejected");
+        if (result[1].status === "rejected" && mountedRef.current) {
+          setError(
+            localeRef.current === "en"
+              ? "Could not load the feed right now. Please try again."
+              : "Không thể tải bảng tin lúc này. Vui lòng thử lại.",
+          );
+        }
         if (failures.length || followFailed) {
-          // Silently auto-retry partial background failures instead of showing a disruptive global banner.
-          const retryDelaysMs = [3_000, 8_000, 20_000];
+          // Schedule at most one short background retry for transient boot blips without hiding feed errors.
+          const retryDelaysMs = [2_500];
           const attempt = partialRetryCount.current;
           if (attempt < retryDelaysMs.length) {
             partialRetryCount.current = attempt + 1;
@@ -801,12 +808,6 @@ function useSocialState() {
                 }
               }, retryDelaysMs[attempt]);
             }
-          } else if (result[1].status === "rejected" && mountedRef.current) {
-            setError(
-              localeRef.current === "en"
-                ? "Could not load the feed right now. Please try again."
-                : "Không thể tải bảng tin lúc này. Vui lòng thử lại.",
-            );
           }
         } else {
           partialRetryCount.current = 0;
@@ -1747,7 +1748,7 @@ function useSocialState() {
     [feedIds, enrichedPosts],
   );
   return {
-    session, ready, loading: loading || !!session && people[0].id !== session.accountId, error, refreshData, login, register, logout,
+    session, ready, loading: loading || (!!session && !error && people[0].id !== session.accountId), error, refreshData, login, register, logout,
     people, self: people.find(person => person.id === session?.accountId) || emptySelf,
     posts: enrichedPosts, feedPosts, placesById, placeRevisions, reviewRatingRevisions, hasMoreFeed, loadMoreFeed, conversations, friends, requests, following, saved, savedSynced, refreshSaved,
     blocked, friendshipStatuses, profilePostIds,

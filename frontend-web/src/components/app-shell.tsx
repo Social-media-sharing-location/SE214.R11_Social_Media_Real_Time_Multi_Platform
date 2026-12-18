@@ -31,6 +31,7 @@ import {
   X,
 } from "lucide-react";
 import { Button } from "./ui/button";
+import { AppShellSkeleton } from "./ui/skeleton";
 import { useSocial } from "./social-provider";
 import { Composer } from "./composer";
 import { Viewers } from "./viewers";
@@ -656,35 +657,16 @@ export function AppShell({ children }: { children: ReactNode }) {
   }
 
   if (!ready || !session) {
-    return (
-      <main
-        id="mainContent"
-        className="min-h-[100dvh] w-full flex flex-col items-center justify-center px-4 py-12"
-        role="status"
-        aria-busy="true"
-        data-testid="shell-session-skeleton"
-        style={{ backgroundColor: "var(--surface-canvas)" }}
-      >
-        <span className="sr-only">{t("shell.sessionLoading")}</span>
-        <div
-          className="w-full max-w-md rounded-2xl border p-6 flex flex-col gap-4"
-          style={{ backgroundColor: "var(--surface-card)", borderColor: "var(--border-subtle)" }}
-          aria-hidden="true"
-        >
-          <div className="h-5 w-28 rounded-full animate-pulse motion-reduce:animate-none" style={{ backgroundColor: "var(--surface-tray)" }} />
-          <div className="h-3.5 w-3/4 rounded-full animate-pulse motion-reduce:animate-none" style={{ backgroundColor: "var(--surface-subtle)" }} />
-          <div className="h-24 w-full rounded-xl animate-pulse motion-reduce:animate-none" style={{ backgroundColor: "var(--surface-subtle)" }} />
-        </div>
-      </main>
-    );
+    return <AppShellSkeleton label={t("shell.sessionLoading")} />;
   }
 
   const isRetryingBoot = pending === "refresh" || pending === "retry" || loading;
-  const retryLabel = isRetryingBoot
-    ? (locale === "en" ? "Retrying…" : "Đang thử lại…")
-    : t("shell.retry");
+  const retryLabel = t("shell.retry");
 
   if (!self.id) {
+    if (!error || isRetryingBoot) {
+      return <AppShellSkeleton label={t("shell.sessionLoading")} />;
+    }
     return (
       <main
         id="mainContent"
@@ -696,31 +678,18 @@ export function AppShell({ children }: { children: ReactNode }) {
           className="w-full max-w-md rounded-2xl border p-6 flex flex-col gap-4 items-center text-center"
           style={{ backgroundColor: "var(--surface-card)", borderColor: "var(--border-subtle)" }}
         >
-          {error ? (
-            <>
-              <p role="alert" className="m-0 text-sm" style={{ color: "var(--text-main)" }}>{error}</p>
-              <div className="flex flex-wrap items-center justify-center gap-2">
-                <Button
-                  data-testid="shell-retry-btn"
-                  aria-busy={isRetryingBoot}
-                  onClick={() => void runAction("retry", refreshData)}
-                  disabled={isRetryingBoot}
-                >
-                  {isRetryingBoot && <Loader2 size={14} className="animate-spin" aria-hidden="true" />}
-                  <span>{retryLabel}</span>
-                </Button>
-                <Button variant="ghost" onClick={() => void runAction("logout", logout)} disabled={!!pending}>
-                  {t("shell.signOut")}
-                </Button>
-              </div>
-            </>
-          ) : (
-            <div className="w-full flex flex-col gap-3" aria-busy="true">
-              <span className="sr-only">{t("shell.sessionLoading")}</span>
-              <div className="h-4 w-40 mx-auto rounded-full animate-pulse motion-reduce:animate-none" style={{ backgroundColor: "var(--surface-tray)" }} aria-hidden="true" />
-              <div className="h-20 w-full rounded-xl animate-pulse motion-reduce:animate-none" style={{ backgroundColor: "var(--surface-subtle)" }} aria-hidden="true" />
-            </div>
-          )}
+          <p role="alert" className="m-0 text-sm" style={{ color: "var(--text-main)" }}>{error}</p>
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            <Button
+              data-testid="shell-retry-btn"
+              onClick={() => void runAction("retry", refreshData)}
+            >
+              <span>{retryLabel}</span>
+            </Button>
+            <Button variant="ghost" onClick={() => void runAction("logout", logout)} disabled={!!pending}>
+              {t("shell.signOut")}
+            </Button>
+          </div>
         </div>
       </main>
     );

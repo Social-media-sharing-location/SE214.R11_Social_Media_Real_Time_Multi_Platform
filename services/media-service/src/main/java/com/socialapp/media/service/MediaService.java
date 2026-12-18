@@ -201,6 +201,15 @@ public class MediaService {
     private void authorize(MediaFile file, String viewerId) {
         String effectiveViewer = viewerId == null ? "" : viewerId.trim();
         if (!effectiveViewer.isEmpty() && effectiveViewer.equals(file.getOwnerId())) return;
+        boolean allowed;
+        try {
+            allowed = postAccess.canRead(file.getUrl(), file.getOwnerId(), effectiveViewer);
+        } catch (RuntimeException ex) {
+            throw new com.socialapp.common.exception.ApiException(
+                    org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,
+                    "Media access could not be verified");
+        }
+        if (allowed) return;
         if (!effectiveViewer.isEmpty() && com.socialapp.common.security.CurrentUserContext.hasAdminRole()) {
             boolean proposalImage;
             try {
@@ -212,15 +221,7 @@ public class MediaService {
             }
             if (proposalImage) return;
         }
-        boolean allowed;
-        try {
-            allowed = postAccess.canRead(file.getUrl(), file.getOwnerId(), effectiveViewer);
-        } catch (RuntimeException ex) {
-            throw new com.socialapp.common.exception.ApiException(
-                    org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,
-                    "Media access could not be verified");
-        }
-        if (!allowed) throw notFound();
+        throw notFound();
     }
 
     private MediaFile findOrThrow(String id) {

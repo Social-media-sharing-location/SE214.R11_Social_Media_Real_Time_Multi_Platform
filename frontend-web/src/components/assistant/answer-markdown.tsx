@@ -104,6 +104,11 @@ function blocks(text: string): Block[] {
     if (bullet) {
       const [, indent, content] = bullet;
       flushParagraph();
+      const orderedParent = orderedList && indent.length > rootIndent ? orderedList.at(-1) : undefined;
+      if (orderedParent) {
+        orderedParent.children.push(content);
+        continue;
+      }
       orderedList = undefined;
       if (!bulletList) {
         bulletList = [];

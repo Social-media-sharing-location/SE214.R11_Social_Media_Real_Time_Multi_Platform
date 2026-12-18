@@ -598,3 +598,30 @@ test('anonymous requestBlob loads public place cover media without Authorization
   assert.equal(blob.type, 'image/jpeg');
   assert.deepEqual(seenAuth, [undefined]);
 });
+
+test('deduped /api/auth/me shares one HTTP request across callers with and without AbortSignal', async t => {
+  let meCalls = 0;
+  let releaseResponse;
+  const gate = new Promise(resolve => { releaseResponse = resolve; });
+  const { client } = await fixture(t, async c => {
+    if (c.path === '/api/auth/me') {
+      meCalls++;
+      await gate;
+      return { body: { success: true, data: { id: 'u-1', roles: ['ADMIN'] } } };
+    }
+    return { body: { success: true, data: null } };
+  });
+  client.setSession({ accountId: 'u-1', email: 'admin@example.test', accessToken: 'tok-1', refreshToken: 'r-1' });
+
+  const abortController = new AbortController();
+  const withoutSignal = client.request('/api/auth/me');
+  const withSignal = client.request('/api/auth/me', { signal: abortController.signal });
+
+  abortController.abort(new DOMException('Aborted', 'AbortError'));
+  await assert.rejects(withSignal, { name: 'AbortError' });
+
+  releaseResponse();
+  const result = await withoutSignal;
+  assert.deepEqual(result, { id: 'u-1', roles: ['ADMIN'] });
+  assert.equal(meCalls, 1, 'callers with and without AbortSignal share a single HTTP request');
+});

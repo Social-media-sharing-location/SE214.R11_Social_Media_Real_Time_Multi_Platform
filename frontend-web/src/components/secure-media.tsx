@@ -41,18 +41,6 @@ function acquireProtectedBlob(
     const promise = (async () => {
       try {
         return await api.requestBlob(path, { signal, anonymous: allowAnonymous && !api.getSession() });
-      } catch (error) {
-        const status =
-          typeof error === "object" && error && "status" in error
-            ? (error as { status?: number }).status
-            : 0;
-        if (status === 429 && !signal.aborted && api.getVersion() === epoch) {
-          await new Promise((resolve) => setTimeout(resolve, 450));
-          if (!signal.aborted && api.getVersion() === epoch) {
-            return await api.requestBlob(path, { signal, anonymous: allowAnonymous && !api.getSession() });
-          }
-        }
-        throw error;
       } finally {
         if (inflightBlobs.get(cacheKey)?.controller === controller) {
           inflightBlobs.delete(cacheKey);

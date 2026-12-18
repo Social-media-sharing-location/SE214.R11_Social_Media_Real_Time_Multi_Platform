@@ -171,7 +171,7 @@ function renderPlacePostCard(
           </div>
           {post.content && <p className="whitespace-pre-wrap text-sm text-foreground break-words">{post.content}</p>}
           {post.postType === "REVIEW" && post.fanpageReplies && post.fanpageReplies.length > 0 && (
-            <FanpageRepliesList replies={post.fanpageReplies} locale={locale} />
+            <FanpageRepliesList replies={post.fanpageReplies} locale={locale} authenticated={authenticated} />
           )}
         </div>
       </article>
@@ -287,7 +287,7 @@ function renderPlacePostCard(
         )}
 
         {post.postType === "REVIEW" && post.fanpageReplies && post.fanpageReplies.length > 0 && (
-          <FanpageRepliesList replies={post.fanpageReplies} locale={locale} />
+          <FanpageRepliesList replies={post.fanpageReplies} locale={locale} authenticated={authenticated} />
         )}
 
         {isFanpageMode &&

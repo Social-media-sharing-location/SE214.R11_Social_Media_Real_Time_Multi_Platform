@@ -183,6 +183,19 @@ test("answer Markdown renders safe elements and only links to individual places"
   assert.match(richHtml, /<ol><li><a href="\/places\/p1">Góc Sân<\/a> — <code>4\.8\/5<\/code><\/li><li>Thứ tự hai<\/li><\/ol>/);
   assert.match(richHtml, /<table><thead><tr><th scope="col">Quán<\/th><th scope="col">Điểm<\/th><\/tr><\/thead><tbody><tr><td>Góc Sân<\/td><td>4\.8<\/td><\/tr><\/tbody><\/table>/);
   assert.match(richHtml, /<pre><code>&lt;img src=x onerror=alert\(1\)&gt;<\/code><\/pre>/);
+
+  const nestedOrdered = [
+    "1. [Góc Sân](/places/p1)",
+    "   - Địa chỉ: Quận 1",
+    "   - Yên tĩnh",
+    "2. Thứ tự hai",
+  ].join("\n");
+  const nestedHtml = renderToStaticMarkup(createElement(exports.AnswerMarkdown, { text: nestedOrdered }));
+  assert.equal((nestedHtml.match(/<ol>/g) || []).length, 1, "nested bullets keep one continuous ordered list");
+  assert.match(
+    nestedHtml,
+    /<ol><li><a href="\/places\/p1">Góc Sân<\/a><ul><li>Địa chỉ: Quận 1<\/li><li>Yên tĩnh<\/li><\/ul><\/li><li>Thứ tự hai<\/li><\/ol>/,
+  );
 });
 
 test("chatbot errors use localized public copy and a transient retry policy", () => {

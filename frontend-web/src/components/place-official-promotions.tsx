@@ -151,13 +151,15 @@ export function PlaceOfficialPromotionsSection({
               <span>{t("place.officialPromotionsDisclaimer")}</span>
             </span>
           </div>
-          <Link
-            href={`/pages/${encodeURIComponent(items[0].fanpageId)}`}
-            className="text-xs font-semibold no-underline hover:underline"
-            style={{ color: "var(--accent)" }}
-          >
-            {t("place.officialFanpageViewPage")}
-          </Link>
+          {authenticated && (
+            <Link
+              href={`/pages/${encodeURIComponent(items[0].fanpageId)}`}
+              className="text-xs font-semibold no-underline hover:underline"
+              style={{ color: "var(--accent)" }}
+            >
+              {t("place.officialFanpageViewPage")}
+            </Link>
+          )}
         </div>
 
         <div className="flex flex-col gap-3">

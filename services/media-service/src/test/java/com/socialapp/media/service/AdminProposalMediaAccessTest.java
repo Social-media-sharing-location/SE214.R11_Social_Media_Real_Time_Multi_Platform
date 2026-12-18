@@ -63,6 +63,7 @@ class AdminProposalMediaAccessTest {
     void adminCanReadMetadataAndContentOfPendingProposalImage() throws Exception {
         MediaFile file = privatePostMedia("m-prop-1", "proposer-user");
         when(repository.findById("m-prop-1")).thenReturn(Optional.of(file));
+        when(postAccess.canRead(file.getUrl(), "proposer-user", "admin-user")).thenReturn(false);
         when(postAccess.isProposalImage("m-prop-1")).thenReturn(true);
         when(storage.getObject("private-bucket", "POST/m-prop-1"))
                 .thenReturn(new ByteArrayInputStream(new byte[]{1, 2, 3, 4}));
@@ -75,7 +76,22 @@ class AdminProposalMediaAccessTest {
 
         var content = service.content("m-prop-1", "admin-user");
         assertThat(content.size()).isEqualTo(4L);
-        verify(postAccess, never()).canRead(file.getUrl(), "proposer-user", "admin-user");
+        verify(postAccess, org.mockito.Mockito.times(2)).canRead(file.getUrl(), "proposer-user", "admin-user");
+        verify(postAccess, org.mockito.Mockito.times(2)).isProposalImage("m-prop-1");
+    }
+
+    @Test
+    void adminReadingRegularVisibleImageChecksCanReadFirstAndSkipsProposalFallback() {
+        MediaFile file = privatePostMedia("m-pub-1", "alice");
+        when(repository.findById("m-pub-1")).thenReturn(Optional.of(file));
+        when(postAccess.canRead(file.getUrl(), "alice", "admin-user")).thenReturn(true);
+
+        CurrentUserContext.setForTests("admin-user", List.of("ADMIN"));
+
+        var meta = service.get("m-pub-1");
+        assertThat(meta.id()).isEqualTo("m-pub-1");
+        verify(postAccess).canRead(file.getUrl(), "alice", "admin-user");
+        verify(postAccess, never()).isProposalImage("m-pub-1");
     }
 
     @Test

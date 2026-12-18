@@ -34,8 +34,8 @@ spring:
           filters:
             - name: RequestRateLimiter
               args:
-                redis-rate-limiter.replenishRate: ${RATE_LIMIT_AUTH_REPLENISH:20}
-                redis-rate-limiter.burstCapacity: ${RATE_LIMIT_AUTH_BURST:40}
+                redis-rate-limiter.replenishRate: ${RATE_LIMIT_AUTH_REPLENISH:5}
+                redis-rate-limiter.burstCapacity: ${RATE_LIMIT_AUTH_BURST:10}
                 key-resolver: "#{@userOrIpKeyResolver}"
         - id: user-service
           uri: lb://USER-SERVICE

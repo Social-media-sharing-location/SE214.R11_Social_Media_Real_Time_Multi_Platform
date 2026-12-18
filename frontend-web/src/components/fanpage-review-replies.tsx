@@ -59,9 +59,11 @@ function extractErrorMessage(error: unknown): string {
 export function FanpageRepliesList({
   replies,
   locale = DEFAULT_LOCALE,
+  authenticated = true,
 }: {
   replies: readonly FanpageReviewReply[];
   locale?: Locale;
+  authenticated?: boolean;
 }) {
   if (!replies || replies.length === 0) return null;
   const t = (key: CopyKey, vars?: Record<string, string>) =>
@@ -102,13 +104,22 @@ export function FanpageRepliesList({
                 <BadgeCheck size={12} aria-hidden="true" />
                 {t("fanpage.replyOfficialBadge")}
               </span>
-              <Link
-                href={`/pages/${encodeURIComponent(reply.fanpageId)}`}
-                className="font-semibold hover:underline truncate"
-                style={{ color: "var(--text-main)" }}
-              >
-                {reply.fanpageName ?? t("fanpage.officialFallbackName")}
-              </Link>
+              {authenticated ? (
+                <Link
+                  href={`/pages/${encodeURIComponent(reply.fanpageId)}`}
+                  className="font-semibold hover:underline truncate"
+                  style={{ color: "var(--text-main)" }}
+                >
+                  {reply.fanpageName ?? t("fanpage.officialFallbackName")}
+                </Link>
+              ) : (
+                <span
+                  className="font-semibold truncate"
+                  style={{ color: "var(--text-main)" }}
+                >
+                  {reply.fanpageName ?? t("fanpage.officialFallbackName")}
+                </span>
+              )}
             </div>
             <time
               dateTime={reply.createdAt}

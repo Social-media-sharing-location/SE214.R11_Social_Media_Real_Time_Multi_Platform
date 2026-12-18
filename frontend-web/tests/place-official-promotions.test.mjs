@@ -162,6 +162,11 @@ test('PlaceOfficialPromotionsSection displays disclaimer badge, uses Tailwind-on
   assert.match(guestText, /Không tham gia điểm đánh giá cộng đồng/);
   assert.equal(/authorScore|communityRating|ReviewCommunityRating/i.test(guestText + guestMounted.source), false);
   assert.equal(guestView.nodes.some(n => n.type === 'secure-img'), false, 'guest strips /api/media/ image');
+  assert.equal(
+    guestView.nodes.some(n => n.type === 'a' && String(n.props?.href ?? '').startsWith('/pages/')),
+    false,
+    'guest hides /pages/ fanpage link',
+  );
   assert.equal(guestView.nodes.some(n => n.props?.['data-testid'] === 'place-promo-report-pr-offer-1'), false);
 
   const authMounted = mountPlacePromotions({
@@ -171,6 +176,10 @@ test('PlaceOfficialPromotionsSection displays disclaimer badge, uses Tailwind-on
     reportHandler: async (id, reason) => { reported.push({ id, reason }); },
   });
   let authView = await authMounted.render();
+  assert.ok(
+    authView.nodes.some(n => n.type === 'a' && n.props?.href === '/pages/fp-1'),
+    'authenticated viewer renders /pages/{fanpageId} link',
+  );
   assert.ok(authView.nodes.some(n => n.type === 'secure-img'), 'authenticated viewer renders SecureImage');
   const reportTrigger = authView.nodes.find(n => n.props?.['data-testid'] === 'place-promo-report-pr-offer-1');
   assert.ok(reportTrigger);
