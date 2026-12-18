@@ -28,6 +28,19 @@ class Base(DeclarativeBase):
     pass
 
 
+class SavedItinerary(Base):
+    __tablename__ = "saved_itinerary"
+    __table_args__ = (Index("ix_saved_itinerary_owner_created", "owner_id", "created_at", "id"),)
+
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    owner_id: Mapped[str] = mapped_column(String(255))
+    title: Mapped[str] = mapped_column(String(120))
+    area_name: Mapped[str] = mapped_column(String(120))
+    stops: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class GroupOuting(Base):
     __tablename__ = "group_outing"
 

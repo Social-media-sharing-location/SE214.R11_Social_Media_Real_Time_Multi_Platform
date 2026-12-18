@@ -24,6 +24,7 @@ class RecommendQuery(_Dto):
     locale: Locale = "vi"
     category_id: str | None = Field(default=None, min_length=1, max_length=255)
     place_ids: str | None = Field(default=None, min_length=1, max_length=50 * 256 - 1)
+    stored_only: bool = False
 
     @field_validator("place_ids")
     @classmethod

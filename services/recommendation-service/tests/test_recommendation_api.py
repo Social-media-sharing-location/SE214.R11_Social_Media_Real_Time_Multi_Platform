@@ -109,6 +109,40 @@ def test_candidate_filters_intersect_and_allow_five_places_of_one_category(harne
     assert _get(harness.client, placeIds=",".join(f"p{i}" for i in range(50)))["items"] == []
 
 
+def test_stored_only_ranks_with_existing_evidence_and_never_calls_the_ai(harness):
+    quiet = _review("quiet-review", "Ở đây thực sự yên tĩnh", attribute="quiet", author="blocked-author")
+    similar = _review("similar", "Cũng yên tĩnh")
+    for review in (quiet, similar):
+        harness.embeddings.script(review.content, 1, 0)
+    harness.places.rows = [
+        _place("quiet", quiet),
+        _place("similar", similar),
+        _place("closed", business_status="RELOCATED"),
+    ]
+
+    # Nothing is analysed yet: the places are still ranked and no AI work starts while the assistant waits.
+    first = _get(harness.client, storedOnly="true")
+    assert {row["placeId"] for row in first["items"]} == {"quiet", "similar"}
+    assert harness.extractor.calls == 0
+
+    # A normal visit analyses the reviews once. The stored mode then uses them, including for dismissal penalties.
+    _get(harness.client)
+    calls = harness.extractor.calls
+    assert calls == 2
+    before = {row["placeId"]: row["score"] for row in _get(harness.client, storedOnly="true")["items"]}
+    harness.client.post(f"{ROOT}/quiet/dismiss", headers={"X-User-Id": "cold"}, json={"position": 1})
+    after = {row["placeId"]: row["score"] for row in _get(harness.client, storedOnly="true")["items"]}
+    assert "quiet" not in after
+    assert after["similar"] < before["similar"]
+
+    # BR-09: a blocked author's review adds no evidence for the caller who blocked them.
+    harness.taste.returns("blocker", ReviewTasteInput(reviews=[], selection_rates=RATES))
+    harness.relationships.by_user["blocker"] = Relationships(friend_ids=set(), blocked_ids={"blocked-author"})
+    row = next(r for r in _get(harness.client, "blocker", storedOnly="true")["items"] if r["placeId"] == "quiet")
+    assert quiet.content not in json.dumps(row, ensure_ascii=False)
+    assert harness.extractor.calls == calls
+
+
 @pytest.mark.parametrize("ids", ["", "a,,b", ",".join(f"p{i}" for i in range(51))])
 def test_invalid_place_ids_are_rejected(harness, ids):
     response = harness.client.get(ROOT, params={"placeIds": ids}, headers={"X-User-Id": "cold"})

@@ -58,7 +58,7 @@ def sessions(engine: Engine) -> Iterator[sessionmaker[Session]]:
                 "recommendation_saved_place, recommendation_event, recommendation_impression, ranking_model, "
                 "proactive_preference, proactive_input_event, proactive_place_approval, proactive_notification, "
                 "proactive_place_retry, group_outing, outing_member, outing_round, outing_ballot, "
-                "outing_notification cascade"
+                "outing_notification, saved_itinerary cascade"
             )
         )
     yield make_session_factory(engine)

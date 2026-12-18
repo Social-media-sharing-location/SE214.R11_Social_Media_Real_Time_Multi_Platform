@@ -1,4 +1,9 @@
-"""Application wiring: settings -> database -> AI providers -> services -> HTTP routes."""
+"""Application wiring.
+
+Bước 1: Prepare the database and HTTP clients.
+Bước 2: Compose the services and routes.
+Bước 3: Run discovery and workers for the app lifespan.
+"""
 
 import asyncio
 import logging
@@ -30,6 +35,11 @@ from app.client.recommendation_inputs import (
 from app.config import Settings, get_settings
 from app.db import SessionFactory, make_engine, make_session_factory
 from app.errors import install_error_handlers
+from app.itineraries.catalog import ItineraryCatalog, PostItineraryCatalog
+from app.itineraries.router import private_itineraries
+from app.itineraries.router import router as itinerary_router
+from app.itineraries.service import ItineraryService
+from app.itineraries.store import ItineraryStore
 from app.outings.notifications import OutingNotificationWorker, OutingOutbox
 from app.outings.ranking import OutingRanker
 from app.outings.router import router as outing_router
@@ -70,6 +80,7 @@ def create_app(
     post_service: TasteInputSource | None = None,
     place_input: PlaceInputSource | None = None,
     relationships: RelationshipSource | None = None,
+    itinerary_catalog: ItineraryCatalog | None = None,
 ) -> FastAPI:
     """Production wires service clients and providers. Tests can supply fakes at those boundaries."""
     settings = settings or get_settings()
@@ -115,6 +126,9 @@ def create_app(
         store = RecommendationStore(sessions)
         profiles = PlaceProfiles(analysis, store)
         app.state.place_catalog = catalog
+        app.state.itinerary_service = ItineraryService(
+            ItineraryStore(sessions), itinerary_catalog or PostItineraryCatalog(post_http, directory.post_service_url)
+        )
         app.state.friends_reviews = FriendsReviews(catalog, relationship_input)
         app.state.feed_posts = FeedPosts(catalog, relationship_input, taste, profiles, store)
         app.state.place_profiles = profiles
@@ -147,6 +161,7 @@ def create_app(
         app.state.proactive_service = proactive
         # Bước 3: Đăng ký dịch vụ, chạy worker và đóng client khi ứng dụng dừng.
         registration = await eureka.register(settings) if settings.eureka_enabled else None
+        directory.start(needs_user_service=relationships is None)
         stop = Event()
         workers = []
         if settings.kafka_enabled:
@@ -165,6 +180,7 @@ def create_app(
         try:
             yield
         finally:
+            await asyncio.to_thread(directory.stop)
             if workers:
                 stop.set()
                 await asyncio.gather(*workers)
@@ -176,8 +192,10 @@ def create_app(
 
     app = FastAPI(title="recommendation-service", lifespan=lifespan)
     install_error_handlers(app)
+    app.middleware("http")(private_itineraries)
     app.include_router(taste_router)
     app.include_router(outing_router)
+    app.include_router(itinerary_router)
     app.include_router(recommendation_router)
     app.include_router(recommendation_internal_router)
     app.include_router(review_assist_router)

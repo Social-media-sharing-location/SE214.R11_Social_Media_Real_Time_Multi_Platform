@@ -70,6 +70,7 @@ def recommendations(
             query.locale,
             category_id=query.category_id,
             place_ids=set(query.place_ids.split(",")) if query.place_ids is not None else None,
+            stored_only=query.stored_only,
         ).model_dump(by_alias=True, mode="json")
     )
 

@@ -170,11 +170,26 @@ class RecommendationService:
         *,
         category_id: str | None = None,
         place_ids: set[str] | None = None,
+        stored_only: bool = False,
     ) -> RecommendationResponse:
+        """``stored_only`` ranks with evidence already analysed and never calls the AI provider.
+
+        The chat assistant uses it: the user is waiting for an answer, and analysing reviews at that moment took
+        7-15 s and spent the Gemini quota the assistant needs. The feed and taste pages still analyse new reviews.
+        """
         # One AI time budget for the whole request: the taste snapshot and the place-profile refresh both analyse
         # reviews, and together they must still answer within the frontend's 20 s.
         with ai_deadline(self._ai_budget_seconds):
-            return self._recommend(user_id, origin, limit, intent, locale, category_id=category_id, place_ids=place_ids)
+            return self._recommend(
+                user_id,
+                origin,
+                limit,
+                intent,
+                locale,
+                category_id=category_id,
+                place_ids=place_ids,
+                stored_only=stored_only,
+            )
 
     def _recommend(
         self,
@@ -186,9 +201,10 @@ class RecommendationService:
         *,
         category_id: str | None,
         place_ids: set[str] | None,
+        stored_only: bool,
     ) -> RecommendationResponse:
         # Bước 1: reuse the taste calculator and the user's corrections. No reviews yields empty signals.
-        snapshot = self._taste.snapshot(user_id)
+        snapshot = self._taste.snapshot(user_id, refresh_analysis=not stored_only)
         taste = snapshot.ranking_taste()
         cold_start = snapshot.response.total_reviews == 0
 
@@ -208,9 +224,16 @@ class RecommendationService:
         # look artificially similar to the user's taste, because it was built from the user's own review.
         places = [place for place in places if place.place_id not in snapshot.reviewed_place_ids]
         dismissed_ids = self._store.dismissed(user_id)
-        profiles, dismissed_vectors = self._profiles.refresh(
-            places, snapshot.attributes_by_category, relationships.blocked_ids, dismissed_ids, started_at
-        )
+        if stored_only:
+            # BR-09: group_profiles reads public reviews only, so this view never exposes a FRIENDS review.
+            profiles = self._profiles.group_profiles(places, relationships.blocked_ids)
+            dismissed_vectors = [
+                profile.vector for key in dismissed_ids if (profile := profiles.get(key)) and profile.vector is not None
+            ]
+        else:
+            profiles, dismissed_vectors = self._profiles.refresh(
+                places, snapshot.attributes_by_category, relationships.blocked_ids, dismissed_ids, started_at
+            )
 
         # Bước 3: sources use individual feature values to retrieve candidates, with headroom for diversity.
         friend_ids = relationships.friend_ids - relationships.blocked_ids - {user_id}
