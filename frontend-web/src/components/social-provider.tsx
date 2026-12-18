@@ -1876,6 +1876,16 @@ function useSocialState() {
         0,
       );
     }
+    const connected = typeof socket.isConnected === "function" ? socket.isConnected() : true;
+    const connecting = typeof socket.isConnecting === "function" ? socket.isConnecting() : false;
+    if (!connected && !connecting) {
+      throw new ApiError(
+        isEn
+          ? "Chat is disconnected. Your draft is safe; please try again once reconnected."
+          : "Chat chưa kết nối. Nội dung vẫn được giữ lại, hãy thử lại khi kết nối lại.",
+        0,
+      );
+    }
     await socket.connect();
     if (pendingSends.current.has(conversationId)) {
       throw new ApiError(

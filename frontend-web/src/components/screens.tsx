@@ -433,6 +433,7 @@ export function MessagesScreen({
       }
       lastDraftKeyRef.current = name;
       lastSyncedDraftRef.current = draftFromProvider;
+      localMessageRef.current = draftFromProvider;
       setLocalMessage(draftFromProvider);
       return;
     }
@@ -442,6 +443,7 @@ export function MessagesScreen({
         draftTimerRef.current = null;
       }
       lastSyncedDraftRef.current = draftFromProvider;
+      localMessageRef.current = draftFromProvider;
       setLocalMessage(draftFromProvider);
     }
   }, [name, draftFromProvider, setMessageDrafts]);
@@ -683,19 +685,12 @@ export function MessagesScreen({
     const targetKey = fanpageTarget ? name : person?.id;
     const textToSend = localMessageRef.current;
     if (!targetKey || !textToSend.trim() || threadState.kind !== "active") return;
-    setLocalMessage("");
-    localMessageRef.current = "";
-    syncMessageDraftNow(name, "");
     void run("send", async () => {
-      try {
-        await sendMessage(targetKey, textToSend.slice(0, 2000));
-        input.current?.focus();
-      } catch (err) {
-        setLocalMessage(textToSend);
-        localMessageRef.current = textToSend;
-        syncMessageDraftNow(name, textToSend);
-        throw err;
-      }
+      await sendMessage(targetKey, textToSend.slice(0, 2000));
+      setLocalMessage("");
+      localMessageRef.current = "";
+      syncMessageDraftNow(name, "");
+      input.current?.focus();
     });
   }
 
