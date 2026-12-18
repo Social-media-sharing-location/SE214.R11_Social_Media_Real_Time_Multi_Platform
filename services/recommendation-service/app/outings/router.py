@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, Path, Query, Request, Response
 
 from app.errors import success
 from app.identity import current_user_id
-from app.outings.schemas import Ballot, CreateOuting, ExtendDeadline, JoinOuting, OpenRound, OutingView
+from app.outings.schemas import AddInvitees, Ballot, CreateOuting, ExtendDeadline, JoinOuting, OpenRound, OutingView
 from app.outings.service import OutingService
 
 router = APIRouter(prefix="/api/recommendations/outings")
@@ -73,3 +73,13 @@ def extend_deadline(
 @router.post("/{outing_id}/rounds/{number}/finalize")
 def finalize(outing_id: UUID, number: RoundNumber, user_id: UserId, service: Service) -> dict:
     return _response(service.finalize(outing_id, number, user_id))
+
+
+@router.post("/{outing_id}/cancel")
+def cancel(outing_id: UUID, user_id: UserId, service: Service) -> dict:
+    return _response(service.cancel(outing_id, user_id))
+
+
+@router.post("/{outing_id}/invitees")
+def add_invitees(outing_id: UUID, body: AddInvitees, user_id: UserId, service: Service) -> dict:
+    return _response(service.add_invitees(outing_id, user_id, body))

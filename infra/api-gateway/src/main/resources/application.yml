@@ -418,10 +418,14 @@ management:
   zipkin:
     tracing:
       endpoint: ${ZIPKIN_ENDPOINT:http://localhost:9411/api/v2/spans}
+  endpoint:
+    gateway:
+      enabled: false
+      access: none
   endpoints:
     web:
       exposure:
-        include: health,info,gateway,prometheus
+        include: health,info
   metrics:
     distribution:
       percentiles-histogram:

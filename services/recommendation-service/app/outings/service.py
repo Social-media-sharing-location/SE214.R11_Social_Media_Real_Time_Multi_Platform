@@ -18,6 +18,7 @@ from app.models import GroupOuting, OutingBallot, OutingMember, OutingRound
 from app.outings.notifications import queue_notifications
 from app.outings.ranking import MemberInput, OutingRanker
 from app.outings.schemas import (
+    AddInvitees,
     Ballot,
     CreateOuting,
     Criteria,
@@ -145,6 +146,7 @@ class OutingService:
     def membership(self, outing_id: UUID, user_id: str, body: JoinOuting) -> OutingView:
         self._creator_visible(outing_id, user_id)
         with self._locked(outing_id, user_id) as (session, outing, caller):
+            self._require_not_cancelled(outing)
             round_ = current_round(session, outing)
             if round_ and round_.status == "finalized":
                 raise _conflict("Cuộc hẹn đã chốt địa điểm.")
@@ -187,9 +189,70 @@ class OutingService:
             outing.shortage = "Thành viên hoặc sở thích đã thay đổi. Hãy mở vòng mới."
 
     @staticmethod
-    def _require_owner(outing: GroupOuting, user_id: str) -> None:
+    def _require_owner(
+        outing: GroupOuting,
+        user_id: str,
+        message: str = "Chỉ người tạo mới có thể quản lý vòng bình chọn.",
+    ) -> None:
         if outing.creator_id != user_id:
-            raise ApiError(403, "Chỉ người tạo mới có thể quản lý vòng bình chọn.")
+            raise ApiError(403, message)
+
+    @staticmethod
+    def _require_not_cancelled(outing: GroupOuting) -> None:
+        if outing.cancelled_at is not None:
+            raise _conflict("Cuộc hẹn đã bị hủy.")
+
+    def cancel(self, outing_id: UUID, user_id: str) -> OutingView:
+        creator_id = self._creator_visible(outing_id, user_id)
+        if creator_id != user_id:
+            raise ApiError(403, "Chỉ người tạo mới có thể hủy cuộc hẹn.")
+        with self._locked(outing_id, user_id) as (session, outing, _):
+            self._require_owner(outing, user_id, "Chỉ người tạo mới có thể hủy cuộc hẹn.")
+            if outing.cancelled_at is not None:
+                return self._render(session, outing, user_id)
+            round_ = current_round(session, outing)
+            if round_ and round_.status == "finalized":
+                raise _conflict("Cuộc hẹn đã chốt địa điểm, không thể hủy.")
+            outing.cancelled_at = self._clock()
+            outing.revision += 1
+            return self._render(session, outing, user_id)
+
+    def add_invitees(self, outing_id: UUID, user_id: str, body: AddInvitees) -> OutingView:
+        invitees = set(body.invitee_ids)
+        if user_id in invitees or len(invitees) != len(body.invitee_ids):
+            raise ApiError(400, "Chọn mỗi người bạn một lần.")
+        creator_id = self._creator_visible(outing_id, user_id)
+        if creator_id != user_id:
+            raise ApiError(403, "Chỉ người tạo mới có thể mời thêm thành viên.")
+        relationships = self._relationships_for(user_id)
+        if invitees - (relationships.friend_ids - relationships.blocked_ids):
+            raise ApiError(400, "Chỉ có thể mời bạn bè đủ điều kiện.")
+        now = self._clock()
+        with self._locked(outing_id, user_id) as (session, outing, _):
+            self._require_owner(outing, user_id, "Chỉ người tạo mới có thể mời thêm thành viên.")
+            self._require_not_cancelled(outing)
+            round_ = current_round(session, outing)
+            if round_ and round_.status == "finalized":
+                raise _conflict("Cuộc hẹn đã chốt địa điểm.")
+            existing_ids = {member.user_id for member in members_for(session, outing)}
+            if invitees & existing_ids:
+                raise _conflict("Một số người dùng đã có trong cuộc hẹn.")
+            ordered = sorted(invitees)
+            new_members = [
+                OutingMember(
+                    outing_id=outing.id,
+                    user_id=member_id,
+                    status="invited",
+                    use_taste_profile=False,
+                    preferences=[],
+                )
+                for member_id in ordered
+            ]
+            session.add_all(new_members)
+            session.flush()
+            outing.revision += 1
+            queue_notifications(session, outing, ordered, "invited", 0, now)
+            return self._render(session, outing, user_id)
 
     @staticmethod
     def _withdraw_blocked(
@@ -216,6 +279,7 @@ class OutingService:
         blocked = self._relationships_for(user_id).blocked_ids
         with self._locked(outing_id, user_id) as (session, outing, _):
             self._require_owner(outing, user_id)
+            self._require_not_cancelled(outing)
             round_ = current_round(session, outing)
             if round_ and round_.status == "finalized":
                 raise _conflict("Cuộc hẹn đã chốt địa điểm.")
@@ -244,6 +308,7 @@ class OutingService:
         shortlist = self._ranking.shortlist(criteria, participants, blocked_ids)
         blocked = self._relationships_for(user_id).blocked_ids
         with self._locked(outing_id, user_id) as (session, outing, _):
+            self._require_not_cancelled(outing)
             if outing.revision != revision:
                 raise _conflict("Cuộc hẹn vừa thay đổi. Vui lòng tải lại trước khi mở vòng.")
             now = self._validate_timing(criteria, body.deadline)
@@ -299,6 +364,7 @@ class OutingService:
     def ballot(self, outing_id: UUID, number: int, user_id: str, body: Ballot) -> OutingView:
         self._creator_visible(outing_id, user_id)
         with self._locked(outing_id, user_id) as (session, outing, caller):
+            self._require_not_cancelled(outing)
             round_ = self._require_current(session, outing, number)
             self._require_participant(round_, caller)
             if round_.status != "open" or expired_at(round_, self._clock()):
@@ -320,6 +386,7 @@ class OutingService:
         self._creator_visible(outing_id, user_id)
         with self._locked(outing_id, user_id) as (session, outing, _):
             self._require_owner(outing, user_id)
+            self._require_not_cancelled(outing)
             round_ = self._require_current(session, outing, number)
             now = self._validate_timing(Criteria.model_validate(round_.criteria), deadline)
             if round_.deadline == deadline:
@@ -337,6 +404,7 @@ class OutingService:
         creator_id = self._creator_visible(outing_id, user_id)
         blocked = self._relationships_for(creator_id).blocked_ids
         with self._locked(outing_id, user_id) as (session, outing, caller):
+            self._require_not_cancelled(outing)
             round_ = self._require_current(session, outing, number)
             self._require_participant(round_, caller)
             if round_.status == "finalized":
@@ -352,6 +420,7 @@ class OutingService:
         eligible = self._ranking.still_eligible(set(leaders), criteria, participant_count)
         blocked = self._relationships_for(creator_id).blocked_ids
         with self._locked(outing_id, user_id) as (session, outing, caller):
+            self._require_not_cancelled(outing)
             round_ = self._require_current(session, outing, number)
             self._require_participant(round_, caller)
             if round_.status == "finalized":

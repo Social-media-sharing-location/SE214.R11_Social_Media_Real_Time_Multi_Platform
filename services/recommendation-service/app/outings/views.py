@@ -1,7 +1,7 @@
 """Assemble private member views from the persisted round snapshots."""
 
 from collections import defaultdict
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import cast
 from uuid import UUID
 
@@ -9,7 +9,17 @@ from sqlalchemy import select, tuple_
 from sqlalchemy.orm import Session
 
 from app.models import GroupOuting, OutingBallot, OutingMember, OutingRound
-from app.outings.schemas import Ballot, Criteria, MemberStatus, Option, OutingView, RoundStatus, RoundView, Rule
+from app.outings.schemas import (
+    Ballot,
+    Criteria,
+    MemberStatus,
+    Option,
+    OutingView,
+    ParticipantStatus,
+    RoundStatus,
+    RoundView,
+    Rule,
+)
 from app.outings.voting import Tally, tally
 
 
@@ -41,7 +51,13 @@ def expired_at(round_: OutingRound, now: datetime) -> bool:
 
 
 def _round_view(
-    round_: OutingRound, ballots: list[OutingBallot], caller: OutingMember, is_owner: bool, now: datetime
+    round_: OutingRound,
+    ballots: list[OutingBallot],
+    caller: OutingMember,
+    is_owner: bool,
+    now: datetime,
+    *,
+    cancelled: bool = False,
 ) -> RoundView:
     votes = round_tally(round_, ballots)
     options = [
@@ -49,7 +65,7 @@ def _round_view(
         for option in round_.options
         if round_.status != "needs_new_round"
     ]
-    open_ = round_.status == "open"
+    open_ = round_.status == "open" and not cancelled
     participant = caller.status == "joined" and caller.user_id in round_.participant_ids
     expired = expired_at(round_, now)
     personal_ballot = next((ballot for ballot in ballots if ballot.user_id == caller.user_id), None)
@@ -65,7 +81,8 @@ def _round_view(
         can_finalize=participant and open_ and bool(votes.leaders),
         can_extend_deadline=is_owner and open_ and expired and not votes.leaders,
         finalist_count=len(votes.leaders) if open_ else 0,
-        needs_new_round=round_.status == "needs_new_round" or (open_ and expired and not votes.leaders),
+        needs_new_round=not cancelled
+        and (round_.status == "needs_new_round" or (open_ and expired and not votes.leaders)),
         options=options,
         ballot=Ballot(option_ids=personal_ballot.option_ids, any_option=personal_ballot.any_option)
         if personal_ballot
@@ -86,18 +103,30 @@ def outing_view(
     joined = [member for member in members if member.status == "joined"]
     is_owner = caller.user_id == outing.creator_id
     can_view_round = caller.status == "joined" or is_owner
+    cancelled = outing.cancelled_at is not None
+    ordered_members = sorted(members, key=lambda member: (member.user_id != outing.creator_id, member.user_id))
+    # Expose only non-private RSVP status per member — never individual preferences, ballots or taste consent.
+    participants = [
+        ParticipantStatus(user_id=member.user_id, status=cast(MemberStatus, member.status))
+        for member in ordered_members
+    ]
     return OutingView(
         id=outing.id,
         creator_id=outing.creator_id,
         criteria=Criteria.model_validate(outing.criteria),
         created_at=outing.created_at,
+        cancelled=cancelled,
+        cancelled_at=outing.cancelled_at.astimezone(UTC) if outing.cancelled_at is not None else None,
         member_status=cast(MemberStatus, caller.status),
         use_taste_profile=caller.use_taste_profile,
         preferences=caller.preferences,
         invited_count=len(members) - 1,
         joined_count=len(joined),
         consented_count=sum(member.use_taste_profile for member in joined),
-        round=_round_view(round_, ballots, caller, is_owner, now) if round_ and can_view_round else None,
+        participants=participants,
+        round=_round_view(round_, ballots, caller, is_owner, now, cancelled=cancelled)
+        if round_ and can_view_round
+        else None,
         shortage=outing.shortage if can_view_round else None,
     )
 
