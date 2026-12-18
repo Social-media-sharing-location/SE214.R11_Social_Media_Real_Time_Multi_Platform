@@ -166,7 +166,7 @@ class FeedRecommendationCacheTest {
         assertThat(written.await(900, MILLISECONDS)).isTrue();
         assertThat(cache.get(VIEWER)).containsExactly(NEW);
         verify(recommendations).getFeedPosts(VIEWER, 30);
-        verify(values).set(eq(KEY), anyString(), eq(Duration.ofHours(24)));
+        verify(values).set(eq(KEY), anyString(), eq(Duration.ofDays(7)));
     }
 
     @Test

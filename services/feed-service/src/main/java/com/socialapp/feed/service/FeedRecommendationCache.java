@@ -34,7 +34,9 @@ import java.util.regex.Pattern;
 @Component
 public class FeedRecommendationCache implements AutoCloseable {
     private static final Duration FRESH_FOR = Duration.ofMinutes(10);
-    private static final Duration RETENTION = Duration.ofHours(24);
+    // A returning user gets last week's list at once while it refreshes. Access, blocks and friendship are checked on
+    // every read, so an old entry cannot show a post the viewer may no longer see.
+    private static final Duration RETENTION = Duration.ofDays(7);
     private static final Duration FAILURE_TTL = Duration.ofMinutes(1);
     private static final Duration REFRESH_LEASE = Duration.ofMinutes(1);
     // post-service checks access post by post, so every extra id slows the feed down. At the default 30% ratio,

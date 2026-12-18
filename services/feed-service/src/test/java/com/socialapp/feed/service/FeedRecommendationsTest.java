@@ -104,7 +104,7 @@ class FeedRecommendationsTest {
         assertThat(result).extracting(PostDto::id).containsExactly("friend", "regular");
         assertThat(result.get(0).recommendationReason()).isEqualTo(FRIEND_RATED);
         assertThat(result.get(0).authorScore()).isEqualTo(5);
-        verify(values).set(eq(CACHE), anyString(), eq(Duration.ofHours(24)));
+        verify(values).set(eq(CACHE), anyString(), eq(Duration.ofDays(7)));
     }
 
     @Test
