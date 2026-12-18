@@ -214,6 +214,10 @@ public class PostService {
         return postRepository.findOwnedMediaPosts(mediaUrl, ownerId).stream().anyMatch(post -> canView(post, viewerId));
     }
 
+    public boolean isProposalImage(String mediaId) {
+        return mediaId != null && !mediaId.isBlank() && postRepository.existsProposalImage(mediaId.trim());
+    }
+
     private static final java.util.regex.Pattern PROTECTED_MEDIA_URL =
             java.util.regex.Pattern.compile("/api/media/[A-Za-z0-9-]+/content/media(\\.[a-z0-9]+)?");
 

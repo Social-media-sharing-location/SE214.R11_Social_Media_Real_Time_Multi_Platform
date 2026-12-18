@@ -191,21 +191,23 @@ export function Feed() {
       </header>
 
       {/* Category Filter via Ant Design Segmented */}
-      <div className="overflow-x-auto no-scrollbar pb-0.5">
-        <Segmented<CategoryFilter>
-          shape="round"
-          value={category}
-          onChange={(value) => setCategory(value)}
-          options={categoryTabs.map(([value, labelKey, CatIcon]) => ({
-            value,
-            label: (
-              <span data-category={value} className="inline-flex items-center gap-1.5 py-0.5">
-                <CatIcon size={13} aria-hidden="true" />
-                <span>{t(labelKey)}</span>
-              </span>
-            ),
-          }))}
-        />
+      <div className="w-full max-w-full overflow-x-auto no-scrollbar pb-0.5 pr-2">
+        <div className="inline-flex min-w-max">
+          <Segmented<CategoryFilter>
+            shape="round"
+            value={category}
+            onChange={(value) => setCategory(value)}
+            options={categoryTabs.map(([value, labelKey, CatIcon]) => ({
+              value,
+              label: (
+                <span data-category={value} className="inline-flex items-center gap-1 sm:gap-1.5 py-0.5 text-xs sm:text-[13px] whitespace-nowrap">
+                  <CatIcon size={13} className="shrink-0" aria-hidden="true" />
+                  <span>{t(labelKey)}</span>
+                </span>
+              ),
+            }))}
+          />
+        </div>
       </div>
 
       <FeedForYouStrip />

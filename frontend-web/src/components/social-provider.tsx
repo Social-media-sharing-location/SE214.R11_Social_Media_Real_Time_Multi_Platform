@@ -196,6 +196,20 @@ function useSocialState() {
   const pendingSends = useRef(new Map<string, PendingSend>()), objectURLs = useRef(new Map<string, Blob>());
   const uploadedFiles = useRef(new WeakMap<File, Map<string, Attachment>>());
   const refreshPending = useRef<{ version: number; promise: Promise<void> } | null>(null);
+  const partialRetryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const partialRetryCount = useRef(0);
+  const refreshDataRef = useRef<(() => Promise<void>) | null>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (partialRetryTimer.current) {
+        clearTimeout(partialRetryTimer.current);
+        partialRetryTimer.current = null;
+      }
+    };
+  }, []);
   const setToast = useCallback((message: string, always = false) => { if (always || preferences.notifications) writeToast(message); }, [preferences.notifications]);
   const perform = useCallback(async <T,>(operation: () => Promise<T>) => {
     try { return await operation(); } catch (failure) { if (!(failure instanceof SessionChangedError)) writeToast(failure instanceof Error ? failure.message : "Thao tác thất bại."); throw failure; }
@@ -695,6 +709,10 @@ function useSocialState() {
   const refreshData = useCallback(async () => {
     if (!api.getSession()) return;
     const version = api.getVersion(); if (refreshPending.current?.version === version) return refreshPending.current.promise;
+    if (partialRetryTimer.current) {
+      clearTimeout(partialRetryTimer.current);
+      partialRetryTimer.current = null;
+    }
     const promise = (async () => {
       fetchedPlaceIds.current.clear();
       setLoading(true); setError("");
@@ -745,17 +763,59 @@ function useSocialState() {
             setSavedSynced(true);
           }
         }
-        const extra = await Promise.allSettled([refreshNotifications(), loadConversations(), refreshChatRequests(),
-          // FriendshipService.block keeps the Follow row, so polling a blocked id would re-add it.
-          ...[...profileCache.current.keys()].filter(id => id !== self.id && !blockedSet.has(id)).map(async id => { const status = await api.request<{ following: boolean }>(`/api/users/${encodeURIComponent(id)}/follow-status`); setFollowing(current => status.following ? [...new Set([...current, id])] : current.filter(user => user !== id)); }),
-        ]);
+        // Limit follow-status polling concurrency to avoid tripping gateway rate limits on boot.
+        const followTargetIds = [...profileCache.current.keys()].filter(id => id !== self.id && !blockedSet.has(id));
+        let followCursor = 0;
+        let followFailed = false;
+        const pollFollowBatch = async () => {
+          const workers = Array.from({ length: Math.min(3, followTargetIds.length) }, async () => {
+            while (followCursor < followTargetIds.length) {
+              const id = followTargetIds[followCursor++];
+              if (version !== api.getVersion()) return;
+              try {
+                const status = await api.request<{ following: boolean }>(`/api/users/${encodeURIComponent(id)}/follow-status`);
+                if (version !== api.getVersion()) return;
+                setFollowing(current => status.following ? [...new Set([...current, id])] : current.filter(user => user !== id));
+              } catch {
+                followFailed = true;
+              }
+            }
+          });
+          await Promise.all(workers);
+        };
+        const extra = await Promise.allSettled([refreshNotifications(), loadConversations(), refreshChatRequests(), pollFollowBatch()]);
         setFollowing(current => { const kept = current.filter(id => !blockedSet.has(id)); return kept.length === current.length ? current : kept; });
         if (version !== api.getVersion()) throw new SessionChangedError();
-        const failures = [...result, ...extra].filter(entry => entry.status === "rejected"); if (failures.length) setError(`Có ${failures.length} mục chưa tải được. Bấm thử lại để cập nhật.`);
+        const failures = [...result.slice(1), ...extra].filter(entry => entry.status === "rejected");
+        if (failures.length || followFailed) {
+          // Silently auto-retry partial background failures instead of showing a disruptive global banner.
+          const retryDelaysMs = [3_000, 8_000, 20_000];
+          const attempt = partialRetryCount.current;
+          if (attempt < retryDelaysMs.length) {
+            partialRetryCount.current = attempt + 1;
+            if (mountedRef.current) {
+              partialRetryTimer.current = setTimeout(() => {
+                partialRetryTimer.current = null;
+                if (mountedRef.current && api.getVersion() === version && api.getSession()) {
+                  void refreshDataRef.current?.().catch(() => {});
+                }
+              }, retryDelaysMs[attempt]);
+            }
+          } else if (result[1].status === "rejected" && mountedRef.current) {
+            setError(
+              localeRef.current === "en"
+                ? "Could not load the feed right now. Please try again."
+                : "Không thể tải bảng tin lúc này. Vui lòng thử lại.",
+            );
+          }
+        } else {
+          partialRetryCount.current = 0;
+        }
       } catch (failure) { if (version === api.getVersion()) setError(failure instanceof Error ? failure.message : "Không thể kết nối máy chủ. Vui lòng thử lại."); throw failure; }
       finally { if (version === api.getVersion()) setLoading(false); if (refreshPending.current?.version === version) refreshPending.current = null; }
     })(); refreshPending.current = { version, promise }; return promise;
   }, [ensureProfiles, hydratePosts, hydrateSavedIds, updateSaved, refreshNotifications, loadConversations, refreshChatRequests]);
+  useEffect(() => { refreshDataRef.current = refreshData; }, [refreshData]);
   const loadMoreFeed = useCallback(() => perform(async () => {
     if (feedPending.current) return;
     feedPending.current = true;
@@ -1481,6 +1541,11 @@ function useSocialState() {
       profileCache.current.clear(); profilePending.current.clear(); profileLoadSeqRef.current.clear(); blockedRef.current.clear(); conversationIndex.current.clear(); requestCache.current.clear();
       fanpageProfileCache.current.clear(); fanpageProfilePending.current.clear(); loadedFanpageIdsRef.current.clear();
       fetchedPlaceIds.current.clear();
+      if (partialRetryTimer.current) {
+        clearTimeout(partialRetryTimer.current);
+        partialRetryTimer.current = null;
+      }
+      partialRetryCount.current = 0;
       savedInFlightRef.current.clear();
       savedLoadSeqRef.current++;
       knownMessageIds.current.clear();
@@ -1502,7 +1567,15 @@ function useSocialState() {
       setDraftAccount(session.accountId);
       try { await refreshData(); } catch { /* Retry banner displays errors; failed authentication clears the session. */ }
     });
-    return () => { active = false; urls.forEach((_, url) => URL.revokeObjectURL(url)); urls.clear(); };
+    return () => {
+      active = false;
+      if (partialRetryTimer.current) {
+        clearTimeout(partialRetryTimer.current);
+        partialRetryTimer.current = null;
+      }
+      urls.forEach((_, url) => URL.revokeObjectURL(url));
+      urls.clear();
+    };
     // Only account identity owns the data lifecycle; token rotation must preserve loaded data.
   }, [ready, session?.accountId, refreshData, updateSaved]);
   useEffect(() => {
@@ -1681,8 +1754,8 @@ function useSocialState() {
     notifications, preferences, setPreferences, theme, setTheme, locale, setLocale,
     preview, setPreview, previewFocus, composerDraft, setComposerDraft, messageDrafts, setMessageDrafts,
     storageStatus: locale === "en"
-      ? "Drafts & preferences stay in this browser; account and social data live on the backend."
-      : "Bản nháp/tùy chọn lưu theo tài khoản trên trình duyệt; dữ liệu nghiệp vụ lưu ở backend.", storageError,
+      ? "Drafts & preferences stay in this browser; account and social data stay synced automatically."
+      : "Bản nháp và tùy chọn được lưu trên trình duyệt; dữ liệu tài khoản được đồng bộ tự động.", storageError,
     toast, setToast, shareFlight, clearShareFlight, chatConnected, chatConnectionState,
     incomingChatRequests, outgoingChatRequests, fanpageOutgoingChatRequests, threadLocks, fanpageProfiles, fanpageConversations,
     refreshChatRequests, sendChatRequest, acceptChatRequest, rejectChatRequest, loadFanpageInbox, reconnectChat, ensureFanpageProfile,

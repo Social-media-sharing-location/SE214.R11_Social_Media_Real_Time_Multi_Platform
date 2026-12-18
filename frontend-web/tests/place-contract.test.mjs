@@ -96,7 +96,8 @@ test('parsePlaceDetail accepts valid Place with coords or both-null coords and r
   assert.equal(parsePlaceDetail({ ...valid, coverImageUrl: '/etc/passwd' }), null);
 
   assert.equal(resolveVisiblePlaceCoverImageUrl('/api/media/m-1/content/media.jpg', true), '/api/media/m-1/content/media.jpg');
-  assert.equal(resolveVisiblePlaceCoverImageUrl('/api/media/m-1/content/media.jpg', false), null);
+  assert.equal(resolveVisiblePlaceCoverImageUrl('/api/media/m-1/content/media.jpg', false), '/api/media/m-1/content/media.jpg');
+  assert.equal(resolveVisiblePlaceCoverImageUrl('/api/media/m-1/other', false), null);
   assert.equal(resolveVisiblePlaceCoverImageUrl('https://cdn.example.test/cover.jpg', false), 'https://cdn.example.test/cover.jpg');
   assert.equal(resolveVisiblePlaceCoverImageUrl('javascript:alert(1)', true), null);
   assert.equal(resolveVisiblePlaceCoverImageUrl(null, true), null);

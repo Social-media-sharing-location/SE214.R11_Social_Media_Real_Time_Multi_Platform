@@ -108,8 +108,28 @@
 
 .markdown p { margin: 0; white-space: pre-line; }
 .markdown > * + * { margin-block-start: 0.5rem; }
+.markdown h3 { margin: 0; font-size: 0.98rem; font-weight: 700; line-height: 1.35; }
+.markdown h4 { margin: 0; font-size: 0.9rem; font-weight: 700; line-height: 1.35; }
 .markdown ul { list-style: disc; padding-inline-start: 1.25rem; }
 .markdown ul ul { list-style: circle; }
+.markdown ol { list-style: decimal; padding-inline-start: 1.35rem; }
+.markdown ol ul { list-style: disc; padding-inline-start: 1.15rem; }
+.markdown code {
+  padding: 0.1rem 0.35rem;
+  border-radius: 0.35rem;
+  background: var(--surface-subtle);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.84em;
+}
+.markdown pre {
+  margin: 0;
+  padding: 0.65rem 0.8rem;
+  overflow-x: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: 0.6rem;
+  background: var(--surface-subtle);
+}
+.markdown pre code { padding: 0; background: transparent; font-size: 0.82rem; }
 .markdown a, .table a { color: var(--accent-ink); text-decoration: underline; }
 
 .progress, .notice { margin: 0; color: var(--text-sub); font-size: 0.85rem; }

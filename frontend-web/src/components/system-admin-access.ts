@@ -95,7 +95,14 @@ function getOrStartAccessRequest(version: number, accountId: string): InflightAc
             ? cause.message
             : "Unable to read authenticated roles.",
       };
-      cachedAccess = next;
+      const status =
+        typeof cause === "object" && cause !== null && "status" in cause
+          ? Number((cause as { status?: unknown }).status)
+          : 0;
+      const isPermanentDenial = status === 401 || status === 403;
+      if (isPermanentDenial) {
+        cachedAccess = next;
+      }
       return next;
     })
     .finally(() => {

@@ -236,6 +236,20 @@ test('F1 & F6: AppShell suppresses global partial-boot error banner on /pages, s
     false,
     'global boot error banner is hidden on /pages',
   );
+  for (const route of ['/outings', '/assistant', '/places', '/proposals']) {
+    const onSubRoute = renderShell({
+      pathname: route,
+      session: { accountId: 'u1', accessToken: 'tok' },
+      ready: true,
+      selfId: 'u1',
+      error: 'Có 1 mục chưa tải được. Bấm thử lại để cập nhật.',
+    });
+    assert.equal(
+      onSubRoute.nodes.some(n => n.props?.['data-testid'] === 'shell-boot-error-banner'),
+      false,
+      `global boot error banner is hidden on ${route}`,
+    );
+  }
 
   const onFeedRetrying = renderShell({
     pathname: '/',

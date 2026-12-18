@@ -261,19 +261,34 @@ export function PlaceOfficialFanpageSection({
             </h2>
           </div>
 
-          <Link
-            href={`/pages/${encodeURIComponent(profile.fanpageId)}`}
-            data-testid="place-fanpage-profile-link"
-            className="inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold border transition-colors shrink-0"
-            style={{
-              borderColor: "var(--border-accent)",
-              backgroundColor: "var(--accent-soft)",
-              color: "var(--accent-ink)",
-            }}
-          >
-            <span>{fanpageLabel}</span>
-            <ExternalLink size={12} aria-hidden="true" />
-          </Link>
+          {authenticated ? (
+            <Link
+              href={`/pages/${encodeURIComponent(profile.fanpageId)}`}
+              data-testid="place-fanpage-profile-link"
+              className="inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold border transition-colors shrink-0"
+              style={{
+                borderColor: "var(--border-accent)",
+                backgroundColor: "var(--accent-soft)",
+                color: "var(--accent-ink)",
+              }}
+            >
+              <span>{fanpageLabel}</span>
+              <ExternalLink size={12} aria-hidden="true" />
+            </Link>
+          ) : (
+            <span
+              data-testid="place-fanpage-profile-badge"
+              className="inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold border shrink-0"
+              style={{
+                borderColor: "var(--border-accent)",
+                backgroundColor: "var(--accent-soft)",
+                color: "var(--accent-ink)",
+              }}
+            >
+              <BadgeCheck size={12} aria-hidden="true" />
+              <span>{fanpageLabel}</span>
+            </span>
+          )}
         </div>
 
         {hoursEntries.length > 0 && (

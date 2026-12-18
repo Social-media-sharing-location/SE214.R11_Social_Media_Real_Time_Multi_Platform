@@ -7,6 +7,7 @@ import com.socialapp.common.event.PostCreatedEvent;
 import com.socialapp.common.moderation.ProfanityFilter;
 import com.socialapp.common.security.CurrentUserContext;
 import com.socialapp.post.client.PostAccountClient;
+import com.socialapp.post.client.PostAuthorDisplayNameClient;
 import com.socialapp.post.client.PostMediaClient;
 import com.socialapp.post.client.PostRelationshipClient;
 import com.socialapp.post.dto.FanpageReviewReplyResponse;
@@ -65,9 +66,44 @@ public class PlaceLinkedPostService {
 
     // Setter injection keeps the existing constructors (and their callers) unchanged.
     private PlaceLinkedPostAccess access;
+    private PostAuthorDisplayNameClient authorDisplayNames;
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     void setAccess(PlaceLinkedPostAccess access) { this.access = access; }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setAuthorDisplayNames(PostAuthorDisplayNameClient authorDisplayNames) {
+        this.authorDisplayNames = authorDisplayNames;
+    }
+
+    Map<String, String> resolveDisplayNames(java.util.Collection<String> authorIds) {
+        if (authorDisplayNames == null || authorIds == null || authorIds.isEmpty()) {
+            return Map.of();
+        }
+        List<String> distinct = authorIds.stream()
+                .filter(id -> id != null && !id.isBlank())
+                .map(String::trim)
+                .distinct()
+                .toList();
+        if (distinct.isEmpty()) {
+            return Map.of();
+        }
+        try {
+            Map<String, String> fetched = authorDisplayNames.getDisplayNames(String.join(",", distinct));
+            if (fetched == null || fetched.isEmpty()) {
+                return Map.of();
+            }
+            var clean = new LinkedHashMap<String, String>();
+            for (var entry : fetched.entrySet()) {
+                if (entry.getKey() != null && entry.getValue() != null && !entry.getValue().isBlank()) {
+                    clean.put(entry.getKey(), entry.getValue().trim());
+                }
+            }
+            return clean;
+        } catch (RuntimeException ex) {
+            return Map.of();
+        }
+    }
 
     public JsonNode create(JsonNode body, String key) {
         String actor = CurrentUserContext.getUserId();
@@ -161,6 +197,20 @@ public class PlaceLinkedPostService {
         });
     }
 
+    /** Direct read without remote display-name lookup, safe to invoke inside a DB transaction. */
+    Optional<JsonNode> readWithoutDisplayNames(String id, String viewer) {
+        return posts.find(id).map(row -> {
+            boolean owner = row.get("author_id").equals(viewer);
+            String status = (String) row.get("publish_status");
+            if (!"PUBLISHED".equals(status)) {
+                if (!owner || "DELETED".equals(status)) fail(404, "RESOURCE_NOT_FOUND", "Post not found");
+                return mapper.valueToTree(ownerState(row));
+            }
+            PlaceLinkedPostAccess.Mode mode = access.resolve(row, viewer, null);
+            return projectPublished(id, row, viewer, null, mode, owner, Map.of());
+        });
+    }
+
     public Optional<JsonNode> read(String id, String viewer) {
         return read(id, viewer, null);
     }
@@ -177,7 +227,9 @@ public class PlaceLinkedPostService {
                 return mapper.valueToTree(ownerState(row));
             }
             PlaceLinkedPostAccess.Mode mode = access.resolve(row, viewer, actingFanpageId);
-            return projectPublished(id, row, viewer, actingFanpageId, mode, owner);
+            String authorId = (String) row.get("author_id");
+            Map<String, String> names = resolveDisplayNames(authorId == null ? List.of() : List.of(authorId));
+            return projectPublished(id, row, viewer, actingFanpageId, mode, owner, names);
         });
     }
 
@@ -187,6 +239,12 @@ public class PlaceLinkedPostService {
      */
     Optional<JsonNode> readInVerifiedContext(String id, String viewer, String actingFanpageId,
                                              java.util.function.Function<String, PostRelationshipClient.Relationship> lookup) {
+        return readInVerifiedContext(id, viewer, actingFanpageId, lookup, Map.of());
+    }
+
+    Optional<JsonNode> readInVerifiedContext(String id, String viewer, String actingFanpageId,
+                                             java.util.function.Function<String, PostRelationshipClient.Relationship> lookup,
+                                             Map<String, String> displayNames) {
         if (actingFanpageId != null) access.requireFanpageCaller(actingFanpageId, viewer);
         return posts.find(id).map(row -> {
             boolean owner = row.get("author_id").equals(viewer);
@@ -196,12 +254,12 @@ public class PlaceLinkedPostService {
                 return mapper.valueToTree(ownerState(row));
             }
             PlaceLinkedPostAccess.Mode mode = access.resolveInVerifiedContext(row, viewer, actingFanpageId != null, lookup);
-            return projectPublished(id, row, viewer, actingFanpageId, mode, owner);
+            return projectPublished(id, row, viewer, actingFanpageId, mode, owner, displayNames);
         });
     }
 
     private JsonNode projectPublished(String id, Map<String, Object> row, String viewer, String actingFanpageId,
-                                      PlaceLinkedPostAccess.Mode mode, boolean owner) {
+                                      PlaceLinkedPostAccess.Mode mode, boolean owner, Map<String, String> displayNames) {
         boolean fanpage = mode == PlaceLinkedPostAccess.Mode.FANPAGE;
         var result = new LinkedHashMap<String, Object>();
         result.put("postId", id);
@@ -213,7 +271,14 @@ public class PlaceLinkedPostService {
         result.put("editCount", row.get("effective_edits"));
         result.put("version", row.get("effective_version"));
         result.put("accessMode", "FULL");
-        result.put("author", Map.of("id", row.get("author_id")));
+        String authorId = (String) row.get("author_id");
+        var author = new LinkedHashMap<String, Object>();
+        author.put("id", authorId);
+        String displayName = (displayNames != null && authorId != null) ? displayNames.get(authorId) : null;
+        if (displayName != null && !displayName.isBlank()) {
+            author.put("displayName", displayName);
+        }
+        result.put("author", author);
         if (row.get("content") != null) result.put("content", row.get("content"));
         result.put("mediaUrls", posts.mediaUrls(id));
         boolean authenticated = viewer != null && !viewer.isBlank();

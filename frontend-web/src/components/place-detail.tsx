@@ -179,10 +179,13 @@ function renderPlacePostCard(
   }
 
   const canViewAuthor = post.permissions.canViewAuthor;
+  const rawAuthorFallback = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(post.author.id)
+    ? (isEn ? "Community member" : "Thành viên cộng đồng")
+    : post.author.id;
   const resolvedAuthorName =
     post.author.displayName?.trim() ||
     authorNames?.get(post.author.id)?.trim() ||
-    post.author.id;
+    rawAuthorFallback;
   const authorLabel = canViewAuthor
     ? resolvedAuthorName
     : isEn ? "Anonymous user" : "Người dùng ẩn danh";
@@ -823,6 +826,7 @@ export function PlaceDetail({
                 <SecureImage
                   src={coverUrl}
                   alt={place.name}
+                  allowAnonymous
                   className="h-full w-full object-cover"
                 />
               ) : (
@@ -881,19 +885,34 @@ export function PlaceDetail({
                   </span>
                 )}
                 {fanpageProfile?.officialVerified && (
-                  <Link
-                    href={`/pages/${encodeURIComponent(fanpageProfile.fanpageId)}`}
-                    data-testid="place-official-fanpage-pill"
-                    className="inline-flex items-center gap-1 rounded-full border px-3 py-0.5 text-xs font-medium no-underline hover:underline backdrop-blur-md"
-                    style={{
-                      borderColor: "var(--border-accent)",
-                      backgroundColor: "var(--accent-soft)",
-                      color: "var(--accent-ink)",
-                    }}
-                  >
-                    <BadgeCheck size={12} aria-hidden="true" />
-                    <span>{fanpageProfile.fanpageName ?? t("fanpage.officialFallbackName")}</span>
-                  </Link>
+                  authenticated ? (
+                    <Link
+                      href={`/pages/${encodeURIComponent(fanpageProfile.fanpageId)}`}
+                      data-testid="place-official-fanpage-pill"
+                      className="inline-flex items-center gap-1 rounded-full border px-3 py-0.5 text-xs font-medium no-underline hover:underline backdrop-blur-md"
+                      style={{
+                        borderColor: "var(--border-accent)",
+                        backgroundColor: "var(--accent-soft)",
+                        color: "var(--accent-ink)",
+                      }}
+                    >
+                      <BadgeCheck size={12} aria-hidden="true" />
+                      <span>{fanpageProfile.fanpageName ?? t("fanpage.officialFallbackName")}</span>
+                    </Link>
+                  ) : (
+                    <span
+                      data-testid="place-official-fanpage-pill"
+                      className="inline-flex items-center gap-1 rounded-full border px-3 py-0.5 text-xs font-medium backdrop-blur-md"
+                      style={{
+                        borderColor: "var(--border-accent)",
+                        backgroundColor: "var(--accent-soft)",
+                        color: "var(--accent-ink)",
+                      }}
+                    >
+                      <BadgeCheck size={12} aria-hidden="true" />
+                      <span>{fanpageProfile.fanpageName ?? t("fanpage.officialFallbackName")}</span>
+                    </span>
+                  )
                 )}
               </div>
             </div>

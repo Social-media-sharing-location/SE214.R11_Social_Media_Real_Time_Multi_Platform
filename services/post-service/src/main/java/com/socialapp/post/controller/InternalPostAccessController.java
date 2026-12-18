@@ -29,6 +29,11 @@ public class InternalPostAccessController {
         return postService.canReadMedia(mediaUrl, ownerId, viewerId);
     }
 
+    @GetMapping("/proposal-media-access")
+    public boolean proposalMediaAccess(@RequestParam String mediaId) {
+        return postService.isProposalImage(mediaId);
+    }
+
     /** Used once per file by the media-service legacy migration; returns the rows changed. */
     @org.springframework.web.bind.annotation.PostMapping("/media-references")
     public int rewriteMediaReference(@RequestParam String from, @RequestParam String to) {

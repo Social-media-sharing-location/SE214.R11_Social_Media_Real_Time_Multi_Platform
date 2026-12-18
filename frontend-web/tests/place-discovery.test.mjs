@@ -78,7 +78,7 @@ const DEFAULT_AMENITIES_RESPONSE = placeFilterContract.CANONICAL_AMENITY_OPTIONS
 
 const DEFAULT_AREAS_RESPONSE = [...placeFilterContract.CANONICAL_AREA_OPTIONS];
 
-function mountPlaceDiscovery({ responder, amenitiesResponder, areasResponder, locale = 'vi', session = null } = {}) {
+function mountPlaceDiscovery({ responder, amenitiesResponder, areasResponder, locale = 'vi', session = null, initialCategory } = {}) {
   const slots = [];
   const effects = [];
   const calls = [];
@@ -167,6 +167,7 @@ function mountPlaceDiscovery({ responder, amenitiesResponder, areasResponder, lo
     render() {
       cursor = 0;
       const tree = exports.PlaceDiscovery({
+        initialCategory,
         requestPlaces: async (path, options) => {
           calls.push({ path, options });
           return responder(path, options);
@@ -639,12 +640,16 @@ test('PlaceDiscovery renders cover image on cards for authenticated /api/media a
     { ...SAMPLE_PLACES[1], id: 'place-no-cover', coverImageUrl: null },
   ];
 
-  // Guest hides /api/media cover (no 401/broken skeleton) but renders public https cover.
+  // Guest renders /api/media cover via SecureImage(allowAnonymous) as well as public https cover.
   const guest = mountPlaceDiscovery({ responder: async () => pageOf(placesWithCovers) });
   guest.render();
   await tick();
   guest.render();
-  assert.equal(guest.byTestId('place-card-cover-place-cafe-high'), undefined);
+  const guestMediaCover = guest.byTestId('place-card-cover-place-cafe-high');
+  assert.ok(guestMediaCover);
+  const guestSecureImg = flatten(guestMediaCover).find(n => n.type === 'SecureImage');
+  assert.equal(guestSecureImg?.props?.src, '/api/media/cover-1/content/media.jpg');
+  assert.equal(guestSecureImg?.props?.allowAnonymous, true);
   const guestPublicCover = guest.byTestId('place-card-cover-place-public-cover');
   assert.ok(guestPublicCover);
   const guestImg = flatten(guestPublicCover).find(n => n.type === 'img');
@@ -704,4 +709,22 @@ test('F5, F7 & F8: hides /proposals CTA for guests, handles cover onError, sanit
   imgNode.props.onError();
   brokenCover.render();
   assert.equal(brokenCover.byTestId('place-card-cover-place-cafe-high'), undefined, 'broken public cover hides onError');
+});
+
+test('PlaceDiscovery applies valid initialCategory from route query and falls back to all for unknown values', async () => {
+  const cafe = mountPlaceDiscovery({
+    initialCategory: 'cafe',
+    responder: async () => pageOf(SAMPLE_PLACES),
+  });
+  await tick();
+  cafe.render();
+  assert.equal(cafe.calls[0]?.path, '/api/places?categoryId=cafe&page=0&size=12');
+
+  const invalid = mountPlaceDiscovery({
+    initialCategory: 'not-a-category',
+    responder: async () => pageOf(SAMPLE_PLACES),
+  });
+  await tick();
+  invalid.render();
+  assert.equal(invalid.calls[0]?.path, '/api/places?page=0&size=12');
 });

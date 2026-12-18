@@ -686,36 +686,47 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   if (!self.id) {
     return (
-      <main id="mainContent" className="empty-state" role="status">
-        {error ? (
-          <>
-            <p role="alert">{error}</p>
-            <Button
-              data-testid="shell-retry-btn"
-              aria-busy={isRetryingBoot}
-              onClick={() => void runAction("retry", refreshData)}
-              disabled={isRetryingBoot}
-            >
-              {isRetryingBoot && <Loader2 size={14} className="animate-spin" aria-hidden="true" />}
-              <span>{retryLabel}</span>
-            </Button>
-          </>
-        ) : (
-          <div className="w-full max-w-md flex flex-col gap-3" aria-busy="true">
-            <span className="sr-only">{t("shell.sessionLoading")}</span>
-            <div className="h-4 w-40 mx-auto rounded-full animate-pulse motion-reduce:animate-none" style={{ backgroundColor: "var(--surface-tray)" }} aria-hidden="true" />
-            <div className="h-20 w-full rounded-xl animate-pulse motion-reduce:animate-none" style={{ backgroundColor: "var(--surface-subtle)" }} aria-hidden="true" />
-          </div>
-        )}
-        <Button variant="ghost" onClick={() => void runAction("logout", logout)} disabled={!!pending}>
-          {t("shell.signOut")}
-        </Button>
+      <main
+        id="mainContent"
+        className="min-h-[100dvh] w-full flex flex-col items-center justify-center px-4 py-12"
+        role="status"
+        style={{ backgroundColor: "var(--surface-canvas)" }}
+      >
+        <div
+          className="w-full max-w-md rounded-2xl border p-6 flex flex-col gap-4 items-center text-center"
+          style={{ backgroundColor: "var(--surface-card)", borderColor: "var(--border-subtle)" }}
+        >
+          {error ? (
+            <>
+              <p role="alert" className="m-0 text-sm" style={{ color: "var(--text-main)" }}>{error}</p>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <Button
+                  data-testid="shell-retry-btn"
+                  aria-busy={isRetryingBoot}
+                  onClick={() => void runAction("retry", refreshData)}
+                  disabled={isRetryingBoot}
+                >
+                  {isRetryingBoot && <Loader2 size={14} className="animate-spin" aria-hidden="true" />}
+                  <span>{retryLabel}</span>
+                </Button>
+                <Button variant="ghost" onClick={() => void runAction("logout", logout)} disabled={!!pending}>
+                  {t("shell.signOut")}
+                </Button>
+              </div>
+            </>
+          ) : (
+            <div className="w-full flex flex-col gap-3" aria-busy="true">
+              <span className="sr-only">{t("shell.sessionLoading")}</span>
+              <div className="h-4 w-40 mx-auto rounded-full animate-pulse motion-reduce:animate-none" style={{ backgroundColor: "var(--surface-tray)" }} aria-hidden="true" />
+              <div className="h-20 w-full rounded-xl animate-pulse motion-reduce:animate-none" style={{ backgroundColor: "var(--surface-subtle)" }} aria-hidden="true" />
+            </div>
+          )}
+        </div>
       </main>
     );
   }
 
   const isFeedRoute = pathname === "/";
-  const isPagesRoute = section === "pages";
 
   return (
     <SpatialFocusContext.Provider value={spatialFocus}>
@@ -1303,12 +1314,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               isFeedRoute && mobileShowMap ? "hidden lg:flex" : "flex"
             } ${pathname.startsWith("/post/") ? "max-w-[680px] mx-auto" : !isFeedRoute ? "max-w-5xl mx-auto" : ""}`}
           >
-          {!isPagesRoute && loading && !isFeedRoute && (
-            <p role="status" className="text-xs px-3 py-2 rounded-full inline-flex self-start" style={{ backgroundColor: "var(--surface-subtle)", color: "var(--text-sub)" }}>
-              {t("feed.loading")}
-            </p>
-          )}
-          {!isPagesRoute && error && (
+          {isFeedRoute && error && (
             <div
               role="alert"
               data-testid="shell-boot-error-banner"
