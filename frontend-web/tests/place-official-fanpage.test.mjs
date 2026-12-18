@@ -123,8 +123,20 @@ test('PlaceOfficialFanpageSection enforces Tailwind-only styling, badge/link, it
   assert.ok(guestText.includes(i18n.translate('en', 'place.officialFanpageBadge')));
   assert.ok(guestText.includes('65,000 VND'), 'Null currency defaults to VND');
   assert.ok(guestText.includes('55,000 VND'), 'Blank currency defaults to VND');
-  const pageLink = guestNodes.find(n => n.type === 'a' && n.props?.href === '/pages/pg-1');
-  assert.ok(pageLink, 'Renders link to /pages/{fanpageId}');
+  const guestBadge = guestNodes.find(n => n.props?.['data-testid'] === 'place-fanpage-profile-badge');
+  assert.ok(guestBadge, 'Guest renders non-navigating badge instead of bouncing to /login');
+  assert.ok(textOf(guestBadge).includes('Roastery Official'));
+  assert.equal(guestNodes.find(n => n.type === 'a' && n.props?.href === '/pages/pg-1'), undefined);
+
+  harness.reset();
+  const authedTree = mod.PlaceOfficialFanpageSection({
+    profile: sampleProfile,
+    authenticated: true,
+    locale: 'en',
+  });
+  const authedNodes = flatten(authedTree);
+  const pageLink = authedNodes.find(n => n.type === 'a' && n.props?.href === '/pages/pg-1');
+  assert.ok(pageLink, 'Authenticated viewer renders link to /pages/{fanpageId}');
   assert.ok(textOf(pageLink).includes('Roastery Official'));
 
   const guestMediaSrcs = guestNodes

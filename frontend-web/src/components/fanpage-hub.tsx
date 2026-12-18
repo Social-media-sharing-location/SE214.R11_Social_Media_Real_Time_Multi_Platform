@@ -326,13 +326,7 @@ export function FanpageHub() {
               className={loading ? "animate-spin" : ""}
               aria-hidden="true"
             />
-            <span>
-              {loading
-                ? locale === "en"
-                  ? "Retrying…"
-                  : "Đang thử lại…"
-                : t("shell.retry")}
-            </span>
+            <span>{t("shell.retry")}</span>
           </Button>
         </div>
       )}

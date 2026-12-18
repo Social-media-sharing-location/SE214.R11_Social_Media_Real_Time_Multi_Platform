@@ -11,7 +11,10 @@ type AccessSnapshot = {
   accountId: string;
   authorized: boolean;
   error: string;
+  transient?: boolean;
 };
+
+const TRANSIENT_RETRY_DELAYS_MS = [2_000, 5_000] as const;
 
 type InflightAccess = {
   version: number;
@@ -86,6 +89,11 @@ function getOrStartAccessRequest(version: number, accountId: string): InflightAc
       if (controller?.signal.aborted || isAbortError(cause) || version !== api.getVersion()) {
         return null;
       }
+      const status =
+        typeof cause === "object" && cause !== null && "status" in cause
+          ? Number((cause as { status?: unknown }).status)
+          : 0;
+      const isPermanentDenial = status === 401 || status === 403;
       const next: AccessSnapshot = {
         version,
         accountId,
@@ -94,8 +102,11 @@ function getOrStartAccessRequest(version: number, accountId: string): InflightAc
           cause instanceof Error
             ? cause.message
             : "Unable to read authenticated roles.",
+        transient: !isPermanentDenial,
       };
-      cachedAccess = next;
+      if (isPermanentDenial) {
+        cachedAccess = next;
+      }
       return next;
     })
     .finally(() => {
@@ -117,7 +128,8 @@ export function hasSystemAdminRole(roles: unknown): boolean {
 
 export function useSystemAdminAccess() {
   const version = useSyncExternalStore(subscribe, snapshot, () => -1);
-  const [attempt, setAttempt] = useState(0);
+  const [attemptState, setAttemptState] = useState({ version, count: 0 });
+  const attempt = attemptState.version === version ? attemptState.count : 0;
   const [result, setResult] = useState({
     version: -1,
     attempt: -1,
@@ -155,6 +167,9 @@ export function useSystemAdminAccess() {
     }
 
     let active = true;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleTimer = typeof setTimeout === "function" ? setTimeout : null;
+    const cancelTimer = typeof clearTimeout === "function" ? clearTimeout : null;
     const entry = getOrStartAccessRequest(version, accountId);
 
     void entry.promise.then((resolved) => {
@@ -165,10 +180,30 @@ export function useSystemAdminAccess() {
         authorized: resolved.authorized,
         error: resolved.error,
       });
+      if (
+        scheduleTimer &&
+        resolved.error &&
+        resolved.transient &&
+        attempt < TRANSIENT_RETRY_DELAYS_MS.length
+      ) {
+        retryTimer = scheduleTimer(() => {
+          retryTimer = null;
+          if (active && version === api.getVersion() && api.getSession()?.accountId === accountId) {
+            setAttemptState((prev) => ({
+              version,
+              count: (prev.version === version ? prev.count : 0) + 1,
+            }));
+          }
+        }, TRANSIENT_RETRY_DELAYS_MS[attempt]);
+      }
     });
 
     return () => {
       active = false;
+      if (retryTimer !== null && cancelTimer) {
+        cancelTimer(retryTimer);
+        retryTimer = null;
+      }
       entry.consumers = Math.max(0, entry.consumers - 1);
       if (entry.consumers === 0) {
         entry.controller?.abort();
@@ -192,7 +227,10 @@ export function useSystemAdminAccess() {
       if (cachedAccess && cachedAccess.version === version) {
         cachedAccess = null;
       }
-      setAttempt((value) => value + 1);
+      setAttemptState((prev) => ({
+        version,
+        count: (prev.version === version ? prev.count : 0) + 1,
+      }));
     },
   };
 }

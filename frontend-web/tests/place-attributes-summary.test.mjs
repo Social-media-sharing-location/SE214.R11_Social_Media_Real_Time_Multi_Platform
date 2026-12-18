@@ -315,7 +315,7 @@ test('empty classified payload renders data-attributes-empty="true" without expa
   const root = nodes.find(n => n.props?.['data-testid'] === 'place-attributes-summary');
   assert.equal(root?.props?.['data-attributes-empty'], 'true');
   assert.equal(nodes.some(n => n.props?.['data-testid'] === 'place-attributes-expand-btn'), false);
-  assert.match(h.allText(), />50% positive or negative threshold/);
+  assert.match(h.allText(), /Not enough review data yet/);
 });
 
 test('Review Focus #3 & #5: rejects mismatched placeId, resets expanded on place change, discards stale/epoch responses, and refreshes on revision', async () => {

@@ -82,14 +82,23 @@ public class PostAudienceService {
         int from = (int) Math.min(request.getOffset(), visible.size());
         int to = Math.min(from + size, visible.size());
         var anonymousReviewIds = new ArrayList<String>();
+        var fullAuthorIds = new ArrayList<String>();
         for (int i = from; i < to; i++) {
             if (modes.get(i) == PlaceLinkedPostAccess.Mode.ANONYMOUS) {
                 anonymousReviewIds.add((String) visible.get(i).get("id"));
+            } else {
+                Object authorId = visible.get(i).get("author_id");
+                if (authorId instanceof String s && !s.isBlank()) {
+                    fullAuthorIds.add(s);
+                }
             }
         }
         var repliesByReview = anonymousReviewIds.isEmpty()
                 ? Map.<String, java.util.List<com.socialapp.post.dto.FanpageReviewReplyResponse>>of()
                 : posts.fanpageRepliesByReviewIds(anonymousReviewIds);
+        var displayNames = fullAuthorIds.isEmpty()
+                ? Map.<String, String>of()
+                : posts.resolveDisplayNames(fullAuthorIds);
         var items = new ArrayList<JsonNode>();
         for (int i = from; i < to; i++) {
             var row = visible.get(i);
@@ -99,7 +108,7 @@ public class PostAudienceService {
                 continue;
             }
             try {
-                posts.readInVerifiedContext((String) row.get("id"), viewer, actingFanpageId, lookup).ifPresent(items::add);
+                posts.readInVerifiedContext((String) row.get("id"), viewer, actingFanpageId, lookup, displayNames).ifPresent(items::add);
             } catch (PostPayloadFailure gone) {
                 if (gone.status() != 404) throw gone; // removed or blocked meanwhile
             }
@@ -201,7 +210,7 @@ public class PostAudienceService {
             // on the author's profile and by direct link, but it is not added to the feeds of existing followers.
             audience.upgradeVisibility(id, target, clock.instant());
         }
-        JsonNode result = posts.read(id, actor).orElseThrow(PlaceLinkedPostAccess::notFound);
+        JsonNode result = posts.readWithoutDisplayNames(id, actor).orElseThrow(PlaceLinkedPostAccess::notFound);
         idempotency.remember(actor, OPERATION, key, hash, result.toString());
         return result;
     }

@@ -32,12 +32,30 @@ test('reads recover from gateway 502, 503 and 504 without treating HTML as data'
   assert.ok(calls.every(call => call.method === 'GET'));
 });
 
-test('application and rate limit errors remain visible without retries', async t => {
-  for (const status of [400, 401, 403, 404, 429, 500]) {
+test('application errors remain visible without retries', async t => {
+  for (const status of [400, 401, 403, 404, 500]) {
     const { client, calls } = await fixture(t, () => ({ status, body: { success: false, message: 'real error' } }));
     await assert.rejects(client.request('/api/areas', { anonymous: true }), error => error instanceof ApiError && error.status === status);
     assert.equal(calls.length, 1);
   }
+});
+
+test('GET requests auto-retry transient 429 rate limits and recover silently while POST never replays', async t => {
+  let hits = 0;
+  const { client, calls } = await fixture(t, () => {
+    hits++;
+    if (hits === 1) return { status: 429, body: { success: false, message: 'Too many requests' } };
+    return { body: { success: true, data: ['recovered'] } };
+  }, { maxStartupWaitMs: 3_000 });
+  assert.deepEqual(await client.request('/api/areas', { anonymous: true }), ['recovered']);
+  assert.equal(calls.length, 2);
+
+  const postFix = await fixture(t, () => ({ status: 429, body: { success: false, message: 'Too many requests' } }));
+  await assert.rejects(
+    postFix.client.request('/api/posts', { method: 'POST', body: { content: 'once' } }),
+    error => error instanceof ApiError && error.status === 429,
+  );
+  assert.equal(postFix.calls.length, 1);
 });
 
 test('writes are never replayed when a proxy returns 502', async t => {

@@ -209,7 +209,19 @@ public class MediaService {
                     org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,
                     "Media access could not be verified");
         }
-        if (!allowed) throw notFound();
+        if (allowed) return;
+        if (!effectiveViewer.isEmpty() && com.socialapp.common.security.CurrentUserContext.hasAdminRole()) {
+            boolean proposalImage;
+            try {
+                proposalImage = postAccess.isProposalImage(file.getId());
+            } catch (RuntimeException ex) {
+                throw new com.socialapp.common.exception.ApiException(
+                        org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,
+                        "Media access could not be verified");
+            }
+            if (proposalImage) return;
+        }
+        throw notFound();
     }
 
     private MediaFile findOrThrow(String id) {

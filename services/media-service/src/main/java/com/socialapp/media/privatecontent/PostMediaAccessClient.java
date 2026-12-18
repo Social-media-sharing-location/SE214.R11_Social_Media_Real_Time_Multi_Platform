@@ -5,4 +5,7 @@ import org.springframework.web.bind.annotation.*;
 public interface PostMediaAccessClient {
     @GetMapping("/internal/posts/media-access")
     boolean canRead(@RequestParam("mediaUrl") String url,@RequestParam("ownerId") String ownerId,@RequestParam("viewerId") String viewerId);
+
+    @GetMapping("/internal/posts/proposal-media-access")
+    boolean isProposalImage(@RequestParam("mediaId") String mediaId);
 }

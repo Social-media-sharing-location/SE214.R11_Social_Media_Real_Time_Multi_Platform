@@ -20,6 +20,8 @@ async def block_maps(browser):
         "Network.setBlockedURLs",
         {
             "urls": [
+                "*://*.tile.openstreetmap.fr/*",
+                "*://*.tile.openstreetmap.org/*",
                 "*://*.basemaps.cartocdn.com/*",
                 "*://maps.googleapis.com/*",
                 "*://maps.gstatic.com/*",

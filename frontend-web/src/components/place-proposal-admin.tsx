@@ -90,6 +90,7 @@ export function AdminProposalReview({ version }: { version: number }) {
   const [mediaItems, setMediaItems] = useState<ProposalMediaMetadata[]>([]);
   const [mediaError, setMediaError] = useState("");
   const [location, setLocation] = useState({ address: "", latitude: "", longitude: "" });
+  const [rejectionReason, setRejectionReason] = useState("");
   const [busy, setBusy] = useState(true);
   const [unresolved, setUnresolved] = useState(false);
   const [error, setError] = useState("");
@@ -98,9 +99,11 @@ export function AdminProposalReview({ version }: { version: number }) {
   const alive = useRef(true);
   const selected = useRef<ProposalView | null>(null);
   const latestLocation = useRef(location);
+  const latestReason = useRef("");
   const uncertainId = useRef<string | null>(null);
   const mediaRequestSeq = useRef(0);
   const approvalIntent = useRef<{ signature: string; key: string } | null>(null);
+  const rejectionIntent = useRef<{ signature: string; key: string } | null>(null);
   const current = () => alive.current && api.getVersion() === version;
 
   useEffect(() => {
@@ -170,10 +173,12 @@ export function AdminProposalReview({ version }: { version: number }) {
     }
     if (data.status === "APPROVED") {
       approvalIntent.current = null;
+      rejectionIntent.current = null;
       setItems(values => values.filter(item => item.id !== data.id));
       setNotice(`APPROVED · Place ID: ${data.placeId}`);
     } else if (data.status === "REJECTED") {
       approvalIntent.current = null;
+      rejectionIntent.current = null;
       setItems(values => values.filter(item => item.id !== data.id));
       setNotice("REJECTED confirmed.");
     }
@@ -185,6 +190,9 @@ export function AdminProposalReview({ version }: { version: number }) {
     pending.current = true; setBusy(true); setError(""); setNotice("");
     mediaRequestSeq.current++;
     approvalIntent.current = null;
+    rejectionIntent.current = null;
+    latestReason.current = "";
+    setRejectionReason("");
     selected.current = null; setProposal(null); setMediaItems([]); setMediaError(""); setProposalId(trimmed);
     try {
       const data = await read(trimmed);
@@ -208,7 +216,7 @@ export function AdminProposalReview({ version }: { version: number }) {
       uncertainId.current = null;
       setUnresolved(false);
       setError("");
-      if (data.status === "PENDING") setNotice("PENDING confirmed. Check the address and coordinates and explicitly approve to retry.");
+      if (data.status === "PENDING") setNotice("PENDING confirmed. Review the proposal details and submit your decision to retry.");
     } catch (cause) {
       if (current()) setError(`Decision unresolved. Read the same ID before retrying. ${cause instanceof Error ? cause.message : "Read failed."}`);
     }
@@ -290,6 +298,77 @@ export function AdminProposalReview({ version }: { version: number }) {
     setLocation(latestLocation.current);
   }
 
+  function editReason(value: string) {
+    if (!current() || pending.current || uncertainId.current) return;
+    latestReason.current = value;
+    setRejectionReason(value);
+  }
+
+  async function rejectProposal() {
+    if (!current() || pending.current) return;
+    if (uncertainId.current) {
+      pending.current = true; setBusy(true);
+      try { await reconcile(uncertainId.current); }
+      finally { if (current()) { pending.current = false; setBusy(false); } }
+      return;
+    }
+    const data = selected.current;
+    if (!data || data.status !== "PENDING") return;
+    const trimmedReason = latestReason.current.trim();
+    setError(""); setNotice("");
+    if (!trimmedReason) {
+      setError(
+        isEn
+          ? "Enter a rejection reason before rejecting this proposal."
+          : "Vui lòng nhập lý do trước khi từ chối đề xuất này.",
+      );
+      return;
+    }
+    const signature = JSON.stringify([data.id, trimmedReason]);
+    if (rejectionIntent.current?.signature !== signature) {
+      rejectionIntent.current = { signature, key: window.crypto.randomUUID() };
+    }
+    const idempotencyKey = rejectionIntent.current.key;
+    pending.current = true; setBusy(true);
+    try {
+      const rawResult = await api.request<unknown>(pathFor(data.id) + "/decision", {
+        method: "POST",
+        headers: { "Idempotency-Key": idempotencyKey },
+        body: { decision: "REJECT", reason: trimmedReason },
+      });
+      const result = parseProposalView(rawResult);
+      if (!result || result.id !== data.id || result.status !== "REJECTED") {
+        throw new Error("Invalid rejection response.");
+      }
+      if (current()) show(result);
+    } catch (cause) {
+      if (!current()) return;
+      if (cause instanceof ApiError && cause.status >= 400 && cause.status < 500 && cause.status !== 409) {
+        setError(cause.message);
+      } else {
+        uncertainId.current = data.id; setUnresolved(true);
+        await reconcile(data.id);
+      }
+    } finally {
+      if (current()) { pending.current = false; setBusy(false); }
+    }
+  }
+
+  const fieldLabel = (field: string): string => {
+    const labels: Record<string, [string, string]> = {
+      id: ["Mã đề xuất", "Proposal ID"],
+      name: ["Tên địa điểm", "Place name"],
+      primaryCategoryId: ["Danh mục chính", "Primary category"],
+      address: ["Địa chỉ", "Address"],
+      latitude: ["Vĩ độ", "Latitude"],
+      longitude: ["Kinh độ", "Longitude"],
+      status: ["Trạng thái", "Status"],
+      placeId: ["Mã địa điểm", "Place ID"],
+    };
+    const pair = labels[field];
+    return pair ? (isEn ? pair[1] : pair[0]) : field;
+  };
+
   return <section className="bento-shell mx-auto w-full max-w-5xl" aria-labelledby="admin-proposal-heading">
     <div className="bento-core flex flex-col gap-6 p-5 sm:p-6">
       <header className="flex flex-col gap-2.5 border-b border-border pb-4">
@@ -306,8 +385,8 @@ export function AdminProposalReview({ version }: { version: number }) {
         </div>
         <p className="text-xs leading-relaxed text-muted-foreground">
           {isEn
-            ? "Pending queue and detail use the SE214-22 API; approval follows the OpenAPI PB-02 contract (backend decision endpoint tracked in SE214-25)."
-            : "Hàng chờ và chi tiết sử dụng API SE214-22; phê duyệt tuân thủ hợp đồng OpenAPI PB-02."}
+            ? "Review submitted photos, address, and coordinates before approving or rejecting a place proposal."
+            : "Kiểm tra ảnh minh họa, địa chỉ và tọa độ trước khi phê duyệt hoặc từ chối đề xuất địa điểm."}
         </p>
       </header>
       {busy && (
@@ -387,7 +466,7 @@ export function AdminProposalReview({ version }: { version: number }) {
                   placeId: proposal.placeId ?? "None",
                 }).map(([field, value]) => (
                   <div key={field} className="min-w-0 space-y-0.5 rounded-xl bg-secondary/40 px-3 py-2">
-                    <dt className="text-xs font-semibold text-muted-foreground">{field}</dt>
+                    <dt className="text-xs font-semibold text-muted-foreground">{fieldLabel(field)}</dt>
                     <dd
                       data-field={field}
                       className={
@@ -435,19 +514,58 @@ export function AdminProposalReview({ version }: { version: number }) {
                     ))}
                   </>
                 )}
-                <Button
-                  type="submit"
-                  className="rounded-full px-5 font-semibold disabled:opacity-50"
-                  style={{ backgroundColor: "var(--accent)", color: "var(--accent-fg)" }}
-                  data-action="approve-proposal"
-                  disabled={busy || proposal.status !== "PENDING"}
-                >
-                  {busy
-                    ? (isEn ? "Checking…" : "Đang kiểm tra…")
-                    : unresolved
-                      ? (isEn ? "Read decision result" : "Đọc kết quả duyệt")
-                      : (isEn ? "Approve verified location" : "Phê duyệt vị trí đã xác minh")}
-                </Button>
+                <div className="flex flex-wrap items-center gap-3">
+                  <Button
+                    type="submit"
+                    className="rounded-full px-5 font-semibold disabled:opacity-50"
+                    style={{ backgroundColor: "var(--accent)", color: "var(--accent-fg)" }}
+                    data-action="approve-proposal"
+                    disabled={busy || proposal.status !== "PENDING"}
+                  >
+                    {busy
+                      ? (isEn ? "Checking…" : "Đang kiểm tra…")
+                      : unresolved
+                        ? (isEn ? "Read decision result" : "Đọc kết quả duyệt")
+                        : (isEn ? "Approve verified location" : "Phê duyệt vị trí đã xác minh")}
+                  </Button>
+                </div>
+                {proposal.status === "PENDING" && (
+                  <div className="space-y-2.5 pt-3 border-t border-border">
+                    <div className="flex flex-col gap-1.5">
+                      <label htmlFor="admin-rejection-reason" className="!my-0 !block !font-medium">
+                        {isEn ? "Rejection reason" : "Lý do từ chối"}
+                      </label>
+                      <textarea
+                        id="admin-rejection-reason"
+                        name="rejectionReason"
+                        rows={2}
+                        value={rejectionReason}
+                        onChange={event => editReason(event.target.value)}
+                        disabled={busy || unresolved}
+                        placeholder={
+                          isEn
+                            ? "Explain why this proposal cannot be approved…"
+                            : "Nhập lý do nếu từ chối đề xuất này…"
+                        }
+                        className="w-full rounded-xl border border-border bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/30"
+                      />
+                    </div>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      data-action="reject-proposal"
+                      disabled={busy || proposal.status !== "PENDING"}
+                      onClick={() => void rejectProposal()}
+                      className="rounded-full px-5 font-semibold border-destructive/40 text-destructive hover:bg-destructive/10 disabled:opacity-50"
+                    >
+                      {busy
+                        ? (isEn ? "Checking…" : "Đang kiểm tra…")
+                        : unresolved
+                          ? (isEn ? "Read decision result" : "Đọc kết quả duyệt")
+                          : (isEn ? "Reject proposal" : "Từ chối đề xuất")}
+                    </Button>
+                  </div>
+                )}
               </form>
             </article>
           )}
@@ -455,8 +573,8 @@ export function AdminProposalReview({ version }: { version: number }) {
           {unresolved && (
             <p role="status" className="rounded-xl border border-border bg-secondary/50 px-3.5 py-2.5 text-sm text-muted-foreground">
               {isEn
-                ? "Decision unresolved. Location fields are locked until this proposal ID is read successfully."
-                : "Kết quả duyệt chưa xác định. Trường vị trí tạm khóa cho đến khi đọc lại thành công."}
+                ? "Decision unresolved. Editing is temporarily locked until this proposal ID is read successfully."
+                : "Kết quả duyệt chưa xác định. Tạm khóa chỉnh sửa cho đến khi đọc lại đề xuất thành công."}
             </p>
           )}
           {notice && <p role="status" className="rounded-xl border border-border bg-secondary/50 px-3.5 py-2.5 text-sm font-medium">{notice}</p>}

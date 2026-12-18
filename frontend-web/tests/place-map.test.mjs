@@ -176,10 +176,11 @@ test('AT-42 & AT-46: renders Leaflet CartoDB Voyager map with non-draggable edit
   assert.doesNotMatch(statuses.at(-1).message, /Google Maps|chưa được cấu hình/i);
   assert.equal(h.tileLayers.length, 1);
   assert.equal(h.tileLayers[0].url, CARTO_VOYAGER_TILE_URL);
+  assert.doesNotMatch(h.tileLayers[0].url, /cartocdn\.com/i);
   assert.equal(h.tileLayers[0].options.subdomains, CARTO_VOYAGER_SUBDOMAINS);
   assert.equal(h.tileLayers[0].options.maxZoom, CARTO_VOYAGER_MAX_ZOOM);
   assert.match(h.tileLayers[0].options.attribution, /OpenStreetMap/);
-  assert.match(h.tileLayers[0].options.attribution, /CARTO/);
+  assert.match(h.tileLayers[0].options.attribution, /Humanitarian OpenStreetMap Team/);
 
   assert.deepEqual(h.maps[0].center, [POINT_A.latitude, POINT_A.longitude]);
   assert.deepEqual(h.markers[0].latlng, [POINT_A.latitude, POINT_A.longitude]);

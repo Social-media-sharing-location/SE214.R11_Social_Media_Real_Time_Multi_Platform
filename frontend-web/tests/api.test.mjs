@@ -563,3 +563,65 @@ test('backend-fixture GET /api/places/{id}/attributes enforces D-02 deduplicatio
   const missing = await call('/api/places/non-existent-place/attributes');
   assert.equal(missing.status, 404);
 });
+
+test('deduped /api/auth/me recovers from 401 refresh without deadlock and shares in-flight reads', async t => {
+  let meCalls = 0;
+  const { client, calls } = await fixture(t, c => {
+    if (c.path === '/api/auth/me') {
+      meCalls++;
+      if (c.authorization === 'Bearer expired') return { status: 401, body: { success: false, message: 'expired' } };
+      return { body: { success: true, data: { id: 'u-1', roles: ['USER'] } } };
+    }
+    if (c.path === '/api/auth/refresh') {
+      return { body: { success: true, data: { accessToken: 'fresh', refreshToken: 'r-2' } } };
+    }
+    return { body: { success: true, data: null } };
+  });
+  client.setSession({ accountId: 'u-1', email: 'u1@example.test', accessToken: 'expired', refreshToken: 'r-1' });
+  const [first, second] = await Promise.all([
+    client.request('/api/auth/me'),
+    client.request('/api/auth/me'),
+  ]);
+  assert.deepEqual(first, { id: 'u-1', roles: ['USER'] });
+  assert.deepEqual(second, { id: 'u-1', roles: ['USER'] });
+  assert.equal(meCalls, 2, 'one expired call + one retried call after refresh, shared across concurrent callers');
+  assert.equal(calls.filter(c => c.path === '/api/auth/refresh').length, 1);
+});
+
+test('anonymous requestBlob loads public place cover media without Authorization header', async t => {
+  const seenAuth = [];
+  const { client } = await fixture(t, c => {
+    seenAuth.push(c.authorization);
+    return { status: 200, headers: { 'Content-Type': 'image/jpeg' }, raw: 'fake-jpg' };
+  });
+  const blob = await client.requestBlob('/api/media/cover-1/content/media.jpg', { anonymous: true });
+  assert.equal(blob.type, 'image/jpeg');
+  assert.deepEqual(seenAuth, [undefined]);
+});
+
+test('deduped /api/auth/me shares one HTTP request across callers with and without AbortSignal', async t => {
+  let meCalls = 0;
+  let releaseResponse;
+  const gate = new Promise(resolve => { releaseResponse = resolve; });
+  const { client } = await fixture(t, async c => {
+    if (c.path === '/api/auth/me') {
+      meCalls++;
+      await gate;
+      return { body: { success: true, data: { id: 'u-1', roles: ['ADMIN'] } } };
+    }
+    return { body: { success: true, data: null } };
+  });
+  client.setSession({ accountId: 'u-1', email: 'admin@example.test', accessToken: 'tok-1', refreshToken: 'r-1' });
+
+  const abortController = new AbortController();
+  const withoutSignal = client.request('/api/auth/me');
+  const withSignal = client.request('/api/auth/me', { signal: abortController.signal });
+
+  abortController.abort(new DOMException('Aborted', 'AbortError'));
+  await assert.rejects(withSignal, { name: 'AbortError' });
+
+  releaseResponse();
+  const result = await withoutSignal;
+  assert.deepEqual(result, { id: 'u-1', roles: ['ADMIN'] });
+  assert.equal(meCalls, 1, 'callers with and without AbortSignal share a single HTTP request');
+});

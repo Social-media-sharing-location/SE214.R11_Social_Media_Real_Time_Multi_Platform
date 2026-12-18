@@ -24,38 +24,31 @@ export function clearInflightMedia(nextEpoch = api.getVersion()): void {
   trackedEpoch = nextEpoch;
 }
 
-function acquireProtectedBlob(path: string, epoch: number): { promise: Promise<Blob>; release: () => void } {
+function acquireProtectedBlob(
+  path: string,
+  epoch: number,
+  allowAnonymous = false,
+): { promise: Promise<Blob>; release: () => void } {
   if (trackedEpoch !== epoch) {
     clearInflightMedia(epoch);
   }
 
-  let entry = inflightBlobs.get(path);
+  const cacheKey = `${allowAnonymous ? "anon:" : "auth:"}${path}`;
+  let entry = inflightBlobs.get(cacheKey);
   if (!entry) {
     const controller = new AbortController();
     const { signal } = controller;
     const promise = (async () => {
       try {
-        return await api.requestBlob(path, { signal });
-      } catch (error) {
-        const status =
-          typeof error === "object" && error && "status" in error
-            ? (error as { status?: number }).status
-            : 0;
-        if (status === 429 && !signal.aborted && api.getVersion() === epoch) {
-          await new Promise((resolve) => setTimeout(resolve, 450));
-          if (!signal.aborted && api.getVersion() === epoch) {
-            return await api.requestBlob(path, { signal });
-          }
-        }
-        throw error;
+        return await api.requestBlob(path, { signal, anonymous: allowAnonymous && !api.getSession() });
       } finally {
-        if (inflightBlobs.get(path)?.controller === controller) {
-          inflightBlobs.delete(path);
+        if (inflightBlobs.get(cacheKey)?.controller === controller) {
+          inflightBlobs.delete(cacheKey);
         }
       }
     })();
     entry = { promise, controller, consumers: 0 };
-    inflightBlobs.set(path, entry);
+    inflightBlobs.set(cacheKey, entry);
   }
 
   entry.consumers += 1;
@@ -67,22 +60,22 @@ function acquireProtectedBlob(path: string, epoch: number): { promise: Promise<B
       if (released) return;
       released = true;
       currentEntry.consumers -= 1;
-      if (currentEntry.consumers <= 0 && inflightBlobs.get(path) === currentEntry) {
+      if (currentEntry.consumers <= 0 && inflightBlobs.get(cacheKey) === currentEntry) {
         currentEntry.controller.abort();
-        inflightBlobs.delete(path);
+        inflightBlobs.delete(cacheKey);
       }
     },
   };
 }
 
-function useMediaSource(path: string): { url?: string; error?: string } {
+function useMediaSource(path: string, allowAnonymous = false): { url?: string; error?: string } {
   const epoch = useSyncExternalStore(subscribeSession, sessionVersion, serverVersion);
   const [source, setSource] = useState<Source | null>(null);
   const protectedMedia = path.startsWith("/api/media/");
   useEffect(() => {
-    if (!protectedMedia || !api.getSession()) return;
+    if (!protectedMedia || (!allowAnonymous && !api.getSession())) return;
     let active = true, objectUrl: string | undefined;
-    const request = acquireProtectedBlob(path, epoch);
+    const request = acquireProtectedBlob(path, epoch, allowAnonymous);
     const dispose = () => {
       active = false;
       request.release();
@@ -104,14 +97,21 @@ function useMediaSource(path: string): { url?: string; error?: string } {
       }
     });
     return () => { unsubscribe(); dispose(); };
-  }, [path, epoch, protectedMedia]);
+  }, [path, epoch, protectedMedia, allowAnonymous]);
   if (!protectedMedia) return { url: path };
   // Guard the render too: effects may not have cleaned up yet after a URL/account change.
   return source?.path === path && source.epoch === epoch && epoch === api.getVersion() ? source : {};
 }
 
-export function SecureImage({ src, alt, className, style, ...props }: Omit<ComponentProps<"img">, "src"> & { src: string }) {
-  const source = useMediaSource(src);
+export function SecureImage({
+  src,
+  alt,
+  className,
+  style,
+  allowAnonymous = false,
+  ...props
+}: Omit<ComponentProps<"img">, "src"> & { src: string; allowAnonymous?: boolean }) {
+  const source = useMediaSource(src, allowAnonymous);
   return <>
     <img
       {...props}

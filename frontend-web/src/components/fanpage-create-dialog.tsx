@@ -374,7 +374,7 @@ export function FanpageCreateDialog({
           </DialogTitle>
           <DialogDescription style={{ color: "var(--text-sub)" }}>
             {isEn
-              ? "Provide branch details, opening hours, and required venue/menu (or catalog) photos per BR-15. Your Fanpage will be sent for Admin verification before receiving the Official badge."
+              ? "Provide branch details, opening hours, and required venue/menu (or catalog) photos. Your Fanpage will be sent for Admin verification before receiving the Official badge."
               : "Cung cấp đầy đủ thông tin quán, giờ mở cửa và ảnh không gian + thực đơn (hoặc catalog) bắt buộc. Hồ sơ sẽ được gửi Admin duyệt trước khi kích hoạt Official Fanpage."}
           </DialogDescription>
         </DialogHeader>

@@ -54,6 +54,14 @@ export class ApiClient {
   private refreshFailures = 0;
   private refreshRetryAt = 0;
   private lastRefreshError: unknown = null;
+  private inflightAuthMe: {
+    epoch: number;
+    controller: AbortController | null;
+    consumers: number;
+    promise: Promise<unknown>;
+  } | null = null;
+  private static readonly MAX_READ_RATE_LIMIT_RETRIES = 3;
+  private static readonly MAX_READ_NETWORK_RETRIES = 2;
   constructor(
     options: {
       baseUrl?: string;
@@ -96,6 +104,10 @@ export class ApiClient {
     this.epoch++;
     this.session = session;
     this.refreshPromise = null;
+    if (this.inflightAuthMe) {
+      this.inflightAuthMe.controller?.abort();
+      this.inflightAuthMe = null;
+    }
     this.resetRefreshBackoff();
     this.persist();
   }
@@ -127,23 +139,61 @@ export class ApiClient {
     if (epoch !== this.epoch) throw new SessionChangedError();
     return this.session?.accessToken ?? null;
   }
-  async requestBlob(path: string, options: { signal?: AbortSignal } = {}): Promise<Blob> {
+  private waitWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
+    if (ms <= 0) return Promise.resolve();
+    return new Promise<void>((resolve, reject) => {
+      const abort = () => {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", abort);
+        reject(signal?.reason);
+      };
+      const timer = setTimeout(() => {
+        signal?.removeEventListener("abort", abort);
+        resolve();
+      }, ms);
+      signal?.addEventListener("abort", abort, { once: true });
+      if (signal?.aborted) abort();
+    });
+  }
+  private retryAfterMs(response: Response, attempt: number): number {
+    const header = response.headers.get("Retry-After");
+    if (header) {
+      const seconds = Number(header);
+      if (Number.isFinite(seconds) && seconds > 0) {
+        return Math.min(2_500, Math.max(250, Math.round(seconds * 1_000)));
+      }
+    }
+    return Math.min(2_500, 450 * 2 ** attempt);
+  }
+  async requestBlob(path: string, options: { signal?: AbortSignal; anonymous?: boolean } = {}): Promise<Blob> {
     if (!/^\/api\/media\/[a-zA-Z0-9-]+\/content\/[a-zA-Z0-9_-][a-zA-Z0-9._-]*$/.test(path)) throw new ApiError("Đường dẫn media không hợp lệ.", 0);
     const epoch = this.epoch;
-    if (!this.session) throw new ApiError("Vui lòng đăng nhập để xem media.", 401);
+    const anonymous = options.anonymous === true;
+    if (!anonymous && !this.session) throw new ApiError("Vui lòng đăng nhập để xem media.", 401);
     const signal = options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(20_000)]) : AbortSignal.timeout(20_000);
     try {
-      const fetchMedia = () => fetch(`${this.baseUrl}${path}`, {
-        headers: { Authorization: `Bearer ${this.session!.accessToken}`, Accept: "image/*, video/*" },
-        signal, cache: "no-store", redirect: "error",
-      });
-      const accessToken = this.session.accessToken;
+      const fetchMedia = () => {
+        const headers: Record<string, string> = { Accept: "image/*, video/*" };
+        if (!anonymous && this.session) headers.Authorization = `Bearer ${this.session.accessToken}`;
+        return fetch(`${this.baseUrl}${path}`, {
+          headers,
+          signal, cache: "no-store", redirect: "error",
+        });
+      };
+      const accessToken = this.session?.accessToken;
       let response = await fetchMedia();
       if (epoch !== this.epoch) { await response.body?.cancel(); throw new SessionChangedError(); }
-      if (response.status === 401) {
+      if (response.status === 401 && !anonymous && this.session) {
         await response.body?.cancel();
         await this.refreshAfterUnauthorized(accessToken, epoch);
         signal.throwIfAborted();
+        response = await fetchMedia();
+      }
+      for (let attempt = 0; attempt < 2 && this.maxStartupWaitMs > 0 && (response.status === 429 || response.status === 502 || response.status === 503 || response.status === 504); attempt++) {
+        const delay = this.retryAfterMs(response, attempt);
+        await response.body?.cancel();
+        await this.waitWithSignal(delay, signal);
+        if (epoch !== this.epoch) throw new SessionChangedError();
         response = await fetchMedia();
       }
       if (epoch !== this.epoch) { await response.body?.cancel(); throw new SessionChangedError(); }
@@ -183,6 +233,89 @@ export class ApiClient {
   }
   async request<T>(path: string, options: RequestOptions = {}): Promise<T> {
     if (!path.startsWith("/api/")) throw new ApiError("Đường dẫn API không hợp lệ.", 0);
+    const method = (options.method ?? "GET").toUpperCase();
+    const dedupeAuthMe =
+      path === "/api/auth/me" &&
+      method === "GET" &&
+      !options.anonymous &&
+      !options.headers &&
+      options.retryAuth !== false &&
+      Boolean(this.session);
+    if (dedupeAuthMe) {
+      if (options.signal?.aborted) {
+        return Promise.reject(options.signal.reason);
+      }
+      const epoch = this.epoch;
+      let entry =
+        this.inflightAuthMe &&
+        this.inflightAuthMe.epoch === epoch &&
+        !this.inflightAuthMe.controller?.signal.aborted
+          ? this.inflightAuthMe
+          : null;
+      if (!entry) {
+        const controller = typeof AbortController === "function" ? new AbortController() : null;
+        const sharedOptions: RequestOptions = { ...options };
+        delete sharedOptions.signal;
+        if (controller) sharedOptions.signal = controller.signal;
+        const created: NonNullable<ApiClient["inflightAuthMe"]> = {
+          epoch,
+          controller,
+          consumers: 0,
+          promise: Promise.resolve(undefined),
+        };
+        created.promise = this.executeRequest<T>(path, sharedOptions).finally(() => {
+          if (this.inflightAuthMe === created) {
+            this.inflightAuthMe = null;
+          }
+        });
+        this.inflightAuthMe = created;
+        entry = created;
+      }
+      entry.consumers += 1;
+      const currentEntry = entry;
+      let released = false;
+      const release = () => {
+        if (released) return;
+        released = true;
+        currentEntry.consumers = Math.max(0, currentEntry.consumers - 1);
+        if (currentEntry.consumers === 0) {
+          currentEntry.controller?.abort();
+          if (this.inflightAuthMe === currentEntry) {
+            this.inflightAuthMe = null;
+          }
+        }
+      };
+      const callerSignal = options.signal;
+      if (!callerSignal) {
+        return (currentEntry.promise as Promise<T>).finally(release);
+      }
+      return new Promise<T>((resolve, reject) => {
+        const onAbort = () => {
+          release();
+          reject(callerSignal.reason);
+        };
+        if (callerSignal.aborted) {
+          onAbort();
+          return;
+        }
+        callerSignal.addEventListener("abort", onAbort, { once: true });
+        (currentEntry.promise as Promise<T>).then(
+          value => {
+            callerSignal.removeEventListener("abort", onAbort);
+            release();
+            resolve(value);
+          },
+          err => {
+            callerSignal.removeEventListener("abort", onAbort);
+            release();
+            reject(err);
+          },
+        );
+      });
+    }
+    return this.executeRequest<T>(path, options);
+  }
+  private async executeRequest<T>(path: string, options: RequestOptions = {}): Promise<T> {
     const { body, anonymous = false, retryAuth = true, ...init } = options;
     const epoch = this.epoch;
     const accessToken = this.session?.accessToken;
@@ -195,17 +328,39 @@ export class ApiClient {
     let startupProxyFailure = false;
     const retryRead = (init.method ?? "GET").toUpperCase() === "GET";
     const retryUntil = Date.now() + this.maxStartupWaitMs;
+    let rateLimitAttempts = 0;
+    let networkAttempts = 0;
     try {
-      // Retry reads while native services start; write requests must never be replayed.
+      // Retry idempotent GET reads silently on startup 502/503/504, 429 rate-limit bursts, and transient network hiccups; write requests are never replayed.
       for (;;) {
         if (epoch !== this.epoch) throw new SessionChangedError();
         init.signal?.throwIfAborted();
-        response = await fetch(`${this.baseUrl}${path}`, {
-          ...init, headers, body: body === undefined ? undefined : multipart ? body as FormData : JSON.stringify(body),
-          signal: init.signal ? AbortSignal.any([init.signal, AbortSignal.timeout(20_000)]) : AbortSignal.timeout(20_000),
-          cache: "no-store",
-        });
+        try {
+          response = await fetch(`${this.baseUrl}${path}`, {
+            ...init, headers, body: body === undefined ? undefined : multipart ? body as FormData : JSON.stringify(body),
+            signal: init.signal ? AbortSignal.any([init.signal, AbortSignal.timeout(20_000)]) : AbortSignal.timeout(20_000),
+            cache: "no-store",
+          });
+        } catch (fetchError) {
+          if (epoch !== this.epoch) throw new SessionChangedError();
+          if (init.signal?.aborted) throw init.signal.reason;
+          if (fetchError instanceof Error && fetchError.name === "AbortError") throw fetchError;
+          if (retryRead && this.maxStartupWaitMs > 0 && networkAttempts < ApiClient.MAX_READ_NETWORK_RETRIES && Date.now() < retryUntil) {
+            const delay = Math.min(450 * 2 ** networkAttempts, Math.max(0, retryUntil - Date.now()));
+            networkAttempts += 1;
+            await this.waitWithSignal(delay, init.signal ?? undefined);
+            continue;
+          }
+          throw fetchError;
+        }
         if (epoch !== this.epoch) throw new SessionChangedError();
+        if (retryRead && response.status === 429 && this.maxStartupWaitMs > 0 && rateLimitAttempts < ApiClient.MAX_READ_RATE_LIMIT_RETRIES && Date.now() < retryUntil) {
+          const delay = Math.min(this.retryAfterMs(response, rateLimitAttempts), Math.max(0, retryUntil - Date.now()));
+          rateLimitAttempts += 1;
+          await response.body?.cancel();
+          await this.waitWithSignal(delay, init.signal ?? undefined);
+          continue;
+        }
         startupProxyFailure = retryRead && [502, 503, 504].includes(response.status);
         if (!startupProxyFailure) break;
         const payload = await response.clone().json().catch(() => null);
@@ -219,19 +374,10 @@ export class ApiClient {
         }
         if (Date.now() >= retryUntil) break;
         await response.body?.cancel();
-        await new Promise<void>((resolve, reject) => {
-          const abort = () => {
-            clearTimeout(timer);
-            init.signal?.removeEventListener("abort", abort);
-            reject(init.signal?.reason);
-          };
-          const timer = setTimeout(() => {
-            init.signal?.removeEventListener("abort", abort);
-            resolve();
-          }, Math.min(this.startupRetryMs, Math.max(0, retryUntil - Date.now())));
-          init.signal?.addEventListener("abort", abort, { once: true });
-          if (init.signal?.aborted) abort();
-        });
+        await this.waitWithSignal(
+          Math.min(this.startupRetryMs, Math.max(0, retryUntil - Date.now())),
+          init.signal ?? undefined,
+        );
       }
     } catch (error) {
       if (epoch !== this.epoch) throw new SessionChangedError();
@@ -246,7 +392,7 @@ export class ApiClient {
     if (epoch !== this.epoch) throw new SessionChangedError();
     if (response.status === 401 && !anonymous && retryAuth && this.session) {
       await this.refreshAfterUnauthorized(accessToken, epoch);
-      return this.request<T>(path, { ...options, retryAuth: false });
+      return this.executeRequest<T>(path, { ...options, retryAuth: false });
     }
     if (response.status === 204) return undefined as T;
     let envelope: { success?: boolean; message?: string; code?: string; details?: unknown; data?: T };

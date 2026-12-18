@@ -1141,7 +1141,7 @@ test('SE214-77: PlaceDetail renders priceLevel and area badges when present and 
   assert.equal(nullNodes.find(n => n.props?.['data-testid'] === 'place-detail-area'), undefined);
 });
 
-test('PlaceDetail renders coverImageUrl via SecureImage when authenticated, hides private media for guest, and omits when absent', async () => {
+test('PlaceDetail renders coverImageUrl via SecureImage with allowAnonymous for both authenticated and guest viewers, and omits when absent', async () => {
   const responderFor = coverImageUrl => async path => {
     if (path === '/api/places/p-cover') return { ...PLACE_A, id: 'p-cover', coverImageUrl };
     if (path.endsWith('/rating')) return { placeId: 'p-cover', rating: null, nReview: 0, summaryVersion: 1 };
@@ -1160,14 +1160,19 @@ test('PlaceDetail renders coverImageUrl via SecureImage when authenticated, hide
   assert.ok(coverBox, 'renders place-detail-cover for authenticated /api/media cover');
   const secureImg = flatten(coverBox).find(n => n.type === 'SecureImage');
   assert.equal(secureImg?.props?.src, '/api/media/cover-hero/content/media.png');
+  assert.equal(secureImg?.props?.allowAnonymous, true);
 
-  const guestPrivate = mountPlaceDetail({
+  const guestMedia = mountPlaceDetail({
     session: null,
     responder: responderFor('/api/media/cover-hero/content/media.png'),
   });
-  guestPrivate.render('p-cover');
+  guestMedia.render('p-cover');
   await tick();
-  assert.equal(guestPrivate.render('p-cover').find(n => n.props?.['data-testid'] === 'place-detail-cover'), undefined);
+  const guestCoverBox = guestMedia.render('p-cover').find(n => n.props?.['data-testid'] === 'place-detail-cover');
+  assert.ok(guestCoverBox, 'renders place-detail-cover for guest /api/media cover via allowAnonymous');
+  const guestSecureImg = flatten(guestCoverBox).find(n => n.type === 'SecureImage');
+  assert.equal(guestSecureImg?.props?.src, '/api/media/cover-hero/content/media.png');
+  assert.equal(guestSecureImg?.props?.allowAnonymous, true);
 
   const guestPublic = mountPlaceDetail({
     session: null,

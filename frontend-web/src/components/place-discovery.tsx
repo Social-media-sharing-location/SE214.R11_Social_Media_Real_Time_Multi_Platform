@@ -137,6 +137,7 @@ function renderPlaceCard(
               <SecureImage
                 src={coverUrl}
                 alt={place.name}
+                allowAnonymous
                 className="h-40 w-full object-cover"
               />
             ) : (
@@ -303,11 +304,21 @@ function renderPlaceCard(
   );
 }
 
+function normalizeInitialCategory(value: string | undefined): string {
+  const trimmed = value?.trim();
+  if (trimmed && PROPOSAL_CATEGORIES.some(cat => cat.id === trimmed)) {
+    return trimmed;
+  }
+  return "all";
+}
+
 export function PlaceDiscovery({
+  initialCategory,
   requestPlaces,
   requestAmenities,
   requestAreas,
 }: {
+  initialCategory?: string;
   requestPlaces?: (path: string, options?: { signal?: AbortSignal }) => Promise<unknown>;
   requestAmenities?: (options?: { signal?: AbortSignal }) => Promise<unknown>;
   requestAreas?: (options?: { signal?: AbortSignal }) => Promise<unknown>;
@@ -319,9 +330,10 @@ export function PlaceDiscovery({
       (typeof api.getSession === "function" ? api.getSession() : null),
   );
 
+  const normalizedInitialCategory = normalizeInitialCategory(initialCategory);
   const [searchInput, setSearchInput] = useState("");
   const [appliedQuery, setAppliedQuery] = useState("");
-  const [categoryId, setCategoryId] = useState<string>("all");
+  const [categoryId, setCategoryId] = useState<string>(normalizedInitialCategory);
   const [minRating, setMinRating] = useState<number | null>(null);
   const [selectedAttributeIds, setSelectedAttributeIds] = useState<string[]>([]);
   const [selectedAmenityIds, setSelectedAmenityIds] = useState<string[]>([]);

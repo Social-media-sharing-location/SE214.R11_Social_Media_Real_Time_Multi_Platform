@@ -11,12 +11,18 @@ export type MapStatus =
 
 export type EditorialPinVariant = "primary" | "active" | "muted" | "draggable";
 
-export const CARTO_VOYAGER_TILE_URL =
-  "https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png";
-export const CARTO_VOYAGER_SUBDOMAINS = "abcd";
-export const CARTO_VOYAGER_MAX_ZOOM = 20;
-export const CARTO_VOYAGER_ATTRIBUTION =
-  '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a> · © <a href="https://carto.com/attributions" target="_blank" rel="noopener noreferrer">CARTO</a>';
+export const DEFAULT_MAP_TILE_URL =
+  "https://{s}.tile.openstreetmap.fr/hot/{z}/{x}/{y}.png";
+export const DEFAULT_MAP_TILE_SUBDOMAINS = "abc";
+export const DEFAULT_MAP_TILE_MAX_ZOOM = 19;
+export const DEFAULT_MAP_TILE_ATTRIBUTION =
+  '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a> · <a href="https://www.hotosm.org/" target="_blank" rel="noopener noreferrer">Humanitarian OpenStreetMap Team</a>';
+
+// Legacy exported aliases retained for existing callers/tests.
+export const CARTO_VOYAGER_TILE_URL = DEFAULT_MAP_TILE_URL;
+export const CARTO_VOYAGER_SUBDOMAINS = DEFAULT_MAP_TILE_SUBDOMAINS;
+export const CARTO_VOYAGER_MAX_ZOOM = DEFAULT_MAP_TILE_MAX_ZOOM;
+export const CARTO_VOYAGER_ATTRIBUTION = DEFAULT_MAP_TILE_ATTRIBUTION;
 
 export const HCMC_DEFAULT_CENTER: GeoPoint = {
   latitude: 10.7769,

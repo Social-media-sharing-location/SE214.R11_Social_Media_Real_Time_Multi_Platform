@@ -21,6 +21,10 @@ public interface PostRepository extends JpaRepository<Post, String> {
             nativeQuery = true)
     boolean existsVisiblePlaceCoverImage(@Param("url") String url);
 
+    @Query(value = "select exists(select 1 from {h-schema}proposal_images pi where pi.media_id = :mediaId)",
+            nativeQuery = true)
+    boolean existsProposalImage(@Param("mediaId") String mediaId);
+
     @Query(value = "select exists(select 1 from {h-schema}posts where id = :id and post_type is not null)", nativeQuery = true)
     boolean isPlaceLinked(@Param("id") String id);
 

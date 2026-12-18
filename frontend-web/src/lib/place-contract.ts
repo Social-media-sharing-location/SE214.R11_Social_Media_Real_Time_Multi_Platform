@@ -391,12 +391,15 @@ function isSafePlaceCoverImageUrl(value: unknown): value is string {
 
 export function resolveVisiblePlaceCoverImageUrl(
   coverImageUrl: string | null | undefined,
-  authenticated: boolean,
+  authenticated = false,
 ): string | null {
+  void authenticated;
   if (!isSafePlaceCoverImageUrl(coverImageUrl)) return null;
   const trimmed = coverImageUrl.trim();
   if (trimmed.startsWith("/api/media/")) {
-    return authenticated ? trimmed : null;
+    return /^\/api\/media\/[a-zA-Z0-9-]+\/content\/[a-zA-Z0-9_-][a-zA-Z0-9._-]*$/.test(trimmed)
+      ? trimmed
+      : null;
   }
   return trimmed;
 }

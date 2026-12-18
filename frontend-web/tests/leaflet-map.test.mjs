@@ -177,14 +177,15 @@ test('loadLeafletClient is SSR-safe and rejects cleanly when window is absent', 
   await assert.rejects(() => loadLeafletClient(), /browser environment/i);
 });
 
-test('CartoDB Voyager tile layer, editorial SVG pins, coordinate guards, and style injection work cleanly', () => {
+test('OpenStreetMap HOT tile layer, editorial SVG pins, coordinate guards, and style injection work cleanly', () => {
   const h = multiSpotHarness();
   const layer = createVoyagerTileLayer(h.L);
   assert.equal(layer.url, CARTO_VOYAGER_TILE_URL);
+  assert.doesNotMatch(layer.url, /cartocdn\.com/i);
   assert.equal(layer.options.subdomains, CARTO_VOYAGER_SUBDOMAINS);
   assert.equal(layer.options.maxZoom, CARTO_VOYAGER_MAX_ZOOM);
   assert.match(layer.options.attribution, /OpenStreetMap/);
-  assert.match(layer.options.attribution, /CARTO/);
+  assert.match(layer.options.attribution, /Humanitarian OpenStreetMap Team/);
 
   for (const variant of ['primary', 'active', 'muted', 'draggable']) {
     const svg = createEditorialPinMarkup(variant);

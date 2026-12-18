@@ -465,7 +465,7 @@ test('Admin queue buttons wrap safely on narrow screens, highlight active item, 
   }
 
   const labels = h.nodes(n => n.type === 'label');
-  assert.equal(labels.length, 4);
+  assert.equal(labels.length, 5);
   for (const label of labels) {
     assert.match(label.props.className ?? '', /!my-0/);
     assert.match(label.props.className ?? '', /!block/);
@@ -585,4 +585,36 @@ test('PlaceProposalAdmin denies non-ADMIN users, omits review screen, and makes 
     assert.equal(h.calls.length, 0);
     h.close();
   }
+});
+
+test('Admin can reject a PENDING proposal with a required reason and idempotency key', async () => {
+  const h = review((path, options) => {
+    if (options.method === 'POST' && options.body?.decision === 'REJECT') {
+      return proposal({ status: 'REJECTED' });
+    }
+  });
+  await h.open();
+  const rejectBtn = h.node(n => n.props?.['data-action'] === 'reject-proposal');
+  assert.ok(rejectBtn, 'renders reject-proposal button on PENDING proposal');
+
+  // Blank reason is blocked without POST
+  rejectBtn.props.onClick();
+  await tick();
+  h.render();
+  assert.match(h.text('alert'), /rejection reason/i);
+  assert.equal(h.calls.filter(c => c.method === 'POST').length, 0);
+
+  // Valid reason submits REJECT payload with Idempotency-Key
+  h.set('rejectionReason', 'Duplicate address already exists');
+  h.node(n => n.props?.['data-action'] === 'reject-proposal').props.onClick();
+  await tick();
+  h.render();
+  const post = h.calls.at(-1);
+  assert.equal(post.method, 'POST');
+  assert.equal(post.headers['Idempotency-Key'], 'approve-1');
+  assert.deepEqual(copy(post.body), {
+    decision: 'REJECT',
+    reason: 'Duplicate address already exists',
+  });
+  assert.match(h.text('status'), /REJECTED confirmed/);
 });

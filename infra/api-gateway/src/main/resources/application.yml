@@ -16,6 +16,17 @@ spring:
         locator:
           enabled: false
       routes:
+        - id: auth-me
+          uri: lb://AUTH-SERVICE
+          predicates:
+            - Path=/api/auth/me
+            - Method=GET
+          filters:
+            - name: RequestRateLimiter
+              args:
+                redis-rate-limiter.replenishRate: ${RATE_LIMIT_AUTH_ME_REPLENISH:100}
+                redis-rate-limiter.burstCapacity: ${RATE_LIMIT_AUTH_ME_BURST:200}
+                key-resolver: "#{@userOrIpKeyResolver}"
         - id: auth-service
           uri: lb://AUTH-SERVICE
           predicates:
@@ -33,8 +44,8 @@ spring:
           filters:
             - name: RequestRateLimiter
               args:
-                redis-rate-limiter.replenishRate: ${RATE_LIMIT_REPLENISH:50}
-                redis-rate-limiter.burstCapacity: ${RATE_LIMIT_BURST:100}
+                redis-rate-limiter.replenishRate: ${RATE_LIMIT_REPLENISH:120}
+                redis-rate-limiter.burstCapacity: ${RATE_LIMIT_BURST:250}
                 key-resolver: "#{@userOrIpKeyResolver}"
         - id: media-service
           uri: lb://MEDIA-SERVICE
@@ -43,8 +54,8 @@ spring:
           filters:
             - name: RequestRateLimiter
               args:
-                redis-rate-limiter.replenishRate: ${RATE_LIMIT_REPLENISH:50}
-                redis-rate-limiter.burstCapacity: ${RATE_LIMIT_BURST:100}
+                redis-rate-limiter.replenishRate: ${RATE_LIMIT_REPLENISH:120}
+                redis-rate-limiter.burstCapacity: ${RATE_LIMIT_BURST:250}
                 key-resolver: "#{@userOrIpKeyResolver}"
         - id: post-service
           uri: lb://POST-SERVICE
@@ -53,8 +64,8 @@ spring:
           filters:
             - name: RequestRateLimiter
               args:
-                redis-rate-limiter.replenishRate: ${RATE_LIMIT_REPLENISH:50}
-                redis-rate-limiter.burstCapacity: ${RATE_LIMIT_BURST:100}
+                redis-rate-limiter.replenishRate: ${RATE_LIMIT_REPLENISH:120}
+                redis-rate-limiter.burstCapacity: ${RATE_LIMIT_BURST:250}
                 key-resolver: "#{@userOrIpKeyResolver}"
         - id: place-read
           uri: lb://POST-SERVICE
@@ -64,8 +75,8 @@ spring:
           filters:
             - name: RequestRateLimiter
               args:
-                redis-rate-limiter.replenishRate: ${RATE_LIMIT_REPLENISH:50}
-                redis-rate-limiter.burstCapacity: ${RATE_LIMIT_BURST:100}
+                redis-rate-limiter.replenishRate: ${RATE_LIMIT_REPLENISH:120}
+                redis-rate-limiter.burstCapacity: ${RATE_LIMIT_BURST:250}
                 key-resolver: "#{@userOrIpKeyResolver}"
         - id: place-update
           uri: lb://POST-SERVICE
@@ -75,8 +86,8 @@ spring:
           filters:
             - name: RequestRateLimiter
               args:
-                redis-rate-limiter.replenishRate: ${RATE_LIMIT_REPLENISH:50}
-                redis-rate-limiter.burstCapacity: ${RATE_LIMIT_BURST:100}
+                redis-rate-limiter.replenishRate: ${RATE_LIMIT_REPLENISH:120}
+                redis-rate-limiter.burstCapacity: ${RATE_LIMIT_BURST:250}
                 key-resolver: "#{@userOrIpKeyResolver}"
         # SE214-99: Admin sets verified group-outing facts (capacity, wheelchair, max spend); post-service checks the role.
         - id: place-outing-facts
@@ -87,8 +98,19 @@ spring:
           filters:
             - name: RequestRateLimiter
               args:
-                redis-rate-limiter.replenishRate: ${RATE_LIMIT_REPLENISH:50}
-                redis-rate-limiter.burstCapacity: ${RATE_LIMIT_BURST:100}
+                redis-rate-limiter.replenishRate: ${RATE_LIMIT_REPLENISH:120}
+                redis-rate-limiter.burstCapacity: ${RATE_LIMIT_BURST:250}
+                key-resolver: "#{@userOrIpKeyResolver}"
+        - id: place-lifecycle
+          uri: lb://POST-SERVICE
+          predicates:
+            - Path=/api/places/{id}/merge,/api/places/{id}/relocate
+            - Method=POST
+          filters:
+            - name: RequestRateLimiter
+              args:
+                redis-rate-limiter.replenishRate: ${RATE_LIMIT_REPLENISH:120}
+                redis-rate-limiter.burstCapacity: ${RATE_LIMIT_BURST:250}
                 key-resolver: "#{@userOrIpKeyResolver}"
         - id: share-edit
           uri: lb://POST-SERVICE
@@ -97,8 +119,8 @@ spring:
           filters:
             - name: RequestRateLimiter
               args:
-                redis-rate-limiter.replenishRate: ${RATE_LIMIT_REPLENISH:50}
-                redis-rate-limiter.burstCapacity: ${RATE_LIMIT_BURST:100}
+                redis-rate-limiter.replenishRate: ${RATE_LIMIT_REPLENISH:120}
+                redis-rate-limiter.burstCapacity: ${RATE_LIMIT_BURST:250}
                 key-resolver: "#{@userOrIpKeyResolver}"
         - id: comment-service
           uri: lb://COMMENT-SERVICE
@@ -107,8 +129,8 @@ spring:
           filters:
             - name: RequestRateLimiter
               args:
-                redis-rate-limiter.replenishRate: ${RATE_LIMIT_REPLENISH:50}
-                redis-rate-limiter.burstCapacity: ${RATE_LIMIT_BURST:100}
+                redis-rate-limiter.replenishRate: ${RATE_LIMIT_REPLENISH:120}
+                redis-rate-limiter.burstCapacity: ${RATE_LIMIT_BURST:250}
                 key-resolver: "#{@userOrIpKeyResolver}"
         - id: reaction-service
           uri: lb://REACTION-SERVICE
@@ -117,8 +139,8 @@ spring:
           filters:
             - name: RequestRateLimiter
               args:
-                redis-rate-limiter.replenishRate: ${RATE_LIMIT_REPLENISH:50}
-                redis-rate-limiter.burstCapacity: ${RATE_LIMIT_BURST:100}
+                redis-rate-limiter.replenishRate: ${RATE_LIMIT_REPLENISH:120}
+                redis-rate-limiter.burstCapacity: ${RATE_LIMIT_BURST:250}
                 key-resolver: "#{@userOrIpKeyResolver}"
         - id: fanpage-place-profile-read
           uri: lb://FANPAGE-SERVICE
@@ -128,8 +150,8 @@ spring:
           filters:
             - name: RequestRateLimiter
               args:
-                redis-rate-limiter.replenishRate: ${RATE_LIMIT_REPLENISH:50}
-                redis-rate-limiter.burstCapacity: ${RATE_LIMIT_BURST:100}
+                redis-rate-limiter.replenishRate: ${RATE_LIMIT_REPLENISH:120}
+                redis-rate-limiter.burstCapacity: ${RATE_LIMIT_BURST:250}
                 key-resolver: "#{@userOrIpKeyResolver}"
         - id: fanpage-place-promotions-read
           uri: lb://FANPAGE-SERVICE
@@ -139,8 +161,8 @@ spring:
           filters:
             - name: RequestRateLimiter
               args:
-                redis-rate-limiter.replenishRate: ${RATE_LIMIT_REPLENISH:50}
-                redis-rate-limiter.burstCapacity: ${RATE_LIMIT_BURST:100}
+                redis-rate-limiter.replenishRate: ${RATE_LIMIT_REPLENISH:120}
+                redis-rate-limiter.burstCapacity: ${RATE_LIMIT_BURST:250}
                 key-resolver: "#{@userOrIpKeyResolver}"
         - id: fanpage-promotions-read
           uri: lb://FANPAGE-SERVICE
@@ -150,8 +172,8 @@ spring:
           filters:
             - name: RequestRateLimiter
               args:
-                redis-rate-limiter.replenishRate: ${RATE_LIMIT_REPLENISH:50}
-                redis-rate-limiter.burstCapacity: ${RATE_LIMIT_BURST:100}
+                redis-rate-limiter.replenishRate: ${RATE_LIMIT_REPLENISH:120}
+                redis-rate-limiter.burstCapacity: ${RATE_LIMIT_BURST:250}
                 key-resolver: "#{@userOrIpKeyResolver}"
         - id: fanpage-service
           uri: lb://FANPAGE-SERVICE
@@ -160,8 +182,8 @@ spring:
           filters:
             - name: RequestRateLimiter
               args:
-                redis-rate-limiter.replenishRate: ${RATE_LIMIT_REPLENISH:50}
-                redis-rate-limiter.burstCapacity: ${RATE_LIMIT_BURST:100}
+                redis-rate-limiter.replenishRate: ${RATE_LIMIT_REPLENISH:120}
+                redis-rate-limiter.burstCapacity: ${RATE_LIMIT_BURST:250}
                 key-resolver: "#{@userOrIpKeyResolver}"
         - id: chat-service-ws
           uri: lb:ws://CHAT-SERVICE
@@ -170,8 +192,8 @@ spring:
           filters:
             - name: RequestRateLimiter
               args:
-                redis-rate-limiter.replenishRate: ${RATE_LIMIT_WS_REPLENISH:10}
-                redis-rate-limiter.burstCapacity: ${RATE_LIMIT_WS_BURST:20}
+                redis-rate-limiter.replenishRate: ${RATE_LIMIT_WS_REPLENISH:30}
+                redis-rate-limiter.burstCapacity: ${RATE_LIMIT_WS_BURST:60}
                 key-resolver: "#{@userOrIpKeyResolver}"
         - id: notification-service-ws
           uri: lb:ws://NOTIFICATION-SERVICE
@@ -180,8 +202,8 @@ spring:
           filters:
             - name: RequestRateLimiter
               args:
-                redis-rate-limiter.replenishRate: ${RATE_LIMIT_WS_REPLENISH:10}
-                redis-rate-limiter.burstCapacity: ${RATE_LIMIT_WS_BURST:20}
+                redis-rate-limiter.replenishRate: ${RATE_LIMIT_WS_REPLENISH:30}
+                redis-rate-limiter.burstCapacity: ${RATE_LIMIT_WS_BURST:60}
                 key-resolver: "#{@userOrIpKeyResolver}"
         - id: chat-service
           uri: lb://CHAT-SERVICE
@@ -190,8 +212,8 @@ spring:
           filters:
             - name: RequestRateLimiter
               args:
-                redis-rate-limiter.replenishRate: ${RATE_LIMIT_CHAT_REPLENISH:50}
-                redis-rate-limiter.burstCapacity: ${RATE_LIMIT_CHAT_BURST:100}
+                redis-rate-limiter.replenishRate: ${RATE_LIMIT_CHAT_REPLENISH:120}
+                redis-rate-limiter.burstCapacity: ${RATE_LIMIT_CHAT_BURST:250}
                 key-resolver: "#{@userOrIpKeyResolver}"
         - id: notification-service
           uri: lb://NOTIFICATION-SERVICE
@@ -200,8 +222,8 @@ spring:
           filters:
             - name: RequestRateLimiter
               args:
-                redis-rate-limiter.replenishRate: ${RATE_LIMIT_NOTIFICATION_REPLENISH:50}
-                redis-rate-limiter.burstCapacity: ${RATE_LIMIT_NOTIFICATION_BURST:100}
+                redis-rate-limiter.replenishRate: ${RATE_LIMIT_NOTIFICATION_REPLENISH:120}
+                redis-rate-limiter.burstCapacity: ${RATE_LIMIT_NOTIFICATION_BURST:250}
                 key-resolver: "#{@userOrIpKeyResolver}"
         - id: feed-service
           uri: lb://FEED-SERVICE
@@ -210,8 +232,8 @@ spring:
           filters:
             - name: RequestRateLimiter
               args:
-                redis-rate-limiter.replenishRate: ${RATE_LIMIT_FEED_REPLENISH:100}
-                redis-rate-limiter.burstCapacity: ${RATE_LIMIT_FEED_BURST:200}
+                redis-rate-limiter.replenishRate: ${RATE_LIMIT_FEED_REPLENISH:150}
+                redis-rate-limiter.burstCapacity: ${RATE_LIMIT_FEED_BURST:300}
                 key-resolver: "#{@userOrIpKeyResolver}"
         - id: moderation-service
           uri: lb://MODERATION-SERVICE
@@ -220,8 +242,8 @@ spring:
           filters:
             - name: RequestRateLimiter
               args:
-                redis-rate-limiter.replenishRate: ${RATE_LIMIT_MODERATION_REPLENISH:20}
-                redis-rate-limiter.burstCapacity: ${RATE_LIMIT_MODERATION_BURST:40}
+                redis-rate-limiter.replenishRate: ${RATE_LIMIT_MODERATION_REPLENISH:40}
+                redis-rate-limiter.burstCapacity: ${RATE_LIMIT_MODERATION_BURST:80}
                 key-resolver: "#{@userOrIpKeyResolver}"
         - id: recommendation-review-assist
           uri: lb://RECOMMENDATION-SERVICE
@@ -240,8 +262,8 @@ spring:
           filters:
             - name: RequestRateLimiter
               args:
-                redis-rate-limiter.replenishRate: ${RATE_LIMIT_RECOMMENDATION_REPLENISH:100}
-                redis-rate-limiter.burstCapacity: ${RATE_LIMIT_RECOMMENDATION_BURST:200}
+                redis-rate-limiter.replenishRate: ${RATE_LIMIT_RECOMMENDATION_REPLENISH:150}
+                redis-rate-limiter.burstCapacity: ${RATE_LIMIT_RECOMMENDATION_BURST:300}
                 key-resolver: "#{@userOrIpKeyResolver}"
         - id: chatbot-service
           uri: lb://CHATBOT-SERVICE
@@ -251,8 +273,8 @@ spring:
             # Keep the SSE response body on the gateway's streaming path.
             - name: RequestRateLimiter
               args:
-                redis-rate-limiter.replenishRate: ${RATE_LIMIT_CHATBOT_REPLENISH:2}
-                redis-rate-limiter.burstCapacity: ${RATE_LIMIT_CHATBOT_BURST:5}
+                redis-rate-limiter.replenishRate: ${RATE_LIMIT_CHATBOT_REPLENISH:5}
+                redis-rate-limiter.burstCapacity: ${RATE_LIMIT_CHATBOT_BURST:15}
                 key-resolver: "#{@userOrIpKeyResolver}"
 
         # ---------- Aggregated Swagger docs (one UI at /swagger-ui.html instead

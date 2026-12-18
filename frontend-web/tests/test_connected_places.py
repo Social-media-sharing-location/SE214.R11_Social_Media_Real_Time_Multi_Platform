@@ -29,6 +29,8 @@ async def block_maps(browser):
         "Network.setBlockedURLs",
         {
             "urls": [
+                "*://*.tile.openstreetmap.fr/*",
+                "*://*.tile.openstreetmap.org/*",
                 "*://*.basemaps.cartocdn.com/*",
                 "*://maps.googleapis.com/*",
                 "*://maps.gstatic.com/*",
@@ -122,7 +124,7 @@ async def run(browser):
             && canvas?.dataset.markerLng === '106.659'
             && canvas?.dataset.mapDraggable === 'false'
             && canvas.querySelector('.leaflet-marker-draggable') === null
-            && Boolean(canvas.querySelector('.leaflet-control-attribution')?.textContent.includes('CARTO'))
+            && Boolean(canvas.querySelector('.leaflet-control-attribution')?.textContent.includes('OpenStreetMap'))
             && document.querySelectorAll('script[src*="maps.googleapis.com"]').length === 0;
         })()''',
         "AT-42 non-draggable Leaflet marker placed at exact saved coordinates",
