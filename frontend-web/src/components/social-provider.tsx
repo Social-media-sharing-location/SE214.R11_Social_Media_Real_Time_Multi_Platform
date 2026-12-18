@@ -277,9 +277,16 @@ function useSocialState() {
     if (version !== api.getVersion()) throw new SessionChangedError();
     syncPeople(); return [...profileCache.current.values()];
   }, [syncPeople]);
+  const ensureFanpageProfileRef = useRef<((fanpageId: string) => Promise<FanpageDto | null>) | null>(null);
   const hydratePosts = useCallback(async (data: PostDto[], fromFeed = false) => {
     const incoming = data.map(normalizePostDto).filter((dto): dto is PostDto => dto !== null);
-    const version = api.getVersion(), selfId = api.getSession()?.accountId || "", profiles = await ensureProfiles(incoming.map(post => post.authorId));
+    const version = api.getVersion(), selfId = api.getSession()?.accountId || "";
+    const personalAuthorIds = incoming.filter(post => !post.pageId).map(post => post.authorId);
+    const fanpageIds = [...new Set(incoming.map(post => post.pageId).filter((id): id is string => Boolean(id)))];
+    const profiles = await ensureProfiles(personalAuthorIds);
+    if (fanpageIds.length && ensureFanpageProfileRef.current) {
+      await Promise.allSettled(fanpageIds.map(id => ensureFanpageProfileRef.current!(id)));
+    }
     const currentLocale = localeRef.current;
     const mapped = (await Promise.all(incoming.map(async dto => {
       const post = toPost(dto, profiles, selfId, currentLocale);
@@ -549,6 +556,9 @@ function useSocialState() {
       fanpageProfilePending.current.delete(fanpageId);
     }
   }, [chatRequestApi]);
+  useEffect(() => {
+    ensureFanpageProfileRef.current = ensureFanpageProfile;
+  }, [ensureFanpageProfile]);
   const renderNotifications = useCallback(async (data: NotificationDto[]) => {
     const selfId = api.getSession()?.accountId || "";
     const fanpageIds = new Set<string>();
@@ -797,37 +807,49 @@ function useSocialState() {
           api.request<ProfileDto>("/api/users/me"), api.request<PostDto[]>("/api/feed/me?page=0&size=20"), pages<ProfileDto>("/api/users/me/friends"), pages<FriendshipDto>("/api/users/me/friend-requests"),
           api.request<{ profile: ProfileDto }[]>("/api/users/me/suggestions?limit=20"), pages<{ id: string; targetId: string; targetType: string }>("/api/saved/mine"),
           pages<ProfileDto>("/api/users/me/blocked"),
+          pages<ProfileDto>("/api/users/me/following"),
+          pages<FriendshipDto>("/api/users/me/friend-requests/sent"),
         ] as const);
         if (version !== api.getVersion()) throw new SessionChangedError();
         if (result[0].status === "rejected") throw result[0].reason;
         const value = <T,>(entry: PromiseSettledResult<T>, fallback: T): T => entry.status === "fulfilled" ? entry.value : fallback;
         const self = toPerson(result[0].value); profileCache.current.set(self.id, self);
         const friendProfiles = value(result[2], []), incoming = value(result[3], []), blockedProfiles = value(result[6], []);
+        const followingLoaded = result[7].status === "fulfilled";
+        const followingProfiles = value(result[7], []);
+        const sentLoaded = result[8].status === "fulfilled";
+        const outgoingRequests = value(result[8], []);
         // AT-37: a block outranks every other relation, so nothing derived may keep the blocked ids.
         const blockedSet = new Set(blockedProfiles.map(profile => profile.id));
-        [...friendProfiles, ...blockedProfiles, ...value(result[4], []).map(item => item.profile)].forEach(profile => profileCache.current.set(profile.id, toPerson(profile)));
+        [...friendProfiles, ...blockedProfiles, ...followingProfiles, ...value(result[4], []).map(item => item.profile)].forEach(profile => profileCache.current.set(profile.id, toPerson(profile)));
         const activeFriends = friendProfiles.filter(profile => !blockedSet.has(profile.id));
         const activeIncoming = incoming.filter(item => !blockedSet.has(item.requesterId));
+        const activeFollowing = followingProfiles.filter(profile => profile.id !== self.id && !blockedSet.has(profile.id));
+        const activeOutgoing = outgoingRequests.filter(item => !blockedSet.has(item.addresseeId));
         requestCache.current = new Map(activeIncoming.map(item => [item.requesterId, item]));
         setFriends(activeFriends.map(profile => profile.id));
         setRequests(activeIncoming.map(item => item.requesterId));
-        await ensureProfiles(activeIncoming.map(item => item.requesterId));
+        await ensureProfiles([...activeIncoming.map(item => item.requesterId), ...activeOutgoing.map(item => item.addresseeId)]);
         blockedRef.current = blockedSet;
         setBlocked([...blockedSet]);
-        setFollowing(current => { const kept = current.filter(id => !blockedSet.has(id)); return kept.length === current.length ? current : kept; });
-        // Rebuilt, not merged: a FRIENDS or PENDING_RECEIVED entry the Backend no longer lists is stale
-        // (the friendship was removed elsewhere). PENDING_SENT is client-owned — no endpoint lists outgoing
-        // requests — and an explicit NONE is a resolved fact, so both survive unless the id is blocked.
+        if (followingLoaded) {
+          setFollowing([...new Set(activeFollowing.map(profile => profile.id))]);
+        } else {
+          setFollowing(current => { const kept = current.filter(id => !blockedSet.has(id)); return kept.length === current.length ? current : kept; });
+        }
+        // Rebuilt, not merged: a FRIENDS or PENDING_RECEIVED entry the Backend no longer lists is stale.
+        // When GET /api/users/me/friend-requests/sent succeeds, PENDING_SENT is hydrated authoritatively too (C-15).
         setFriendshipStatuses(current => {
           const next: Record<string, FriendshipRelation> = {};
           for (const [id, relation] of Object.entries(current)) {
             if (blockedSet.has(id)) continue;
-            if (relation.status === "PENDING_SENT" || relation.status === "NONE") next[id] = relation;
+            if ((!sentLoaded && relation.status === "PENDING_SENT") || relation.status === "NONE") next[id] = relation;
           }
           for (const id of blockedSet) next[id] = NO_RELATION;
           // A block outranks the friendship it removed, even if a stale list still carries the id.
           for (const profile of friendProfiles) if (!blockedSet.has(profile.id)) next[profile.id] = { status: "FRIENDS", friendshipId: current[profile.id]?.friendshipId ?? null };
           for (const request of incoming) if (!blockedSet.has(request.requesterId)) next[request.requesterId] = { status: "PENDING_RECEIVED", friendshipId: request.id };
+          for (const request of activeOutgoing) next[request.addresseeId] = { status: "PENDING_SENT", friendshipId: request.id };
           return next;
         });
         const feed = value(result[1], []); const hydrated = await hydratePosts(feed, true); setFeedIds(hydrated.map(post => post.id)); feedPage.current = 0; setHasMoreFeed(feed.length === 20);
@@ -839,26 +861,28 @@ function useSocialState() {
             setSavedSynced(true);
           }
         }
-        // Limit follow-status polling concurrency to avoid tripping gateway rate limits on boot.
+        // Fallback polling only when authoritative list endpoints are unavailable (e.g. legacy test mocks).
         const followTargetIds = [...profileCache.current.keys()].filter(id => id !== self.id && !blockedSet.has(id));
         const friendIdSet = new Set(activeFriends.map(profile => profile.id));
         const incomingIdSet = new Set(activeIncoming.map(item => item.requesterId));
         let followCursor = 0;
         let followFailed = false;
         const pollFollowBatch = async () => {
+          if (followingLoaded && sentLoaded) return;
           const workers = Array.from({ length: Math.min(3, followTargetIds.length) }, async () => {
             while (followCursor < followTargetIds.length) {
               const id = followTargetIds[followCursor++];
               if (version !== api.getVersion()) return;
-              try {
-                const status = await api.request<{ following: boolean }>(`/api/users/${encodeURIComponent(id)}/follow-status`);
-                if (version !== api.getVersion()) return;
-                setFollowing(current => status.following ? [...new Set([...current, id])] : current.filter(user => user !== id));
-              } catch {
-                followFailed = true;
+              if (!followingLoaded) {
+                try {
+                  const status = await api.request<{ following: boolean }>(`/api/users/${encodeURIComponent(id)}/follow-status`);
+                  if (version !== api.getVersion()) return;
+                  setFollowing(current => status.following ? [...new Set([...current, id])] : current.filter(user => user !== id));
+                } catch {
+                  followFailed = true;
+                }
               }
-              // Restore PENDING_SENT friend requests across full reloads without inventing NONE entries.
-              if (!friendIdSet.has(id) && !incomingIdSet.has(id) && !blockedSet.has(id)) {
+              if (!sentLoaded && !friendIdSet.has(id) && !incomingIdSet.has(id) && !blockedSet.has(id)) {
                 try {
                   const relation = parseFriendshipStatus(
                     await api.request<FriendshipStatusDto>(`/api/users/${encodeURIComponent(id)}/friendship-status`),
@@ -878,7 +902,7 @@ function useSocialState() {
         const extra = await Promise.allSettled([refreshNotifications(), loadConversations(), refreshChatRequests(), pollFollowBatch()]);
         setFollowing(current => { const kept = current.filter(id => !blockedSet.has(id)); return kept.length === current.length ? current : kept; });
         if (version !== api.getVersion()) throw new SessionChangedError();
-        const failures = [...result.slice(1), ...extra].filter(entry => entry.status === "rejected");
+        const failures = [...result.slice(1, 7), ...extra].filter(entry => entry.status === "rejected");
         if (result[1].status === "rejected" && mountedRef.current) {
           setError(
             localeRef.current === "en"
@@ -1423,6 +1447,7 @@ function useSocialState() {
   const purgeRelationship = useCallback((targetId: string, change: "unfriend" | "block") => {
     const revoked = revokedPostIds({ posts: postCache.current.posts, feedIds: postCache.current.feedIds, profilePostIds: postCache.current.profilePostIds }, targetId, change);
     if (revoked.size) {
+      savedLoadSeqRef.current += 1;
       setPosts(current => current.filter(post => !revoked.has(post.id)));
       setFeedIds(current => current.filter(id => !revoked.has(id)));
       updateSaved(current => current.filter(id => !revoked.has(id)));
@@ -1743,6 +1768,53 @@ function useSocialState() {
       matchedPending.reject(new ApiError(translated, err.status, err.code ?? undefined));
     }
   }, [writeToast]);
+  const receiveReadReceipt = useCallback((raw: unknown) => {
+    if (!raw || typeof raw !== "object") return;
+    const payload = raw as { conversationId?: unknown; readerId?: unknown; messageIds?: unknown };
+    const conversationId = typeof payload.conversationId === "string" ? payload.conversationId.trim() : "";
+    const readerId = typeof payload.readerId === "string" ? payload.readerId.trim() : "";
+    if (!conversationId || !readerId) return;
+    const idSet = Array.isArray(payload.messageIds)
+      ? new Set(payload.messageIds.filter((item): item is string => typeof item === "string" && item.length > 0))
+      : null;
+    const applyToConversation = (chat: Conversation): Conversation => {
+      if (chat.id !== conversationId) return chat;
+      let changed = false;
+      const nextMessages = chat.messages.map(item => {
+        if (idSet && item.id && !idSet.has(item.id)) return item;
+        if (item.readBy?.includes(readerId)) return item;
+        changed = true;
+        return { ...item, readBy: [...(item.readBy ?? []), readerId] };
+      });
+      return changed ? { ...chat, messages: nextMessages } : chat;
+    };
+    setConversations(current => {
+      let changed = false;
+      const next: Record<string, Conversation> = {};
+      for (const [key, chat] of Object.entries(current)) {
+        const updated = applyToConversation(chat);
+        if (updated !== chat) changed = true;
+        next[key] = updated;
+      }
+      return changed ? next : current;
+    });
+    setFanpageConversations(current => {
+      let changed = false;
+      const next: Record<string, Record<string, Conversation>> = {};
+      for (const [fpId, fpMap] of Object.entries(current)) {
+        let fpChanged = false;
+        const nextFp: Record<string, Conversation> = {};
+        for (const [key, chat] of Object.entries(fpMap)) {
+          const updated = applyToConversation(chat);
+          if (updated !== chat) fpChanged = true;
+          nextFp[key] = updated;
+        }
+        if (fpChanged) changed = true;
+        next[fpId] = fpChanged ? nextFp : fpMap;
+      }
+      return changed ? next : current;
+    });
+  }, []);
   const receiveChatRequest = useCallback((raw: unknown) => {
     const req = parseChatRequest(raw);
     if (!req) return;
@@ -2081,6 +2153,7 @@ function useSocialState() {
             { id: "user-messages", destination: "/user/queue/messages", onMessage: data => { void receiveMessage(data as MessageDto).catch(() => {}); } },
             { id: "user-errors", destination: "/user/queue/errors", onMessage: data => { receiveChatError(data); } },
             { id: "user-chat-requests", destination: "/user/queue/chat-requests", onMessage: data => { receiveChatRequest(data); } },
+            { id: "user-read-receipts", destination: "/user/queue/read-receipts", onMessage: data => { receiveReadReceipt(data); } },
           ],
           onStateChange: state => setChatConnectionState(state),
           onStatus: connected => {
@@ -2182,7 +2255,7 @@ function useSocialState() {
       sends.forEach(pending => { clearTimeout(pending.timeout); pending.reject(new SessionChangedError()); }); sends.clear();
     };
     // Reconnect reads the latest token; do not restart sockets on token refresh.
-  }, [ready, session?.accountId, receiveMessage, receiveChatError, receiveChatRequest, refreshNotifications, refreshSocialConnections, loadConversations, refreshChatRequests, loadFanpageInbox, writeToast]);
+  }, [ready, session?.accountId, receiveMessage, receiveChatError, receiveChatRequest, receiveReadReceipt, refreshNotifications, refreshSocialConnections, loadConversations, refreshChatRequests, loadFanpageInbox, writeToast]);
   useEffect(() => {
     if (!draftAccount || draftAccount !== session?.accountId) return;
     if (draftSaveTimerRef.current) {

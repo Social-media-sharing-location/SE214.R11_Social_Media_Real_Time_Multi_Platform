@@ -1,10 +1,13 @@
 package com.socialapp.user.controller;
 
 import com.socialapp.common.dto.ApiResponse;
+import com.socialapp.common.dto.PageResponse;
 import com.socialapp.common.security.CurrentUserContext;
 import com.socialapp.user.dto.FollowStatusResponse;
+import com.socialapp.user.dto.UserProfileResponse;
 import com.socialapp.user.service.FollowService;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Pageable;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -35,5 +38,11 @@ public class FollowController {
     @GetMapping("/{targetId}/follow-status")
     public ResponseEntity<ApiResponse<FollowStatusResponse>> status(@PathVariable String targetId) {
         return ResponseEntity.ok(ApiResponse.success(followService.status(CurrentUserContext.getUserId(), targetId)));
+    }
+
+    @GetMapping("/me/following")
+    public ResponseEntity<ApiResponse<PageResponse<UserProfileResponse>>> listFollowing(Pageable pageable) {
+        return ResponseEntity.ok(ApiResponse.success(
+                followService.listFollowing(CurrentUserContext.getUserId(), pageable)));
     }
 }

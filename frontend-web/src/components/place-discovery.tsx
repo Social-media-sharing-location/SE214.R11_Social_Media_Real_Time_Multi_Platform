@@ -2,8 +2,10 @@
 
 import Link from "next/link";
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { ChevronDown, Coffee, ExternalLink, MapPin, Plus, RotateCcw, Search, ShoppingBag, SlidersHorizontal, Star, UtensilsCrossed, X } from "lucide-react";
+import { Bookmark, ChevronDown, Coffee, ExternalLink, MapPin, Plus, RotateCcw, Search, ShoppingBag, SlidersHorizontal, Star, UtensilsCrossed, X } from "lucide-react";
 import { api, SessionChangedError } from "@/lib/api-client";
+import { getSavedPlaces, setSavedPlace } from "@/lib/recommendation-api";
+import type { PlaceSummary } from "@/lib/recommendation-contract";
 import { DEFAULT_LOCALE, resolveLocaleTools, translate, type CopyKey, type Locale } from "@/lib/i18n";
 import {
   buildGoogleMapsDirectionsUrl,
@@ -107,6 +109,11 @@ function renderPlaceCard(
   authenticated: boolean,
   failedCoverUrls: ReadonlySet<string>,
   onCoverError: (url: string) => void,
+  savedState?: {
+    savedIds: ReadonlySet<string>;
+    savingId: string | null;
+    onToggleSave: (place: PlaceDetail) => void;
+  },
 ) {
   const directionsUrl = buildGoogleMapsDirectionsUrl(place.location.latitude, place.location.longitude);
   const primaryLabel = categoryDisplayName(place.primaryCategoryId, locale, place.primaryCategory?.name);
@@ -305,18 +312,51 @@ function renderPlaceCard(
               {t("places.viewDetail")}
             </Link>
 
-            {directionsUrl && (
-              <a
-                href={directionsUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                data-testid={`place-card-directions-${place.id}`}
-                className="inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-semibold border border-[var(--border-strong)] bg-[var(--surface-solid)] text-foreground no-underline hover:bg-[var(--surface-tray)] transition-[background-color,border-color,transform] duration-150"
-              >
-                <span>{t("places.directions")}</span>
-                <ExternalLink size={11} aria-hidden="true" />
-              </a>
-            )}
+            <div className="flex flex-wrap items-center gap-1.5">
+              {authenticated && savedState && (() => {
+                const isSaved = savedState.savedIds.has(place.id);
+                const busy = savedState.savingId === place.id;
+                return (
+                  <button
+                    type="button"
+                    data-testid={`place-card-save-${place.id}`}
+                    data-saved={isSaved ? "true" : "false"}
+                    aria-pressed={isSaved}
+                    disabled={busy}
+                    onClick={() => savedState.onToggleSave(place)}
+                    className="inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-semibold border cursor-pointer transition-[background-color,border-color] duration-150"
+                    style={
+                      isSaved
+                        ? {
+                            backgroundColor: "var(--accent-soft)",
+                            borderColor: "var(--accent)",
+                            color: "var(--accent-ink)",
+                          }
+                        : {
+                            backgroundColor: "var(--surface-solid)",
+                            borderColor: "var(--border-strong)",
+                            color: "var(--text-main)",
+                          }
+                    }
+                  >
+                    <Bookmark size={12} fill={isSaved ? "currentColor" : "none"} aria-hidden="true" />
+                    <span>{isSaved ? t("saved.buttonSaved") : t("saved.buttonSave")}</span>
+                  </button>
+                );
+              })()}
+              {directionsUrl && (
+                <a
+                  href={directionsUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  data-testid={`place-card-directions-${place.id}`}
+                  className="inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-semibold border border-[var(--border-strong)] bg-[var(--surface-solid)] text-foreground no-underline hover:bg-[var(--surface-tray)] transition-[background-color,border-color,transform] duration-150"
+                >
+                  <span>{t("places.directions")}</span>
+                  <ExternalLink size={11} aria-hidden="true" />
+                </a>
+              )}
+            </div>
           </div>
         </div>
       </article>
@@ -370,6 +410,9 @@ export function PlaceDiscovery({
   const [page, setPage] = useState(0);
   const [reloadToken, setReloadToken] = useState(0);
   const [resultState, setResultState] = useState<ResultState | null>(null);
+  const [savedOnly, setSavedOnly] = useState(false);
+  const [savedPlaces, setSavedPlaces] = useState<PlaceSummary[]>([]);
+  const [savingPlaceId, setSavingPlaceId] = useState<string | null>(null);
   const [failedCoverUrls, setFailedCoverUrls] = useState<ReadonlySet<string>>(() => new Set());
   const markCoverFailed = (url: string) => {
     setFailedCoverUrls(prev => {
@@ -395,6 +438,67 @@ export function PlaceDiscovery({
   useEffect(() => {
     areasFetcherRef.current = requestAreas;
   }, [requestAreas]);
+
+  useEffect(() => {
+    if (!authenticated || typeof getSavedPlaces !== "function") {
+      return;
+    }
+    let active = true;
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    void getSavedPlaces(controller?.signal)
+      .then(items => {
+        if (active && Array.isArray(items)) setSavedPlaces(items);
+      })
+      .catch(() => {
+        /* Non-fatal: /places discovery works even if recommendation-service is offline. */
+      });
+    return () => {
+      active = false;
+      controller?.abort();
+    };
+  }, [authenticated]);
+
+  const effectiveSavedPlaces = authenticated ? savedPlaces : [];
+  const effectiveSavedOnly = authenticated && savedOnly;
+  const savedPlaceIds = new Set(effectiveSavedPlaces.map(item => item.placeId));
+
+  function handleToggleSavePlace(place: PlaceDetail) {
+    if (!authenticated || savingPlaceId === place.id || typeof setSavedPlace !== "function") return;
+    const wasSaved = savedPlaceIds.has(place.id);
+    const nextSaved = !wasSaved;
+    const summary: PlaceSummary = {
+      placeId: place.id,
+      name: place.name,
+      categoryId: place.primaryCategoryId,
+      categoryName: categoryDisplayName(place.primaryCategoryId, locale, place.primaryCategory?.name),
+      rating: place.rating ?? null,
+    };
+    setSavingPlaceId(place.id);
+    if (nextSaved) {
+      setSavedPlaces(curr => [...curr.filter(item => item.placeId !== place.id), summary]);
+    } else {
+      setSavedPlaces(curr => curr.filter(item => item.placeId !== place.id));
+    }
+    void setSavedPlace(place.id, nextSaved)
+      .then(() => {
+        if (typeof social.setToast === "function") {
+          social.setToast(nextSaved ? t("saved.toastAdded") : t("saved.toastRemoved"));
+        }
+      })
+      .catch(() => {
+        if (nextSaved) {
+          setSavedPlaces(curr => curr.filter(item => item.placeId !== place.id));
+        } else {
+          setSavedPlaces(curr => [...curr.filter(item => item.placeId !== place.id), summary]);
+        }
+        if (typeof social.setToast === "function") {
+          social.setToast(locale === "en" ? "Could not update saved place." : "Không thể cập nhật địa điểm đã lưu.", true);
+        }
+      })
+      .finally(() => {
+        setSavingPlaceId(current => (current === place.id ? null : current));
+      });
+  }
 
   useEffect(() => {
     let active = true;
@@ -792,6 +896,26 @@ export function PlaceDiscovery({
                     </button>
                   );
                 })}
+                {authenticated && (
+                  <button
+                    type="button"
+                    data-testid="place-filter-saved-only"
+                    aria-pressed={effectiveSavedOnly}
+                    onClick={() => setSavedOnly(prev => !prev)}
+                    className="inline-flex items-center gap-1.5 rounded-lg px-3 min-h-[38px] text-xs font-semibold tabular-nums border cursor-pointer"
+                    style={{
+                      backgroundColor: effectiveSavedOnly ? "var(--accent)" : "var(--surface-subtle)",
+                      borderColor: effectiveSavedOnly ? "var(--accent)" : "var(--border-subtle)",
+                      color: effectiveSavedOnly ? "var(--accent-fg)" : "var(--text-main)",
+                    }}
+                  >
+                    <Bookmark size={12} fill={effectiveSavedOnly ? "currentColor" : "none"} aria-hidden="true" />
+                    <span>
+                      {locale === "en" ? "Saved" : "Đã lưu"}
+                      {effectiveSavedPlaces.length > 0 ? ` (${effectiveSavedPlaces.length})` : ""}
+                    </span>
+                  </button>
+                )}
               </div>
             </div>
           </div>
@@ -1308,13 +1432,58 @@ export function PlaceDiscovery({
         </div>
       )}
 
-      {readyData && readyData.content.length > 0 && (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 min-w-0">
-          {readyData.content.map(place =>
-            renderPlaceCard(place, locale, t, authenticated, failedCoverUrls, markCoverFailed),
-          )}
-        </div>
-      )}
+      {readyData && (() => {
+        const visiblePlaces = effectiveSavedOnly
+          ? readyData.content.filter(place => savedPlaceIds.has(place.id))
+          : readyData.content;
+        if (effectiveSavedOnly && visiblePlaces.length === 0) {
+          return (
+            <div className="bento-shell">
+              <div data-testid="place-discovery-saved-empty" className="bento-core p-8 text-center flex flex-col items-center gap-2.5">
+                <p className="m-0 text-sm font-semibold" style={{ color: "var(--text-main)" }}>
+                  {locale === "en" ? "No saved places match the current view" : "Chưa có địa điểm đã lưu nào khớp bộ lọc hiện tại"}
+                </p>
+                {effectiveSavedPlaces.length > 0 && (
+                  <div className="flex flex-wrap items-center justify-center gap-2 mt-1">
+                    {effectiveSavedPlaces.slice(0, 6).map(item => (
+                      <Link
+                        key={item.placeId}
+                        href={`/places/${encodeURIComponent(item.placeId)}`}
+                        className="inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold no-underline"
+                        style={{ borderColor: "var(--border-strong)", color: "var(--accent-ink)" }}
+                      >
+                        <Bookmark size={12} aria-hidden="true" />
+                        <span>{item.name}</span>
+                      </Link>
+                    ))}
+                  </div>
+                )}
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => setSavedOnly(false)}
+                  className="rounded-lg min-h-[38px] mt-1"
+                >
+                  {locale === "en" ? "Show all places" : "Xem tất cả địa điểm"}
+                </Button>
+              </div>
+            </div>
+          );
+        }
+        if (visiblePlaces.length === 0) return null;
+        return (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 min-w-0">
+            {visiblePlaces.map(place =>
+              renderPlaceCard(place, locale, t, authenticated, failedCoverUrls, markCoverFailed, {
+                savedIds: savedPlaceIds,
+                savingId: savingPlaceId,
+                onToggleSave: handleToggleSavePlace,
+              }),
+            )}
+          </div>
+        );
+      })()}
 
       {readyData && readyData.totalPages > 1 && (
         <div className="flex flex-wrap items-center justify-center gap-3 pt-1">

@@ -912,7 +912,7 @@ function PostCardImpl({
   const isFanpagePost = Boolean(fanpageId);
   const authorName = own ? self.name : post.author;
   const authorDisplayName = isFanpagePost
-    ? fanpageProfile?.name || (post.author !== post.authorId && post.author) || "Fanpage"
+    ? fanpageProfile?.name || "Fanpage"
     : (authorName !== post.authorId && authorName)
       || (person?.name !== post.authorId && person?.name)
       || t("post.unknownAuthor");

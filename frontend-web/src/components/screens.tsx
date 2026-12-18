@@ -1152,9 +1152,20 @@ export function MessagesScreen({
                   >
                     {chat?.messages.length ? (
                       chat.messages.map((messageItem, index) => {
+                        const ownIdentityId = fanpageTarget && viewerRole !== "customer"
+                          ? fanpageTarget.fanpageId
+                          : self.id;
+                        const isSeenByPeer = Boolean(
+                          messageItem.own &&
+                          !messageItem.pending &&
+                          Array.isArray(messageItem.readBy) &&
+                          messageItem.readBy.some((readerId) => readerId && readerId !== ownIdentityId),
+                        );
                         const sentStatus = messageItem.pending
                           ? (isEn ? "sending…" : "đang gửi…")
-                          : (isEn ? "sent" : "đã gửi");
+                          : isSeenByPeer
+                            ? (isEn ? "seen" : "đã xem")
+                            : (isEn ? "sent" : "đã gửi");
                         const senderLabel = fanpageTarget
                           ? (viewerRole === "customer"
                               ? (messageItem.own

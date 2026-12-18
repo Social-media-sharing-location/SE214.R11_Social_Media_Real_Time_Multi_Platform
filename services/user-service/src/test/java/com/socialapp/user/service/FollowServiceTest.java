@@ -196,4 +196,33 @@ class FollowServiceTest {
 
         assertThat(followService.followerIds("author")).isEmpty();
     }
+
+    @Test
+    void listFollowing_returnsPaginatedProfilesExcludingBlocks() {
+        com.socialapp.user.repository.UserProfileRepository profiles =
+                org.mockito.Mockito.mock(com.socialapp.user.repository.UserProfileRepository.class);
+        FollowService serviceWithProfiles = new FollowService(followRepository, blockRepository, profiles, kafkaTemplate);
+        org.springframework.data.domain.Pageable pageable = org.springframework.data.domain.PageRequest.of(0, 10);
+        Follow f1 = Follow.builder().followerId("user-1").followeeId("user-2").build();
+        Follow f2 = Follow.builder().followerId("user-1").followeeId("user-3").build();
+        when(followRepository.findActiveFollowing("user-1", pageable))
+                .thenReturn(new org.springframework.data.domain.PageImpl<>(java.util.List.of(f1, f2), pageable, 2));
+        com.socialapp.user.entity.UserProfile p2 = com.socialapp.user.entity.UserProfile.builder()
+                .id("user-2").fullName("User Two").createdAt(java.time.Instant.now()).updatedAt(java.time.Instant.now()).build();
+        com.socialapp.user.entity.UserProfile p3 = com.socialapp.user.entity.UserProfile.builder()
+                .id("user-3").fullName("User Three").createdAt(java.time.Instant.now()).updatedAt(java.time.Instant.now()).build();
+        when(profiles.findByIdIn(java.util.List.of("user-2", "user-3"))).thenReturn(java.util.List.of(p2, p3));
+
+        var response = serviceWithProfiles.listFollowing("user-1", pageable);
+
+        assertThat(response.content()).extracting(com.socialapp.user.dto.UserProfileResponse::id)
+                .containsExactly("user-2", "user-3");
+        assertThat(response.totalElements()).isEqualTo(2);
+    }
+
+    @Test
+    void listFollowing_notAuthenticated_throwsUnauthorized() {
+        assertThatThrownBy(() -> followService.listFollowing(null, org.springframework.data.domain.PageRequest.of(0, 10)))
+                .isInstanceOf(UnauthorizedException.class);
+    }
 }

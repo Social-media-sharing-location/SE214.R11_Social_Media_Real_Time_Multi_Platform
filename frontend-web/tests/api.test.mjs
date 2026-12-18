@@ -705,7 +705,7 @@ test('logout clears vibesocial.recentProposals.* keys from storage (#228)', asyn
   }
 });
 
-test('adapters.toPost preserves pageId for Fanpage-authored posts (C-13)', () => {
+test('adapters.toPost preserves pageId and masks manager personal identity for Fanpage posts (C-13 / BR-17)', () => {
   const post = adapters.toPost(
     {
       id: 'post-fp-1',
@@ -715,7 +715,24 @@ test('adapters.toPost preserves pageId for Fanpage-authored posts (C-13)', () =>
       privacy: 'PUBLIC',
       createdAt: '2026-12-18T00:00:00Z',
     },
-    [],
+    [{ id: 'u-owner', name: 'Private Admin Name', avatar: '', bio: '', location: '' }],
   );
   assert.equal(post.pageId, 'fp-roastery');
+  assert.equal(post.author, 'Fanpage');
+});
+
+test('adapters.toMessage preserves readBy for STOMP read-receipt display (C-12)', () => {
+  const msg = adapters.toMessage(
+    {
+      id: 'm-read-1',
+      conversationId: 'dm:u1:u2',
+      senderId: 'u1',
+      content: 'Hello',
+      sentAt: '2026-12-18T00:00:00Z',
+      readBy: ['u1', 'u2'],
+    },
+    'u1',
+  );
+  assert.equal(msg.own, true);
+  assert.deepEqual(msg.readBy, ['u1', 'u2']);
 });

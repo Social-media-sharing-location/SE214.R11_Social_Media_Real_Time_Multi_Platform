@@ -168,6 +168,14 @@ public class FriendshipService {
         return PageResponse.from(responsePage);
     }
 
+    /** Outgoing pending friend requests sent by the authenticated caller (C-15). */
+    public PageResponse<FriendshipResponse> listSentFriendRequests(String currentUserId, Pageable pageable) {
+        requireAuth(currentUserId);
+        Page<Friendship> page = friendshipRepository.findByRequesterIdAndStatus(currentUserId, FriendshipStatus.PENDING, pageable);
+        Page<FriendshipResponse> responsePage = page.map(FriendshipResponse::from);
+        return PageResponse.from(responsePage);
+    }
+
     public List<String> friendIds(String userId) {
         return friendshipRepository.findAcceptedFriendships(userId).stream()
                 .map(f -> otherParty(f, userId))

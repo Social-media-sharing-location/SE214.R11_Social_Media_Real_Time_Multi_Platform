@@ -11,6 +11,7 @@ import {
 } from "@/components/ui/dialog";
 import { useSocial } from "@/components/social-provider";
 import { DEFAULT_LOCALE, resolveLocaleTools, type Locale } from "@/lib/i18n";
+import { sanitizeUiError } from "@/lib/ui-error";
 import {
   mapRelationshipError,
   relationshipBadgeText,
@@ -20,6 +21,15 @@ import {
 import type { Person } from "@/lib/types";
 
 type Confirmation = "block" | "unfriend";
+
+const USER_REPORT_REASONS = [
+  { value: "HARASSMENT", vi: "Quấy rối / công kích", en: "Harassment" },
+  { value: "SPAM", vi: "Spam / lừa đảo", en: "Spam / scam" },
+  { value: "HATE_SPEECH", vi: "Ngôn từ thù ghét", en: "Hate speech" },
+  { value: "MISINFORMATION", vi: "Giả mạo / thông tin sai lệch", en: "Impersonation / misinformation" },
+  { value: "INAPPROPRIATE_CONTENT", vi: "Nội dung không phù hợp", en: "Inappropriate content" },
+  { value: "OTHER", vi: "Lý do khác", en: "Other" },
+] as const;
 
 function safeLocaleOf(social: unknown): Locale {
   if (typeof resolveLocaleTools === "function") {
@@ -46,11 +56,17 @@ export function RelationshipActions({ person }: { person: Person }) {
     blockUser,
     unblockUser,
     loadProfile,
+    reportTarget,
   } = social;
   const [pending, setPending] = useState("");
   const [error, setError] = useState("");
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [confirmationKind, setConfirmationKind] = useState<Confirmation>("block");
+  const [reportOpen, setReportOpen] = useState(false);
+  const [reportReason, setReportReason] = useState<string>("HARASSMENT");
+  const [reportDetails, setReportDetails] = useState("");
+  const [reportError, setReportError] = useState("");
+  const [reportSubmitting, setReportSubmitting] = useState(false);
   const trigger = useRef<HTMLButtonElement | null>(null);
 
   const isBlocked = blocked.includes(person.id);
@@ -82,6 +98,22 @@ export function RelationshipActions({ person }: { person: Person }) {
     setError("");
     setConfirmationKind(kind);
     setConfirmOpen(true);
+  }
+
+  async function submitUserReport() {
+    if (reportSubmitting || typeof reportTarget !== "function") return;
+    setReportSubmitting(true);
+    setReportError("");
+    try {
+      await reportTarget("USER", person.id, reportReason, reportDetails.trim());
+      setReportOpen(false);
+      setReportDetails("");
+      setReportReason("HARASSMENT");
+    } catch (cause) {
+      setReportError(sanitizeUiError(cause, isEn ? "Could not send report. Please try again." : "Không gửi được báo cáo. Vui lòng thử lại.", locale));
+    } finally {
+      setReportSubmitting(false);
+    }
   }
 
   const confirmUnfriend = confirmationKind === "unfriend";
@@ -191,6 +223,23 @@ export function RelationshipActions({ person }: { person: Person }) {
             </Button>
           </>
         )}
+        {typeof reportTarget === "function" && (
+          <Button
+            type="button"
+            data-action="report-user"
+            data-testid="relationship-report-user-btn"
+            data-value={person.id}
+            className="secondary-btn h-auto rounded-full"
+            disabled={!!pending}
+            onClick={(event) => {
+              trigger.current = event.currentTarget;
+              setReportError("");
+              setReportOpen(true);
+            }}
+          >
+            {isEn ? "Report" : "Báo cáo"}
+          </Button>
+        )}
       </div>
       {/* A rejection while the dialog is open must land inside it: the page copy sits behind the overlay. */}
       {error && !confirmOpen && <p className="relationship-error" role="alert">{error}</p>}
@@ -240,6 +289,82 @@ export function RelationshipActions({ person }: { person: Person }) {
                   () => confirmUnfriend ? removeFriend(person.id) : blockUser(person.id))}
               >
                 {confirmUnfriend ? (isEn ? "Unfriend" : "Hủy kết bạn") : (isEn ? "Block user" : "Chặn người dùng")}
+              </Button>
+            </div>
+          </DialogContent>
+        </Dialog>
+      )}
+      {typeof reportTarget === "function" && (
+        <Dialog open={reportOpen} onOpenChange={(open) => { if (!open && !reportSubmitting) setReportOpen(false); }}>
+          <DialogContent
+            className="platform-dialog"
+            data-testid="relationship-report-user-dialog"
+            onCloseAutoFocus={(event) => {
+              if (trigger.current?.isConnected) {
+                event.preventDefault();
+                trigger.current.focus();
+              }
+            }}
+          >
+            <DialogHeader className="dialog-heading">
+              <DialogTitle>
+                {isEn ? `Report ${person.name}` : `Báo cáo ${person.name}`}
+              </DialogTitle>
+            </DialogHeader>
+            <DialogDescription>
+              {isEn
+                ? "Select a reason so moderators can review this account."
+                : "Chọn lý do để quản trị viên xem xét tài khoản này."}
+            </DialogDescription>
+            <div className="flex flex-col gap-3">
+              <label className="flex flex-col gap-1 text-xs font-semibold">
+                <span>{isEn ? "Reason" : "Lý do"}</span>
+                <select
+                  value={reportReason}
+                  data-testid="relationship-report-reason"
+                  disabled={reportSubmitting}
+                  onChange={(event) => setReportReason(event.target.value)}
+                  className="rounded-lg border px-2.5 py-2 text-xs bg-[var(--surface-solid)] text-foreground border-[var(--border-strong)]"
+                >
+                  {USER_REPORT_REASONS.map(item => (
+                    <option key={item.value} value={item.value}>
+                      {isEn ? item.en : item.vi}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="flex flex-col gap-1 text-xs font-semibold">
+                <span>{isEn ? "Details (optional)" : "Mô tả thêm (tùy chọn)"}</span>
+                <textarea
+                  rows={3}
+                  maxLength={500}
+                  value={reportDetails}
+                  data-testid="relationship-report-details"
+                  disabled={reportSubmitting}
+                  placeholder={isEn ? "Add helpful context..." : "Thêm thông tin để hỗ trợ kiểm duyệt..."}
+                  onChange={(event) => setReportDetails(event.target.value)}
+                  className="rounded-lg border px-2.5 py-2 text-xs bg-[var(--surface-solid)] text-foreground border-[var(--border-strong)]"
+                />
+              </label>
+            </div>
+            {reportError && <p className="relationship-error" role="alert">{reportError}</p>}
+            <div className="dialog-actions">
+              <Button
+                type="button"
+                className="secondary-btn h-auto"
+                disabled={reportSubmitting}
+                onClick={() => setReportOpen(false)}
+              >
+                {isEn ? "Cancel" : "Hủy"}
+              </Button>
+              <Button
+                type="button"
+                className="danger-btn h-auto"
+                data-testid="relationship-report-submit"
+                disabled={reportSubmitting}
+                onClick={() => void submitUserReport()}
+              >
+                {reportSubmitting ? (isEn ? "Sending…" : "Đang gửi…") : (isEn ? "Submit report" : "Gửi báo cáo")}
               </Button>
             </div>
           </DialogContent>

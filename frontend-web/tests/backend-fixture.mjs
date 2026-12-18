@@ -880,7 +880,12 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
     }
     if (path === '/api/users/search' && method === 'GET') return page(state.profiles.filter(p => p.fullName.toLowerCase().includes((query.get('q') || '').toLowerCase())), query);
     if (path === '/api/users/me/friends' && method === 'GET') return page(state.profiles.filter(p => friends(actor).includes(p.id)), query);
+    if (path === '/api/users/me/following' && method === 'GET') {
+      const ids = state.follows.filter(f => f.followerId === actor && !isBlockedEitherWay(actor, f.followeeId)).map(f => f.followeeId);
+      return page(state.profiles.filter(p => ids.includes(p.id)), query);
+    }
     if (path === '/api/users/me/friend-requests' && method === 'GET') return page(state.friendships.filter(f => f.addresseeId === actor && f.status === 'PENDING'), query);
+    if (path === '/api/users/me/friend-requests/sent' && method === 'GET') return page(state.friendships.filter(f => f.requesterId === actor && f.status === 'PENDING'), query);
     if (path === '/api/users/me/blocked' && method === 'GET') return page(state.profiles.filter(p => state.blocks.some(b => b.userId === actor && b.targetId === p.id)), query);
     if (path === '/api/users/me/suggestions' && method === 'GET') return state.profiles.filter(p => p.id !== actor && !friendship(actor, p.id) && !state.dismissed.includes(p.id) && !isBlockedEitherWay(actor, p.id)).slice(0, Number(query.get('limit') || 10)).map(profile => ({ profile, mutualFriendCount: 0 }));
     if ((match = path.match(/^\/api\/users\/me\/suggestions\/([^/]+)$/)) && method === 'DELETE') { state.dismissed.push(match[1]); return null; }

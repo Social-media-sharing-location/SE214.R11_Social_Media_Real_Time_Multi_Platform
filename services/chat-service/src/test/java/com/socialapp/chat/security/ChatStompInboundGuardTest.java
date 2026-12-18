@@ -47,6 +47,8 @@ class ChatStompInboundGuardTest {
                 .isNotNull();
         assertThat(guard.preSend(frame(StompCommand.SUBSCRIBE, "s1", "alice", "/user/queue/chat-requests", "sub-r", new byte[0]), null))
                 .isNotNull();
+        assertThat(guard.preSend(frame(StompCommand.SUBSCRIBE, "s1", "alice", "/user/queue/read-receipts", "sub-rr", new byte[0]), null))
+                .isNotNull();
         // Duplicate subscription to the same destination on one connection is refused.
         assertThatThrownBy(() -> guard.preSend(frame(StompCommand.SUBSCRIBE, "s1", "alice", "/user/queue/errors", "sub-e2", new byte[0]), null))
                 .isInstanceOf(MessageDeliveryException.class);
@@ -54,6 +56,8 @@ class ChatStompInboundGuardTest {
         assertThatThrownBy(() -> guard.preSend(frame(StompCommand.SUBSCRIBE, "s1", "alice", "/user/bob/queue/messages", "sub-x1", new byte[0]), null))
                 .isInstanceOf(MessageDeliveryException.class);
         assertThatThrownBy(() -> guard.preSend(frame(StompCommand.SUBSCRIBE, "s1", "alice", "/user/bob/queue/chat-requests", "sub-x2", new byte[0]), null))
+                .isInstanceOf(MessageDeliveryException.class);
+        assertThatThrownBy(() -> guard.preSend(frame(StompCommand.SUBSCRIBE, "s1", "alice", "/user/bob/queue/read-receipts", "sub-x3", new byte[0]), null))
                 .isInstanceOf(MessageDeliveryException.class);
         assertThatThrownBy(() -> guard.preSend(frame(StompCommand.SEND, "s1", "alice", "/user/queue/chat-requests", null, new byte[0]), null))
                 .isInstanceOf(MessageDeliveryException.class);

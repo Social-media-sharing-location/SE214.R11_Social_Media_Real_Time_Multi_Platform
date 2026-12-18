@@ -27,6 +27,7 @@ export type Message = {
   senderId?: string;
   sentAt?: string;
   mediaUrl?: string;
+  readBy?: string[];
   text: string;
   own: boolean;
   pending?: boolean;

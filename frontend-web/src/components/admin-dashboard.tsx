@@ -1237,6 +1237,12 @@ export function AdminDashboardContent({ version }: { version: number }) {
   const [auditTotalPages, setAuditTotalPages] = useState(1);
   const [auditTotalElements, setAuditTotalElements] = useState(0);
   const [auditLast, setAuditLast] = useState(true);
+  const [reportPreview, setReportPreview] = useState<{
+    key: string;
+    status: "loading" | "ready" | "unavailable";
+    title?: string;
+    snippet?: string;
+  } | null>(null);
 
   const aliveRef = useRef(true);
   const detailSeqRef = useRef(0);
@@ -1347,6 +1353,76 @@ export function AdminDashboardContent({ version }: { version: number }) {
       active = false;
     };
   }, [version, refreshTick, reportStatusFilter, reportTargetFilter, reportsPage]);
+
+  // Load lightweight target preview for selected moderation report (C-14)
+  useEffect(() => {
+    if (!selectedReport) return;
+    const type = selectedReport.targetType.trim().toUpperCase();
+    const targetId = selectedReport.targetId.trim();
+    const key = `${type}:${targetId}`;
+    if (!targetId || (type !== "POST" && type !== "USER" && type !== "FANPAGE")) {
+      return;
+    }
+    let active = true;
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    void (async () => {
+      await Promise.resolve();
+      if (!active || api.getVersion() !== version) return;
+      setReportPreview({ key, status: "loading" });
+      try {
+        const opts = controller ? { signal: controller.signal } : undefined;
+        if (type === "POST") {
+          const data = await api.request<{ content?: string; author?: { displayName?: string }; authorId?: string }>(
+            `/api/posts/${encodeURIComponent(targetId)}`,
+            opts,
+          );
+          if (!active || api.getVersion() !== version) return;
+          const text = typeof data?.content === "string" ? data.content.trim() : "";
+          setReportPreview({
+            key,
+            status: "ready",
+            title: data?.author?.displayName || data?.authorId || undefined,
+            snippet: text ? (text.length > 220 ? `${text.slice(0, 220)}…` : text) : undefined,
+          });
+          return;
+        }
+        if (type === "USER") {
+          const data = await api.request<{ fullName?: string; bio?: string; location?: string }>(
+            `/api/users/${encodeURIComponent(targetId)}`,
+            opts,
+          );
+          if (!active || api.getVersion() !== version) return;
+          setReportPreview({
+            key,
+            status: "ready",
+            title: data?.fullName || targetId,
+            snippet: [data?.bio, data?.location].filter(Boolean).join(" · ") || undefined,
+          });
+          return;
+        }
+        if (type === "FANPAGE") {
+          const data = await api.request<{ name?: string; description?: string }>(
+            `/api/pages/${encodeURIComponent(targetId)}`,
+            opts,
+          );
+          if (!active || api.getVersion() !== version) return;
+          setReportPreview({
+            key,
+            status: "ready",
+            title: data?.name || targetId,
+            snippet: data?.description?.trim().slice(0, 220) || undefined,
+          });
+        }
+      } catch {
+        if (!active || api.getVersion() !== version) return;
+        setReportPreview({ key, status: "unavailable" });
+      }
+    })();
+    return () => {
+      active = false;
+      controller?.abort();
+    };
+  }, [selectedReport, version]);
 
   // Load filtered audit logs
   useEffect(() => {
@@ -1945,6 +2021,47 @@ export function AdminDashboardContent({ version }: { version: number }) {
                           <p className="m-0 break-words [overflow-wrap:anywhere]">{selectedReport.description}</p>
                         </div>
                       )}
+
+                      {(() => {
+                        const previewKey = `${selectedReport.targetType.trim().toUpperCase()}:${selectedReport.targetId.trim()}`;
+                        const activePreview = reportPreview?.key === previewKey ? reportPreview : null;
+                        if (!activePreview) return null;
+                        return (
+                          <div
+                            data-testid="report-target-preview"
+                            className="rounded-xl border p-3 text-xs flex flex-col gap-1"
+                            style={{ backgroundColor: "var(--surface-subtle)", borderColor: "var(--border-subtle)" }}
+                          >
+                            <span className="font-medium" style={{ color: "var(--text-sub)" }}>
+                              {locale === "en" ? "Target preview" : "Xem nhanh đối tượng"}
+                            </span>
+                            {activePreview.status === "loading" && (
+                              <span style={{ color: "var(--text-sub)" }}>
+                                {locale === "en" ? "Loading preview…" : "Đang tải xem nhanh…"}
+                              </span>
+                            )}
+                            {activePreview.status === "ready" && (
+                              <>
+                                {activePreview.title && (
+                                  <strong className="break-words [overflow-wrap:anywhere]">{activePreview.title}</strong>
+                                )}
+                                {activePreview.snippet && (
+                                  <p className="m-0 break-words [overflow-wrap:anywhere]" style={{ color: "var(--text-sub)" }}>
+                                    {activePreview.snippet}
+                                  </p>
+                                )}
+                              </>
+                            )}
+                            {activePreview.status === "unavailable" && (
+                              <span style={{ color: "var(--text-sub)" }}>
+                                {locale === "en"
+                                  ? "Preview unavailable (target may already be removed or restricted)."
+                                  : "Không tải được xem nhanh (nội dung có thể đã bị gỡ hoặc hạn chế quyền xem)."}
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })()}
 
                       {selectedReport.resolutionNote && (
                         <div className="rounded-xl border p-3 text-xs flex flex-col gap-1" style={{ backgroundColor: "var(--accent-soft)", borderColor: "var(--border-accent)", color: "var(--accent-ink)" }}>

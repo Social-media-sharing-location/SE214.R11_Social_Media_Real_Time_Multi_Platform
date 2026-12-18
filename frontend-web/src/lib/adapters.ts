@@ -79,7 +79,9 @@ export function toPost(dto: PostDto, people: Person[], currentUserId: string, lo
     ...(fanpageReplies !== undefined ? { fanpageReplies } : {}),
     ...(dto.accessMode ? { accessMode: dto.accessMode } : {}),
     ...(dto.permissions ? { permissions: { ...dto.permissions } } : {}),
-    id, authorId, author: people.find(person => person.id === authorId)?.name || dto.author?.displayName || authorId,
+    id,
+    authorId,
+    author: dto.pageId ? "Fanpage" : (people.find(person => person.id === authorId)?.name || dto.author?.displayName || authorId),
     text: dto.content || "", theme: "blue", time: timeOf(dto.publishedAt || dto.createdAt, locale),
     likes: dto.reactionCount || 0, comments: [], commentCount: dto.commentCount || 0,
     own: authorId === currentUserId, sharedPostId: dto.sharedPostId,
@@ -92,5 +94,14 @@ export function toComment(dto: CommentDto, people: Person[]): PostComment {
 }
 /** Generalizes own-identity ownership check for both personal (`selfId`) and Fanpage (`fanpageId`) threads. */
 export function toMessage(dto: MessageDto, ownIdentityId: string): Message {
-  return { id: dto.id, conversationId: dto.conversationId, senderId: dto.senderId, text: dto.content || (dto.mediaUrl ? "Tệp đính kèm" : ""), own: dto.senderId === ownIdentityId, sentAt: dto.sentAt, mediaUrl: dto.mediaUrl };
+  return {
+    id: dto.id,
+    conversationId: dto.conversationId,
+    senderId: dto.senderId,
+    text: dto.content || (dto.mediaUrl ? "Tệp đính kèm" : ""),
+    own: dto.senderId === ownIdentityId,
+    sentAt: dto.sentAt,
+    mediaUrl: dto.mediaUrl,
+    ...(Array.isArray(dto.readBy) ? { readBy: dto.readBy } : {}),
+  };
 }

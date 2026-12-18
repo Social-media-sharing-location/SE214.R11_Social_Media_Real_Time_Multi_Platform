@@ -398,6 +398,25 @@ class FriendshipServiceTest {
                 .isInstanceOf(UnauthorizedException.class);
     }
 
+    @Test
+    void listSentFriendRequests_returnsPendingRequestsForRequester() {
+        Pageable pageable = PageRequest.of(0, 10);
+        Friendship sent = friendship("f-sent-1", "user-1", "user-9", FriendshipStatus.PENDING);
+        Page<Friendship> page = new PageImpl<>(List.of(sent), pageable, 1);
+        when(friendshipRepository.findByRequesterIdAndStatus("user-1", FriendshipStatus.PENDING, pageable)).thenReturn(page);
+
+        PageResponse<FriendshipResponse> response = friendshipService.listSentFriendRequests("user-1", pageable);
+
+        assertThat(response.content()).hasSize(1);
+        assertThat(response.content().get(0).addresseeId()).isEqualTo("user-9");
+    }
+
+    @Test
+    void listSentFriendRequests_notAuthenticated_throwsUnauthorized() {
+        assertThatThrownBy(() -> friendshipService.listSentFriendRequests(null, PageRequest.of(0, 10)))
+                .isInstanceOf(UnauthorizedException.class);
+    }
+
     // ---- friendIds ----
 
     @Test

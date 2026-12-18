@@ -222,7 +222,13 @@ test('Important #4: openComposerForPlace resets attributes across categories and
 const emptyPage = { content: [], page: 0, size: 50, totalElements: 0, totalPages: 0, last: true };
 /** Collection endpoints the provider always loads alongside the feed. */
 const collectionStub = path => {
-  if (path.startsWith('/api/users/me/friends') || path.startsWith('/api/users/me/friend-requests') || path.startsWith('/api/saved/mine')) return emptyPage;
+  if (
+    path.startsWith('/api/users/me/friends') ||
+    path.startsWith('/api/users/me/following') ||
+    path.startsWith('/api/users/me/blocked') ||
+    path.startsWith('/api/users/me/friend-requests') ||
+    path.startsWith('/api/saved/mine')
+  ) return emptyPage;
   if (path.startsWith('/api/users/me/suggestions')) return [];
   if (path.startsWith('/api/users/me')) return { id: 'self', fullName: 'Self' };
   return undefined;
@@ -1522,7 +1528,7 @@ test('SE214-45: chatSocket subscribes to all 3 user queues and /user/queue/error
   const subs = h.sockets[0].options.subscriptions;
   assert.deepEqual(
     Array.from(subs, s => s.destination),
-    ['/user/queue/messages', '/user/queue/errors', '/user/queue/chat-requests'],
+    ['/user/queue/messages', '/user/queue/errors', '/user/queue/chat-requests', '/user/queue/read-receipts'],
   );
 
   const sentFrames = [];
