@@ -1,11 +1,11 @@
-"""Clients · recommendation adapter · read caller recommendations and aggregate aspects."""
+"""Clients · recommendation adapter · read caller recommendations and review evidence."""
 
 from typing import Literal
 
 from pydantic import BaseModel, Field
 
 from app.clients.http import ServiceReader
-from app.clients.models import CategoryId, Count, Place, ServiceData, parse
+from app.clients.models import CategoryId, Count, Place, Rating, Review, ServiceData, parse
 
 Intent = Literal["study", "date", "quick", "chill"]
 
@@ -22,6 +22,22 @@ class _Recommendations(BaseModel):
 
 class _Aspects(BaseModel):
     aspects: list[Aspect]
+
+
+class FriendReviewStats(ServiceData):
+    count: Count
+    average_rating: Rating
+    latest_review_at: str
+
+
+class FriendReviewedPlace(Place):
+    friend_reviews: FriendReviewStats
+    latest_review: Review
+
+
+class FriendsReviewsReply(ServiceData):
+    items: list[FriendReviewedPlace]
+    has_friends: bool
 
 
 class RecommendationService:
@@ -48,3 +64,10 @@ class RecommendationService:
     async def aspects(self, caller: str, place_id: str) -> list[Aspect]:
         data = await self._reader.get(f"/internal/recommendations/places/{place_id}/aspects", caller)
         return parse(_Aspects, data).aspects[:8] if data is not None else []
+
+    async def friends_reviews(
+        self, caller: str, *, category_id: CategoryId | None = None, limit: int = 6
+    ) -> FriendsReviewsReply:
+        params = {"categoryId": category_id} if category_id is not None else {}
+        data = await self._reader.get("/internal/recommendations/friends-reviews", caller, limit=limit, **params)
+        return parse(FriendsReviewsReply, data)

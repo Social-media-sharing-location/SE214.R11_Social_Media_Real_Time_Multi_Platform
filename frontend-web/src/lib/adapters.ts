@@ -66,7 +66,9 @@ export function toPost(dto: PostDto, people: Person[], currentUserId: string): P
     ...(dto.publishStatus ? { publishStatus: dto.publishStatus } : {}),
     ...(typeof dto.version === "number" ? { version: dto.version } : {}),
     ...(typeof dto.editCount === "number" ? { editCount: dto.editCount } : {}),
-    ...(dto.review ? { authorScore: dto.review.authorScore } : {}),
+    ...(dto.review ? { authorScore: dto.review.authorScore }
+      : typeof dto.authorScore === "number" ? { authorScore: dto.authorScore } : {}),
+    ...(dto.recommendationReason ? { recommendationReason: dto.recommendationReason } : {}),
     ...(Array.isArray(dto.review?.attributes)
       ? { reviewAttributes: dto.review.attributes.map(item => ({ attributeId: item.attributeId, score: item.score })) }
       : {}),

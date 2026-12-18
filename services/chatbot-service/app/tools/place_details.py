@@ -8,7 +8,7 @@ from app.clients.models import Identifier
 from app.clients.post_service import PostService
 from app.clients.recommendation_service import Aspect, RecommendationService
 from app.errors import DataUnavailableError
-from app.tools.base import Arguments, Command, PlaceFacts, ToolResult
+from app.tools.base import Arguments, Command, PlaceFacts, ToolContext, ToolResult
 
 
 class DetailArguments(Arguments):
@@ -46,9 +46,9 @@ class PlaceDetails(Command[DetailArguments]):
             # Official numbers remain available during an outage of the supplemental AI source.
             return []
 
-    async def run(self, caller: str, arguments: DetailArguments) -> ToolResult:
+    async def run(self, context: ToolContext, arguments: DetailArguments) -> ToolResult:
         place_id = arguments.place_id
-        place = await self.facts(caller, place_id)
+        place = await self.facts(context.caller, place_id)
         if place is None:
             return ToolResult(error="PLACE_NOT_AVAILABLE")
-        return ToolResult(places=[place], reviews=await self._post.reviews(caller, place_id))
+        return ToolResult(places=[place], reviews=await self._post.reviews(context.caller, place_id))

@@ -7,7 +7,7 @@ from pydantic import Field
 
 from app.clients.models import CategoryId
 from app.clients.recommendation_service import Intent, RecommendationService
-from app.tools.base import Arguments, Command, PlaceFacts, ToolResult
+from app.tools.base import Arguments, Command, PlaceFacts, ToolContext, ToolResult
 
 _UNICODE_CATEGORY_HINTS: tuple[tuple[CategoryId, re.Pattern[str]], ...] = (
     (
@@ -91,9 +91,9 @@ class MyRecommendations(Command[RecommendationArguments]):
     def __init__(self, recommendations: RecommendationService) -> None:
         self._recommendations = recommendations
 
-    async def run(self, caller: str, arguments: RecommendationArguments) -> ToolResult:
+    async def run(self, context: ToolContext, arguments: RecommendationArguments) -> ToolResult:
         places = await self._recommendations.recommendations(
-            caller, arguments.intent, category_id=arguments.category_id
+            context.caller, arguments.intent, category_id=arguments.category_id
         )
         if arguments.category_id is not None:
             places = [place for place in places if place.category_id in (None, arguments.category_id)]

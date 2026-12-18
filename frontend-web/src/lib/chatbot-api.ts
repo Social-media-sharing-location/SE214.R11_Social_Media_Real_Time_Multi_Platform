@@ -1,7 +1,7 @@
 /* Transport · authenticated SSE client · connect one turn to the chatbot API. */
 
 import { ApiError, api, type ApiClient, SessionChangedError } from "./api-client.ts";
-import { parseChatbotEvent, type ChatbotEvent, type ChatbotRequest } from "./chatbot-contract.ts";
+import { parseChatbotEvent, type ChatbotEvent, type ChatbotLocation, type ChatbotRequest } from "./chatbot-contract.ts";
 import type { CopyKey } from "./i18n";
 
 export type ChatbotIssue = { key: CopyKey; retryable: boolean };
@@ -25,6 +25,41 @@ export function chatbotError(status?: number, code?: string): ChatbotIssue {
 
 export function chatbotFailure(error: unknown): ChatbotFailure {
   return error instanceof ApiError ? { status: error.status, code: error.code } : {};
+}
+
+const LOCATION_TIMEOUT = 5_000;
+
+function asksForNearbyPlaces(message: string): boolean {
+  const folded = message.toLowerCase().replace(/đ/g, "d").normalize("NFD").replace(/\p{M}/gu, "").replace(/\s+/g, " ");
+  // Skip common temporal uses of "gần đây", such as "gần đây mình bận".
+  const spatial = folded.replace(/\bgan day,? (?:minh|toi|em) (?:ban|met|hay|thuong|da|dang)\b/g, "");
+  return /\b(?:gan toi|gan day|quanh day|gan cho (?:minh|toi)|near me|nearby)\b/.test(spatial);
+}
+
+function locateForTurn(signal: AbortSignal): Promise<ChatbotLocation | undefined> {
+  const geolocation = globalThis.navigator?.geolocation;
+  if (!geolocation || signal.aborted) return Promise.resolve(undefined);
+
+  return new Promise(resolve => {
+    function finish(location?: ChatbotLocation) {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", abort);
+      resolve(location);
+    }
+    const abort = () => finish();
+    // The browser's timeout may exclude time spent waiting for permission.
+    const timer = setTimeout(abort, LOCATION_TIMEOUT);
+    signal.addEventListener("abort", abort, { once: true });
+    try {
+      geolocation.getCurrentPosition(
+        ({ coords: { latitude, longitude } }) => finish({ latitude, longitude }),
+        abort,
+        { timeout: LOCATION_TIMEOUT, enableHighAccuracy: false },
+      );
+    } catch {
+      finish();
+    }
+  });
 }
 
 // Matches CRLF, LF or a final CR. Skips ordinary text.
@@ -87,6 +122,13 @@ export async function streamChatbot(
     signal.throwIfAborted();
     if (client.getVersion() !== epoch) throw new SessionChangedError();
   };
+  checkActive();
+  // NFR-15: keep the browser fix in this turn's POST body only.
+  const location = request.location ?? (
+    client.getSession()?.accessToken && asksForNearbyPlaces(request.message) ? await locateForTurn(signal) : undefined
+  );
+  checkActive();
+  const body = JSON.stringify(location ? { ...request, location } : request);
   const send = async (accessToken: string | undefined) => {
     checkActive();
     if (!accessToken) throw new ApiError("Chatbot session unavailable", 401);
@@ -97,7 +139,7 @@ export async function streamChatbot(
         "Content-Type": "application/json",
         Authorization: `Bearer ${accessToken}`,
       },
-      body: JSON.stringify(request),
+      body,
       cache: "no-store",
       redirect: "error",
       signal,

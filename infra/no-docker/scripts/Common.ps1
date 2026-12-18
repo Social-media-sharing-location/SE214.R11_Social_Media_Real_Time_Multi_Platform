@@ -122,7 +122,9 @@ function Get-ServiceLaunch {
     if ($Service.Runtime -eq 'python') {
         return @{
             FilePath = (Get-ServicePython $Service)
-            ArgumentList = @('-m', 'uvicorn', 'app.asgi:app', '--host', '127.0.0.1', '--port', [string]$Service.Port)
+            ArgumentList = @('-m', 'uvicorn', 'app.asgi:app', '--host', '127.0.0.1', '--port', [string]$Service.Port,
+                # Same value as infra/azure/deploy_agent.py: the gateway must not reuse a connection uvicorn is closing (#242).
+                '--timeout-keep-alive', '75')
             WorkingDirectory = Join-Path $script:ProjectRoot $Service.Module
         }
     }

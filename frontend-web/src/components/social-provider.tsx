@@ -70,7 +70,7 @@ const query = (values: Record<string, string | number>) => new URLSearchParams(O
 const unique = <T extends { id: string }>(items: T[]) => [...new Map(items.map(item => [item.id, item])).values()];
 const mergeMessages = (current: Message[], incoming: Message[]) => [...new Map([...current, ...incoming].map(message => [message.id || message, message])).values()]
   .sort((a, b) => new Date(a.sentAt || 0).getTime() - new Date(b.sentAt || 0).getTime());
-function mergeHydratedPost(existing: Post | undefined, incoming: Post): Post {
+function mergeHydratedPost(existing: Post | undefined, incoming: Post, fromFeed: boolean): Post {
   if (!existing) return incoming;
   const preserveTyped = !incoming.postType && Boolean(existing.postType);
   return {
@@ -88,6 +88,10 @@ function mergeHydratedPost(existing: Post | undefined, incoming: Post): Post {
           ...(existing.accessMode ? { accessMode: existing.accessMode } : {}),
           ...(existing.permissions ? { permissions: existing.permissions } : {}),
         }
+      : {}),
+    // Profile and saved-post reads can refresh content without replacing the current feed signal.
+    ...(!fromFeed && existing.recommendationReason
+      ? { recommendationReason: existing.recommendationReason, authorScore: existing.authorScore }
       : {}),
     ...incoming,
     comments: existing.comments || [],
@@ -231,7 +235,7 @@ function useSocialState() {
     if (version !== api.getVersion()) throw new SessionChangedError();
     syncPeople(); return [...profileCache.current.values()];
   }, [syncPeople]);
-  const hydratePosts = useCallback(async (data: PostDto[]) => {
+  const hydratePosts = useCallback(async (data: PostDto[], fromFeed = false) => {
     const incoming = data.map(normalizePostDto).filter((dto): dto is PostDto => dto !== null);
     const version = api.getVersion(), selfId = api.getSession()?.accountId || "", profiles = await ensureProfiles(incoming.map(post => post.authorId));
     const mapped = (await Promise.all(incoming.map(async dto => {
@@ -243,7 +247,7 @@ function useSocialState() {
       return post;
     }))).filter((post): post is Post => post !== null);
     if (version !== api.getVersion()) throw new SessionChangedError();
-    setPosts(current => { const next = new Map(current.map(post => [post.id, post])); for (const post of mapped) next.set(post.id, mergeHydratedPost(next.get(post.id), post)); return [...next.values()]; });
+    setPosts(current => { const next = new Map(current.map(post => [post.id, post])); for (const post of mapped) next.set(post.id, mergeHydratedPost(next.get(post.id), post, fromFeed)); return [...next.values()]; });
     return mapped;
   }, [ensureProfiles]);
   const hydrateSavedIds = useCallback(async (rawItems: unknown, version: number): Promise<string[]> => {
@@ -754,7 +758,7 @@ function useSocialState() {
           for (const request of incoming) if (!blockedSet.has(request.requesterId)) next[request.requesterId] = { status: "PENDING_RECEIVED", friendshipId: request.id };
           return next;
         });
-        const feed = value(result[1], []); const hydrated = await hydratePosts(feed); setFeedIds(hydrated.map(post => post.id)); feedPage.current = 0; setHasMoreFeed(feed.length === 20);
+        const feed = value(result[1], []); const hydrated = await hydratePosts(feed, true); setFeedIds(hydrated.map(post => post.id)); feedPage.current = 0; setHasMoreFeed(feed.length === 20);
         if (result[5].status === "fulfilled") {
           const seq = ++savedLoadSeqRef.current;
           const reconciledSaved = await hydrateSavedIds(result[5].value, version);
@@ -822,7 +826,7 @@ function useSocialState() {
     feedPending.current = true;
     try {
       const next = feedPage.current + 1, data = await api.request<PostDto[]>(`/api/feed/me?page=${next}&size=20`);
-      const hydrated = await hydratePosts(data); setFeedIds(current => [...new Set([...current, ...hydrated.map(post => post.id)])]); feedPage.current = next; setHasMoreFeed(data.length === 20);
+      const hydrated = await hydratePosts(data, true); setFeedIds(current => [...new Set([...current, ...hydrated.map(post => post.id)])]); feedPage.current = next; setHasMoreFeed(data.length === 20);
     } finally { feedPending.current = false; }
   }), [perform, hydratePosts]);
   const uploadMedia = useCallback((file: File, purpose: string) => perform(async (): Promise<Attachment> => {

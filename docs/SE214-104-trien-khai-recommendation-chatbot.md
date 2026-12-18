@@ -22,7 +22,7 @@ Tài liệu dành cho DevOps (Minh, Tiến Sơn). Mục tiêu: đưa hai service
 | `chatbot-service` | 8097 | `GET /actuator/health` | Redis/Valkey, Eureka, post-service, recommendation-service, user-service, Gemini |
 
 - Python 3.12 (`requires-python >= 3.12`), mỗi service một venv: `python3.12 -m venv .venv && .venv/bin/pip install -r requirements.txt`.
-- Lệnh chạy (thư mục làm việc là thư mục service): `.venv/bin/python -m uvicorn app.asgi:app --host 127.0.0.1 --port <cổng>`.
+- Lệnh chạy (thư mục làm việc là thư mục service): `.venv/bin/python -m uvicorn app.asgi:app --host 127.0.0.1 --port <cổng> --timeout-keep-alive 75`.
 - Chạy bằng systemd với `Restart=on-failure`, giống các service Java. Chỉ nghe trên `127.0.0.1`, vì gateway gọi qua Eureka.
 - Hai service tự đăng ký Eureka với tên `RECOMMENDATION-SERVICE` và `CHATBOT-SERVICE`. Gateway đã có route `/api/recommendations/**` và `/api/chatbot/**`. Caddy đã proxy `/api/**`, không cần sửa Caddy.
 - recommendation-service tự chạy migration Alembic (`0001`→`0007`) khi khởi động.

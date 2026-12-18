@@ -1,5 +1,6 @@
 """LLM · Strategy contract · share provider-neutral messages, tool calls and usage."""
 
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol
 
@@ -47,12 +48,27 @@ class Reply:
     model: str
     message: Message
     usage: Usage = field(default_factory=Usage)
+    finish_reason: str | None = None
+
+
+@dataclass
+class StreamState:
+    released: bool = False
+
+
+# Text is eligible for validation as it arrives, including before tool calls.
+# None discards buffered text on a retry or fallback. Reply ends the step and carries its total usage.
+type StreamEvent = str | Reply | None
 
 
 class ChatModel(Protocol):
     """Strategy so the loop can use any provider with the same tool-message semantics."""
 
     async def chat(self, messages: list[Message], tools: list[ToolSpec]) -> Reply: ...
+
+    def stream(
+        self, messages: list[Message], tools: list[ToolSpec], state: StreamState
+    ) -> AsyncIterator[StreamEvent]: ...
 
 
 class ProviderError(Exception):

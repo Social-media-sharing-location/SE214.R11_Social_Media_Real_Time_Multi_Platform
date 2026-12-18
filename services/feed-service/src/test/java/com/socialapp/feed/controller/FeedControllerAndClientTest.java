@@ -8,7 +8,9 @@ import com.socialapp.feed.client.FanpageClient;
 import com.socialapp.feed.client.PostClient;
 import com.socialapp.feed.client.UserClient;
 import com.socialapp.feed.dto.PostDto;
+import com.socialapp.feed.service.FeedPageOrder;
 import com.socialapp.feed.service.FeedQueryService;
+import com.socialapp.feed.service.FeedRecommendationCache;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -57,7 +59,9 @@ class FeedControllerAndClientTest {
         when(redisTemplate.opsForSet()).thenReturn(setOps);
         when(setOps.members(anyString())).thenReturn(Set.of());
 
-        FeedQueryService service = new FeedQueryService(redisTemplate, postClient);
+        // No recommendations here: this test covers the ordinary feed contract.
+        FeedQueryService service = new FeedQueryService(redisTemplate, postClient, mock(FeedRecommendationCache.class),
+                mock(FeedPageOrder.class), 0.30, 1.5, mock(UserClient.class));
         mvc = MockMvcBuilders.standaloneSetup(new FeedController(service))
                 .setControllerAdvice(new GlobalExceptionHandler())
                 .setMessageConverters(new MappingJackson2HttpMessageConverter(mapper))

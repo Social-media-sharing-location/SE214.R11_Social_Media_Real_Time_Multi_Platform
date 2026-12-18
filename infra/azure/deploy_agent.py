@@ -74,12 +74,18 @@ def environment_file(path, values):
     atomic(path, ('\n'.join(lines) + '\n').encode())
 
 
+# Uvicorn drops idle connections after 5 s by default. The gateway reuses pooled connections and does not retry POST,
+# so a request sent at that moment failed with 500 (#242). Keep idle connections well past that.
+PYTHON_KEEP_ALIVE_SECONDS = 75
+
+
 def unit(service, release):
     name, port = service['name'], service['port']
     python = service.get('runtime') == 'python'
     directory = (release / 'source' / service['module'] if python else ROOT).as_posix()
     executable = ((python_environment(service) / 'bin/python').as_posix()
-                  + f' -m uvicorn app.asgi:app --host 127.0.0.1 --port {port}') if python else (
+                  + f' -m uvicorn app.asgi:app --host 127.0.0.1 --port {port}'
+                  + f' --timeout-keep-alive {PYTHON_KEEP_ALIVE_SECONDS}') if python else (
                       f'/usr/bin/java $JAVA_OPTS -jar {release}/apps/{name}.jar')
     redis = 'EnvironmentFile=/opt/doan/env/native-redis.env' if python else (
         'EnvironmentFile=-/opt/doan/env/native-redis.env')
