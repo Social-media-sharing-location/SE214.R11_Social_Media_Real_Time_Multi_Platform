@@ -26,6 +26,7 @@ import {
 import {
   isSafeMediaUrl,
   mapFanpageError,
+  pageInitials as sharedPageInitials,
   type FanpageDto,
   type VerificationDto,
   type VerificationStatus,
@@ -193,6 +194,7 @@ export function FanpageHub() {
   }
 
   function pageInitials(name: string): string {
+    if (typeof sharedPageInitials === "function") return sharedPageInitials(name);
     const parts = name.trim().split(/\s+/).filter(Boolean);
     if (parts.length >= 2) return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
     return (name.trim().slice(0, 2) || "FP").toUpperCase();
@@ -405,7 +407,7 @@ export function FanpageHub() {
                   <div
                     className="relative h-20 w-full overflow-hidden border-b"
                     style={{
-                      backgroundColor: "#14151b",
+                      background: "linear-gradient(135deg, var(--surface-tray), var(--accent-soft))",
                       borderColor: "var(--border-subtle)",
                     }}
                   >
@@ -419,10 +421,10 @@ export function FanpageHub() {
                       <svg
                         aria-hidden="true"
                         viewBox="0 0 400 80"
-                        preserveAspectRatio="none"
-                        className="absolute inset-0 w-full h-full opacity-25 pointer-events-none"
+                        preserveAspectRatio="xMidYMid slice"
+                        className="absolute inset-0 w-full h-full opacity-30 pointer-events-none"
                       >
-                        <path d="M0 62 Q 110 34, 220 52 T 400 28" fill="none" stroke="#d6b685" strokeWidth="1.2" />
+                        <path d="M0 62 Q 110 34, 220 52 T 400 28" fill="none" stroke="var(--accent)" strokeWidth="1.2" />
                       </svg>
                     )}
                     <div className="absolute top-2.5 right-3">
@@ -467,7 +469,7 @@ export function FanpageHub() {
                           <span
                             className="w-12 h-12 rounded-2xl flex items-center justify-center shrink-0 font-bold text-sm border-2"
                             style={{
-                              backgroundColor: "#1b1c24",
+                              backgroundColor: "var(--accent-soft)",
                               borderColor: "var(--surface-canvas)",
                               color: "var(--accent-ink)",
                             }}

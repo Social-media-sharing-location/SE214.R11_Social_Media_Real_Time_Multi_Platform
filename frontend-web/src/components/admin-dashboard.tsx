@@ -8,8 +8,11 @@ import {
   BarChart3,
   CheckCircle2,
   ClipboardList,
+  GitMerge,
   Inbox,
+  MapPin,
   RefreshCw,
+  Search,
   ShieldCheck,
   Trash2,
   UserCheck,
@@ -20,13 +23,26 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import {
+  type PlaceBusinessStatus,
+  type PlacePriceLevel,
+} from "@/lib/place-contract";
+import { createIdempotencyKey } from "@/lib/place-post-contract";
+import {
   fetchAdminQueueOverview,
   getModerationReport,
+  listAdminAreas,
   listAdminAuditLogs,
   listModerationReports,
+  mergeAdminPlace,
+  patchAdminPlace,
+  relocateAdminPlace,
   resolveModerationReport,
+  searchAdminPlaces,
+  updateAdminPlaceOutingFacts,
   banAccount,
   unbanAccount,
+  type AdminAreaOption,
+  type AdminPlaceSummary,
   type AdminQueueOverview,
 } from "@/lib/admin-dashboard-api";
 import {
@@ -64,7 +80,7 @@ import {
 import { useSocial } from "./social-provider";
 import { useSystemAdminAccess } from "./system-admin-access";
 
-type AdminTab = "reports" | "audit" | "accounts";
+type AdminTab = "reports" | "audit" | "accounts" | "places";
 type StatusFilter = ReportStatus | "ALL";
 type TargetFilter = ReportTargetType | "ALL";
 
@@ -203,6 +219,15 @@ function readableStatus(status: string, locale: Locale): string {
   }
 }
 
+function reportTargetHref(report: ModerationReportDto): string | null {
+  const id = report.targetId?.trim();
+  if (!id) return null;
+  if (report.targetType === "POST") return `/post/${encodeURIComponent(id)}`;
+  if (report.targetType === "USER") return `/profile/${encodeURIComponent(id)}`;
+  if (report.targetType === "FANPAGE") return `/pages/${encodeURIComponent(id)}`;
+  return null;
+}
+
 function KpiMetricCard({
   testId,
   label,
@@ -222,7 +247,6 @@ function KpiMetricCard({
     <AntCard size="small" className="h-full">
       <article
         data-testid={testId}
-        title={`${endpoint} · ${formula}`}
         className="flex flex-col gap-3 h-full min-w-0"
       >
         <div className="flex items-center justify-between gap-2">
@@ -327,12 +351,12 @@ function DistributionCard({
                   style={{ backgroundColor: "var(--surface-subtle)" }}
                 >
                   <div
-                    className="h-full rounded-full"
+                    className="h-full w-full rounded-full"
                     style={{
-                      width: `${pct}%`,
-                      minWidth: entry.count > 0 ? "6px" : "0px",
+                      transform: `scaleX(${entry.count > 0 ? Math.max(0.02, pct / 100) : 0})`,
+                      transformOrigin: "left center",
                       backgroundColor: toneColor(entry.tone),
-                      transition: "width 0.25s var(--ease-spring)",
+                      transition: "transform 0.25s var(--ease-spring)",
                     }}
                   />
                 </div>
@@ -416,6 +440,511 @@ function AdminPaginationBar({
           >
             {t("admin.paginationNext")}
           </Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function AdminPlacesLifecyclePanel({
+  locale,
+  version,
+}: {
+  locale: Locale;
+  version: number;
+}) {
+  const isEn = locale === "en";
+  const [query, setQuery] = useState("");
+  const [places, setPlaces] = useState<AdminPlaceSummary[]>([]);
+  const [areas, setAreas] = useState<AdminAreaOption[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [selected, setSelected] = useState<AdminPlaceSummary | null>(null);
+
+  const [editName, setEditName] = useState("");
+  const [editStatus, setEditStatus] = useState<PlaceBusinessStatus>("ACTIVE");
+  const [editPriceLevel, setEditPriceLevel] = useState<"" | PlacePriceLevel>("");
+  const [editAreaId, setEditAreaId] = useState("");
+
+  const [factCapacity, setFactCapacity] = useState("");
+  const [factWheelchair, setFactWheelchair] = useState<"" | "true" | "false">("");
+  const [factMaxSpend, setFactMaxSpend] = useState("");
+
+  const [relocateAddress, setRelocateAddress] = useState("");
+  const [relocateLat, setRelocateLat] = useState("");
+  const [relocateLng, setRelocateLng] = useState("");
+  const [relocateReason, setRelocateReason] = useState("");
+
+  const [mergeTargetId, setMergeTargetId] = useState("");
+  const [mergeReason, setMergeReason] = useState("");
+
+  const [busy, setBusy] = useState("");
+  const [panelError, setPanelError] = useState("");
+  const [panelNotice, setPanelNotice] = useState("");
+
+  function selectPlace(place: AdminPlaceSummary) {
+    setSelected(place);
+    setEditName(place.name);
+    setEditStatus(place.businessStatus || "ACTIVE");
+    setEditPriceLevel(place.priceLevel ?? "");
+    setEditAreaId(place.area?.id ?? "");
+    setFactCapacity("");
+    setFactWheelchair("");
+    setFactMaxSpend("");
+    setRelocateAddress(place.location.address ?? "");
+    setRelocateLat(place.location.latitude != null ? String(place.location.latitude) : "");
+    setRelocateLng(place.location.longitude != null ? String(place.location.longitude) : "");
+    setRelocateReason("");
+    setMergeTargetId("");
+    setMergeReason("");
+    setPanelError("");
+    setPanelNotice("");
+  }
+
+  async function loadPlaces(term: string) {
+    if (typeof searchAdminPlaces !== "function") return;
+    setLoading(true);
+    setPanelError("");
+    try {
+      const page = await searchAdminPlaces({ q: term, page: 0, size: 20 });
+      if (api.getVersion() !== version) return;
+      const list = page.content ?? [];
+      setPlaces(list);
+      if (list.length > 0 && !selected) selectPlace(list[0]);
+    } catch (cause) {
+      setPanelError(mapAdminError(cause, locale));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    let active = true;
+    void (async () => {
+      await Promise.resolve();
+      if (!active) return;
+      if (typeof searchAdminPlaces === "function") {
+        setLoading(true);
+        try {
+          const page = await searchAdminPlaces({ q: "", page: 0, size: 20 });
+          if (!active || api.getVersion() !== version) return;
+          const list = page.content ?? [];
+          setPlaces(list);
+          if (list.length > 0) selectPlace(list[0]);
+        } catch (cause) {
+          if (active) setPanelError(mapAdminError(cause, locale));
+        } finally {
+          if (active) setLoading(false);
+        }
+      }
+      if (typeof listAdminAreas === "function") {
+        try {
+          const list = await listAdminAreas();
+          if (active) setAreas(list);
+        } catch {
+          // Non-blocking area lookup.
+        }
+      }
+    })();
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [version]);
+
+  async function handlePatch(event: FormEvent) {
+    event.preventDefault();
+    if (!selected || busy) return;
+    setBusy("patch");
+    setPanelError("");
+    setPanelNotice("");
+    try {
+      const updated = await patchAdminPlace(selected.id, {
+        name: editName.trim() || undefined,
+        businessStatus: editStatus,
+        priceLevel: editPriceLevel || null,
+        areaId: editAreaId || null,
+      });
+      setPlaces((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+      setSelected(updated);
+      setPanelNotice(isEn ? "Place metadata updated." : "Đã cập nhật thông tin địa điểm.");
+    } catch (cause) {
+      setPanelError(mapAdminError(cause, locale));
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function handleOutingFacts(event: FormEvent) {
+    event.preventDefault();
+    if (!selected || busy) return;
+    setBusy("facts");
+    setPanelError("");
+    setPanelNotice("");
+    try {
+      await updateAdminPlaceOutingFacts(selected.id, {
+        capacity: factCapacity.trim() ? Number(factCapacity) : null,
+        wheelchairAccessible:
+          factWheelchair === "" ? null : factWheelchair === "true",
+        maxSpendPerPerson: factMaxSpend.trim() ? Number(factMaxSpend) : null,
+      });
+      setPanelNotice(isEn ? "Outing facts updated." : "Đã cập nhật thông số nhóm (Outing facts).");
+    } catch (cause) {
+      setPanelError(mapAdminError(cause, locale));
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function handleRelocate(event: FormEvent) {
+    event.preventDefault();
+    if (!selected || busy) return;
+    const latNum = Number(relocateLat);
+    const lngNum = Number(relocateLng);
+    if (
+      !relocateAddress.trim() ||
+      !relocateReason.trim() ||
+      !relocateLat.trim() ||
+      !relocateLng.trim() ||
+      !Number.isFinite(latNum) ||
+      !Number.isFinite(lngNum)
+    ) {
+      setPanelError(
+        isEn
+          ? "New address, valid latitude/longitude, and reason are required."
+          : "Vui lòng nhập địa chỉ mới, tọa độ hợp lệ và lý do di dời.",
+      );
+      return;
+    }
+    setBusy("relocate");
+    setPanelError("");
+    setPanelNotice("");
+    try {
+      const idemKey =
+        typeof createIdempotencyKey === "function"
+          ? createIdempotencyKey()
+          : `relocate-${selected.id}-${Date.now()}`;
+      await relocateAdminPlace(
+        selected.id,
+        {
+          location: {
+            address: relocateAddress.trim(),
+            latitude: latNum,
+            longitude: lngNum,
+          },
+          reason: relocateReason.trim(),
+        },
+        idemKey,
+      );
+      setPanelNotice(isEn ? "Place relocated successfully." : "Đã di dời địa điểm thành công.");
+      setRelocateReason("");
+      void loadPlaces(query);
+    } catch (cause) {
+      setPanelError(mapAdminError(cause, locale));
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function handleMerge(event: FormEvent) {
+    event.preventDefault();
+    if (!selected || busy) return;
+    if (!mergeTargetId.trim() || !mergeReason.trim()) {
+      setPanelError(
+        isEn ? "Target place ID and reason are required." : "Vui lòng nhập mã địa điểm đích và lý do gộp.",
+      );
+      return;
+    }
+    setBusy("merge");
+    setPanelError("");
+    setPanelNotice("");
+    try {
+      const idemKey =
+        typeof createIdempotencyKey === "function"
+          ? createIdempotencyKey()
+          : `merge-${selected.id}-${Date.now()}`;
+      await mergeAdminPlace(
+        selected.id,
+        {
+          targetPlaceId: mergeTargetId.trim(),
+          reason: mergeReason.trim(),
+        },
+        idemKey,
+      );
+      setPanelNotice(isEn ? "Place merged successfully." : "Đã gộp địa điểm thành công.");
+      setMergeTargetId("");
+      setMergeReason("");
+      void loadPlaces(query);
+    } catch (cause) {
+      setPanelError(mapAdminError(cause, locale));
+    } finally {
+      setBusy("");
+    }
+  }
+
+  const fieldSelectStyle = {
+    backgroundColor: "var(--surface-subtle)",
+    color: "var(--text-main)",
+    borderColor: "var(--border-subtle)",
+  };
+
+  return (
+    <div className="flex flex-col gap-4 min-w-0" data-testid="admin-panel-places">
+      <AntCard size="small">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void loadPlaces(query);
+          }}
+          className="flex flex-wrap items-center gap-2"
+        >
+          <Input
+            data-testid="admin-place-search-input"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder={isEn ? "Search places by name…" : "Tìm địa điểm theo tên…"}
+            className="flex-1 min-w-[200px]"
+          />
+          <Button type="submit" variant="secondary" className="rounded-full" disabled={loading}>
+            <Search size={14} aria-hidden="true" />
+            <span>{isEn ? "Search" : "Tìm kiếm"}</span>
+          </Button>
+        </form>
+      </AntCard>
+
+      {panelError && (
+        <div
+          role="alert"
+          className="rounded-xl border px-4 py-2.5 text-xs font-medium"
+          style={{ borderColor: "var(--danger)", color: "var(--danger)", backgroundColor: "var(--surface-subtle)" }}
+        >
+          {panelError}
+        </div>
+      )}
+      {panelNotice && (
+        <div
+          role="status"
+          className="rounded-xl border px-4 py-2.5 text-xs font-medium"
+          style={{ borderColor: "var(--border-accent)", color: "var(--accent-ink)", backgroundColor: "var(--accent-soft)" }}
+        >
+          {panelNotice}
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 min-w-0">
+        <div className="lg:col-span-5 flex flex-col gap-2 min-w-0">
+          {loading ? (
+            <p role="status" className="text-xs px-3 py-2" style={{ color: "var(--text-sub)" }}>
+              {isEn ? "Loading places…" : "Đang tải địa điểm…"}
+            </p>
+          ) : places.length === 0 ? (
+            <AntCard>
+              <p className="m-0 text-sm text-center" style={{ color: "var(--text-sub)" }}>
+                {isEn ? "No places found." : "Không tìm thấy địa điểm nào."}
+              </p>
+            </AntCard>
+          ) : (
+            places.map((p) => (
+              <AntCard
+                key={p.id}
+                size="small"
+                style={selected?.id === p.id ? { borderColor: "var(--border-accent)" } : undefined}
+              >
+                <button
+                  type="button"
+                  data-testid={`admin-place-row-${p.id}`}
+                  onClick={() => selectPlace(p)}
+                  className="w-full text-left p-0 bg-transparent border-0 cursor-pointer flex flex-col gap-1 min-w-0"
+                  style={{ color: "var(--text-main)" }}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold truncate">{p.name}</span>
+                    <span className="rounded-full px-2 py-0.5 text-[10px] font-semibold border shrink-0" style={statusPillStyle(p.businessStatus)}>
+                      {p.businessStatus}
+                    </span>
+                  </div>
+                  <span className="text-[11px] truncate" style={{ color: "var(--text-sub)" }}>
+                    {p.location.address || (isEn ? "No address" : "Chưa có địa chỉ")}
+                  </span>
+                </button>
+              </AntCard>
+            ))
+          )}
+        </div>
+
+        <div className="lg:col-span-7 min-w-0 flex flex-col gap-4">
+          {!selected ? (
+            <AntCard>
+              <p className="m-0 text-sm text-center py-4" style={{ color: "var(--text-sub)" }}>
+                {isEn ? "Select a place to manage its lifecycle." : "Chọn một địa điểm để quản lý vòng đời."}
+              </p>
+            </AntCard>
+          ) : (
+            <>
+              <AntCard size="small">
+                <form onSubmit={(e) => void handlePatch(e)} className="flex flex-col gap-3" data-form="admin-place-patch">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="m-0 text-sm font-bold">{isEn ? "Edit metadata & status" : "Cập nhật thông tin & trạng thái"}</h3>
+                    <Link href={`/places/${encodeURIComponent(selected.id)}`} className="text-xs font-semibold no-underline" style={{ color: "var(--accent-ink)" }}>
+                      {isEn ? "Open page ↗" : "Xem trang ↗"}
+                    </Link>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                    <label className="flex flex-col gap-1 font-medium !m-0">
+                      <span style={{ color: "var(--text-sub)" }}>{isEn ? "Name" : "Tên địa điểm"}</span>
+                      <Input value={editName} onChange={(e) => setEditName(e.target.value)} disabled={!!busy} />
+                    </label>
+                    <label className="flex flex-col gap-1 font-medium !m-0">
+                      <span style={{ color: "var(--text-sub)" }}>{isEn ? "Business status" : "Trạng thái kinh doanh"}</span>
+                      <select
+                        data-testid="admin-place-status-select"
+                        value={editStatus}
+                        onChange={(e) => setEditStatus(e.target.value as PlaceBusinessStatus)}
+                        disabled={!!busy}
+                        className="h-9 px-3 rounded-xl border text-xs"
+                        style={fieldSelectStyle}
+                      >
+                        <option value="ACTIVE">{isEn ? "Active" : "Đang hoạt động"}</option>
+                        <option value="TEMPORARILY_CLOSED">{isEn ? "Temporarily closed" : "Tạm đóng cửa"}</option>
+                        <option value="PERMANENTLY_CLOSED">{isEn ? "Permanently closed" : "Đóng cửa vĩnh viễn"}</option>
+                        <option value="RELOCATED">{isEn ? "Relocated" : "Đã di dời"}</option>
+                      </select>
+                    </label>
+                    <label className="flex flex-col gap-1 font-medium !m-0">
+                      <span style={{ color: "var(--text-sub)" }}>{isEn ? "Price level" : "Mức giá"}</span>
+                      <select
+                        value={editPriceLevel}
+                        onChange={(e) => setEditPriceLevel(e.target.value as "" | PlacePriceLevel)}
+                        disabled={!!busy}
+                        className="h-9 px-3 rounded-xl border text-xs"
+                        style={fieldSelectStyle}
+                      >
+                        <option value="">{isEn ? "Unset" : "Chưa đặt"}</option>
+                        <option value="BUDGET">{isEn ? "Budget" : "Bình dân"}</option>
+                        <option value="MODERATE">{isEn ? "Moderate" : "Trung bình"}</option>
+                        <option value="UPSCALE">{isEn ? "Upscale" : "Cao cấp"}</option>
+                        <option value="LUXURY">{isEn ? "Luxury" : "Sang trọng"}</option>
+                      </select>
+                    </label>
+                    <label className="flex flex-col gap-1 font-medium !m-0">
+                      <span style={{ color: "var(--text-sub)" }}>{isEn ? "Area" : "Khu vực"}</span>
+                      <select
+                        value={editAreaId}
+                        onChange={(e) => setEditAreaId(e.target.value)}
+                        disabled={!!busy}
+                        className="h-9 px-3 rounded-xl border text-xs"
+                        style={fieldSelectStyle}
+                      >
+                        <option value="">{isEn ? "Unset" : "Chưa gán"}</option>
+                        {areas.map((a) => (
+                          <option key={a.id} value={a.id}>{a.name}</option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+                  <div>
+                    <Button type="submit" size="sm" className="rounded-full" disabled={!!busy} data-testid="admin-place-patch-submit">
+                      {isEn ? "Save place details" : "Lưu thay đổi địa điểm"}
+                    </Button>
+                  </div>
+                </form>
+              </AntCard>
+
+              <AntCard size="small">
+                <form onSubmit={(e) => void handleOutingFacts(e)} className="flex flex-col gap-3" data-form="admin-place-facts">
+                  <h3 className="m-0 text-sm font-bold">{isEn ? "Outing facts" : "Thông số gợi ý nhóm (Outing facts)"}</h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                    <label className="flex flex-col gap-1 font-medium !m-0">
+                      <span style={{ color: "var(--text-sub)" }}>{isEn ? "Capacity" : "Sức chứa"}</span>
+                      <Input type="number" min={1} value={factCapacity} onChange={(e) => setFactCapacity(e.target.value)} disabled={!!busy} />
+                    </label>
+                    <label className="flex flex-col gap-1 font-medium !m-0">
+                      <span style={{ color: "var(--text-sub)" }}>{isEn ? "Wheelchair access" : "Lối xe lăn"}</span>
+                      <select
+                        value={factWheelchair}
+                        onChange={(e) => setFactWheelchair(e.target.value as "" | "true" | "false")}
+                        disabled={!!busy}
+                        className="h-9 px-3 rounded-xl border text-xs"
+                        style={fieldSelectStyle}
+                      >
+                        <option value="">{isEn ? "Unknown" : "Chưa rõ"}</option>
+                        <option value="true">{isEn ? "Yes" : "Có"}</option>
+                        <option value="false">{isEn ? "No" : "Không"}</option>
+                      </select>
+                    </label>
+                    <label className="flex flex-col gap-1 font-medium !m-0">
+                      <span style={{ color: "var(--text-sub)" }}>{isEn ? "Max spend (VND)" : "Chi tối đa / người"}</span>
+                      <Input type="number" min={0} value={factMaxSpend} onChange={(e) => setFactMaxSpend(e.target.value)} disabled={!!busy} />
+                    </label>
+                  </div>
+                  <div>
+                    <Button type="submit" size="sm" variant="outline" className="rounded-full" disabled={!!busy} data-testid="admin-place-facts-submit">
+                      {isEn ? "Update outing facts" : "Lưu thông số nhóm"}
+                    </Button>
+                  </div>
+                </form>
+              </AntCard>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <AntCard size="small">
+                  <form onSubmit={(e) => void handleRelocate(e)} className="flex flex-col gap-2.5 text-xs" data-form="admin-place-relocate">
+                    <h3 className="m-0 text-sm font-bold flex items-center gap-1.5">
+                      <MapPin size={14} aria-hidden="true" />
+                      <span>{isEn ? "Relocate place" : "Di dời địa điểm"}</span>
+                    </h3>
+                    <Input
+                      value={relocateAddress}
+                      onChange={(e) => setRelocateAddress(e.target.value)}
+                      placeholder={isEn ? "New address *" : "Địa chỉ mới *"}
+                      disabled={!!busy}
+                    />
+                    <div className="grid grid-cols-2 gap-2">
+                      <Input value={relocateLat} onChange={(e) => setRelocateLat(e.target.value)} placeholder="Lat" disabled={!!busy} />
+                      <Input value={relocateLng} onChange={(e) => setRelocateLng(e.target.value)} placeholder="Lng" disabled={!!busy} />
+                    </div>
+                    <Input
+                      value={relocateReason}
+                      onChange={(e) => setRelocateReason(e.target.value)}
+                      placeholder={isEn ? "Reason *" : "Lý do di dời *"}
+                      disabled={!!busy}
+                    />
+                    <Button type="submit" size="sm" variant="outline" className="rounded-full self-start" disabled={!!busy} data-testid="admin-place-relocate-submit">
+                      {isEn ? "Relocate" : "Thực hiện di dời"}
+                    </Button>
+                  </form>
+                </AntCard>
+
+                <AntCard size="small">
+                  <form onSubmit={(e) => void handleMerge(e)} className="flex flex-col gap-2.5 text-xs" data-form="admin-place-merge">
+                    <h3 className="m-0 text-sm font-bold flex items-center gap-1.5">
+                      <GitMerge size={14} aria-hidden="true" />
+                      <span>{isEn ? "Merge duplicate" : "Gộp địa điểm trùng"}</span>
+                    </h3>
+                    <select
+                      value={mergeTargetId}
+                      onChange={(e) => setMergeTargetId(e.target.value)}
+                      disabled={!!busy}
+                      className="h-9 px-3 rounded-xl border text-xs"
+                      style={fieldSelectStyle}
+                    >
+                      <option value="">{isEn ? "Select target place…" : "Chọn địa điểm đích…"}</option>
+                      {places.filter((p) => p.id !== selected.id).map((p) => (
+                        <option key={p.id} value={p.id}>{p.name}</option>
+                      ))}
+                    </select>
+                    <Input
+                      value={mergeReason}
+                      onChange={(e) => setMergeReason(e.target.value)}
+                      placeholder={isEn ? "Merge reason *" : "Lý do gộp *"}
+                      disabled={!!busy}
+                    />
+                    <Button type="submit" size="sm" variant="outline" className="rounded-full self-start" disabled={!!busy} data-testid="admin-place-merge-submit">
+                      {isEn ? "Merge into target" : "Gộp vào địa điểm đích"}
+                    </Button>
+                  </form>
+                </AntCard>
+              </div>
+            </>
+          )}
         </div>
       </div>
     </div>
@@ -957,9 +1486,9 @@ export function AdminDashboardContent({ version }: { version: number }) {
       </div>
 
       {/* Primary Workspace Tabs (Moved ABOVE breakdown charts) */}
-      <div className="flex items-center justify-between gap-2 flex-wrap">
+      <div className="flex items-center justify-between gap-2 flex-wrap max-w-full">
         <div
-          className="inline-flex flex-wrap items-center gap-1 p-1 rounded-full border"
+          className="inline-flex flex-nowrap overflow-x-auto no-scrollbar max-w-full items-center gap-1 p-1 rounded-2xl border"
           style={{
             backgroundColor: "var(--surface-subtle)",
             borderColor: "var(--border-subtle)",
@@ -972,6 +1501,7 @@ export function AdminDashboardContent({ version }: { version: number }) {
               ["reports", "admin.tabReports", AlertTriangle],
               ["audit", "admin.tabAuditLogs", ClipboardList],
               ["accounts", "admin.tabAccounts", UserX],
+              ["places", "admin.tabPlaces", MapPin],
             ] as const
           ).map(([tabKey, labelKey, Icon]) => {
             const selected = activeTab === tabKey;
@@ -987,7 +1517,7 @@ export function AdminDashboardContent({ version }: { version: number }) {
                   setErrorState(null);
                   setNoticeState(null);
                 }}
-                className="inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs sm:text-[13px] font-semibold border cursor-pointer transition-colors"
+                className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs sm:text-[13px] font-semibold border cursor-pointer transition-colors shrink-0 whitespace-nowrap"
                 style={{
                   backgroundColor: selected ? "var(--accent)" : "transparent",
                   color: selected ? "var(--accent-fg)" : "var(--text-sub)",
@@ -1086,7 +1616,7 @@ export function AdminDashboardContent({ version }: { version: number }) {
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <span className="text-xs font-semibold tabular-nums truncate">
-                            {item.targetType} · {item.reason}
+                            {readableTargetType(item.targetType, locale, t)} · {readableReason(item.reason, locale)}
                           </span>
                           <span
                             data-testid={`report-status-${item.id}`}
@@ -1147,13 +1677,26 @@ export function AdminDashboardContent({ version }: { version: number }) {
                       <dl className="grid grid-cols-1 sm:grid-cols-2 gap-3 m-0 text-xs">
                         <div className="rounded-xl border p-3 flex flex-col gap-1 min-w-0" style={{ backgroundColor: "var(--surface-subtle)", borderColor: "var(--border-subtle)" }}>
                           <dt className="font-medium" style={{ color: "var(--text-sub)" }}>{t("admin.reportTarget")}</dt>
-                          <dd className="m-0 font-semibold tabular-nums break-words [overflow-wrap:anywhere]">
-                            {selectedReport.targetType}: {selectedReport.targetId}
+                          <dd className="m-0 font-semibold tabular-nums break-words [overflow-wrap:anywhere] flex flex-col gap-1">
+                            <span>
+                              {readableTargetType(selectedReport.targetType, locale, t)} · #{selectedReport.targetId.slice(0, 12)}
+                            </span>
+                            {reportTargetHref(selectedReport) && (
+                              <Link
+                                href={reportTargetHref(selectedReport)!}
+                                data-testid="report-target-link"
+                                className="inline-flex items-center gap-1 text-xs font-semibold no-underline hover:underline"
+                                style={{ color: "var(--accent-ink)" }}
+                              >
+                                <span>{t("admin.reportOpenTarget")}</span>
+                                <ArrowUpRight size={12} aria-hidden="true" />
+                              </Link>
+                            )}
                           </dd>
                         </div>
                         <div className="rounded-xl border p-3 flex flex-col gap-1 min-w-0" style={{ backgroundColor: "var(--surface-subtle)", borderColor: "var(--border-subtle)" }}>
                           <dt className="font-medium" style={{ color: "var(--text-sub)" }}>{t("admin.reportReason")}</dt>
-                          <dd className="m-0 font-semibold">{selectedReport.reason}</dd>
+                          <dd className="m-0 font-semibold">{readableReason(selectedReport.reason, locale)}</dd>
                         </div>
                         <div className="rounded-xl border p-3 flex flex-col gap-1 min-w-0" style={{ backgroundColor: "var(--surface-subtle)", borderColor: "var(--border-subtle)" }}>
                           <dt className="font-medium" style={{ color: "var(--text-sub)" }}>{t("admin.reportReporter")}</dt>
@@ -1216,21 +1759,44 @@ export function AdminDashboardContent({ version }: { version: number }) {
                               <CheckCircle2 size={14} aria-hidden="true" />
                               <span>{t("admin.reportDismiss")}</span>
                             </Button>
-                            <Button
-                              type="button"
-                              variant="destructive"
-                              data-testid="report-remove-btn"
-                              className="rounded-full"
-                              disabled={resolving || isRetiredReportTargetType(selectedReport.targetType)}
-                              style={{
-                                backgroundColor: "var(--danger)",
-                                color: "#ffffff",
-                              }}
-                              onClick={() => void handleResolveReport("REMOVE_CONTENT")}
-                            >
-                              <Trash2 size={14} aria-hidden="true" />
-                              <span>{t("admin.reportRemoveContent")}</span>
-                            </Button>
+                            {selectedReport.targetType === "USER" ? (
+                              <Button
+                                type="button"
+                                variant="destructive"
+                                data-testid="report-goto-accounts-btn"
+                                className="rounded-full"
+                                disabled={resolving}
+                                style={{
+                                  backgroundColor: "var(--danger)",
+                                  color: "var(--danger-hover-text)",
+                                }}
+                                onClick={() => {
+                                  setTargetAccountId(selectedReport.targetId);
+                                  setActiveTab("accounts");
+                                  setErrorState(null);
+                                  setNoticeState(null);
+                                }}
+                              >
+                                <UserX size={14} aria-hidden="true" />
+                                <span>{t("admin.reportGoToAccounts")}</span>
+                              </Button>
+                            ) : (
+                              <Button
+                                type="button"
+                                variant="destructive"
+                                data-testid="report-remove-btn"
+                                className="rounded-full"
+                                disabled={resolving || isRetiredReportTargetType(selectedReport.targetType)}
+                                style={{
+                                  backgroundColor: "var(--danger)",
+                                  color: "var(--danger-hover-text)",
+                                }}
+                                onClick={() => void handleResolveReport("REMOVE_CONTENT")}
+                              >
+                                <Trash2 size={14} aria-hidden="true" />
+                                <span>{t("admin.reportRemoveContent")}</span>
+                              </Button>
+                            )}
                           </div>
                         </div>
                       )}
@@ -1258,7 +1824,7 @@ export function AdminDashboardContent({ version }: { version: number }) {
                   data-testid="audit-filter-actor"
                   value={auditActorInput}
                   onChange={(event) => setAuditActorInput(event.target.value)}
-                  placeholder="admin-1"
+                  placeholder={locale === "en" ? "Actor ID…" : "Mã người thực hiện…"}
                 />
               </label>
               <label className="flex flex-col gap-1 text-xs font-medium !m-0">
@@ -1267,7 +1833,7 @@ export function AdminDashboardContent({ version }: { version: number }) {
                   data-testid="audit-filter-target-type"
                   value={auditTargetTypeInput}
                   onChange={(event) => setAuditTargetTypeInput(event.target.value)}
-                  placeholder="REPORT / ACCOUNT"
+                  placeholder={locale === "en" ? "e.g. REPORT, ACCOUNT" : "Ví dụ: REPORT, ACCOUNT"}
                 />
               </label>
               <label className="flex flex-col gap-1 text-xs font-medium !m-0">
@@ -1276,7 +1842,7 @@ export function AdminDashboardContent({ version }: { version: number }) {
                   data-testid="audit-filter-target-id"
                   value={auditTargetIdInput}
                   onChange={(event) => setAuditTargetIdInput(event.target.value)}
-                  placeholder="rep-1 / user-2"
+                  placeholder={locale === "en" ? "Target ID…" : "Mã đối tượng…"}
                 />
               </label>
               <label className="flex flex-col gap-1 text-xs font-medium !m-0">
@@ -1285,7 +1851,7 @@ export function AdminDashboardContent({ version }: { version: number }) {
                   data-testid="audit-filter-action"
                   value={auditActionInput}
                   onChange={(event) => setAuditActionInput(event.target.value)}
-                  placeholder="ACCOUNT_BAN"
+                  placeholder={locale === "en" ? "e.g. ACCOUNT_BAN" : "Ví dụ: ACCOUNT_BAN"}
                 />
               </label>
               <div className="sm:col-span-2 lg:col-span-4 flex flex-wrap gap-2">
@@ -1418,7 +1984,7 @@ export function AdminDashboardContent({ version }: { version: number }) {
                   disabled={accountSubmitting}
                   style={{
                     backgroundColor: "var(--danger)",
-                    color: "#ffffff",
+                    color: "var(--danger-hover-text)",
                   }}
                   onClick={() => void handleAccountAction("ban")}
                 >
@@ -1445,6 +2011,11 @@ export function AdminDashboardContent({ version }: { version: number }) {
             </form>
           </section>
         </AntCard>
+      )}
+
+      {/* Tab 4: Place Lifecycle */}
+      {activeTab === "places" && (
+        <AdminPlacesLifecyclePanel locale={locale} version={version} />
       )}
 
       {/* Compact Breakdown Section (moved to bottom, clean labels) */}

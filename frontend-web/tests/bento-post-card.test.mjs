@@ -216,3 +216,36 @@ test('SE214-43 Task 13: PostCard renders FanpageRepliesList on published REVIEW 
   });
   assert.equal(shareWithReplies.nodes.some(n => n.type === 'fanpage-replies-list'), false);
 });
+
+test('A-11 / C-13 / B-02: PostCard caps gallery at 4 tiles with +N badge, renders Fanpage pageId identity, and does not flash Report when closed', () => {
+  const sixPhotos = Array.from({ length: 6 }, (_, i) => ({
+    type: 'image',
+    url: `/api/media/img-${i}/content/photo-${i}.jpg`,
+    name: `photo-${i}.jpg`,
+  }));
+  const galleryCard = renderPostCard({
+    post: {
+      ...sampleShare,
+      id: 'post-gallery-6',
+      pageId: 'fp-roastery',
+      media: sixPhotos,
+    },
+  });
+  const thumbs = galleryCard.nodes.filter(n => String(n.props?.className ?? '').includes('post-photo-thumbnail'));
+  assert.equal(thumbs.length, 4, 'gallery renders at most 4 image thumbnails');
+  assert.ok(
+    galleryCard.nodes.some(n => {
+      const ch = n.props?.children;
+      const text = Array.isArray(ch) ? ch.join('') : String(ch ?? '');
+      return text === '+2';
+    }),
+    '4th thumbnail shows +2 overflow count for 6 images',
+  );
+  assert.ok(
+    galleryCard.nodes.some(n => n.props?.href === '/pages/fp-roastery'),
+    'C-13: Fanpage post links author identity to /pages/{pageId}',
+  );
+  // B-02: before opening any dialog, Report title must not render
+  const titleNode = galleryCard.nodes.find(n => n.type === 'dialog-title');
+  assert.notEqual(titleNode?.props?.children, 'Báo cáo bài viết');
+});

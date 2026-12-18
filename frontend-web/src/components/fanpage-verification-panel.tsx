@@ -73,6 +73,22 @@ function safeLocale(social: unknown): {
   };
 }
 
+function evidenceTypeLabel(type: EvidenceType, locale: Locale): string {
+  const isEn = locale === "en";
+  switch (type) {
+    case "SPACE":
+      return isEn ? "Venue space photo" : "Ảnh không gian quán";
+    case "MENU":
+      return isEn ? "Menu photo" : "Ảnh thực đơn";
+    case "CATALOG":
+      return isEn ? "Product catalog photo" : "Ảnh danh mục sản phẩm";
+    case "LICENSE":
+      return isEn ? "Business license" : "Giấy phép kinh doanh";
+    default:
+      return type;
+  }
+}
+
 function verificationStatusText(
   status: VerificationStatus,
   t: (key: CopyKey) => string,
@@ -471,8 +487,7 @@ export function FanpageVerificationPanel({
                     }}
                   >
                     <span className="font-semibold fanpage-wrap">
-                      {t("fanpage.verifySelectedPlace")}: {selectedPlace.name} (
-                      {selectedPlace.id})
+                      {t("fanpage.verifySelectedPlace")}: {selectedPlace.name}
                     </span>
                     <span
                       className="fanpage-status-pill"
@@ -502,7 +517,11 @@ export function FanpageVerificationPanel({
                   id="fanpage-verify-category"
                   value={businessCategory}
                   onChange={(event) => setBusinessCategory(event.target.value)}
-                  placeholder="cafe / restaurant-food / fashion-store"
+                  placeholder={
+                    locale === "en"
+                      ? "e.g. Café, Restaurant, Fashion"
+                      : "Ví dụ: Cà phê, Ẩm thực, Thời trang"
+                  }
                   className="fanpage-input"
                 />
               </div>
@@ -534,7 +553,7 @@ export function FanpageVerificationPanel({
                           ) : (
                             <CircleAlert size={12} aria-hidden="true" />
                           )}
-                          {type}
+                          {evidenceTypeLabel(type, locale)}
                         </span>
                       );
                     })}
@@ -568,7 +587,7 @@ export function FanpageVerificationPanel({
                   >
                     {EVIDENCE_TYPES.map((type) => (
                       <option key={type} value={type}>
-                        {type}
+                        {evidenceTypeLabel(type, locale)}
                       </option>
                     ))}
                   </select>
@@ -618,7 +637,7 @@ export function FanpageVerificationPanel({
                         </div>
                       )}
                       <div className="flex items-center justify-between gap-1">
-                        <span className="text-xs font-bold">{item.type}</span>
+                        <span className="text-xs font-bold">{evidenceTypeLabel(item.type, locale)}</span>
                         <button
                           type="button"
                           aria-label={t("fanpage.verifyEvidenceRemove")}
@@ -759,7 +778,11 @@ export function FanpageVerificationPanel({
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-xs font-bold tabular-nums fanpage-wrap">
-                      {t("fanpage.verifyHistoryPlace", { placeId: item.placeId })}
+                      {t("fanpage.verifyHistoryPlace", {
+                        placeId:
+                          places.find((p) => p.id === item.placeId)?.name ||
+                          (item.placeId.length > 8 ? `#${item.placeId.slice(0, 8)}` : item.placeId),
+                      })}
                     </span>
                     <span
                       className="fanpage-status-pill"

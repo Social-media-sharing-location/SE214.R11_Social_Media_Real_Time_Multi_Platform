@@ -2,6 +2,7 @@ export type Session = { accountId: string; email: string; accessToken: string; r
 type SessionStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 export type RequestOptions = Omit<RequestInit, "body"> & { body?: unknown; anonymous?: boolean; retryAuth?: boolean };
 const SESSION_KEY = "vibesocial.session.v1";
+const RECENT_PROPOSALS_PREFIX = "vibesocial.recentProposals.";
 export const DEFAULT_MAX_STARTUP_WAIT_MS = 15_000;
 
 function decodeJwtExpMs(token: string): number | null {
@@ -58,6 +59,7 @@ export class ApiClient {
     epoch: number;
     controller: AbortController | null;
     consumers: number;
+    settled: boolean;
     promise: Promise<unknown>;
   } | null = null;
   private static readonly MAX_READ_RATE_LIMIT_RETRIES = 3;
@@ -100,13 +102,46 @@ export class ApiClient {
     } catch { /* Session still works in memory when browser storage is unavailable. */ }
     this.listeners.forEach(listener => listener());
   }
+  private clearRecentProposals(accountId?: string) {
+    const stores: Array<Pick<Storage, "getItem" | "setItem" | "removeItem"> & Partial<Storage>> = [];
+    const primary = this.browserStorage();
+    if (primary) stores.push(primary);
+    try {
+      if (typeof window !== "undefined" && window.sessionStorage && window.sessionStorage !== primary) {
+        stores.push(window.sessionStorage);
+      }
+    } catch { /* ignore */ }
+    for (const store of stores) {
+      try {
+        if (accountId) {
+          store.removeItem(`${RECENT_PROPOSALS_PREFIX}${accountId}`);
+        }
+        if (typeof store.length === "number" && typeof store.key === "function") {
+          const toRemove: string[] = [];
+          for (let i = 0; i < store.length; i++) {
+            const k = store.key(i);
+            if (k && k.startsWith(RECENT_PROPOSALS_PREFIX)) {
+              toRemove.push(k);
+            }
+          }
+          for (const k of toRemove) {
+            store.removeItem(k);
+          }
+        }
+      } catch {
+        /* Ignore storage restrictions during logout cleanup. */
+      }
+    }
+  }
   setSession(session: Session | null) {
     this.epoch++;
     this.session = session;
     this.refreshPromise = null;
     if (this.inflightAuthMe) {
-      this.inflightAuthMe.controller?.abort();
+      const stale = this.inflightAuthMe;
       this.inflightAuthMe = null;
+      stale.settled = true;
+      stale.controller?.abort();
     }
     this.resetRefreshBackoff();
     this.persist();
@@ -249,6 +284,7 @@ export class ApiClient {
       let entry =
         this.inflightAuthMe &&
         this.inflightAuthMe.epoch === epoch &&
+        !this.inflightAuthMe.settled &&
         !this.inflightAuthMe.controller?.signal.aborted
           ? this.inflightAuthMe
           : null;
@@ -261,9 +297,11 @@ export class ApiClient {
           epoch,
           controller,
           consumers: 0,
+          settled: false,
           promise: Promise.resolve(undefined),
         };
         created.promise = this.executeRequest<T>(path, sharedOptions).finally(() => {
+          created.settled = true;
           if (this.inflightAuthMe === created) {
             this.inflightAuthMe = null;
           }
@@ -279,9 +317,11 @@ export class ApiClient {
         released = true;
         currentEntry.consumers = Math.max(0, currentEntry.consumers - 1);
         if (currentEntry.consumers === 0) {
-          currentEntry.controller?.abort();
           if (this.inflightAuthMe === currentEntry) {
             this.inflightAuthMe = null;
+          }
+          if (!currentEntry.settled && !currentEntry.controller?.signal.aborted) {
+            currentEntry.controller?.abort();
           }
         }
       };
@@ -470,6 +510,7 @@ export class ApiClient {
   async logout() {
     const previous = this.session;
     this.setSession(null);
+    this.clearRecentProposals(previous?.accountId);
     if (!previous) return;
     try {
       await this.request("/api/auth/logout", {

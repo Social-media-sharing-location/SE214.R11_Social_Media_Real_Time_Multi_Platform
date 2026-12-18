@@ -625,3 +625,79 @@ test('deduped /api/auth/me shares one HTTP request across callers with and witho
   assert.deepEqual(result, { id: 'u-1', roles: ['ADMIN'] });
   assert.equal(meCalls, 1, 'callers with and without AbortSignal share a single HTTP request');
 });
+
+test('deduped /api/auth/me clears aborted entry synchronously so next caller starts a fresh request', async t => {
+  let meCalls = 0;
+  let notifyFirstArrived;
+  const firstArrived = new Promise(resolve => { notifyFirstArrived = resolve; });
+  let releaseFirst;
+  const firstGate = new Promise(resolve => { releaseFirst = resolve; });
+  const { client } = await fixture(t, async c => {
+    if (c.path === '/api/auth/me') {
+      const callNum = ++meCalls;
+      if (callNum === 1) {
+        notifyFirstArrived();
+        await firstGate;
+      }
+      return { body: { success: true, data: { id: 'u-1', roles: ['ADMIN'], callNum } } };
+    }
+    return { body: { success: true, data: null } };
+  });
+  client.setSession({ accountId: 'u-1', email: 'admin@example.test', accessToken: 'tok-1', refreshToken: 'r-1' });
+
+  const abortController = new AbortController();
+  const firstCall = client.request('/api/auth/me', { signal: abortController.signal });
+  await firstArrived;
+  // Abort the lone in-flight caller, then synchronously start a second caller before first settles.
+  abortController.abort(new DOMException('Aborted', 'AbortError'));
+  const secondCall = client.request('/api/auth/me');
+
+  await assert.rejects(firstCall, { name: 'AbortError' });
+  const secondResult = await secondCall;
+  assert.equal(secondResult.id, 'u-1');
+  assert.equal(meCalls, 2, 'second caller must not reuse the aborted in-flight /api/auth/me promise');
+  releaseFirst();
+});
+
+test('logout clears vibesocial.recentProposals.* keys from storage (#228)', async t => {
+  const store = new Map([
+    ['vibesocial.recentProposals.u-1', '[{"id":"prop-1"}]'],
+    ['vibesocial.recentProposals.legacy', '[{"id":"prop-2"}]'],
+    ['vibesocial.theme.mode', 'dark'],
+  ]);
+  const storage = {
+    get length() { return store.size; },
+    key: i => Array.from(store.keys())[i] ?? null,
+    getItem: k => store.get(k) ?? null,
+    setItem: (k, v) => { store.set(k, String(v)); },
+    removeItem: k => { store.delete(k); },
+  };
+  const prevWin = globalThis.window;
+  globalThis.window = { localStorage: storage, sessionStorage: storage };
+  try {
+    const { client } = await fixture(t, () => ({ body: { success: true, data: null } }));
+    client.setSession({ accountId: 'u-1', email: 'u1@example.test', accessToken: 'tok-1', refreshToken: 'r-1' });
+    await client.logout();
+    assert.equal(store.has('vibesocial.recentProposals.u-1'), false);
+    assert.equal(store.has('vibesocial.recentProposals.legacy'), false);
+    assert.equal(store.get('vibesocial.theme.mode'), 'dark');
+  } finally {
+    if (prevWin === undefined) delete globalThis.window;
+    else globalThis.window = prevWin;
+  }
+});
+
+test('adapters.toPost preserves pageId for Fanpage-authored posts (C-13)', () => {
+  const post = adapters.toPost(
+    {
+      id: 'post-fp-1',
+      authorId: 'u-owner',
+      pageId: 'fp-roastery',
+      content: 'Hello from our official page',
+      privacy: 'PUBLIC',
+      createdAt: '2026-12-18T00:00:00Z',
+    },
+    [],
+  );
+  assert.equal(post.pageId, 'fp-roastery');
+});

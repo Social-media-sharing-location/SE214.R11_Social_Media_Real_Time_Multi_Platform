@@ -468,12 +468,13 @@ test('BR-15 & Review Focus #1/#5: FanpageVerificationPanel enforces OWNER guard,
     locale: 'en',
     states: [[], [samplePlace], '', samplePlace, '', 'SPACE', [{ localId: 'e1', type: 'SPACE', file: null, previewUrl: 'blob:1', mediaId: 'm1' }], '', '', '', '', false, '', ''],
   });
-  assert.match(textOf(cafeState.tree), /SPACE/);
-  assert.match(textOf(cafeState.tree), /MENU/);
+  assert.match(textOf(cafeState.tree), /space/i);
+  assert.match(textOf(cafeState.tree), /menu/i);
+  assert.doesNotMatch(textOf(cafeState.tree), /\(pl-1\)/);
   const cafeForm = cafeState.nodes.find(n => n.props?.['data-form'] === 'fanpage-verification');
   await cafeForm.props.onSubmit({ preventDefault() {} });
   assert.equal(submitCalls, 0, 'missing MENU blocks submitPageVerification');
-  assert.match(String(cafeState.harness.states[12]), /MENU/);
+  assert.match(String(cafeState.harness.states[12]), /menu/i);
 
   const fashionPlace = { ...samplePlace, id: 'pl-fash', primaryCategoryId: 'fashion-store' };
   const fashionState = renderPanel({
@@ -481,8 +482,8 @@ test('BR-15 & Review Focus #1/#5: FanpageVerificationPanel enforces OWNER guard,
     locale: 'en',
     states: [[], [fashionPlace], '', fashionPlace, '', 'SPACE', [], '', '', '', '', false, '', ''],
   });
-  assert.match(textOf(fashionState.tree), /SPACE/);
-  assert.match(textOf(fashionState.tree), /CATALOG/);
+  assert.match(textOf(fashionState.tree), /space/i);
+  assert.match(textOf(fashionState.tree), /catalog/i);
 
   // 4. Invalid media files (non-image, 0-byte, >10 MB) show alert without uploading
   const fileInput = fashionState.nodes.find(n => n.props?.type === 'file');

@@ -327,7 +327,9 @@ test('SE214-43 Task 4: mapFanpageError handles SE214-42 codes and branches 409 P
     /name, rating/,
   );
   assert.match(mapFanpageError({ status: 403, code: 'FANPAGE_NOT_VERIFIED' }, 'update_place_profile', 'en'), /verified/i);
-  assert.match(mapFanpageError({ status: 409, code: 'IDEMPOTENCY_KEY_REUSED' }, 'reply_review', 'vi'), /Idempotency/i);
+  const dupMsg = mapFanpageError({ status: 409, code: 'IDEMPOTENCY_KEY_REUSED' }, 'reply_review', 'vi');
+  assert.match(dupMsg, /trùng lặp/i);
+  assert.doesNotMatch(dupMsg, /Idempotency|BR-15|FANPAGE_PLACE_CONFLICT/i);
   assert.match(mapFanpageError({ status: 422, code: 'INVALID_AMENITY', details: { invalidAmenityIds: ['bad-am'] } }, 'update_place_profile', 'en'), /bad-am/);
   assert.match(mapFanpageError({ status: 422, code: 'INVALID_MEDIA' }, 'update_place_profile', 'vi'), /ảnh/i);
   assert.match(mapFanpageError({ status: 503, code: 'MEDIA_UNAVAILABLE' }, 'update_place_profile', 'en'), /media/i);

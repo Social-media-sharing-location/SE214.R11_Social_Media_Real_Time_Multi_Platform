@@ -207,7 +207,7 @@ test('AdminDashboard renders loading and retryable role error states before moun
   assert.equal(errRes.apiCalls.length, 0);
 });
 
-test('AdminDashboardContent renders 4 KPI cards with source/formula badges, quick links, and 3 tabs without refetching on locale toggle', async () => {
+test('AdminDashboardContent renders 4 KPI cards with source/formula badges, quick links, and 4 tabs without refetching on locale toggle', async () => {
   let locale = 'vi';
   const harness = makeHarness();
   const apiCalls = [];
@@ -265,7 +265,7 @@ test('AdminDashboardContent renders 4 KPI cards with source/formula badges, quic
   assert.ok(viNodes.some(n => n.props?.['data-testid'] === 'admin-quicklink-verifications' && n.props?.href === '/pages/verifications/admin'));
   assert.match(viText, /\/api\/moderation\/reports/);
   assert.match(viText, /\/api\/moderation\/audit-logs/);
-  assert.equal(viNodes.filter(n => n.props?.['data-admin-tab']).length, 3);
+  assert.equal(viNodes.filter(n => n.props?.['data-admin-tab']).length, 4);
 
   const callsBeforeLocale = apiCalls.length;
   locale = 'en';
@@ -606,4 +606,85 @@ test('AdminDashboardContent clamps back to previous non-empty page when current 
   await harness.flushEffects();
   assert.equal(reportPagesRequested.at(-1), 0);
   assert.equal(auditPagesRequested.at(-1), 0);
+});
+
+test('C-02 / C-14 / C-07: USER report jumps to prefilled Accounts tab, POST report links to target, and Places lifecycle tab mounts', async () => {
+  const userReport = {
+    ...sampleReport,
+    id: 'rep-user-1',
+    targetType: 'USER',
+    targetId: 'u-suspect-42',
+    status: 'PENDING',
+  };
+  const postReport = {
+    ...sampleReport,
+    id: 'rep-post-1',
+    targetType: 'POST',
+    targetId: 'post-99',
+    status: 'PENDING',
+  };
+  const harness = makeHarness();
+  const { mod } = createAdminMocks(harness, {
+    apiOverrides: {
+      listModerationReports: async () => ({
+        content: [userReport, postReport],
+        page: 0,
+        size: 30,
+        totalElements: 2,
+        totalPages: 1,
+        last: true,
+      }),
+      getModerationReport: async id => (id === 'rep-user-1' ? userReport : postReport),
+      searchAdminPlaces: async () => ({
+        content: [
+          {
+            id: 'pl-1',
+            name: 'Cafe Admin Test',
+            primaryCategoryId: 'cafe',
+            secondaryCategoryIds: [],
+            businessStatus: 'ACTIVE',
+            recordStatus: 'ACTIVE',
+            location: { address: '123 Lê Lợi', latitude: 10.77, longitude: 106.7 },
+          },
+        ],
+        page: 0,
+        size: 20,
+        totalElements: 1,
+        totalPages: 1,
+        last: true,
+      }),
+      listAdminAreas: async () => [{ id: 'q1', name: 'Quận 1' }],
+    },
+  });
+
+  harness.reset();
+  mod.AdminDashboardContent({ version: 1 });
+  await harness.flushEffects();
+
+  // Select USER report -> REMOVE_CONTENT replaced with jump-to-Accounts CTA
+  harness.reset();
+  let nodes = flatten(mod.AdminDashboardContent({ version: 1 }));
+  assert.equal(
+    nodes.some(n => n.props?.['data-testid'] === 'report-resolve-remove'),
+    false,
+    'USER report does not show REMOVE_CONTENT button',
+  );
+  const targetLink = nodes.find(n => n.props?.['data-testid'] === 'report-target-link');
+  assert.equal(targetLink?.props?.href, '/profile/u-suspect-42', 'USER report links to /profile/{targetId}');
+  const jumpBtn = nodes.find(n => n.props?.['data-testid'] === 'report-goto-accounts-btn');
+  assert.ok(jumpBtn, 'USER report shows jump-to-Accounts button');
+  jumpBtn.props.onClick();
+
+  harness.reset();
+  nodes = flatten(mod.AdminDashboardContent({ version: 1 }));
+  const accountIdInput = nodes.find(n => n.props?.['data-testid'] === 'account-id-input');
+  assert.equal(accountIdInput?.props?.value, 'u-suspect-42', 'Accounts tab pre-filled with USER report targetId');
+
+  // Switch to Places Lifecycle tab (C-07)
+  const placesTab = nodes.find(n => n.props?.['data-admin-tab'] === 'places');
+  assert.ok(placesTab, 'Places tab exists');
+  placesTab.props.onClick();
+  harness.reset();
+  nodes = flatten(mod.AdminDashboardContent({ version: 1 }));
+  assert.ok(nodes.some(n => n.props?.['data-testid'] === 'admin-panel-places'), 'Places lifecycle panel mounts');
 });
