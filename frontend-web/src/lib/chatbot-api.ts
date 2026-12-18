@@ -10,11 +10,15 @@ export type ChatbotFailure = { status?: number; code?: string };
 export function chatbotError(status?: number, code?: string): ChatbotIssue {
   if (status === 429) return { key: "assistant.rateLimited", retryable: true };
   if (status === 401) return { key: "assistant.signIn", retryable: false };
+  if (status === 504 && !code) return { key: "assistant.timeout", retryable: true };
   switch (code) {
     case "AI_NOT_CONFIGURED": return { key: "assistant.notConfigured", retryable: false };
     case "QUOTA_EXCEEDED": return { key: "assistant.quotaExceeded", retryable: false };
     case "INVALID_MESSAGE": return { key: "assistant.invalidMessage", retryable: false };
     case "TURN_IN_PROGRESS": return { key: "assistant.turnInProgress", retryable: true };
+    case "AI_PROVIDER_ERROR": return { key: "assistant.providerError", retryable: true };
+    case "AI_TIMEOUT": return { key: "assistant.timeout", retryable: true };
+    case "SERVICE_UNAVAILABLE": return { key: "assistant.serviceUnavailable", retryable: true };
     default: return { key: "assistant.unavailable", retryable: true };
   }
 }

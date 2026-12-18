@@ -20,7 +20,7 @@ from redis.exceptions import RedisError
 from app.agent.events import ProgressEvent
 from app.agent.loop import Agent
 from app.chat.events import answer_events, encode_event
-from app.errors import ChatError, ErrorCode
+from app.errors import ChatError, DataUnavailableError, ErrorCode
 from app.identity import current_user_id
 from app.llm.base import ProviderError
 from app.quota.budget import TURN_TIMEOUT_SECONDS
@@ -62,11 +62,17 @@ async def _stream(caller: str, body: ChatBody, inputs: Chain[Input], agent: Agen
             yield frame
     except ChatError as failure:
         yield encode_event("error", {"code": failure.code})
-    except (ProviderError, RedisError, TimeoutError) as failure:
+    except TimeoutError as failure:
+        log.warning("Chat turn unavailable (%s, status=%s)", type(failure).__name__, None)
+        yield encode_event("error", {"code": ErrorCode.AI_TIMEOUT})
+    except ProviderError as failure:
         # NFR-06: upstream exception messages may contain request or review content.
-        status = failure.status_code if isinstance(failure, ProviderError) else None
-        log.warning("Chat turn unavailable (%s, status=%s)", type(failure).__name__, status)
-        yield encode_event("error", {"code": ErrorCode.AI_UNAVAILABLE})
+        log.warning("Chat turn unavailable (%s, status=%s)", type(failure).__name__, failure.status_code)
+        code = ErrorCode.AI_TIMEOUT if failure.timed_out else ErrorCode.AI_PROVIDER_ERROR
+        yield encode_event("error", {"code": code})
+    except (RedisError, DataUnavailableError) as failure:
+        log.warning("Chat turn unavailable (%s, status=%s)", type(failure).__name__, None)
+        yield encode_event("error", {"code": ErrorCode.SERVICE_UNAVAILABLE})
 
 
 @router.post(

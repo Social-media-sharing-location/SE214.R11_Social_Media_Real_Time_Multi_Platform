@@ -21,6 +21,98 @@ _SLASH_NOTATION = re.compile(
     rf"(?P<score>\b{_SCORE_UNIT}\b[: \t]+)?\b\d+/\d+\b(?![ \t]*{_SCORE_UNIT}\b)",
     re.IGNORECASE,
 )
+_OPERAND = (
+    r"(?:"
+    r"\d{1,3}(?:\.\d{3})+(?:,\d+)?(?!\d)|"
+    r"\d{1,3}(?:,\d{3})+(?:\.\d+)?(?!\d)|"
+    r"\d+(?:[.,]\d+)?)"
+)
+_SIGNED_OPERAND = rf"[+\-\N{{MINUS SIGN}}]?{_OPERAND}"
+_OP_TIGHT = r"\s*(?:[+*xX\u00d7\u00f7])\s*"
+_OP_SPACED = r"\s+(?:[\-\N{MINUS SIGN}/])\s+"
+_OP_ANY = r"\s*(?:[+*xX\u00d7\u00f7\-\N{MINUS SIGN}/])\s*"
+# Matches arithmetic with unambiguous operators or spaced - / (skips "24/7" and "4/5" in prose),
+# plus tight - / when clearly written as a math prompt ("100/4 = ?", "10-3?", "5/2 bằng mấy").
+_ARITHMETIC_CHAIN = re.compile(
+    rf"(?<![A-Za-z0-9_])"
+    rf"(?:"
+    rf"(?P<general>{_SIGNED_OPERAND}(?:(?:{_OP_TIGHT}|{_OP_SPACED}){_OPERAND}){{1,3}})"
+    rf"|(?P<tight>{_SIGNED_OPERAND}(?:{_OP_ANY}{_OPERAND}){{1,3}})(?=\s*(?:=|\?|bằng|bang\b))"
+    rf")"
+    rf"(?![A-Za-z0-9_])",
+    re.IGNORECASE,
+)
+_ARITHMETIC_TOKEN = re.compile(rf"({_OPERAND}|[+*xX\u00d7\u00f7\-\N{{MINUS SIGN}}/])")
+_ARITHMETIC_MAX_ABS = Decimal("1000000000")
+
+
+def _parse_decimal(raw: str) -> Decimal:
+    token = raw.replace("\N{MINUS SIGN}", "-")
+    if re.fullmatch(r"[+\-]?\d{1,3}(?:\.\d{3})+(?:,\d+)?", token):
+        token = token.replace(".", "")
+    elif re.fullmatch(r"[+\-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?", token):
+        token = token.replace(",", "")
+    return Decimal(token.replace(",", "."))
+
+
+def _eval_arithmetic_chain(expr: str) -> Decimal | None:
+    tokens = _ARITHMETIC_TOKEN.findall(expr)
+    if not tokens:
+        return None
+    sign = Decimal(1)
+    idx = 0
+    if tokens[0] in ("+", "-", "\N{MINUS SIGN}"):
+        sign = Decimal(-1) if tokens[0] != "+" else Decimal(1)
+        idx = 1
+    if idx >= len(tokens):
+        return None
+    first = sign * _parse_decimal(tokens[idx])
+    if abs(first) > _ARITHMETIC_MAX_ABS:
+        return None
+    values: list[Decimal] = [first]
+    ops: list[str] = []
+    idx += 1
+    while idx + 1 < len(tokens):
+        op = tokens[idx].replace("\N{MINUS SIGN}", "-")
+        right = _parse_decimal(tokens[idx + 1])
+        if abs(right) > _ARITHMETIC_MAX_ABS:
+            return None
+        if op in ("*", "x", "X", "\u00d7"):
+            values[-1] = values[-1] * right
+        elif op in ("/", "\u00f7"):
+            if right == 0:
+                return None
+            values[-1] = values[-1] / right
+        elif op in ("+", "-"):
+            ops.append(op)
+            values.append(right)
+        else:
+            return None
+        if abs(values[-1]) > _ARITHMETIC_MAX_ABS:
+            return None
+        idx += 2
+    result = values[0]
+    for op, value in zip(ops, values[1:], strict=True):
+        result = result + value if op == "+" else result - value
+        if abs(result) > _ARITHMETIC_MAX_ABS:
+            return None
+    return result
+
+
+def _question_arithmetic_results(question: str) -> set[Decimal]:
+    """Safely evaluate short arithmetic expressions stated in the question (e.g. '5 X 5 = ?')."""
+    results: set[Decimal] = set()
+    for match in _ARITHMETIC_CHAIN.finditer(question):
+        expr = match["general"] or match["tight"] or ""
+        try:
+            value = _eval_arithmetic_chain(expr)
+            if value is not None and abs(value) <= _ARITHMETIC_MAX_ABS:
+                results.add(value.normalize())
+                results.add(value.quantize(Decimal("0.01")).normalize())
+                results.add(value.quantize(Decimal("0.1")).normalize())
+        except Exception:
+            continue
+    return results
 
 
 def _numbers(text: str) -> set[Decimal]:
@@ -136,8 +228,10 @@ def _place_facts(place: PlaceFacts) -> set[Decimal]:
 
 
 def _shared_numbers(question: str, places: list[PlaceFacts]) -> set[Decimal]:
-    """Numbers any place may be next to: the question, prices, house numbers and districts."""
+    """Numbers any place may be next to: the question, short arithmetic results, prices, house numbers and districts."""
     allowed = _numbers(question)
+    if not places:
+        allowed.update(_question_arithmetic_results(question))
     for place in places:
         allowed.update(_numbers(place.price_level or ""))
         # Catalog house numbers and districts are verified facts too.

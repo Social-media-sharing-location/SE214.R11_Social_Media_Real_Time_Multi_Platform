@@ -71,9 +71,17 @@ public class FeedQueryService {
         }
         final Set<String> seen = seenIds;
 
-        List<PostDto> ranked = fetchPosts(postIds, userId).stream()
-                .filter(post -> !isFlopped(post, seen))
-                .sorted(Comparator.comparingDouble((PostDto post) -> rankScore(post, seen)).reversed())
+        List<PostDto> fetched = fetchPosts(postIds, userId);
+        Instant now = Instant.now();
+        Comparator<PostDto> byRank = Comparator.comparingDouble((PostDto post) -> rankScore(post, seen, now)).reversed();
+        // #208: only apply the 7-day unseen flop filter when at least one post in the pool is fresh;
+        // otherwise keep all fetched posts ranked so stale feeds and pagination never collapse after markSeen.
+        boolean hasFresh = fetched.stream()
+                .anyMatch(post -> post.createdAt() == null
+                        || Duration.between(post.createdAt(), now).compareTo(FLOP_AGE) < 0);
+        List<PostDto> ranked = fetched.stream()
+                .filter(post -> !hasFresh || !isFlopped(post, seen, now))
+                .sorted(byRank)
                 .toList();
 
         int from = Math.min(page * size, ranked.size());
@@ -91,17 +99,17 @@ public class FeedQueryService {
         redisTemplate.expire(key, SEEN_TTL);
     }
 
-    private boolean isFlopped(PostDto post, Set<String> seen) {
+    private boolean isFlopped(PostDto post, Set<String> seen, Instant now) {
         if (post.createdAt() == null || seen.contains(post.id())) {
             return false;
         }
-        return Duration.between(post.createdAt(), Instant.now()).compareTo(FLOP_AGE) >= 0;
+        return Duration.between(post.createdAt(), now).compareTo(FLOP_AGE) >= 0;
     }
 
-    private double rankScore(PostDto post, Set<String> seen) {
+    private double rankScore(PostDto post, Set<String> seen, Instant now) {
         double ageHours = post.createdAt() == null
                 ? 0
-                : Duration.between(post.createdAt(), Instant.now()).toMinutes() / 60.0;
+                : Duration.between(post.createdAt(), now).toMinutes() / 60.0;
 
         // Pure time decay — with zero engagement this alone reduces to a plain
         // recency ordering, so a feed of never-reacted-to posts still reads

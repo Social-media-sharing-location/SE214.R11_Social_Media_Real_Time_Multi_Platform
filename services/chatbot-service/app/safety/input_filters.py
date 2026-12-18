@@ -9,6 +9,7 @@ from app.llm.base import Message
 from app.quota.budget import TokenBudget, TurnBudget
 from app.safety.attribution import ATTRIBUTION_SENTENCE, NAMELESS_ATTRIBUTION
 from app.safety.chain import Handler
+from app.safety.guardrails import is_poisoned_history_entry
 
 
 @dataclass
@@ -54,6 +55,8 @@ class HistorySanitizer(Handler[Input]):
                 continue
             role, text = item["role"], item["text"]
             if role not in ("user", "assistant") or not isinstance(text, str) or not text.strip():
+                continue
+            if is_poisoned_history_entry(role, text):
                 continue
             if role == "assistant":
                 # NFR-10: a reviewer name the server answered must not return to the LLM through client history.

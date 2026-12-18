@@ -22,7 +22,7 @@ from app.llm.openai import OpenAIChat
 from app.quota.budget import TokenBudget
 from app.safety.chain import Chain
 from app.safety.input_filters import DailyBudget, HistorySanitizer, MessageLength
-from app.safety.output_filters import GroundedNumbers, PlaceLinks, PlaceMentions, ReviewAttribution
+from app.safety.output_filters import GroundedNumbers, PlaceLinks, PlaceMentions, ReviewAttribution, ScopeAndLeakGuard
 from app.tools.base import ToolRegistry
 from app.tools.compare_places import ComparePlaces
 from app.tools.my_recommendations import MyRecommendations
@@ -94,7 +94,11 @@ def create_app(
                 HistorySanitizer(settings.chatbot_history_turns, settings.chatbot_history_text_limit),
             )
             app.state.chat_agent = (
-                Agent(model, tools, Chain(PlaceLinks(), GroundedNumbers(), PlaceMentions(), ReviewAttribution()))
+                Agent(
+                    model,
+                    tools,
+                    Chain(PlaceLinks(), ScopeAndLeakGuard(), GroundedNumbers(), PlaceMentions(), ReviewAttribution()),
+                )
                 if model
                 else None
             )

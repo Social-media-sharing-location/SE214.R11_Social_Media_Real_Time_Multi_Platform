@@ -15,7 +15,7 @@ from app.llm.openai import OpenAIChat
 from tests.helpers import answer, tool, turn
 
 
-def test_fallback_recovers_and_two_provider_failures_emit_ai_unavailable(app_client):
+def test_fallback_recovers_and_two_provider_failures_emit_ai_provider_error(app_client):
     primary = FakeChat([ProviderError()])
     fallback = FakeChat([answer("Có thể giúp bạn tìm quán.")])
     with app_client(Fallback(Retry(primary), Retry(fallback))) as client:
@@ -24,7 +24,23 @@ def test_fallback_recovers_and_two_provider_failures_emit_ai_unavailable(app_cli
 
     broken = Fallback(FakeChat([ProviderError()]), FakeChat([ProviderError()]))
     with app_client(broken) as client:
-        assert turn(client, "Tìm quán") == [("error", {"code": "AI_UNAVAILABLE"})]
+        assert turn(client, "Tìm quán") == [("error", {"code": "AI_PROVIDER_ERROR"})]
+
+
+def test_provider_http_timeout_marks_timed_out_and_emits_ai_timeout(app_client):
+    def handle(_request):
+        raise httpx.ReadTimeout("slow provider")
+
+    async def execute():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as http:
+            await GeminiChat(http, "example", "gemini").chat([Message("system", "instructions")], [])
+
+    with pytest.raises(ProviderError) as failure:
+        asyncio.run(execute())
+    assert failure.value.transient and failure.value.timed_out
+
+    with app_client(FakeChat([failure.value])) as client:
+        assert turn(client, "Tìm quán") == [("error", {"code": "AI_TIMEOUT"})]
 
 
 def test_retry_only_on_transient_errors():
@@ -142,7 +158,7 @@ def test_gemini_blocked_or_empty_response_is_a_permanent_provider_error(payload,
 def test_router_logs_only_provider_error_class_and_http_status(app_client, caplog):
     model = FakeChat([ProviderError("private provider error", status_code=429)])
     with app_client(model) as client:
-        assert turn(client, "private prompt") == [("error", {"code": "AI_UNAVAILABLE"})]
+        assert turn(client, "private prompt") == [("error", {"code": "AI_PROVIDER_ERROR"})]
     records = [record for record in caplog.records if record.name == "app.chat.router"]
     assert [record.getMessage() for record in records] == ["Chat turn unavailable (ProviderError, status=429)"]
     assert records[0].exc_info is None

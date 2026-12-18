@@ -65,8 +65,10 @@ class ProviderError(Exception):
         transient: bool = False,
         status_code: int | None = None,
         retry_after: float | None = None,
+        timed_out: bool = False,
     ) -> None:
         self.transient = transient
         self.status_code = status_code
         self.retry_after = retry_after
+        self.timed_out = timed_out
         super().__init__(message)
