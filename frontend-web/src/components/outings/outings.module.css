@@ -169,6 +169,16 @@
 
 .spanFull { grid-column: 1 / -1; }
 
+.areaField {
+  display: grid;
+  align-content: start;
+  justify-items: start;
+  gap: 0.35rem;
+  min-width: 0;
+}
+
+.areaField label { width: 100%; }
+
 .page .panel form label:not([data-action]):not(.srOnly) {
   display: flex;
   flex-direction: column;

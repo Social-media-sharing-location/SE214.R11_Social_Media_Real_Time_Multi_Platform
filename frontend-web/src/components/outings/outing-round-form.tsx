@@ -2,7 +2,7 @@ import { RefreshCw, Vote } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { outingsApi } from "@/lib/outings-api";
 import type { Outing, OutingCriteria, VotingRule } from "@/lib/outings-contract";
-import { CriteriaFields, initialPurpose, readCriteria } from "./outing-criteria";
+import { CriteriaFields, initialPurpose, readCriteria, useOutingArea } from "./outing-criteria";
 import type { MutateOuting } from "./use-outing";
 import styles from "./outings.module.css";
 
@@ -12,10 +12,12 @@ export function OutingRoundForm({ outing, busy, mutate }: { outing: Outing; busy
   const [purpose, setPurpose] = useState(initialPurpose(outing.criteria));
   const [formError, setFormError] = useState("");
   const ready = outing.joinedCount >= 2;
+  const area = useOutingArea(outing.criteria.area, ready && expanded);
   const nextRound = outing.round !== null && outing.round !== undefined;
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (busy || !area.canSubmit) return;
     setFormError("");
     const data = new FormData(event.currentTarget);
     let criteria: OutingCriteria;
@@ -52,7 +54,7 @@ export function OutingRoundForm({ outing, busy, mutate }: { outing: Outing; busy
           {nextRound && <p className={styles.muted}>Lượt mới sẽ dùng danh sách người tham gia và tiêu chí hiện tại. Phiếu đã gửi thuộc về lượt trước.</p>}
           <fieldset disabled={busy}>
             <legend>Tiêu chí của lượt</legend>
-            <CriteriaFields initial={outing.criteria} minimumSize={outing.joinedCount} purpose={purpose} onPurposeChange={setPurpose} />
+            <CriteriaFields area={area} initial={outing.criteria} minimumSize={outing.joinedCount} purpose={purpose} onPurposeChange={setPurpose} />
           </fieldset>
           <fieldset className={styles.stack} disabled={busy}>
             <legend>Luật chốt quán</legend>
@@ -79,10 +81,13 @@ export function OutingRoundForm({ outing, busy, mutate }: { outing: Outing; busy
           </fieldset>
           {formError && <p className={styles.error} role="alert">{formError}</p>}
           <div className={styles.actions}>
-            <button className={styles.primary} disabled={busy} type="submit">
+            <button className={styles.primary} disabled={busy || !area.canSubmit} type="submit">
               <Vote size={16} aria-hidden="true" /> {busy ? "Đang tìm quán…" : nextRound ? "Mở lượt bình chọn mới" : "Tìm quán và mở bình chọn"}
             </button>
-            <button className={styles.textButton} type="button" disabled={busy} onClick={() => setExpanded(false)}>Hủy</button>
+            <button className={styles.textButton} type="button" disabled={busy} onClick={() => {
+              area.setArea(null);
+              setExpanded(false);
+            }}>Hủy</button>
           </div>
         </form>
       )}
