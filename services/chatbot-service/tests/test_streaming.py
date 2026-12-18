@@ -27,12 +27,25 @@ from app.safety.output_filters import (
     ReviewAttribution,
     ScopeAndLeakGuard,
 )
+from app.safety.streaming import StreamingOutput
 from app.tools.base import PlaceFacts, ToolRegistry, ToolResult
 from tests.helpers import answer, final_text, turn
 
 
 def output_chain():
     return Chain(PlaceLinks(), ScopeAndLeakGuard(), GroundedNumbers(), PlaceMentions(), ReviewAttribution())
+
+
+def test_streaming_releases_escaped_bracketed_place_link_before_finish():
+    async def run():
+        place = PlaceFacts(place_id="q223-cafe-1", name="Cà Phê [Góc] (Nhỏ) QA", rating=None, review_count=0)
+        stream = StreamingOutput("Tìm quán", [ToolResult(places=[place])], output_chain())
+        assert await stream.push("Gợi ý [Cà Phê [Góc] (Nhỏ)") == ""
+        tail = " QA](/places/q223-cafe-1).\n"
+        assert await stream.push(tail) == r"Gợi ý [Cà Phê \[Góc\] (Nhỏ) QA](/places/q223-cafe-1)."
+        assert await stream.finish("Gợi ý [Cà Phê [Góc] (Nhỏ)" + tail, truncated=False) == ""
+
+    asyncio.run(run())
 
 
 class Admit(Handler[Input]):

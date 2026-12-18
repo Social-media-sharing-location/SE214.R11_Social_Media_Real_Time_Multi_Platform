@@ -15,11 +15,11 @@ from dataclasses import replace
 from anyio import CancelScope
 
 from app.agent.events import ProgressEvent
-from app.agent.prompts import SYSTEM_PROMPT
+from app.agent.prompts import system_prompt
 from app.llm.base import ChatModel, Message, ProviderError, Reply, StreamState, ToolCall
 from app.quota.budget import TurnBudget
 from app.safety.chain import Chain
-from app.safety.guardrails import check_input_guardrail
+from app.safety.guardrails import check_input_guardrail, is_vietnamese
 from app.safety.output_filters import Output
 from app.safety.streaming import StreamingOutput
 from app.tools.base import ToolContext, ToolRegistry, ToolResult
@@ -28,6 +28,14 @@ from app.tools.my_recommendations import infer_category_from_question
 
 MAX_STEPS = 4
 MAX_CALLS_PER_STEP = 4
+_ENGLISH_TOOL_STATUS = {
+    "search_places": "Finding places...",
+    "place_details": "Checking place details...",
+    "my_recommendations": "Finding recommendations for you...",
+    "friends_reviews": "Finding places your friends rated highly...",
+    "compare_places": "Comparing places...",
+    "plan_itinerary": "Planning your outing...",
+}
 
 
 def _inject_recommendation_category(call: ToolCall, inferred_category: str | None) -> ToolCall:
@@ -67,8 +75,9 @@ class Agent:
             yield refusal
             return
         inferred_category = infer_category_from_question(question)
+        vietnamese = is_vietnamese(question)
         context = ToolContext(caller, location)
-        messages = [Message("system", SYSTEM_PROMPT), *history, Message("user", question)]
+        messages = [Message("system", system_prompt(vietnamese=vietnamese)), *history, Message("user", question)]
         specs = self._tools.specs
         results: list[ToolResult] = []
         separator = ""
@@ -111,7 +120,9 @@ class Agent:
             calls = message.calls[:MAX_CALLS_PER_STEP]
             for call in calls:
                 if status := self._tools.status(call.name):
-                    yield ProgressEvent("status", {"message": status})
+                    yield ProgressEvent(
+                        "status", {"message": status if vietnamese else _ENGLISH_TOOL_STATUS.get(call.name, status)}
+                    )
             completed = await self._execute_tools(calls, context, inferred_category)
             completed.extend(ToolResult(error="TOO_MANY_TOOL_CALLS") for _ in message.calls[len(calls) :])
             for call, result in zip(message.calls, completed, strict=True):

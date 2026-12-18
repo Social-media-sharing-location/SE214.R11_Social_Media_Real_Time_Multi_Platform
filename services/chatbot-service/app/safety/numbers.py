@@ -1,10 +1,10 @@
 """Safety · numeric grounding · verify claims and rebuild answers from visible place facts."""
 
 import re
-from decimal import Decimal
+from decimal import Decimal, DecimalException
 
 from app.safety.links import BARE_URL, clean_label, place_name_pattern, place_reference
-from app.safety.text import line_body_start, remove_empty_sections, sentences, visible_prose
+from app.safety.text import fold, line_body_start, remove_empty_sections, sentences, visible_prose
 from app.tools.base import PlaceFacts
 
 # Match grouped thousands before ordinary decimals, with an optional decimal part in the other style.
@@ -28,25 +28,30 @@ _OPERAND = (
     r"(?:"
     r"\d{1,3}(?:\.\d{3})+(?:,\d+)?(?!\d)|"
     r"\d{1,3}(?:,\d{3})+(?:\.\d+)?(?!\d)|"
-    r"\d+(?:[.,]\d+)?)"
+    r"\d+(?:[.,]\d+)?)k?"
 )
 _SIGNED_OPERAND = rf"[+\-\N{{MINUS SIGN}}]?{_OPERAND}"
 _OP_TIGHT = r"\s*(?:[+*xX\u00d7\u00f7])\s*"
 _OP_SPACED = r"\s+(?:[\-\N{MINUS SIGN}/])\s+"
 _OP_ANY = r"\s*(?:[+*xX\u00d7\u00f7\-\N{MINUS SIGN}/])\s*"
 # Matches arithmetic with unambiguous operators or spaced - / (skips "24/7" and "4/5" in prose),
-# plus tight - / when clearly written as a math prompt ("100/4 = ?", "10-3?", "5/2 bằng mấy").
+# plus tight - / for explicit math prompts ("100/4 = ?", "10-3?") or a currency split ("350k/4").
 _ARITHMETIC_CHAIN = re.compile(
     rf"(?<![A-Za-z0-9_])"
     rf"(?:"
-    rf"(?P<general>{_SIGNED_OPERAND}(?:(?:{_OP_TIGHT}|{_OP_SPACED}){_OPERAND}){{1,3}})"
-    rf"|(?P<tight>{_SIGNED_OPERAND}(?:{_OP_ANY}{_OPERAND}){{1,3}})(?=\s*(?:=|\?|bằng|bang\b))"
+    rf"(?P<tight>{_SIGNED_OPERAND}(?:{_OP_ANY}{_OPERAND}){{1,3}})(?=\s*(?:=|\?|bang\b))"
+    rf"|(?P<currency>{_SIGNED_OPERAND}(?<=k)\s*/\s*{_OPERAND})"
+    rf"|(?P<general>{_SIGNED_OPERAND}(?:(?:{_OP_TIGHT}|{_OP_SPACED}){_OPERAND}){{1,3}})"
     rf")"
     rf"(?![A-Za-z0-9_])",
     re.IGNORECASE,
 )
-_ARITHMETIC_TOKEN = re.compile(rf"({_OPERAND}|[+*xX\u00d7\u00f7\-\N{{MINUS SIGN}}/])")
+_ARITHMETIC_TOKEN = re.compile(rf"{_OPERAND}|[+*x\u00d7\u00f7\-\N{{MINUS SIGN}}/]", re.IGNORECASE)
+_SHARE_QUESTION = re.compile(rf"\bchia (?:deu )?(?P<amount>{_OPERAND}) cho (?P<people>[1-9]\d*)\b")
 _ARITHMETIC_MAX_ABS = Decimal("1000000000")
+_PLACE_METRIC = re.compile(
+    r"\b(?:diem|sao|luot|danh gia|ratings?|scores?|stars?|reviews?|distance|(?:kilo)?met(?:er|re)s?|miles?|feet|ft)\b"
+)
 
 
 def _parse_decimal(raw: str) -> Decimal:
@@ -56,6 +61,10 @@ def _parse_decimal(raw: str) -> Decimal:
     elif re.fullmatch(r"[+\-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?", token):
         token = token.replace(",", "")
     return Decimal(token.replace(",", "."))
+
+
+def _parse_operand(raw: str) -> Decimal:
+    return _parse_decimal(raw[:-1]) * 1000 if raw.lower().endswith("k") else _parse_decimal(raw)
 
 
 def _eval_arithmetic_chain(expr: str) -> Decimal | None:
@@ -69,7 +78,7 @@ def _eval_arithmetic_chain(expr: str) -> Decimal | None:
         idx = 1
     if idx >= len(tokens):
         return None
-    first = sign * _parse_decimal(tokens[idx])
+    first = sign * _parse_operand(tokens[idx])
     if abs(first) > _ARITHMETIC_MAX_ABS:
         return None
     values: list[Decimal] = [first]
@@ -77,7 +86,7 @@ def _eval_arithmetic_chain(expr: str) -> Decimal | None:
     idx += 1
     while idx + 1 < len(tokens):
         op = tokens[idx].replace("\N{MINUS SIGN}", "-")
-        right = _parse_decimal(tokens[idx + 1])
+        right = _parse_operand(tokens[idx + 1])
         if abs(right) > _ARITHMETIC_MAX_ABS:
             return None
         if op in ("*", "x", "X", "\u00d7"):
@@ -102,20 +111,67 @@ def _eval_arithmetic_chain(expr: str) -> Decimal | None:
     return result
 
 
-def _question_arithmetic_results(question: str) -> set[Decimal]:
+def question_arithmetic_results(question: str) -> list[Decimal]:
     """Safely evaluate short arithmetic expressions stated in the question (e.g. '5 X 5 = ?')."""
-    results: set[Decimal] = set()
-    for match in _ARITHMETIC_CHAIN.finditer(question):
-        expr = match["general"] or match["tight"] or ""
+    question = " ".join(fold(question).split())
+    expressions = [match[0] for match in _ARITHMETIC_CHAIN.finditer(question)]
+    expressions.extend(f"{match['amount']} / {match['people']}" for match in _SHARE_QUESTION.finditer(question))
+    results = []
+    for expr in expressions:
         try:
             value = _eval_arithmetic_chain(expr)
-            if value is not None and abs(value) <= _ARITHMETIC_MAX_ABS:
-                results.add(value.normalize())
-                results.add(value.quantize(Decimal("0.01")).normalize())
-                results.add(value.quantize(Decimal("0.1")).normalize())
-        except Exception:
+        except DecimalException:
             continue
+        if value is not None and value not in results:
+            results.append(value)
     return results
+
+
+def _derived_from_question(question: str) -> set[Decimal]:
+    """Results of one operation on two numbers of the question, for sums asked in words ("3 người hết 420k")."""
+    operands = [_parse_operand(match[0]) for match in re.finditer(_OPERAND, fold(question))]
+    if not 2 <= len(operands) <= 3:
+        return set()
+    results = set()
+    for i, left in enumerate(operands):
+        for right in operands[:i] + operands[i + 1 :]:
+            results.update((left + right, left - right, left * right))
+            if right:
+                results.add(left / right)
+    if re.search(r"\dk\b", fold(question)):
+        # The answer may use the same shorthand: 420k / 3 = 140k.
+        results.update([value / 1000 for value in results])
+    return _rounded_results([value for value in results if abs(value) <= _ARITHMETIC_MAX_ABS])
+
+
+def _rounded_results(results: list[Decimal]) -> set[Decimal]:
+    return {rounded for value in results for rounded in (value, round(value, 2), round(value, 1))}
+
+
+def _arithmetic_prose(text: str) -> bool:
+    # A calculation can ground ordinary prose, but cannot supply a rating, review count or distance.
+    return not (_PLACE_METRIC.search(fold(text)) or _DISTANCE.search(text))
+
+
+def missing_calculations(answer: str, places: list[PlaceFacts], results: list[Decimal], *, vietnamese: bool) -> str:
+    if not results:
+        return ""
+    mentions = [_mention_pattern(place) for place in places]
+    shown = set()
+    for line in answer.splitlines():
+        for sentence in sentences(line[line_body_start(line) :]):
+            if _arithmetic_prose(sentence) and not any(pattern.search(sentence) for pattern in mentions):
+                shown.update(_numbers(visible_prose(sentence)))
+    missing = [
+        f"{round(value, 2):,.2f}".rstrip("0").rstrip(".")
+        for value in results
+        if not shown.intersection(_rounded_results([value]))
+    ]
+    if not missing:
+        return ""
+    if vietnamese:
+        return "Kết quả: " + "; ".join(number.translate(str.maketrans(",.", ".,")) for number in missing) + "."
+    return "Result: " + "; ".join(missing) + "."
 
 
 def _numbers(text: str) -> set[Decimal]:
@@ -182,15 +238,17 @@ def _filter_numbered_sentences(
     mentions: list[re.Pattern[str]],
     allowed_for_place: list[set[Decimal]],
     distances: dict[int | None, set[int]],
+    arithmetic: set[Decimal],
 ) -> str:
     body_start = line_body_start(line)
     kept = []
     for sentence in sentences(line[body_start:]):
         # Every segment must pass; one swapped fact drops the whole sentence, like any unverified number.
+        unowned = allowed | arithmetic if arithmetic and _arithmetic_prose(sentence) else allowed
         if all(
             _check_prose(
                 text,
-                allowed if index is None else allowed_for_place[index],
+                unowned if index is None else allowed_for_place[index],
                 place_names,
                 distances.get(index),
             )
@@ -203,24 +261,32 @@ def _filter_numbered_sentences(
     return line[:body_start] + content
 
 
-def _format_average(score: float) -> str:
-    return f"{score:.1f}".removesuffix(".0").replace(".", ",")
+def _format_average(score: float, *, vietnamese: bool = True) -> str:
+    average = f"{score:.1f}".removesuffix(".0")
+    return average.replace(".", ",") if vietnamese else average
 
 
-def grounded_answer(places: list[PlaceFacts]) -> str:
+def grounded_answer(places: list[PlaceFacts], *, vietnamese: bool) -> str:
     if not places:
-        return "Mình chưa có dữ liệu địa điểm để xác nhận. Bạn muốn tìm theo tên hay khu vực nào?"
+        if vietnamese:
+            return "Mình chưa có dữ liệu địa điểm để xác nhận. Bạn muốn tìm theo tên hay khu vực nào?"
+        return "I don't have enough place data to confirm. Would you like to search by name or area?"
     rows = []
     for place in places:
-        rating = f"{place.rating:g} sao".replace(".", ",") if place.rating is not None else "chưa có điểm"
-        facts = [f"{rating}, {place.review_count} lượt đánh giá"]
+        if vietnamese:
+            rating = f"{place.rating:g} sao".replace(".", ",") if place.rating is not None else "chưa có điểm"
+            count = f"{place.review_count} lượt đánh giá"
+        else:
+            rating = f"{place.rating:g} stars" if place.rating is not None else "unrated"
+            count = f"{place.review_count} {'review' if place.review_count == 1 else 'reviews'}"
+        facts = [f"{rating}, {count}"]
         address = ", ".join(
             part for segment in clean_label(place.address or "").split(",") if (part := segment.strip())
         )
         if address:
             facts.append(address)
         averages = [
-            f"{name} {_format_average(item.average_score)}"
+            f"{name} {_format_average(item.average_score, vietnamese=vietnamese)}"
             for item in place.attributes
             if (name := clean_label(item.name))
         ]
@@ -228,8 +294,9 @@ def grounded_answer(places: list[PlaceFacts]) -> str:
             facts.append(", ".join(averages))
         labels = [label for item in place.aspects if (label := clean_label(item.label))]
         if labels:
-            facts.append("Chủ đề review: " + ", ".join(labels))
-        rows.append(place_reference(place.link, clean_label(place.name)) + " · " + " · ".join(facts))
+            facts.append(("Chủ đề review: " if vietnamese else "Review topics: ") + ", ".join(labels))
+        name = clean_label(place.name) or ("Địa điểm" if vietnamese else "Place")
+        rows.append(place_reference(place.link, name) + " · " + " · ".join(facts))
     return "\n".join(rows)
 
 
@@ -246,10 +313,8 @@ def _place_facts(place: PlaceFacts) -> set[Decimal]:
 
 
 def _shared_numbers(question: str, places: list[PlaceFacts]) -> set[Decimal]:
-    """Numbers any place may be next to: the question, short arithmetic results, prices, house numbers and districts."""
+    """Numbers any place may be next to: the question, prices, house numbers and districts."""
     allowed = _numbers(question)
-    if not places:
-        allowed.update(_question_arithmetic_results(question))
     for place in places:
         allowed.update(_numbers(place.price_level or ""))
         # Catalog house numbers and districts are verified facts too.
@@ -267,8 +332,14 @@ def _mention_pattern(place: PlaceFacts) -> re.Pattern[str]:
     return re.compile(f"{name}|{link}", re.IGNORECASE)
 
 
-def verify_numbers(question: str, original_answer: str, places: list[PlaceFacts]) -> tuple[str, bool]:
+def verify_numbers(
+    question: str, original_answer: str, places: list[PlaceFacts], arithmetic: list[Decimal] | None = None
+) -> tuple[str, bool]:
     shared = _shared_numbers(question, places)
+    calculated = _rounded_results(question_arithmetic_results(question) if arithmetic is None else arithmetic)
+    if not places:
+        # Without places a number cannot be taken for a place fact, so a sum from the question is safe.
+        calculated |= _derived_from_question(question)
     facts = [_place_facts(place) for place in places]
     allowed = shared.union(*facts)
     # Reviewer case: "A 4 sao, 20 lượt" with A=4,5/10 and B=4/20 uses only numbers that exist, but B's. Inside the
@@ -287,7 +358,7 @@ def verify_numbers(question: str, original_answer: str, places: list[PlaceFacts]
     numbered_names = [clean_label(place.name) for place in places if _NUMBER.search(place.name)]
     place_names = place_name_pattern(numbered_names)
     lines = [
-        _filter_numbered_sentences(line, allowed, place_names, mentions, allowed_for_place, distances)
+        _filter_numbered_sentences(line, allowed, place_names, mentions, allowed_for_place, distances, calculated)
         for line in original_answer.splitlines()
     ]
     answer = remove_empty_sections(lines)

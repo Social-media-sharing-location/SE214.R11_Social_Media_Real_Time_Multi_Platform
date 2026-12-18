@@ -6,9 +6,12 @@ from html import unescape
 
 # Matches HTML or Markdown definitions like "<b>" and "[ref]: /path". Skips "[ref]".
 _MARKUP = re.compile(r"<[^>]*>|(?m:^[ \t]*\[[^\]\n]+\]:[^\n]*$)")
-# Matches "[Cafe](/places/cafe)" and reference links. Skips a bare "[Cafe]".
+# Brackets inside a name are text. Leave inner links and images for the sanitizer to unwrap first.
+_LABEL_CHARACTER = r"(?:\\[\[\]*_`~]|[^\[\]\\\n]|\\(?![\[\]*_`~]))"
+LINK_LABEL = rf"(?:{_LABEL_CHARACTER}|\[{_LABEL_CHARACTER}*\](?![([]))*"
+# Matches "[Cafe [Corner]](/places/cafe)" and reference links. Skips a bare "[Cafe]".
 MARKDOWN_LINK_PATTERN = (
-    r"(?P<image>!)?\[(?P<label>[^\[\]\n]*)\]"
+    rf"(?P<image>!)?\[(?P<label>{LINK_LABEL})\]"
     r"(?:\((?P<destination>(?:[^()\n]|\([^()\n]*\))*)\)|\[[^\]\n]*\])"
 )
 # A bare path needs an explicit prefix. Slashes inside prose do not make it a URL.
@@ -26,24 +29,26 @@ LINK_OR_URL = re.compile(rf"{MARKDOWN_LINK_PATTERN}|{BARE_URL.pattern}", BARE_UR
 _URL_END = ".!?;*`"
 # Matches each "[" or "*" in a label. Skips ordinary letters like "C".
 _LABEL_MARKER = re.compile(r"([\[\]*_`~])")
+_ESCAPED_LABEL_MARKER = re.compile(rf"\\{_LABEL_MARKER.pattern}")
+_BACKSLASH = re.compile(rf"\\(?!{_LABEL_MARKER.pattern})")
 
 
 def clean_links(text: str, allowed: set[str]) -> str:
     # Decode HTML/compatibility forms before checking so output renderers cannot interpret them differently.
     text = unicodedata.normalize("NFKC", unescape(text))
-    text = "".join(char for char in text if unicodedata.category(char) != "Cf").replace("\\", "/")
+    text = _BACKSLASH.sub("/", "".join(char for char in text if unicodedata.category(char) != "Cf"))
 
     def keep(match: re.Match[str]) -> str:
         if match["image"]:
             return ""
         if (label := match["label"]) is not None:
             # Check the visible text too. It can contain a bare external URL.
-            label = BARE_URL.sub("", label)
+            label = BARE_URL.sub("", _ESCAPED_LABEL_MARKER.sub(r"\1", label))
             destination = match["destination"]
-            return f"[{label}]({destination})" if destination in allowed else label
+            return place_reference(destination, label) if label and destination in allowed else label
         return match[0] if match[0].rstrip(_URL_END) in allowed else ""
 
-    # Removing inner markup can expose another link. Each changing pass shortens the text.
+    # Removing inner markup can expose another link. Escaping a label is idempotent.
     while True:
         updated = LINK_OR_URL.sub(keep, _MARKUP.sub("", text)).strip()
         if updated == text:
@@ -67,5 +72,5 @@ def linked_paths(text: str) -> set[str]:
 
 
 def place_reference(link: str, name: str) -> str:
-    label = _LABEL_MARKER.sub(r"\\\1", name or "Địa điểm")
+    label = _LABEL_MARKER.sub(r"\\\1", name)
     return f"[{label}]({link})"
