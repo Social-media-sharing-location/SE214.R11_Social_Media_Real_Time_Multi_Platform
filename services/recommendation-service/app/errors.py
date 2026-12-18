@@ -13,10 +13,11 @@ log = logging.getLogger(__name__)
 
 
 class ApiError(Exception):
-    def __init__(self, status: int, message: str) -> None:
+    def __init__(self, status: int, message: str, *, headers: dict[str, str] | None = None) -> None:
         super().__init__(message)
         self.status = status
         self.message = message
+        self.headers = headers
 
 
 class UnauthorizedError(ApiError):
@@ -30,8 +31,8 @@ class NotFoundError(ApiError):
 
 
 class ServiceUnavailableError(ApiError):
-    def __init__(self, message: str) -> None:
-        super().__init__(503, message)
+    def __init__(self, message: str, *, headers: dict[str, str] | None = None) -> None:
+        super().__init__(503, message, headers=headers)
 
 
 def _timestamp() -> str:
@@ -46,8 +47,10 @@ def success(data: Any = None) -> dict[str, Any]:
     return body
 
 
-def _error(status: int, message: str) -> JSONResponse:
-    return JSONResponse(status_code=status, content={"success": False, "message": message, "timestamp": _timestamp()})
+def _error(status: int, message: str, *, headers: dict[str, str] | None = None) -> JSONResponse:
+    return JSONResponse(
+        status_code=status, content={"success": False, "message": message, "timestamp": _timestamp()}, headers=headers
+    )
 
 
 def _validation_message(error: RequestValidationError) -> str:
@@ -63,7 +66,7 @@ def _validation_message(error: RequestValidationError) -> str:
 def install_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(ApiError)
     async def _api_error(_: Request, error: ApiError) -> JSONResponse:
-        return _error(error.status, error.message)
+        return _error(error.status, error.message, headers=error.headers)
 
     @app.exception_handler(RequestValidationError)
     async def _invalid_request(_: Request, error: RequestValidationError) -> JSONResponse:

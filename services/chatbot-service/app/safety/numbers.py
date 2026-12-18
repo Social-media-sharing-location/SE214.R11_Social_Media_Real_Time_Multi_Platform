@@ -218,10 +218,12 @@ def grounded_answer(places: list[PlaceFacts]) -> str:
 
 
 def _place_facts(place: PlaceFacts) -> set[Decimal]:
-    """Numbers that identify one place: rating, review count and attribute averages."""
+    """Official ratings, visible friend review statistics and attribute averages for one place."""
     facts = {Decimal(place.review_count)}
     if place.rating is not None:
         facts.add(Decimal(str(place.rating)))
+    if place.friend_reviews is not None:
+        facts.update((Decimal(place.friend_reviews.count), Decimal(str(place.friend_reviews.average_rating))))
     for attribute in place.attributes:
         facts.update(_numbers(_format_average(attribute.average_score)))
     return facts
