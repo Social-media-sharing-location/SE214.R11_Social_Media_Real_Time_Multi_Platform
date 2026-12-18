@@ -4,7 +4,7 @@ from pydantic import Field
 
 from app.clients.models import CategoryId
 from app.clients.recommendation_service import RecommendationService
-from app.tools.base import Arguments, Command, PlaceFacts, ToolResult
+from app.tools.base import Arguments, Command, PlaceFacts, ToolContext, ToolResult
 
 
 class FriendsReviewsArguments(Arguments):
@@ -24,9 +24,9 @@ class FriendsReviews(Command[FriendsReviewsArguments]):
     def __init__(self, recommendations: RecommendationService) -> None:
         self._recommendations = recommendations
 
-    async def run(self, caller: str, arguments: FriendsReviewsArguments) -> ToolResult:
+    async def run(self, context: ToolContext, arguments: FriendsReviewsArguments) -> ToolResult:
         reply = await self._recommendations.friends_reviews(
-            caller, category_id=arguments.category_id, limit=arguments.limit
+            context.caller, category_id=arguments.category_id, limit=arguments.limit
         )
         items = reply.items[: arguments.limit]
         if not items:

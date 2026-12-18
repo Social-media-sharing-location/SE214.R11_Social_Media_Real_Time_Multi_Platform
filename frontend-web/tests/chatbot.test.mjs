@@ -306,3 +306,135 @@ test("the assistant route stays intact with translations while hidden from prima
   assert.equal(translate("vi", "nav.assistant"), "Trợ lý AI");
   assert.equal(translate("en", "nav.assistant"), "AI Assistant");
 });
+
+test("near-me turns send location only in the POST body and fall back after denial or timeout", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const client = new ApiClient({ baseUrl: "http://gateway.test" });
+  client.setSession({ accountId: "u", email: "u@example.test", accessToken: "tok", refreshToken: "ref" });
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    calls.push({ url, body: JSON.parse(options.body) });
+    return new Response(`event: done\ndata: ${JSON.stringify({ usage })}\n\n`, { headers: { "Content-Type": "text/event-stream" } });
+  });
+  const fixes = [];
+  Object.defineProperty(navigator, "geolocation", {
+    configurable: true,
+    value: { getCurrentPosition: (success, fail, options) => fixes.push({ success, fail, options }) },
+  });
+  t.after(() => { delete navigator.geolocation; });
+  const history = [{ role: "user", text: "Xin chào" }];
+  const send = (message, signal = new AbortController().signal) => streamChatbot({ message, history }, () => {}, signal, client);
+  for (const message of ["Tìm quán gần Thủ Đức", "Gần đây mình bận, gợi ý quán yên tĩnh", "Tìm quán yên tĩnh"]) {
+    await send(message);
+    assert.deepEqual(calls.at(-1).body, { message, history });
+  }
+  assert.equal(fixes.length, 0);
+
+  const location = { latitude: 10.123456789, longitude: 106.123456789 };
+  for (const message of [
+    "lấy các quán có vị trí gần tôi", "tim quan gan toi", "quán nào gần đây?", "quán gần đây đang mở cửa", "Quanh đây có quán gì?",
+    "quán gần chỗ mình", "Find a cafe near me", "What's nearby?",
+  ]) {
+    const count = fixes.length;
+    const request = send(message);
+    assert.equal(fixes.length, count + 1, message);
+    const fix = fixes.at(-1);
+    assert.deepEqual(fix.options, { timeout: 5_000, enableHighAccuracy: false });
+    fix.success({ coords: location });
+    await request;
+    assert.deepEqual(calls.at(-1), { url: "http://gateway.test/api/chatbot/messages", body: { message, history, location } });
+  }
+
+  const denied = send("Quán quanh đây");
+  fixes.at(-1).fail({ code: 1 });
+  await denied;
+  assert.deepEqual(calls.at(-1).body, { message: "Quán quanh đây", history });
+
+  const timedOut = send("Coffee nearby");
+  t.mock.timers.tick(5_000);
+  await timedOut;
+  assert.deepEqual(calls.at(-1).body, { message: "Coffee nearby", history });
+
+  const controller = new AbortController();
+  const count = calls.length;
+  const cancelled = send("Coffee nearby", controller.signal);
+  controller.abort();
+  fixes.at(-1).success({ coords: location });
+  await assert.rejects(cancelled, { name: "AbortError" });
+  assert.equal(calls.length, count);
+
+  delete navigator.geolocation;
+  await send("Quán gần tôi");
+  assert.deepEqual(calls.at(-1).body, { message: "Quán gần tôi", history });
+});
+
+test("nearby place cards preserve distance and format it for both locales", () => {
+  const source = readFileSync(new URL("../src/components/assistant/place-chips.tsx", import.meta.url), "utf8");
+  const { outputText } = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true },
+  });
+  const exports = {};
+  const imports = {
+    "next/link": props => createElement("a", props),
+    "lucide-react": { ArrowUpRight: () => null },
+    "react/jsx-runtime": jsxRuntime,
+    "@/lib/place-contract": { categoryDisplayName: () => "Cafe" },
+    "./assistant.module.css": {},
+  };
+  runInNewContext(outputText, { exports, require: name => imports[name] });
+  const [nearby] = contract.parseChatbotPlaces([{ ...place, distanceMeters: 1200, location: { latitude: 10 } }]);
+  assert.deepEqual(nearby, { ...place, distanceMeters: 1200 });
+  assert.equal(contract.parseChatbotPlaces([{ ...place, distanceMeters: -50 }]), null);
+  for (const [locale, copy] of [["vi", "cách 1,2 km"], ["en", "1.2 km away"]]) {
+    const markup = renderToStaticMarkup(createElement(exports.PlaceChips, {
+      places: [nearby], locale, numbers: new Intl.NumberFormat(locale),
+      t: (key, values) => translate(locale, key, values),
+    }));
+    assert.ok(markup.includes(copy));
+  }
+});
+
+test("stop, clear and unmount cancel an assistant turn waiting for geolocation", async t => {
+  const source = readFileSync(new URL("../src/components/assistant/use-assistant.ts", import.meta.url), "utf8");
+  const { outputText } = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS } });
+  const client = new ApiClient({ baseUrl: "http://gateway.test" });
+  client.setSession({ accountId: "u", email: "u@example.test", accessToken: "tok", refreshToken: "ref" });
+  const fetch = t.mock.method(globalThis, "fetch", async () => { throw new Error("Unexpected POST"); });
+  const fixes = [];
+  Object.defineProperty(navigator, "geolocation", {
+    configurable: true,
+    value: { getCurrentPosition: success => fixes.push(success) },
+  });
+  t.after(() => { delete navigator.geolocation; });
+
+  for (const action of ["stop", "clear", "unmount"]) {
+    const exports = {};
+    const cleanups = [];
+    let pending;
+    const imports = {
+      "react": {
+        useEffect: effect => cleanups.push(effect()),
+        useRef: current => ({ current }),
+        useState: init => [init(), () => {}],
+      },
+      "@/lib/chatbot-api": {
+        streamChatbot: (request, onEvent, signal) => {
+          pending = streamChatbot(request, onEvent, signal, client);
+          return pending;
+        },
+      },
+      "@/lib/chatbot-contract": contract,
+    };
+    runInNewContext(outputText, {
+      exports, require: name => imports[name], AbortController, crypto,
+      sessionStorage: { getItem: () => null, removeItem: () => {} },
+    });
+    const turn = exports.useAssistant("u");
+    assert.equal(turn.send("lấy các quán có vị trí gần tôi"), true);
+    if (action === "unmount") cleanups[0]();
+    else turn[action]();
+    fixes.pop()({ coords: { latitude: 10.123456789, longitude: 106.123456789 } });
+    await assert.rejects(pending, { name: "AbortError" });
+  }
+  assert.equal(fetch.mock.callCount(), 0);
+});

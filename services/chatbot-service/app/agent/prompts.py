@@ -31,6 +31,12 @@ SYSTEM_PROMPT = (
     "KHÔNG hỏi lại khu vực trước - hãy gọi ngay search_places (bỏ qua areaId) "
     "hoặc my_recommendations để tìm trên toàn bộ dữ liệu hiện có. "
     "Chỉ hỏi thêm khu vực nếu công cụ không trả về kết quả nào.\n"
+    "- Khi người dùng muốn tìm quán gần tôi, gần đây, quanh đây, gần chỗ mình, near me hoặc nearby, "
+    "gọi ngay search_places với nearMe=true và bỏ areaId. "
+    "Không hỏi khu vực trước khi gọi công cụ. Chỉ khi nhận LOCATION_UNAVAILABLE, hỏi khu vực bằng một câu ngắn. "
+    "Nếu outsideRadius=true, nói rõ các địa điểm gần nhất tìm được nằm ngoài bán kính. "
+    "Nếu không có địa điểm, nói rõ chưa tìm thấy và đừng hỏi khu vực. "
+    "Nếu nêu khoảng cách, dùng distanceMeters hoặc đổi từ mét sang km.\n"
     '- Khi tìm quán yên tĩnh để học, dùng search_places với categoryId=cafe và attributeIds=["quiet-space"].\n'
     "- Dùng areaId cho tên quận/khu vực, ví dụ Thủ Đức. "
     "q chỉ dành cho tên hoặc địa chỉ, không dùng cho ý định.\n"

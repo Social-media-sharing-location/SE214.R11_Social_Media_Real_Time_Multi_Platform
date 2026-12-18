@@ -5,7 +5,7 @@ import asyncio
 from pydantic import Field, field_validator
 
 from app.clients.models import Identifier
-from app.tools.base import Arguments, Command, ToolResult
+from app.tools.base import Arguments, Command, ToolContext, ToolResult
 from app.tools.place_details import PlaceDetails
 
 
@@ -29,8 +29,10 @@ class ComparePlaces(Command[CompareArguments]):
     def __init__(self, details: PlaceDetails) -> None:
         self._details = details
 
-    async def run(self, caller: str, arguments: CompareArguments) -> ToolResult:
-        facts = await asyncio.gather(*(self._details.facts(caller, place_id) for place_id in arguments.place_ids))
+    async def run(self, context: ToolContext, arguments: CompareArguments) -> ToolResult:
+        facts = await asyncio.gather(
+            *(self._details.facts(context.caller, place_id) for place_id in arguments.place_ids)
+        )
         if any(place is None for place in facts):
             return ToolResult(error="PLACE_NOT_AVAILABLE")
         return ToolResult(kind="comparison", places=[place for place in facts if place is not None])

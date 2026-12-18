@@ -22,7 +22,8 @@ from app.safety.chain import Chain
 from app.safety.guardrails import check_input_guardrail
 from app.safety.output_filters import Output
 from app.safety.streaming import StreamingOutput
-from app.tools.base import ToolRegistry, ToolResult
+from app.tools.base import ToolContext, ToolRegistry, ToolResult
+from app.tools.itinerary_route import Coordinates
 from app.tools.my_recommendations import infer_category_from_question
 
 MAX_STEPS = 4
@@ -54,12 +55,19 @@ class Agent:
         self._safety = safety
 
     async def run(
-        self, caller: str, question: str, history: list[Message], budget: TurnBudget
+        self,
+        caller: str,
+        question: str,
+        history: list[Message],
+        budget: TurnBudget,
+        *,
+        location: Coordinates | None = None,
     ) -> AsyncIterator[ProgressEvent | str]:
         if (refusal := check_input_guardrail(question)) is not None:
             yield refusal
             return
         inferred_category = infer_category_from_question(question)
+        context = ToolContext(caller, location)
         messages = [Message("system", SYSTEM_PROMPT), *history, Message("user", question)]
         specs = self._tools.specs
         results: list[ToolResult] = []
@@ -104,7 +112,7 @@ class Agent:
             for call in calls:
                 if status := self._tools.status(call.name):
                     yield ProgressEvent("status", {"message": status})
-            completed = await self._execute_tools(calls, caller, inferred_category)
+            completed = await self._execute_tools(calls, context, inferred_category)
             completed.extend(ToolResult(error="TOO_MANY_TOOL_CALLS") for _ in message.calls[len(calls) :])
             for call, result in zip(message.calls, completed, strict=True):
                 messages.append(Message("tool", result.model_text(), tool_call=call))
@@ -113,10 +121,10 @@ class Agent:
                     yield ProgressEvent(result.kind, result.event_payload())
 
     async def _execute_tools(
-        self, calls: tuple[ToolCall, ...], caller: str, inferred_category: str | None
+        self, calls: tuple[ToolCall, ...], context: ToolContext, inferred_category: str | None
     ) -> list[ToolResult]:
         tasks = [
-            asyncio.create_task(self._tools.execute(_inject_recommendation_category(call, inferred_category), caller))
+            asyncio.create_task(self._tools.execute(_inject_recommendation_category(call, inferred_category), context))
             for call in calls
         ]
         try:

@@ -6,11 +6,12 @@ from functools import partial
 
 import httpx
 from fastapi import FastAPI
+from fastapi.exceptions import RequestValidationError
 from redis.asyncio import Redis
 
 from app import eureka
 from app.agent.loop import Agent
-from app.chat.router import router
+from app.chat.router import chat_validation_error, router
 from app.clients.http import ServiceReader
 from app.clients.post_service import PostService
 from app.clients.recommendation_service import RecommendationService
@@ -112,6 +113,7 @@ def create_app(
                     await registration.stop()
 
     app = FastAPI(title="chatbot-service", lifespan=lifespan, openapi_url="/v3/api-docs")
+    app.add_exception_handler(RequestValidationError, chat_validation_error)
     app.include_router(router)
 
     @app.get("/actuator/health")
