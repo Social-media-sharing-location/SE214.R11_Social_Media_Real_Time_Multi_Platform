@@ -2,6 +2,7 @@ user-registered-events
 friend-request-events
 post-created-events
 comment-created-events
+comment-deleted-events
 reaction-events
 page-events
 message-events

@@ -9,7 +9,7 @@ import java.util.List;
 @FeignClient(name = "user-service", fallbackFactory = UserClientFallbackFactory.class)
 public interface UserClient {
 
-    @GetMapping("/api/users/{id}/friend-ids")
+    @GetMapping("/internal/users/{id}/friend-ids")
     List<String> getFriendIds(@PathVariable("id") String id);
 
     /** Followers of a user, already excluding anyone on either side of a block. */

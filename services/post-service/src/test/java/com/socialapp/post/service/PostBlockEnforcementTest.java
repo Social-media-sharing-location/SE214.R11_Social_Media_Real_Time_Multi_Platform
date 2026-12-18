@@ -2,7 +2,7 @@ package com.socialapp.post.service;
 
 import com.socialapp.common.dto.ContentAccessResponse;
 import com.socialapp.common.enums.Privacy;
-import com.socialapp.common.exception.ForbiddenException;
+import com.socialapp.common.exception.ResourceNotFoundException;
 import com.socialapp.common.security.CurrentUserContext;
 import com.socialapp.post.client.FanpageAuthorizationClient;
 import com.socialapp.post.client.PostRelationshipClient;
@@ -65,15 +65,15 @@ class PostBlockEnforcementTest {
     }
 
     @Test
-    void commentAccess_blockedViewer_isDeniedButTargetStillExists() {
+    void commentAccess_blockedViewer_isHiddenWithoutExistenceOrOwnerLeak() {
         when(postRepository.findById("post-1")).thenReturn(Optional.of(publicPost("post-1", "author")));
         when(relationships.get("author", "blocked-user")).thenReturn(new PostRelationshipClient.Relationship(true, false));
 
         ContentAccessResponse access = postService.commentAccess("post-1", "blocked-user");
 
-        assertThat(access.exists()).isTrue();
+        assertThat(access.exists()).isFalse();
         assertThat(access.accessible()).isFalse();
-        assertThat(access.ownerId()).isEqualTo("author");
+        assertThat(access.ownerId()).isNull();
     }
 
     @Test
@@ -101,14 +101,14 @@ class PostBlockEnforcementTest {
     }
 
     @Test
-    void sharePost_blockedViewer_isForbiddenAndNothingIsSaved() {
+    void sharePost_blockedViewer_returnsUniformNotFoundAndNothingIsSaved() {
         CurrentUserContext.setForTests("blocked-user", List.of("USER"));
         Post original = publicPost("post-1", "author");
         when(postRepository.findById("post-1")).thenReturn(Optional.of(original));
         when(relationships.get("author", "blocked-user")).thenReturn(new PostRelationshipClient.Relationship(true, false));
 
         assertThatThrownBy(() -> postService.sharePost("post-1", new ShareRequest(null, Privacy.PUBLIC)))
-                .isInstanceOf(ForbiddenException.class);
+                .isInstanceOf(ResourceNotFoundException.class);
 
         assertThat(original.getShareCount()).isZero();
         verify(postRepository, never()).save(any());

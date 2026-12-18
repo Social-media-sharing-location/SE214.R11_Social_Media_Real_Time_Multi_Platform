@@ -82,9 +82,14 @@ public class ProposalDecisionService {
                         "latitude", proposal.get("latitude") == null ? "" : proposal.get("latitude"),
                         "longitude", proposal.get("longitude") == null ? "" : proposal.get("longitude")));
                 ProposalDecisionPayload.validateLocation(location);
+                String areaId = ProposalDecisionPayload.areaId(body);
+                String priceLevel = ProposalDecisionPayload.priceLevel(body);
+                if (areaId != null && !proposals.areaExists(areaId)) {
+                    throw new PostPayloadFailure(422, "INVALID_PROPOSAL_PAYLOAD", "Unknown areaId: " + areaId);
+                }
                 String place = UUID.randomUUID().toString();
                 Instant now = clock.instant();
-                proposals.approve(proposal, place, location, actor, now);
+                proposals.approve(proposal, place, location, areaId, priceLevel, actor, now);
                 announce(proposal, actor, "PLACE", place, "APPROVED", null, now);
             } else {
                 String reason = body.get("reason").textValue();

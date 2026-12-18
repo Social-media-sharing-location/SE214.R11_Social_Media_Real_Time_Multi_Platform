@@ -36,9 +36,11 @@ public class FeedController {
 
     /** Called by the client once a post has actually rendered in the feed — see FeedQueryService for how this affects ranking. */
     @PostMapping("/seen")
-    public ResponseEntity<ApiResponse<Void>> markSeen(@RequestBody MarkSeenRequest request) {
+    public ResponseEntity<ApiResponse<Void>> markSeen(@RequestBody(required = false) MarkSeenRequest request) {
         String userId = requireUserId();
-        feedQueryService.markSeen(userId, request.postIds());
+        if (request != null) {
+            feedQueryService.markSeen(userId, request.postIds());
+        }
         return ResponseEntity.ok(ApiResponse.success(null));
     }
 

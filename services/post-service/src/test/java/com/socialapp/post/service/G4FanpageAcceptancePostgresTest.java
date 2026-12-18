@@ -354,7 +354,16 @@ class G4FanpageAcceptancePostgresTest {
 
         // OWNER, ADMIN, EDITOR, and REGULAR_USER are all refused on edit, visibility change, delete, and canonical PATCH
         for (String actor : List.of(OWNER_A, ADMIN_A, EDITOR_A, REGULAR_USER)) {
+            // Anti-enumeration on unreadable FRIENDS review returns uniform 404 (#230); on readable PUBLIC review returns 403 PERMISSION_DENIED
             mvc.perform(patch("/api/reviews/" + reviewId)
+                            .header("X-User-Id", actor).header("X-User-Roles", "USER")
+                            .header("Idempotency-Key", "g4-edit-friends-" + actor)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"expectedVersion\":1,\"content\":\"Sửa trái phép\",\"authorScore\":5}"))
+                    .andExpect(status().isNotFound())
+                    .andExpect(jsonPath("$.code").value("RESOURCE_NOT_FOUND"));
+
+            mvc.perform(patch("/api/reviews/" + customerPublicReviewId)
                             .header("X-User-Id", actor).header("X-User-Roles", "USER")
                             .header("Idempotency-Key", "g4-edit-" + actor)
                             .contentType(MediaType.APPLICATION_JSON)

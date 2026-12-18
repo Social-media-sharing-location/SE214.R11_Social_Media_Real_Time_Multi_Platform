@@ -26,7 +26,7 @@ class ProposalPostgresTest extends ProposalApiTest {
     @AfterEach void cleanupSchema() { if (admin!=null && schema!=null) new JdbcTemplate(admin).execute("drop schema "+schema+" cascade"); }
     @Test void retriesReplaySnapshotAndRejectDifferentPayload() {
         image("alice","image/jpeg");
-        var req=request("X",null,null,List.of("img"));
+        var req=request("123 Lê Lợi",null,null,List.of("img"));
         var first=service.create(req,"repeat");
         var replay=service.create(req,"repeat");
         assertThat(replay).isEqualTo(first);
@@ -43,7 +43,7 @@ class ProposalPostgresTest extends ProposalApiTest {
             java.util.concurrent.Callable<ProposalView> submit=()-> {
                 com.socialapp.common.security.CurrentUserContext.setForTests("alice",List.of("USER"));
                 try { ready.countDown(); start.await();
-                    return service.create(request("X",null,null,List.of("img")),"concurrent");
+                    return service.create(request("123 Lê Lợi",null,null,List.of("img")),"concurrent");
                 } finally { com.socialapp.common.security.CurrentUserContext.clearForTests(); }
             };
             var a=executor.submit(submit); var b=executor.submit(submit);
@@ -55,7 +55,7 @@ class ProposalPostgresTest extends ProposalApiTest {
 
     @Test void committedReplayAndPayloadConflictDoNotDependOnMediaAvailability() {
         image("alice","image/jpeg");
-        var req=request("X",null,null,List.of("img"));
+        var req=request("123 Lê Lợi",null,null,List.of("img"));
         var first=service.create(req,"committed-replay");
         reset(media);
         when(media.get("img")).thenThrow(new IllegalStateException("media offline"));

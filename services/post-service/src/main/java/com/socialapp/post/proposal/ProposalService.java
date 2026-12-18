@@ -123,6 +123,27 @@ public class ProposalService {
     }
 
     @Transactional(readOnly = true)
+    public List<ProposalView> mine(String status, int page, int size) {
+        String actor = actor();
+        if (page < 0 || size < 1 || size > 100) {
+            throw failure(HttpStatus.BAD_REQUEST, "INVALID_REQUEST", "Phân trang không hợp lệ");
+        }
+        String normalizedStatus = null;
+        if (status != null && !status.isBlank()) {
+            normalizedStatus = status.trim().toUpperCase(Locale.ROOT);
+            if (!Set.of("PENDING", "APPROVED", "REJECTED").contains(normalizedStatus)) {
+                throw failure(HttpStatus.BAD_REQUEST, "INVALID_REQUEST", "Trạng thái đề xuất không hợp lệ");
+            }
+        }
+        List<ProposalView> rows = normalizedStatus == null
+                ? jdbc.query("select * from place_proposals where proposer_id=? order by created_at desc, id desc limit ? offset ?",
+                        (rs, n) -> view(rs), actor, size, (long) page * size)
+                : jdbc.query("select * from place_proposals where proposer_id=? and status=? order by created_at desc, id desc limit ? offset ?",
+                        (rs, n) -> view(rs), actor, normalizedStatus, size, (long) page * size);
+        return details(rows);
+    }
+
+    @Transactional(readOnly = true)
     public List<ProposalView> pending(int page, int size) {
         actor();
         if (!admin()) throw failure(HttpStatus.FORBIDDEN, "FORBIDDEN", "Chỉ Admin được xem hàng chờ");
@@ -154,6 +175,71 @@ public class ProposalService {
                 (RowCallbackHandler) rs -> result.computeIfAbsent(rs.getString(1), key -> new ArrayList<>()).add(rs.getString(2)));
         return result;
     }
+    private static final Set<String> TRIVIAL_GIBBERISH_ADDRESSES = Set.of(
+            "asdfg", "asdfgh", "asdfghj", "asdfghjkl",
+            "qwerty", "qwertyu", "qwertyuiop",
+            "zxcvb", "zxcvbn", "zxcvbnm",
+            "abcde", "abcdef", "abcdefg",
+            "test1", "testing", "sample", "unknown"
+    );
+
+    static boolean isPlausibleAddress(String address) {
+        if (address == null) {
+            return false;
+        }
+        String trimmed = address.trim();
+        int codePointLen = trimmed.codePointCount(0, trimmed.length());
+        if (codePointLen < 5 || codePointLen > 2000) {
+            return false;
+        }
+        int letters = 0;
+        int nonWhitespace = 0;
+        int symbolCount = 0;
+        Set<Integer> distinctLetters = new HashSet<>();
+        Set<Integer> distinctNonWhitespace = new HashSet<>();
+        int prevCp = -1;
+        int runLength = 0;
+        for (int i = 0; i < trimmed.length(); ) {
+            int cp = trimmed.codePointAt(i);
+            i += Character.charCount(cp);
+            if (Character.isISOControl(cp)) {
+                return false;
+            }
+            if (Character.isWhitespace(cp)) {
+                prevCp = -1;
+                runLength = 0;
+                continue;
+            }
+            nonWhitespace++;
+            int lowerCp = Character.toLowerCase(cp);
+            distinctNonWhitespace.add(lowerCp);
+            if (lowerCp == prevCp) {
+                runLength++;
+                if (runLength >= 4 && !Character.isDigit(cp)) {
+                    return false;
+                }
+            } else {
+                prevCp = lowerCp;
+                runLength = 1;
+            }
+            if (Character.isLetter(cp)) {
+                letters++;
+                distinctLetters.add(lowerCp);
+            } else if (!Character.isDigit(cp)
+                    && cp != ',' && cp != '.' && cp != '-' && cp != '/' && cp != '#'
+                    && cp != '(' && cp != ')' && cp != '\'' && cp != '&') {
+                symbolCount++;
+            }
+        }
+        if (letters < 2 || distinctLetters.size() < 2 || distinctNonWhitespace.size() < 2) {
+            return false;
+        }
+        if (symbolCount * 2 >= nonWhitespace) {
+            return false;
+        }
+        return !TRIVIAL_GIBBERISH_ADDRESSES.contains(trimmed.toLowerCase(Locale.ROOT));
+    }
+
     private void validate(ProposalRequest r) {
         if (r == null || blank(r.name()) || r.name().trim().length() > 255 || blank(r.primaryCategoryId()) || r.imageIds() == null || r.imageIds().isEmpty() || r.imageIds().size() > 20 || !uniqueIds(r.imageIds())
                 || r.secondaryCategoryIds() != null && !uniqueIds(r.secondaryCategoryIds()))
@@ -161,9 +247,12 @@ public class ProposalService {
         if (r.secondaryCategoryIds() != null && r.secondaryCategoryIds().contains(r.primaryCategoryId()))
             throw failure(HttpStatus.UNPROCESSABLE_ENTITY, "INVALID_CATEGORY", "Lĩnh vực phụ không được trùng lĩnh vực chính");
         boolean lat = r.latitude() != null, lon = r.longitude() != null;
-        if (lat != lon || lat && (!Double.isFinite(r.latitude()) || !Double.isFinite(r.longitude()) || Math.abs(r.latitude()) > 90 || Math.abs(r.longitude()) > 180)
-                || blank(r.address()) && !lat || r.address() != null && r.address().isBlank())
+        if (lat != lon || lat && (!Double.isFinite(r.latitude()) || !Double.isFinite(r.longitude()) || Math.abs(r.latitude()) > 90 || Math.abs(r.longitude()) > 180))
             throw failure(HttpStatus.UNPROCESSABLE_ENTITY, "INVALID_LOCATION", "Cần địa chỉ hoặc cặp tọa độ hợp lệ");
+        if (r.address() == null && !lat)
+            throw failure(HttpStatus.UNPROCESSABLE_ENTITY, "INVALID_LOCATION", "Cần địa chỉ hoặc cặp tọa độ hợp lệ");
+        if (r.address() != null && !isPlausibleAddress(r.address()))
+            throw failure(HttpStatus.UNPROCESSABLE_ENTITY, "INVALID_LOCATION", "Địa chỉ phải có ít nhất 5 ký tự, chứa ít nhất 2 chữ cái hợp lệ và không phải chuỗi vô nghĩa");
     }
     private boolean uniqueIds(List<String> ids) { return ids.stream().noneMatch(this::blank) && new HashSet<>(ids).size() == ids.size(); }
     private boolean blank(String s) { return s == null || s.isBlank(); }
