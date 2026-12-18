@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { getMyTaste, hideTasteAspect } from "@/lib/taste-api";
@@ -32,7 +32,9 @@ export function TasteProfile({ onCorrection }: { onCorrection?: () => void } = {
   const { t } = resolveLocaleTools(useSocial());
   const [state, setState] = useState<LoadState>({ status: "loading" });
   const [hideError, setHideError] = useState(false);
+  const [hidingKeys, setHidingKeys] = useState<ReadonlySet<string>>(() => new Set());
   const [attempt, setAttempt] = useState(0);
+  const pendingHideKeys = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     let cancelled = false;
@@ -49,6 +51,9 @@ export function TasteProfile({ onCorrection }: { onCorrection?: () => void } = {
   }
 
   async function hide(key: string) {
+    if (pendingHideKeys.current.has(key)) return;
+    pendingHideKeys.current.add(key);
+    setHidingKeys(previous => new Set(previous).add(key));
     setHideError(false);
     try {
       await hideTasteAspect(key);
@@ -60,6 +65,14 @@ export function TasteProfile({ onCorrection }: { onCorrection?: () => void } = {
       onCorrection?.();
     } catch {
       setHideError(true);
+    } finally {
+      pendingHideKeys.current.delete(key);
+      setHidingKeys(previous => {
+        if (!previous.has(key)) return previous;
+        const next = new Set(previous);
+        next.delete(key);
+        return next;
+      });
     }
   }
 
@@ -77,7 +90,7 @@ export function TasteProfile({ onCorrection }: { onCorrection?: () => void } = {
         </div>
       )}
       {state.status === "ready" && (
-        <TasteBody taste={state.taste} t={t} onHide={hide} hideError={hideError} />
+        <TasteBody taste={state.taste} t={t} onHide={hide} hidingKeys={hidingKeys} hideError={hideError} />
       )}
     </section>
   );
@@ -89,11 +102,13 @@ function TasteBody({
   taste,
   t,
   onHide,
+  hidingKeys,
   hideError,
 }: {
   taste: TasteProfileDto;
   t: Translate;
   onHide: (key: string) => void;
+  hidingKeys: ReadonlySet<string>;
   hideError: boolean;
 }) {
   return (
@@ -110,41 +125,78 @@ function TasteBody({
         <p data-testid="taste-empty">{t("taste.empty")}</p>
       )}
       {taste.categoryMix.length > 0 && (
-        <div data-testid="taste-category-mix" className="space-y-1">
+        <div data-testid="taste-category-mix" className="space-y-2">
           <h2 className="text-sm font-semibold">{t("taste.categoryMixTitle")}</h2>
           <ul className="flex flex-wrap gap-2">
             {taste.categoryMix.map(category => (
-              <li key={category.categoryId} className="rounded-full px-3 py-1 text-xs">
+              <li
+                key={category.categoryId}
+                className="rounded-full border px-3 py-1 text-xs font-medium"
+                style={{
+                  backgroundColor: "var(--surface-subtle)",
+                  borderColor: "var(--border-subtle)",
+                  color: "var(--text-main)",
+                }}
+              >
                 {`${category.label} · ${percent(category.share)}%`}
               </li>
             ))}
           </ul>
         </div>
       )}
-      {hideError && <p role="alert" data-testid="taste-hide-error">{t("taste.hideFailed")}</p>}
+      {hideError && (
+        <p role="alert" data-testid="taste-hide-error" style={{ color: "var(--danger)" }}>
+          {t("taste.hideFailed")}
+        </p>
+      )}
       {taste.totalReviews > 0 && taste.aspects.length === 0 && (
         <p data-testid="taste-no-aspects">{t("taste.noAspects")}</p>
       )}
       <ul className="space-y-3">
         {taste.aspects.map(aspect => (
-          <AspectCard key={aspect.key} aspect={aspect} t={t} onHide={onHide} />
+          <AspectCard
+            key={aspect.key}
+            aspect={aspect}
+            t={t}
+            onHide={onHide}
+            hiding={hidingKeys.has(aspect.key)}
+          />
         ))}
       </ul>
     </>
   );
 }
 
-function AspectCard({ aspect, t, onHide }: { aspect: TasteAspect; t: Translate; onHide: (key: string) => void }) {
+function AspectCard({
+  aspect,
+  t,
+  onHide,
+  hiding,
+}: {
+  aspect: TasteAspect;
+  t: Translate;
+  onHide: (key: string) => void;
+  hiding: boolean;
+}) {
   const strictness = strictnessTone(aspect);
   const sentiment = sentimentTone(aspect);
   return (
-    <li data-testid={`taste-aspect-${aspect.key}`} className="space-y-1 rounded-xl p-3">
+    <li
+      data-testid={`taste-aspect-${aspect.key}`}
+      className="space-y-2 rounded-xl border p-3.5"
+      style={{
+        backgroundColor: "var(--surface-solid)",
+        borderColor: "var(--border-subtle)",
+        color: "var(--text-main)",
+      }}
+    >
       <div className="flex items-center justify-between gap-2">
         <h3 className="font-semibold">{aspect.label}</h3>
         <Button
           type="button"
           variant="ghost"
           className="h-auto rounded-full"
+          disabled={hiding}
           data-testid={`taste-hide-${aspect.key}`}
           aria-label={t("taste.notRightAria", { aspect: aspect.label })}
           onClick={() => onHide(aspect.key)}
@@ -168,7 +220,7 @@ function AspectCard({ aspect, t, onHide }: { aspect: TasteAspect; t: Translate; 
           style={{ width: `${percent(aspect.interest)}%`, backgroundColor: "var(--accent)" }}
         />
       </div>
-      <p className="text-xs">
+      <p className="text-xs" style={{ color: "var(--text-sub)" }}>
         {t("taste.interestLabel", { percent: percent(aspect.interest) })}
         {aspect.confidence < LOW_CONFIDENCE && ` · ${t("taste.lowConfidence")}`}
       </p>
@@ -181,7 +233,13 @@ function AspectCard({ aspect, t, onHide }: { aspect: TasteAspect; t: Translate; 
         <p className="text-sm">{t(isHabit(aspect) ? "taste.sentimentPositive" : "taste.sentimentPositiveOnce", { aspect: aspect.label })}</p>
       )}
       {aspect.evidence.map(quote => (
-        <blockquote key={quote} className="text-xs italic">{t("taste.evidence", { quote })}</blockquote>
+        <blockquote
+          key={quote}
+          className="border-l-2 pl-2.5 text-xs italic"
+          style={{ borderColor: "var(--border-accent)", color: "var(--text-sub)" }}
+        >
+          {t("taste.evidence", { quote })}
+        </blockquote>
       ))}
     </li>
   );

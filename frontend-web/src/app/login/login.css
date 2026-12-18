@@ -376,23 +376,29 @@
     grid-template-columns: 1fr;
   }
 
-  .login-world {
-    padding: 24px 20px;
-    border-right: 0;
-    border-bottom: 1px solid var(--border-subtle);
-    gap: 20px;
-  }
-
-  .world-content h2 {
-    font-size: 30px;
-  }
-
   .login-form-side {
-    padding: 24px 20px;
+    order: -1;
+    padding: 20px 20px 24px;
   }
 
   .login-form-content {
-    margin: 24px auto 32px;
+    margin: 18px auto 24px;
+  }
+
+  .login-world {
+    padding: 22px 20px;
+    border-right: 0;
+    border-bottom: 0;
+    border-top: 1px solid var(--border-subtle);
+    gap: 16px;
+  }
+
+  .world-stage-wrap {
+    display: none;
+  }
+
+  .world-content h2 {
+    font-size: 28px;
   }
 
   .login-input-wrap input {

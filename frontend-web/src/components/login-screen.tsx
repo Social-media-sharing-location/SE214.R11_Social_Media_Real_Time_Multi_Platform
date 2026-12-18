@@ -21,6 +21,7 @@ import { Input } from "./ui/input";
 import { PasswordResetDialog } from "./password-reset-dialog";
 import { VibeSocialHeroStage } from "./stageshow/vibesocial-hero-stage";
 import { DEFAULT_LOCALE, resolveLocaleTools, translate, type CopyKey, type Locale } from "@/lib/i18n";
+import { sanitizeUiError } from "@/lib/ui-error";
 import { useSocial } from "./social-provider";
 
 function safeLocale(social: unknown): {
@@ -67,6 +68,17 @@ export function LoginScreen() {
   }, []);
 
   useEffect(() => {
+    if (typeof document === "undefined") return;
+    document.title = registering
+      ? isEn
+        ? "Create account · VibeSocial"
+        : "Đăng ký · VibeSocial"
+      : isEn
+        ? "Sign in · VibeSocial"
+        : "Đăng nhập · VibeSocial";
+  }, [registering, isEn]);
+
+  useEffect(() => {
     if (ready && session) router.replace("/");
   }, [ready, session, router]);
 
@@ -91,10 +103,12 @@ export function LoginScreen() {
       router.replace("/");
     } catch (cause) {
       const raw = cause instanceof Error ? cause.message : "";
-      const localized =
-        !isEn && /invalid credentials|bad credentials|unauthorized/i.test(raw)
-          ? "Email hoặc mật khẩu chưa đúng. Vui lòng kiểm tra lại."
-          : raw || (isEn ? "Could not connect. Please try again." : "Không thể kết nối. Hãy thử lại.");
+      const fallback = isEn ? "Could not connect. Please try again." : "Không thể kết nối. Hãy thử lại.";
+      const localized = /invalid credentials|bad credentials|unauthorized/i.test(raw)
+        ? isEn
+          ? "Incorrect email or password. Please check and try again."
+          : "Email hoặc mật khẩu chưa đúng. Vui lòng kiểm tra lại."
+        : sanitizeUiError(cause, fallback, locale);
       setError(localized);
       passwordRef.current?.focus();
     } finally {
@@ -300,7 +314,7 @@ export function LoginScreen() {
                   name="email"
                   type="email"
                   autoComplete="username"
-                  placeholder="ban@vidu.com"
+                  placeholder={isEn ? "you@example.com" : "ban@vidu.com"}
                   required
                   maxLength={254}
                   value={email}
@@ -370,7 +384,7 @@ export function LoginScreen() {
           <p className="login-demo-note" id="login-demo-note">
             <ShieldCheck aria-hidden="true" />
             {isEn
-              ? "Session tokens are authenticated through API Gateway."
+              ? "Your session is securely verified by VibeSocial."
               : "Phiên đăng nhập được xác thực qua tài khoản VibeSocial."}
           </p>
         </div>

@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { api, ApiError } from "@/lib/api-client";
+import { sanitizeUiError } from "@/lib/ui-error";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from "./ui/dialog";
@@ -43,9 +44,20 @@ function ResetForm({ initialEmail, close, isEn }: { initialEmail: string; close:
         if (alive.current) setSent(true);
       }
     } catch (cause) {
-      if (alive.current) setError(cause instanceof ApiError && cause.status === 429
-        ? "Đã vượt số lần nhập sai. Hãy đợi mã hết hạn rồi yêu cầu mã mới."
-        : cause instanceof Error ? cause.message : "Không xử lý được yêu cầu. Hãy thử lại.");
+      if (alive.current) {
+        if (cause instanceof ApiError && cause.status === 429) {
+          setError(
+            isEn
+              ? "Too many incorrect attempts. Wait for the code to expire before requesting a new one."
+              : "Đã vượt số lần nhập sai. Hãy đợi mã hết hạn rồi yêu cầu mã mới.",
+          );
+        } else {
+          const fallback = isEn
+            ? "Could not process your request. Please try again."
+            : "Không xử lý được yêu cầu. Hãy thử lại.";
+          setError(sanitizeUiError(cause, fallback, isEn ? "en" : "vi"));
+        }
+      }
     } finally { inFlight.current = false; if (alive.current) setPending(false); }
   }
   if (done) return <><p role="status">{isEn ? "Password updated. You can sign in with your new password." : "Mật khẩu đã đổi. Bạn có thể đăng nhập bằng mật khẩu mới."}</p><Button type="button" onClick={close}>{isEn ? "Back to sign in" : "Về đăng nhập"}</Button></>;

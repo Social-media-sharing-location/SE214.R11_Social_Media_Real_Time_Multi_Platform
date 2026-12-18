@@ -24,6 +24,9 @@ export const metadata: Metadata = {
   title: "VibeSocial — Modern Social Platform",
   description: "A place for friends, conversations and everyday discoveries.",
 };
+
+const THEME_INIT_SCRIPT = `(function(){try{var t=localStorage.getItem("vibesocial.theme.mode");if(t==="light"||t==="dark"){var d=document.documentElement;d.dataset.theme=t;d.classList.toggle("dark",t==="dark");}}catch(e){}})();`;
+
 export default function RootLayout({
   children,
 }: {
@@ -36,6 +39,9 @@ export default function RootLayout({
       className={`dark ${beVietnamPro.variable} ${plusJakartaSans.variable}`}
       suppressHydrationWarning
     >
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
+      </head>
       <body>
         <AntdRegistry>
           <SocialProvider>

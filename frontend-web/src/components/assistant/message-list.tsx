@@ -20,8 +20,13 @@ export function MessageList({ turns, locale, t, onRetry }: Pick<LocaleTools, "lo
   const numbers = new Intl.NumberFormat(locale, { maximumFractionDigits: 1 });
   const transcript = useRef<HTMLOListElement>(null);
   const followAnswer = useRef(true);
+  const prevTurnCount = useRef(turns.length);
 
   useEffect(() => {
+    if (turns.length > prevTurnCount.current) {
+      followAnswer.current = true;
+    }
+    prevTurnCount.current = turns.length;
     const list = transcript.current;
     if (list && followAnswer.current) list.scrollTop = list.scrollHeight;
   }, [turns]);

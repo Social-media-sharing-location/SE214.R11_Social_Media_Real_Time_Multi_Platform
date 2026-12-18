@@ -41,11 +41,11 @@
   /* Cool Slate Blue for media/open status — ZERO green */
   --status-open: #3b6b94;
   --status-open-soft: rgba(59, 107, 148, 0.11);
-  --score-amber: #9a6d28;
-  --score-amber-soft: rgba(154, 109, 40, 0.11);
+  --score-amber: #82591b;
+  --score-amber-soft: rgba(130, 89, 27, 0.11);
 
-  --danger: #cc3d53;
-  --danger-hover-bg: #cc3d53;
+  --danger: #b42c43;
+  --danger-hover-bg: #b42c43;
   --danger-hover-text: #ffffff;
 
   --shadow-dock: 0 1px 0 rgba(23, 22, 20, 0.06);

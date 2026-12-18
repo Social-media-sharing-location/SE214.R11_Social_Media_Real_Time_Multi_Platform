@@ -165,7 +165,10 @@ test('C2: FeedForYouStrip renders loading skeleton, then horizontal place cards 
 
   h.reset();
   const loadingTree = mod.FeedForYouStrip();
-  assert.ok(flatten(loadingTree).some(n => n.props?.['data-testid'] === 'feed-for-you-skeleton'));
+  const loadingNodes = flatten(loadingTree);
+  assert.ok(loadingNodes.some(n => n.props?.['data-testid'] === 'feed-for-you-skeleton'));
+  const skeletonCard = loadingNodes.find(n => n.props?.['data-testid'] === 'feed-for-you-skeleton-card');
+  assert.ok(skeletonCard && String(skeletonCard.props?.className ?? '').includes('min-h-[168px]'), 'skeleton card matches real card height');
 
   await h.flushEffects();
   h.reset();
@@ -177,6 +180,7 @@ test('C2: FeedForYouStrip renders loading skeleton, then horizontal place cards 
   assert.ok(nodes.some(n => n.props?.['data-testid'] === 'feed-for-you-more-link' && n.props?.href === '/for-you'));
   const cards = nodes.filter(n => n.props?.['data-testid'] === 'feed-for-you-card');
   assert.equal(cards.length, 2);
+  assert.ok(String(cards[0].props?.className ?? '').includes('min-h-[168px]'), 'real card shares min-h-[168px] geometry');
   assert.equal(cards[0].props.href, '/places/place-1');
   assert.equal(cards[1].props.href, '/places/place-2');
 
@@ -191,8 +195,8 @@ test('C2: FeedForYouStrip renders loading skeleton, then horizontal place cards 
   h.dispose();
 });
 
-test('C2: FeedForYouStrip fails soft (renders null with zero alerts) on 503 error, empty items, or guest session', async () => {
-  // 1. 503 error -> null silently
+test('C2 & B-06: FeedForYouStrip fails soft with smooth grid collapse to null (zero alerts) on 503 error, empty items, or guest session', async () => {
+  // 1. 503 error -> smooth grid-rows-[0fr] collapse -> null silently
   const errHarness = makeHarness();
   const errMod = loadComponent('../src/components/feed-for-you-strip.tsx', {
     react: errHarness.react,
@@ -212,10 +216,16 @@ test('C2: FeedForYouStrip fails soft (renders null with zero alerts) on 503 erro
   errMod.FeedForYouStrip();
   await errHarness.flushEffects();
   errHarness.reset();
-  assert.equal(errMod.FeedForYouStrip(), null, '503 error renders null silently');
+  const errCollapsing = errMod.FeedForYouStrip();
+  assert.equal(errCollapsing?.props?.['data-testid'], 'feed-for-you-collapsing', '503 triggers smooth collapse instead of abrupt yank');
+  assert.match(String(errCollapsing?.props?.className ?? ''), /grid-rows-\[0fr\]/);
+  assert.equal(flatten(errCollapsing).some(n => n.props?.role === 'alert'), false, 'zero alerts on fail-soft collapse');
+  errCollapsing.props.onTransitionEnd();
+  errHarness.reset();
+  assert.equal(errMod.FeedForYouStrip(), null, '503 error collapses cleanly to null');
   errHarness.dispose();
 
-  // 2. Empty items -> null silently
+  // 2. Empty items -> smooth grid-rows-[0fr] collapse -> null silently
   const emptyHarness = makeHarness();
   const emptyMod = loadComponent('../src/components/feed-for-you-strip.tsx', {
     react: emptyHarness.react,
@@ -235,7 +245,11 @@ test('C2: FeedForYouStrip fails soft (renders null with zero alerts) on 503 erro
   emptyMod.FeedForYouStrip();
   await emptyHarness.flushEffects();
   emptyHarness.reset();
-  assert.equal(emptyMod.FeedForYouStrip(), null, 'empty items render null silently');
+  const emptyCollapsing = emptyMod.FeedForYouStrip();
+  assert.equal(emptyCollapsing?.props?.['data-testid'], 'feed-for-you-collapsing');
+  emptyCollapsing.props.onTransitionEnd();
+  emptyHarness.reset();
+  assert.equal(emptyMod.FeedForYouStrip(), null, 'empty items collapse cleanly to null');
   emptyHarness.dispose();
 
   // 3. Guest session -> null with 0 API calls
