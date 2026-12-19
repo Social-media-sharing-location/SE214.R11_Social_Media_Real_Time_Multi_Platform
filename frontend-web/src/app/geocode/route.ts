@@ -1,9 +1,8 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { createGeocodeRateLimiter, resolveClientIp } from "@/lib/geocode-rate-limit";
 import {
-  HCMC_GEOCODE_BIAS,
   VIETNAM_BBOX,
-  detectVietnamProvince,
+  buildPhotonSearchParams,
   parsePhotonFeatures,
   type GeocodedCandidate,
   type GeocodeProxyResponse,
@@ -15,7 +14,6 @@ const UPSTREAM_TIMEOUT_MS = 6000;
 const CACHE_TTL_MS = 5 * 60 * 1000;
 const MAX_CACHE_ENTRIES = 200;
 const USER_AGENT = "VibeSocial-SE214/1.0 (https://se214-r11-social.centralindia.cloudapp.azure.com)";
-const PHOTON_BBOX = `${VIETNAM_BBOX.minLon},${VIETNAM_BBOX.minLat},${VIETNAM_BBOX.maxLon},${VIETNAM_BBOX.maxLat}`;
 
 const cache = new Map<string, { expiresAt: number; payload: GeocodeProxyResponse }>();
 const upstreamLimiter = createGeocodeRateLimiter({
@@ -135,16 +133,7 @@ function parseNominatimList(payload: unknown): GeocodedCandidate[] {
 }
 
 async function querySearch(query: string, limit: number): Promise<GeocodeProxyResponse | null> {
-  const requestedProvince = detectVietnamProvince(query);
-  const useHcmcBias = !requestedProvince || requestedProvince === "ho-chi-minh";
-  const photonParams = new URLSearchParams({
-    q: query,
-    ...(useHcmcBias
-      ? { lat: String(HCMC_GEOCODE_BIAS.lat), lon: String(HCMC_GEOCODE_BIAS.lon) }
-      : {}),
-    bbox: PHOTON_BBOX,
-    limit: String(limit),
-  });
+  const photonParams = buildPhotonSearchParams(query, limit);
   const photonRaw = await fetchJsonWithTimeout(`https://photon.komoot.io/api/?${photonParams.toString()}`);
   if (photonRaw !== null) {
     const items = parsePhotonFeatures(photonRaw);

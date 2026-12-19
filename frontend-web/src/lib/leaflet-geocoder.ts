@@ -63,21 +63,31 @@ export type PhotonPayload = {
 
 export type ParsedQueryAddress = {
   houseNumber: string | null;
+  hasRoadPrefix: boolean;
   streetPhrase: string;
   streetTokens: string[];
   areaTokens: string[];
+  requestedDistrict: string | null;
   requestedProvince: string | null;
 };
 
 export type CandidateMatchKind = "exact" | "street_only" | "partial_token" | "mismatch";
 
 const ROAD_PREFIX_RE = /^(?:duong|d|pho|hem|ngo|kiet|so|cong\s+truong|street|st|road|rd|avenue|ave|lane|ln)\s+/;
-const TRAILING_ADMIN_SPLIT_RE =
-  /\s+(?:(?:quan|q|phuong|p|xa|thi\s+tran|huyen|thi\s+xa|tx|thanh\s+pho|tp|tinh)\s+.+|(?:tphcm|hcm|ho\s+chi\s+minh|sai\s+gon|ha\s+noi|hanoi|da\s+nang|can\s+tho|hai\s+phong|thu\s+duc|hue))$/;
+// Only split comma-less suffixes on unambiguous admin keywords:
+// - Diacritic-preserving Vietnamese admin words ("quận", "phường", "huyện", "thị xã", "thị trấn", "thành phố", "tỉnh" except "tỉnh lộ")
+//   so street words like "Quán", "Phương"/"Phượng", "Huyền", "Tình" are NEVER misread as admin prefixes.
+// - Unambiguous ASCII/abbreviated suffixes ("quan 5", "q.5", "q5", "p.4", "tp.hcm", "tphcm", "tp ...").
+const TRAILING_ADMIN_SPLIT_NFC_RE =
+  /\s+(?:(?:quận|phường|huyện|thị\s+xã|thị\s+trấn|thành\s+phố)\s+.+|tỉnh\s+(?!lộ(?:\s|$)).+|(?:quan|phuong|q|p)\s*\.?\s*\d+\b.*|(?:thanh\s+pho|tp\.?|tx\.?)\s+.+|(?:tphcm|tp\.?\s*hcm))$/i;
 
 const GENERIC_AREA_TOKENS = new Set([
-  "quan", "q", "phuong", "p", "thanh", "tp", "tphcm", "hcm", "viet", "nam", "vn", "district", "ward", "city", "tinh",
+  "quan", "q", "phuong", "p", "thanh", "pho", "tp", "tphcm", "hcm", "viet", "nam", "vn", "district", "ward", "city", "tinh", "huyen", "thi", "xa", "tx",
 ]);
+
+const COUNTRY_ONLY_SEGMENTS = new Set(["viet nam", "vietnam", "vn"]);
+const POSTAL_CODE_RE = /^\d{4,6}$/;
+const WARD_PREFIX_RE = /^(?:phuong|p\s*\d+|p\s+|xa\s+|thi\s+tran\s+|ward\s+)/;
 
 const DISTINCTIVE_TOKEN_STOPWORDS = new Set([
   "duong", "pho", "hem", "ngo", "kiet", "so", "cong", "xa", "phuong", "quan", "huyen", "tinh",
@@ -114,7 +124,7 @@ const PROVINCE_ALIASES: ReadonlyArray<readonly [string, readonly string[]]> = [
   ["cao-bang", ["cao bang"]],
   ["dak-lak", ["dak lak", "buon ma thuot"]],
   ["dak-nong", ["dak nong"]],
-  ["dien-bien", ["dien bien"]],
+  ["dien-bien", ["dien bien phu", "dien bien"]],
   ["dong-thap", ["dong thap", "cao lanh"]],
   ["gia-lai", ["gia lai", "pleiku"]],
   ["ha-giang", ["ha giang"]],
@@ -130,7 +140,7 @@ const PROVINCE_ALIASES: ReadonlyArray<readonly [string, readonly string[]]> = [
   ["lao-cai", ["lao cai", "sa pa", "sapa"]],
   ["long-an", ["long an", "tan an"]],
   ["nam-dinh", ["nam dinh"]],
-  ["nghe-an", ["nghe an", "tp vinh"]],
+  ["nghe-an", ["nghe an", "thanh pho vinh", "tp vinh"]],
   ["ninh-binh", ["ninh binh"]],
   ["ninh-thuan", ["ninh thuan", "phan rang"]],
   ["phu-tho", ["phu tho", "viet tri"]],
@@ -160,7 +170,8 @@ function foldForCompare(value: string): string {
   return value
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
-    .replace(/[đĐ]/g, "d")
+    // Handle both Vietnamese Đ/đ (U+0110/U+0111) and Icelandic Eth Ð/ð (U+00D0/U+00F0) sometimes used in OSM Vietnam data.
+    .replace(/[đĐðÐ]/g, "d")
     .toLowerCase()
     .replace(/[^a-z0-9/]+/g, " ")
     .replace(/\s+/g, " ")
@@ -179,14 +190,27 @@ function containsWholePhrase(haystack: string, needle: string): boolean {
 export function detectVietnamProvince(text: string): string | null {
   const folded = foldForCompare(text);
   if (!folded) return null;
+  // Prefer the rightmost province match (Vietnamese addresses place province last), breaking ties by longest alias.
+  let bestCanonical: string | null = null;
+  let bestEnd = -1;
+  let bestLen = -1;
   for (const [canonical, aliases] of PROVINCE_ALIASES) {
     for (const alias of aliases) {
-      if (containsWholePhrase(folded, alias)) {
-        return canonical;
+      const re = new RegExp(`(?:^|\\s)(${escapeRegExp(alias)})(?=$|\\s)`, "g");
+      let match = re.exec(folded);
+      while (match) {
+        const start = match.index + (match[0].length - match[1].length);
+        const end = start + match[1].length;
+        if (end > bestEnd || (end === bestEnd && match[1].length > bestLen)) {
+          bestCanonical = canonical;
+          bestEnd = end;
+          bestLen = match[1].length;
+        }
+        match = re.exec(folded);
       }
     }
   }
-  return null;
+  return bestCanonical;
 }
 
 export function detectCandidateProvince(candidate: GeocodedCandidate): string | null {
@@ -201,64 +225,236 @@ export function detectCandidateProvince(candidate: GeocodedCandidate): string | 
   return null;
 }
 
-export function extractAddressParts(query: string): ParsedQueryAddress {
-  const normalized = cleanText(query);
-  const segments = normalized
-    .split(",")
-    .map(part => part.trim())
-    .filter(Boolean);
-  let primaryFolded = foldForCompare(segments[0] ?? normalized);
-  let trailingAreaFolded = segments.slice(1).map(foldForCompare).filter(Boolean);
+const ADMIN_WRAPPER_PHRASE_RE =
+  /(?:^|\s)(?:thanh\s+pho|tp|tinh|thi\s+xa|tx|city|province)(?=$|\s)/g;
 
-  // Handle comma-less addresses like "227 Nguyễn Văn Cừ Quận 5" or "Lê Lợi Huế".
-  if (segments.length === 1) {
-    const adminMatch = primaryFolded.match(TRAILING_ADMIN_SPLIT_RE);
-    if (adminMatch && adminMatch.index !== undefined && adminMatch.index > 0) {
-      const splitIndex = adminMatch.index;
-      const suffix = primaryFolded.slice(splitIndex).trim();
-      const head = primaryFolded.slice(0, splitIndex).trim();
-      if (head) {
-        primaryFolded = head;
-        trailingAreaFolded = [suffix];
-      }
+function stripProvinceAliases(foldedText: string): string {
+  let work = foldedText;
+  for (const [, aliases] of PROVINCE_ALIASES) {
+    for (const alias of aliases) {
+      work = work
+        .replace(new RegExp(`(?:^|\\s)${escapeRegExp(alias)}(?=$|\\s)`, "g"), " ")
+        .replace(/\s+/g, " ")
+        .trim();
     }
   }
+  return work
+    .replace(ADMIN_WRAPPER_PHRASE_RE, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
 
+function stripStreetPrefixes(foldedHead: string): {
+  houseNumber: string | null;
+  hasRoadPrefix: boolean;
+  streetPhrase: string;
+} {
   let houseNumber: string | null = null;
-  let streetWork = primaryFolded;
+  let hasRoadPrefix = false;
+  let streetWork = foldedHead;
 
+  // Require remaining street text after house number so numbered roads like "3/2, Quận 10" are not parsed as empty streets.
   const leadingNum = streetWork.match(
-    /^(?:(?:so|hem|ngo|kiet)\s+)?(\d+[a-z]?(?:\/\d+[a-z]?)*)(?:\s+(.*))?$/,
+    /^(?:(so|hem|ngo|kiet)\s+)?(\d+[a-z]?(?:\/\d+[a-z]?)*)\s+(.+)$/,
   );
   if (leadingNum) {
-    houseNumber = leadingNum[1];
-    streetWork = (leadingNum[2] ?? "").trim();
+    if (leadingNum[1] && leadingNum[1] !== "so") {
+      hasRoadPrefix = true;
+    }
+    houseNumber = leadingNum[2];
+    streetWork = leadingNum[3].trim();
   }
 
   // Strip generic road prefixes like "duong", "d" (from "Đ."), "pho", "hem", "cong truong".
   let previous = "";
   while (streetWork && streetWork !== previous) {
     previous = streetWork;
-    streetWork = streetWork.replace(ROAD_PREFIX_RE, "").trim();
+    const stripped = streetWork.replace(ROAD_PREFIX_RE, "").trim();
+    if (stripped !== streetWork) {
+      hasRoadPrefix = true;
+      streetWork = stripped;
+    }
   }
 
-  const streetTokens = streetWork
+  return { houseNumber, hasRoadPrefix, streetPhrase: streetWork };
+}
+
+function hasValidStreetHead(foldedHead: string): boolean {
+  const { hasRoadPrefix, streetPhrase } = stripStreetPrefixes(foldedHead);
+  if (!streetPhrase) return false;
+  if (/^(?:duong|d|pho|hem|ngo|kiet|so|street|st|road|rd|avenue|ave|lane|ln)$/.test(streetPhrase)) {
+    return false;
+  }
+  if (!hasRoadPrefix && /^\d+[a-z]?$/.test(streetPhrase)) {
+    return false;
+  }
+  return true;
+}
+
+function extractRequestedProvince(
+  trailingAreaFolded: string[],
+  hasExplicitCommas: boolean,
+): string | null {
+  // Scan right-to-left (provinces appear at the end of Vietnamese addresses) and ignore ward segments like
+  // "Phường Bình Thuận" or "Phường Nguyễn Thái Bình" so wards named after provinces never hijack province detection.
+  for (let i = trailingAreaFolded.length - 1; i >= 0; i--) {
+    let segment = trailingAreaFolded[i].trim();
+    if (!segment || COUNTRY_ONLY_SEGMENTS.has(segment) || POSTAL_CODE_RE.test(segment)) continue;
+    if (WARD_PREFIX_RE.test(segment)) {
+      if (hasExplicitCommas) continue;
+      // For comma-less suffixes like "phuong binh thuan quan 7" or "phuong 4 quan 5 tp hcm",
+      // strip the leading ward name up to the district/city keyword before checking for province.
+      const afterWard = segment.match(
+        /\b(?:quan|q\s*\d|huyen|thi\s+xa|tx|thanh\s+pho|tp|tphcm|tinh)\b.+$/,
+      );
+      if (!afterWard) continue;
+      segment = afterWard[0];
+    }
+    const province = detectVietnamProvince(segment);
+    if (province) return province;
+  }
+  return null;
+}
+
+function extractRequestedDistrict(trailingAreaFolded: string[]): string | null {
+  let fallbackSegment: string | null = null;
+
+  for (const rawSegment of trailingAreaFolded) {
+    const segment = rawSegment.trim();
+    if (!segment || COUNTRY_ONLY_SEGMENTS.has(segment) || POSTAL_CODE_RE.test(segment)) continue;
+
+    // 1. Explicit numbered district anywhere in the segment: "quan 1", "q 5", "q10", "district 1".
+    const numberedMatch = segment.match(/(?:^|\s)(?:quan|district|q)\s*(\d+)\b/);
+    if (numberedMatch) {
+      return `quan ${numberedMatch[1]}`;
+    }
+
+    // 2. Explicit named district/county/town prefix: "quan binh thanh", "q binh thanh", "h binh chanh", "thi xa ...".
+    const namedAdminMatch = segment.match(
+      /(?:^|\s)(?:quan|q|huyen|h|thi\s+xa|tx)\s+([a-z0-9 ]+)$/,
+    );
+    if (namedAdminMatch) {
+      const cleaned = stripProvinceAliases(namedAdminMatch[1]).trim();
+      if (cleaned) return cleaned;
+    }
+
+    const subCityMatch = segment.match(/^(?:thanh\s+pho|tp)\s+([a-z0-9 ]+)$/);
+    if (subCityMatch && !detectVietnamProvince(segment)) {
+      const cleaned = stripProvinceAliases(subCityMatch[1]).trim();
+      if (cleaned) return cleaned;
+    }
+
+    // 3. Skip pure province segments (e.g. "tp hcm", "ha noi", "hue", "da nang", "tp nha trang").
+    if (detectVietnamProvince(segment) && !stripProvinceAliases(segment)) {
+      continue;
+    }
+
+    // 4. Prefer non-ward bare district segments (e.g. "binh thanh", "thu duc", "hoan kiem", "go vap").
+    if (!WARD_PREFIX_RE.test(segment)) {
+      const cleaned = stripProvinceAliases(segment).trim();
+      if (cleaned && !COUNTRY_ONLY_SEGMENTS.has(cleaned) && !POSTAL_CODE_RE.test(cleaned)) {
+        fallbackSegment = cleaned;
+      }
+    }
+  }
+
+  return fallbackSegment;
+}
+
+export function extractAddressParts(query: string): ParsedQueryAddress {
+  const normalized = cleanText(query);
+  const segments = normalized
+    .split(",")
+    .map(part => part.trim())
+    .filter(Boolean);
+  const hasExplicitCommas = segments.length > 1;
+  const primaryRaw = segments[0] ?? normalized;
+  let primaryFolded = foldForCompare(primaryRaw);
+  let trailingAreaFolded = segments.slice(1).map(foldForCompare).filter(Boolean);
+
+  // Handle comma-less addresses using diacritic-preserving matching on primaryRaw so street names containing
+  // "Quán", "Phương"/"Phượng", "Huyền", or "Tình" are never split as admin prefixes.
+  if (!hasExplicitCommas) {
+    const adminMatch = primaryRaw.match(TRAILING_ADMIN_SPLIT_NFC_RE);
+    if (adminMatch && adminMatch.index !== undefined && adminMatch.index > 0) {
+      const splitIndex = adminMatch.index;
+      const suffixFolded = foldForCompare(primaryRaw.slice(splitIndex));
+      const headFolded = foldForCompare(primaryRaw.slice(0, splitIndex));
+      if (headFolded && suffixFolded && hasValidStreetHead(headFolded)) {
+        primaryFolded = headFolded;
+        trailingAreaFolded = [suffixFolded];
+      }
+    }
+  }
+
+  const { houseNumber, hasRoadPrefix, streetPhrase } = stripStreetPrefixes(primaryFolded);
+
+  const streetTokens = streetPhrase
     .split(" ")
     .filter(token => token.length > 0);
 
-  const areaText = trailingAreaFolded.join(" ");
-  const requestedProvince = detectVietnamProvince(areaText);
+  const requestedProvince = extractRequestedProvince(trailingAreaFolded, hasExplicitCommas);
+  const requestedDistrict = extractRequestedDistrict(trailingAreaFolded);
   const areaTokens = trailingAreaFolded
     .flatMap(seg => seg.split(" "))
     .filter(token => token.length >= 2 && !GENERIC_AREA_TOKENS.has(token));
 
   return {
     houseNumber,
-    streetPhrase: streetWork,
+    hasRoadPrefix,
+    streetPhrase,
     streetTokens,
     areaTokens,
+    requestedDistrict,
     requestedProvince,
   };
+}
+
+export function shouldApplyHcmcBias(query: string): boolean {
+  const { requestedProvince } = extractAddressParts(query);
+  return !requestedProvince || requestedProvince === "ho-chi-minh";
+}
+
+export function buildPhotonSearchParams(query: string, limit: number): URLSearchParams {
+  return new URLSearchParams({
+    q: query,
+    ...(shouldApplyHcmcBias(query)
+      ? { lat: String(HCMC_GEOCODE_BIAS.lat), lon: String(HCMC_GEOCODE_BIAS.lon) }
+      : {}),
+    bbox: `${VIETNAM_BBOX.minLon},${VIETNAM_BBOX.minLat},${VIETNAM_BBOX.maxLon},${VIETNAM_BBOX.maxLat}`,
+    limit: String(limit),
+  });
+}
+
+export function candidateMatchesDistrict(
+  candidate: GeocodedCandidate,
+  requestedDistrict: string,
+): boolean {
+  const areaFields = foldForCompare(
+    [candidate.district ?? "", candidate.city ?? "", candidate.state ?? ""].join(" "),
+  );
+  if (!areaFields) return false;
+  if (containsWholePhrase(areaFields, requestedDistrict)) return true;
+
+  const numbered = requestedDistrict.match(/^quan\s+(\d+)$/);
+  if (numbered) {
+    const num = numbered[1];
+    return (
+      containsWholePhrase(areaFields, `district ${num}`) ||
+      containsWholePhrase(areaFields, `q ${num}`) ||
+      containsWholePhrase(areaFields, `q${num}`)
+    );
+  }
+  return false;
+}
+
+function candidateMatchesProvince(
+  candidate: GeocodedCandidate,
+  requestedProvince: string,
+): boolean {
+  if (detectCandidateProvince(candidate) === requestedProvince) return true;
+  // Support merged provinces represented under candidate.district (e.g. "Bình Dương, Thành phố Hồ Chí Minh").
+  return detectVietnamProvince(candidate.district ?? "") === requestedProvince;
 }
 
 function candidateHasHouseNumber(candidate: GeocodedCandidate, expectedHouseNumber: string): boolean {
@@ -286,23 +482,46 @@ export function matchGeocodeCandidate(
     return "mismatch";
   }
 
-  const streetAndMainText = foldForCompare([candidate.street ?? "", candidate.mainText].join(" "));
-  const candidateText = foldForCompare(
-    [candidate.street ?? "", candidate.mainText, candidate.description].join(" "),
-  );
-  if (!candidateText) {
+  const foldedStreet = foldForCompare(candidate.street ?? "");
+  const foldedMain = foldForCompare(candidate.mainText);
+  const streetAndMainText = [foldedStreet, foldedMain].filter(Boolean).join(" ");
+  if (!streetAndMainText) {
     return "mismatch";
   }
 
-  const streetMatched = containsWholePhrase(candidateText, parsed.streetPhrase);
-  const candidateProvince = detectCandidateProvince(candidate);
+  // When the user typed a house number or road prefix ("Đường Đồng Nai", "191 Điện Biên Phủ") and
+  // the candidate has a structured street field, match strictly against that street so POIs named after
+  // a street/province (e.g. "Mắt Kính Điện Biên Phủ" on Phạm Văn Đồng) or city/state fields do not falsely match.
+  const streetTarget =
+    (parsed.houseNumber || parsed.hasRoadPrefix) && foldedStreet
+      ? foldedStreet
+      : streetAndMainText;
+
+  // For single-token street names (e.g. "Phố Huế" -> "hue", "Đường 3/2" -> "3/2"), require exact equality
+  // after stripping road prefixes on the candidate so "Phố Huế" never false-matches "Đường Nguyễn Huệ".
+  let streetMatched: boolean;
+  if (parsed.streetTokens.length === 1) {
+    const candidateNames =
+      (parsed.houseNumber || parsed.hasRoadPrefix) && foldedStreet
+        ? [foldedStreet]
+        : [foldedStreet, foldedMain].filter(Boolean);
+    streetMatched = candidateNames.some(
+      name => stripStreetPrefixes(name).streetPhrase === parsed.streetPhrase,
+    );
+  } else {
+    streetMatched = containsWholePhrase(streetTarget, parsed.streetPhrase);
+  }
   const provinceMismatched = Boolean(
-    parsed.requestedProvince &&
-      (!candidateProvince || candidateProvince !== parsed.requestedProvince),
+    parsed.requestedProvince && !candidateMatchesProvince(candidate, parsed.requestedProvince),
+  );
+  const districtMismatched = Boolean(
+    !parsed.houseNumber &&
+      parsed.requestedDistrict &&
+      !candidateMatchesDistrict(candidate, parsed.requestedDistrict),
   );
 
   if (streetMatched) {
-    if (provinceMismatched) {
+    if (provinceMismatched || districtMismatched) {
       return "street_only";
     }
     if (!parsed.houseNumber) {
@@ -312,15 +531,15 @@ export function matchGeocodeCandidate(
   }
 
   // Partial distinctive token fallback (e.g. "1 Công xã Paris, Quận 1" vs English "1 Paris Commune Square").
-  // Requires matching house number (if present) + at least one distinctive non-stopword token (>=4 chars) in street/mainText,
-  // and no province conflict — so nonsense like "99999 Đường Không Có Thật" still returns mismatch.
-  if (!provinceMismatched) {
+  // Requires multi-token street + matching house number (if present) + >=50% distinctive non-stopword tokens (>=4 chars)
+  // in streetTarget, and no province conflict — so nonsense like "99999 Đường Không Có Thật" or 1-token collisions fail.
+  if (!provinceMismatched && parsed.streetTokens.length >= 2) {
     const distinctiveTokens = parsed.streetTokens.filter(
       token => token.length >= 4 && !DISTINCTIVE_TOKEN_STOPWORDS.has(token),
     );
     if (distinctiveTokens.length > 0) {
       const matchedTokens = distinctiveTokens.filter(token =>
-        containsWholePhrase(streetAndMainText, token),
+        containsWholePhrase(streetTarget, token),
       );
       const houseOk = !parsed.houseNumber || candidateHasHouseNumber(candidate, parsed.houseNumber);
       if (houseOk && matchedTokens.length > 0 && matchedTokens.length / distinctiveTokens.length >= 0.5) {
@@ -338,15 +557,22 @@ function areaOverlapScore(
 ): number {
   let score = 0;
   const candidateProvince = detectCandidateProvince(candidate);
-  if (parsed.requestedProvince && candidateProvince === parsed.requestedProvince) {
+  if (parsed.requestedProvince && candidateMatchesProvince(candidate, parsed.requestedProvince)) {
     score += 10;
+  } else if (!parsed.requestedProvince && candidateProvince === "ho-chi-minh") {
+    // Keep default HCMC results ranked above distant provinces in ambiguous suggestion lists.
+    score += 3;
   }
-  const areaFields = foldForCompare(
-    [candidate.district ?? "", candidate.city ?? "", candidate.state ?? ""].join(" "),
-  );
-  for (const token of parsed.areaTokens) {
-    if (containsWholePhrase(areaFields, token)) score += 2;
+
+  if (parsed.requestedDistrict) {
+    if (candidateMatchesDistrict(candidate, parsed.requestedDistrict)) {
+      score += 6;
+    } else if (containsWholePhrase(foldForCompare(candidate.description), parsed.requestedDistrict)) {
+      // Whole-phrase match in description (e.g. "TriN Spa - Bình Thạnh") outranks unrelated districts like "Bình Dương".
+      score += 2;
+    }
   }
+
   return score;
 }
 
