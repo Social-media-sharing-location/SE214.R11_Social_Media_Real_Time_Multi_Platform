@@ -463,11 +463,12 @@ export function PlaceDiscovery({
 
   const effectiveSavedPlaces = authenticated ? savedPlaces : [];
   const effectiveSavedOnly = authenticated && savedOnly;
+  const hasServerOnlyPlaceFilters = selectedAttributeIds.length > 0 || selectedAmenityIds.length > 0;
   const savedPlaceIds = new Set(effectiveSavedPlaces.map(item => item.placeId));
   const savedIdsKey = effectiveSavedPlaces.map(item => item.placeId).sort().join(",");
 
   useEffect(() => {
-    if (!effectiveSavedOnly || !savedIdsKey || resultState?.status !== "ready") return;
+    if (!effectiveSavedOnly || hasServerOnlyPlaceFilters || !savedIdsKey || resultState?.status !== "ready") return;
     const attempted = hydratedSavedAttemptedRef.current;
     const loadedIds = new Set(resultState.data.content.map(item => item.id));
     const missingIds = savedIdsKey
@@ -507,7 +508,7 @@ export function PlaceDiscovery({
       }
       controller?.abort();
     };
-  }, [effectiveSavedOnly, savedIdsKey, resultState]);
+  }, [effectiveSavedOnly, hasServerOnlyPlaceFilters, savedIdsKey, resultState]);
 
   function handleToggleSavePlace(place: PlaceDetail) {
     if (!authenticated || savingPlaceId === place.id || typeof setSavedPlace !== "function") return;
@@ -675,7 +676,7 @@ export function PlaceDiscovery({
   }, [requestKey, queryPath, authenticated]);
 
   const loading = resultState === null || resultState.key !== requestKey;
-  const filtersActive = hasActivePlaceFilters({
+  const filtersActive = effectiveSavedOnly || hasActivePlaceFilters({
     q: searchInput || appliedQuery,
     categoryId,
     minRating,
@@ -751,10 +752,51 @@ export function PlaceDiscovery({
     setSelectedAmenityIds([]);
     setSelectedPriceLevels([]);
     setSelectedAreaIds([]);
+    setSavedOnly(false);
     setPage(0);
   }
 
   const readyData = resultState?.status === "ready" ? resultState.data : null;
+  const matchesActivePlaceFilters = (place: PlaceDetail) => {
+    if (categoryId !== "all" && place.primaryCategoryId !== categoryId && !place.secondaryCategoryIds.includes(categoryId)) {
+      return false;
+    }
+    if (minRating !== null && (typeof place.rating !== "number" || place.rating < minRating)) {
+      return false;
+    }
+    if (selectedPriceLevels.length > 0 && (!place.priceLevel || !selectedPriceLevels.includes(place.priceLevel))) {
+      return false;
+    }
+    if (selectedAreaIds.length > 0 && (!place.area?.id || !selectedAreaIds.includes(place.area.id))) {
+      return false;
+    }
+    if (appliedQuery.trim()) {
+      const needle = appliedQuery.trim().toLowerCase();
+      const hay = `${place.name} ${place.location.address}`.toLowerCase();
+      if (!hay.includes(needle)) return false;
+    }
+    return true;
+  };
+  const visiblePlaces = readyData
+    ? effectiveSavedOnly
+      ? (() => {
+          const byId = new Map<string, PlaceDetail>();
+          for (const place of readyData.content) {
+            if (savedPlaceIds.has(place.id)) byId.set(place.id, place);
+          }
+          if (!hasServerOnlyPlaceFilters) {
+            for (const saved of effectiveSavedPlaces) {
+              if (byId.has(saved.placeId)) continue;
+              const hydrated = hydratedSavedById[saved.placeId];
+              if (hydrated && matchesActivePlaceFilters(hydrated)) {
+                byId.set(hydrated.id, hydrated);
+              }
+            }
+          }
+          return [...byId.values()];
+        })()
+      : readyData.content
+    : [];
   const advancedFilterCount =
     selectedAttributeIds.length +
     selectedAmenityIds.length +
@@ -1392,7 +1434,7 @@ export function PlaceDiscovery({
       <div className="flex flex-wrap items-center justify-between gap-2 min-w-0 px-1">
         {readyData ? (
           <p data-testid="place-discovery-summary" className="m-0 text-xs font-semibold tabular-nums" style={{ color: "var(--text-sub)" }}>
-            {t("places.resultsSummary", { total: readyData.totalElements })}
+            {t("places.resultsSummary", { total: effectiveSavedOnly ? visiblePlaces.length : readyData.totalElements })}
           </p>
         ) : (
           <span />
@@ -1441,7 +1483,7 @@ export function PlaceDiscovery({
         </div>
       )}
 
-      {!loading && readyData && readyData.content.length === 0 && (
+      {!loading && readyData && !effectiveSavedOnly && readyData.content.length === 0 && (
         <div className="bento-shell">
           <div data-testid="place-discovery-empty" className="bento-core p-8 text-center flex flex-col items-center gap-2.5">
             <p className="m-0 text-sm font-semibold" style={{ color: "var(--text-main)" }}>
@@ -1479,93 +1521,53 @@ export function PlaceDiscovery({
         </div>
       )}
 
-      {readyData && (() => {
-        const matchesActivePlaceFilters = (place: PlaceDetail) => {
-          if (categoryId !== "all" && place.primaryCategoryId !== categoryId && !place.secondaryCategoryIds.includes(categoryId)) {
-            return false;
-          }
-          if (minRating !== null && (typeof place.rating !== "number" || place.rating < minRating)) {
-            return false;
-          }
-          if (selectedPriceLevels.length > 0 && (!place.priceLevel || !selectedPriceLevels.includes(place.priceLevel))) {
-            return false;
-          }
-          if (selectedAreaIds.length > 0 && (!place.area?.id || !selectedAreaIds.includes(place.area.id))) {
-            return false;
-          }
-          if (appliedQuery.trim()) {
-            const needle = appliedQuery.trim().toLowerCase();
-            const hay = `${place.name} ${place.location.address}`.toLowerCase();
-            if (!hay.includes(needle)) return false;
-          }
-          return true;
-        };
-        const visiblePlaces = effectiveSavedOnly
-          ? (() => {
-              const byId = new Map<string, PlaceDetail>();
-              for (const place of readyData.content) {
-                if (savedPlaceIds.has(place.id)) byId.set(place.id, place);
-              }
-              for (const saved of effectiveSavedPlaces) {
-                if (byId.has(saved.placeId)) continue;
-                const hydrated = hydratedSavedById[saved.placeId];
-                if (hydrated && matchesActivePlaceFilters(hydrated)) {
-                  byId.set(hydrated.id, hydrated);
-                }
-              }
-              return [...byId.values()];
-            })()
-          : readyData.content;
-        if (effectiveSavedOnly && visiblePlaces.length === 0) {
-          return (
-            <div className="bento-shell">
-              <div data-testid="place-discovery-saved-empty" className="bento-core p-8 text-center flex flex-col items-center gap-2.5">
-                <p className="m-0 text-sm font-semibold" style={{ color: "var(--text-main)" }}>
-                  {locale === "en" ? "No saved places match the current view" : "Chưa có địa điểm đã lưu nào khớp bộ lọc hiện tại"}
-                </p>
-                {effectiveSavedPlaces.length > 0 && (
-                  <div className="flex flex-wrap items-center justify-center gap-2 mt-1">
-                    {effectiveSavedPlaces.slice(0, 6).map(item => (
-                      <Link
-                        key={item.placeId}
-                        href={`/places/${encodeURIComponent(item.placeId)}`}
-                        className="inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold no-underline"
-                        style={{ borderColor: "var(--border-strong)", color: "var(--accent-ink)" }}
-                      >
-                        <Bookmark size={12} aria-hidden="true" />
-                        <span>{item.name}</span>
-                      </Link>
-                    ))}
-                  </div>
-                )}
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => setSavedOnly(false)}
-                  className="rounded-lg min-h-[38px] mt-1"
-                >
-                  {locale === "en" ? "Show all places" : "Xem tất cả địa điểm"}
-                </Button>
+      {readyData && effectiveSavedOnly && visiblePlaces.length === 0 && (
+        <div className="bento-shell">
+          <div data-testid="place-discovery-saved-empty" className="bento-core p-8 text-center flex flex-col items-center gap-2.5">
+            <p className="m-0 text-sm font-semibold" style={{ color: "var(--text-main)" }}>
+              {locale === "en" ? "No saved places match the current view" : "Chưa có địa điểm đã lưu nào khớp bộ lọc hiện tại"}
+            </p>
+            {effectiveSavedPlaces.length > 0 && (
+              <div className="flex flex-wrap items-center justify-center gap-2 mt-1">
+                {effectiveSavedPlaces.slice(0, 6).map(item => (
+                  <Link
+                    key={item.placeId}
+                    href={`/places/${encodeURIComponent(item.placeId)}`}
+                    className="inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold no-underline"
+                    style={{ borderColor: "var(--border-strong)", color: "var(--accent-ink)" }}
+                  >
+                    <Bookmark size={12} aria-hidden="true" />
+                    <span>{item.name}</span>
+                  </Link>
+                ))}
               </div>
-            </div>
-          );
-        }
-        if (visiblePlaces.length === 0) return null;
-        return (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 min-w-0">
-            {visiblePlaces.map(place =>
-              renderPlaceCard(place, locale, t, authenticated, failedCoverUrls, markCoverFailed, {
-                savedIds: savedPlaceIds,
-                savingId: savingPlaceId,
-                onToggleSave: handleToggleSavePlace,
-              }),
             )}
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => setSavedOnly(false)}
+              className="rounded-lg min-h-[38px] mt-1"
+            >
+              {locale === "en" ? "Show all places" : "Xem tất cả địa điểm"}
+            </Button>
           </div>
-        );
-      })()}
+        </div>
+      )}
 
-      {!effectiveSavedOnly && readyData && readyData.totalPages > 1 && (
+      {readyData && visiblePlaces.length > 0 && (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 min-w-0">
+          {visiblePlaces.map(place =>
+            renderPlaceCard(place, locale, t, authenticated, failedCoverUrls, markCoverFailed, {
+              savedIds: savedPlaceIds,
+              savingId: savingPlaceId,
+              onToggleSave: handleToggleSavePlace,
+            }),
+          )}
+        </div>
+      )}
+
+      {(!effectiveSavedOnly || hasServerOnlyPlaceFilters) && readyData && readyData.totalPages > 1 && (
         <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
           <Button
             type="button"

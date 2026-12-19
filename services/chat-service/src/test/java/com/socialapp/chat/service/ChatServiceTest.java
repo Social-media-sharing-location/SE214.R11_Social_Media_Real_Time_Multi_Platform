@@ -511,4 +511,28 @@ class ChatServiceTest {
         verify(conversationRepository).save(conv);
         assertThat(unread.getReadBy()).contains("alice");
     }
+
+    @Test
+    void markRead_skipsOwnAndDeletedMessages() {
+        org.springframework.messaging.simp.SimpMessagingTemplate stomp =
+                org.mockito.Mockito.mock(org.springframework.messaging.simp.SimpMessagingTemplate.class);
+        ChatService serviceWithStomp = new ChatService(conversationRepository, messageRepository, redisTemplate, access, stomp);
+        Conversation conv = conversation("dm:alice:bob", ConversationType.PRIVATE, List.of("alice", "bob"));
+        Message ownMsg = Message.builder()
+                .id("m-own").conversationId("dm:alice:bob").senderId("alice")
+                .content("mine").sentAt(Instant.now()).build();
+        Message deletedMsg = Message.builder()
+                .id("m-del").conversationId("dm:alice:bob").senderId("bob")
+                .deleted(true).content("recalled").sentAt(Instant.now()).build();
+        when(conversationRepository.findById("dm:alice:bob")).thenReturn(Optional.of(conv));
+        when(access.isReadReceiptsEnabled("alice")).thenReturn(true);
+        when(messageRepository.findByConversationId("dm:alice:bob")).thenReturn(List.of(ownMsg, deletedMsg));
+
+        serviceWithStomp.markRead("dm:alice:bob", "alice");
+
+        verify(messageRepository, never()).save(any(Message.class));
+        verify(stomp, never()).convertAndSendToUser(anyString(), anyString(), any());
+        assertThat(ownMsg.getReadBy()).isEmpty();
+        assertThat(deletedMsg.getReadBy()).isEmpty();
+    }
 }

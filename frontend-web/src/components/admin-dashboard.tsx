@@ -1242,6 +1242,7 @@ export function AdminDashboardContent({ version }: { version: number }) {
     status: "loading" | "ready" | "unavailable";
     title?: string;
     snippet?: string;
+    mediaCount?: number;
   } | null>(null);
 
   const aliveRef = useRef(true);
@@ -1377,7 +1378,13 @@ export function AdminDashboardContent({ version }: { version: number }) {
       try {
         const opts = controller ? { signal: controller.signal } : undefined;
         if (type === "POST") {
-          const data = await api.request<{ content?: string; privacy?: string; visibility?: string }>(
+          const data = await api.request<{
+            content?: string;
+            privacy?: string;
+            visibility?: string;
+            mediaUrls?: unknown[];
+            media?: unknown[];
+          }>(
             `/api/posts/${encodeURIComponent(targetId)}`,
             opts,
           );
@@ -1391,10 +1398,16 @@ export function AdminDashboardContent({ version }: { version: number }) {
             return;
           }
           const text = typeof data?.content === "string" ? scrubPreviewText(data.content) : "";
+          const mediaCount = Array.isArray(data?.mediaUrls)
+            ? data.mediaUrls.length
+            : Array.isArray(data?.media)
+              ? data.media.length
+              : 0;
           setReportPreview({
             key,
             status: "ready",
             snippet: text ? (text.length > 220 ? `${text.slice(0, 220)}…` : text) : undefined,
+            mediaCount,
           });
           return;
         }
@@ -2043,11 +2056,21 @@ export function AdminDashboardContent({ version }: { version: number }) {
                                 {activePreview.title && (
                                   <strong className="break-words [overflow-wrap:anywhere]">{activePreview.title}</strong>
                                 )}
-                                {activePreview.snippet && (
+                                {activePreview.snippet ? (
                                   <p className="m-0 break-words [overflow-wrap:anywhere]" style={{ color: "var(--text-sub)" }}>
                                     {activePreview.snippet}
                                   </p>
-                                )}
+                                ) : !activePreview.title ? (
+                                  <p className="m-0 break-words [overflow-wrap:anywhere]" style={{ color: "var(--text-sub)" }}>
+                                    {(activePreview.mediaCount ?? 0) > 0
+                                      ? (locale === "en"
+                                          ? `Public post with ${activePreview.mediaCount} media attachment(s) (no text caption).`
+                                          : `Bài viết công khai gồm ${activePreview.mediaCount} tệp đính kèm (không có nội dung chữ).`)
+                                      : (locale === "en"
+                                          ? "Public post without text content."
+                                          : "Bài viết công khai không có nội dung chữ.")}
+                                  </p>
+                                ) : null}
                               </>
                             )}
                             {activePreview.status === "unavailable" && (

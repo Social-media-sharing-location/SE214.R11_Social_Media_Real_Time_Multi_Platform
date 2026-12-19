@@ -1569,6 +1569,7 @@ export function PlaceDetail({
                     .then(() => {
                       setReportingPostId(null);
                       setReportDetails("");
+                      social.setToast?.(isEn ? "Report submitted. Thank you." : "Đã gửi báo cáo. Cảm ơn bạn.");
                     })
                     .catch(cause => {
                       setReportError(

@@ -749,4 +749,10 @@ test('PR #256 review regression: ReportReason options only use backend enum valu
   assert.ok(postCardSource.includes('fanpageId ? { pageId: fanpageId }'), 'post-card withPostSource must pass pageId instead of manager person');
   assert.ok(viewersSource.includes('sourcePageId'), 'viewers must branch on sourcePageId to prevent BR-17 manager profile leak');
   assert.ok(viewersSource.includes('data-testid="media-source-fanpage"'), 'viewers must link to /pages/{pageId} for Fanpage media');
+
+  const placeDiscoverySource = readFileSync(new URL('../src/components/place-discovery.tsx', import.meta.url), 'utf8');
+  assert.ok(placeDiscoverySource.includes('!effectiveSavedOnly && readyData.content.length === 0'), 'generic empty state must not stack on saved-only mode');
+  assert.ok(placeDiscoverySource.includes('hasServerOnlyPlaceFilters'), 'saved hydration must respect server-only attribute/amenity filters');
+  assert.ok(placeDiscoverySource.includes('total: effectiveSavedOnly ? visiblePlaces.length : readyData.totalElements'), 'saved mode summary must count visible saved places');
+  assert.ok(placeDiscoverySource.includes('setSavedOnly(false);\n    setPage(0);') || placeDiscoverySource.includes('setSavedOnly(false);\r\n    setPage(0);'), 'handleClearAll must reset savedOnly');
 });

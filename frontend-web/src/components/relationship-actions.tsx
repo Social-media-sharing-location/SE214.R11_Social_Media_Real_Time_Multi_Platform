@@ -58,6 +58,7 @@ export function RelationshipActions({ person }: { person: Person }) {
     unblockUser,
     loadProfile,
     reportTarget,
+    setToast,
   } = social;
   const [pending, setPending] = useState("");
   const [error, setError] = useState("");
@@ -110,6 +111,7 @@ export function RelationshipActions({ person }: { person: Person }) {
       setReportOpen(false);
       setReportDetails("");
       setReportReason("HARASSMENT");
+      setToast?.(isEn ? "Report submitted. Thank you." : "Đã gửi báo cáo. Cảm ơn bạn.");
     } catch (cause) {
       setReportError(sanitizeUiError(cause, isEn ? "Could not send report. Please try again." : "Không gửi được báo cáo. Vui lòng thử lại.", locale));
     } finally {

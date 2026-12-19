@@ -205,7 +205,9 @@ class FollowServiceTest {
         org.springframework.data.domain.Pageable pageable = org.springframework.data.domain.PageRequest.of(0, 10);
         Follow f1 = Follow.builder().followerId("user-1").followeeId("user-2").build();
         Follow f2 = Follow.builder().followerId("user-1").followeeId("user-3").build();
-        when(followRepository.findActiveFollowing("user-1", pageable))
+        org.mockito.ArgumentCaptor<org.springframework.data.domain.Pageable> pageableCaptor =
+                org.mockito.ArgumentCaptor.forClass(org.springframework.data.domain.Pageable.class);
+        when(followRepository.findActiveFollowing(eq("user-1"), pageableCaptor.capture()))
                 .thenReturn(new org.springframework.data.domain.PageImpl<>(java.util.List.of(f1, f2), pageable, 2));
         com.socialapp.user.entity.UserProfile p2 = com.socialapp.user.entity.UserProfile.builder()
                 .id("user-2").fullName("User Two").createdAt(java.time.Instant.now()).updatedAt(java.time.Instant.now()).build();
@@ -215,6 +217,7 @@ class FollowServiceTest {
 
         var response = serviceWithProfiles.listFollowing("user-1", pageable);
 
+        assertThat(pageableCaptor.getValue().getSort().getOrderFor("createdAt")).isNotNull();
         assertThat(response.content()).extracting(com.socialapp.user.dto.UserProfileResponse::id)
                 .containsExactly("user-2", "user-3");
         assertThat(response.totalElements()).isEqualTo(2);

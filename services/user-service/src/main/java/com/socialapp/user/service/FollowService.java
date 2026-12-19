@@ -111,7 +111,13 @@ public class FollowService {
      */
     public PageResponse<UserProfileResponse> listFollowing(String currentUserId, Pageable pageable) {
         requireAuth(currentUserId);
-        Page<Follow> page = followRepository.findActiveFollowing(currentUserId, pageable);
+        Pageable effectivePageable = (pageable == null || pageable.getSort().isUnsorted())
+                ? org.springframework.data.domain.PageRequest.of(
+                        pageable == null ? 0 : pageable.getPageNumber(),
+                        pageable == null ? 20 : pageable.getPageSize(),
+                        org.springframework.data.domain.Sort.by(org.springframework.data.domain.Sort.Direction.DESC, "createdAt"))
+                : pageable;
+        Page<Follow> page = followRepository.findActiveFollowing(currentUserId, effectivePageable);
         List<String> followeeIds = page.getContent().stream()
                 .map(Follow::getFolloweeId)
                 .distinct()
@@ -125,7 +131,7 @@ public class FollowService {
                 .filter(Objects::nonNull)
                 .map(UserProfileResponse::from)
                 .collect(Collectors.toList());
-        return PageResponse.from(new PageImpl<>(content, pageable, page.getTotalElements()));
+        return PageResponse.from(new PageImpl<>(content, effectivePageable, page.getTotalElements()));
     }
 
     /**

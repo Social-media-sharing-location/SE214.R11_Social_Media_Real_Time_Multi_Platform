@@ -233,7 +233,9 @@ public class ChatService {
         if (publishReceipt) {
             List<Message> messages = messageRepository.findByConversationId(conversationId);
             for (Message message : messages) {
-                if (message.getReadBy().add(reader)) {
+                if (!reader.equals(message.getSenderId())
+                        && !message.isDeleted()
+                        && message.getReadBy().add(reader)) {
                     messageRepository.save(message);
                     if (message.getId() != null) {
                         newlyReadIds.add(message.getId());

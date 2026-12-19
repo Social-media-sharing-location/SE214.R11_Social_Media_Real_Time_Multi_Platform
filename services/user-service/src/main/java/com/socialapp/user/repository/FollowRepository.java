@@ -17,8 +17,7 @@ public interface FollowRepository extends JpaRepository<Follow, String> {
     @Query("select f from Follow f where f.followerId = :followerId "
             + "and not exists (select b from Block b where "
             + "(b.blockerId = :followerId and b.blockedId = f.followeeId) "
-            + "or (b.blockerId = f.followeeId and b.blockedId = :followerId)) "
-            + "order by f.createdAt desc")
+            + "or (b.blockerId = f.followeeId and b.blockedId = :followerId))")
     Page<Follow> findActiveFollowing(@Param("followerId") String followerId, Pageable pageable);
     Page<Follow> findByFolloweeId(String followeeId, Pageable pageable);
     java.util.List<Follow> findAllByFolloweeId(String followeeId);
