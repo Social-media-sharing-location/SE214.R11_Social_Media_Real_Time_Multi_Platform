@@ -96,6 +96,10 @@ async def run(browser):
 
     # Verify live VI <-> EN toggle, reload persistence, and zero horizontal overflow across 1440 / 390 / 320 in light & dark themes.
     await check(browser, 'document.documentElement.lang === "vi" && Boolean(document.querySelector(\'[data-testid="spatial-map-rail"]\'))', "default Vietnamese locale and Spatial Map Rail active on /")
+    await check(browser, '''(() => {
+        const tabs = [...document.querySelectorAll(".ant-segmented-item-label")].map(n => n.textContent.trim());
+        return tabs.includes("Đề xuất") && !tabs.includes("Mới nhất");
+    })()''', "#272 default feed tab is named Đề xuất, not Mới nhất")
     await switch_locale(browser, "en")
     await poll(browser, 'document.documentElement.lang === "en" && localStorage.getItem("vibesocial.locale") === "en"', "live switch to English updates document lang and storage")
     await browser.send("Page.reload")
@@ -221,6 +225,7 @@ async def run(browser):
         }
     })
     await navigate(browser, "/settings", '[data-form="settings"]')
+    await check(browser, '''document.documentElement.scrollWidth <= window.innerWidth && !document.querySelector('[data-form="settings"]').textContent.includes("Áp dụng ngay trên trình duyệt này")''', "#272 settings has no horizontal overflow and dropped repeated hints")
     await click(browser, '[data-testid="dock-new-experience"]')
     await poll(browser, 'document.querySelector(\'[data-testid="composer-modal"] #shareTextInput\') !== null', "composer modal opens from dock outside feed")
     await click(browser, '[data-testid="composer-modal"] button[aria-label^="Chọn địa điểm"], [data-testid="composer-modal"] button[aria-label^="Choose place"]')

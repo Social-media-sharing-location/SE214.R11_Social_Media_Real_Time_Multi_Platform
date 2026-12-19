@@ -1110,8 +1110,8 @@ export function PlaceDiscovery({
                 <SlidersHorizontal size={14} style={{ color: "var(--accent)" }} aria-hidden="true" />
                 <span>
                   {locale === "en"
-                    ? "More filters (attributes, amenities, price, area)"
-                    : "Bộ lọc nâng cao (thuộc tính, tiện ích, mức giá, khu vực)"}
+                    ? "More filters"
+                    : "Bộ lọc nâng cao"}
                 </span>
                 {advancedFilterCount > 0 && (
                   <span

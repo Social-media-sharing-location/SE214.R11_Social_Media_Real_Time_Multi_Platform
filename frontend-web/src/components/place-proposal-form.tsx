@@ -867,13 +867,13 @@ export function PlaceProposalForm() {
             </h2>
             <p className="page-intro !mb-1">
               {isEn
-                ? "Share a place with a photo and either a verified address or a Google Maps pin."
-                : "Chia sẻ một địa điểm với hình ảnh cùng địa chỉ xác thực hoặc ghim trên Google Maps."}
+                ? "Add a photo and either an address or a map pin."
+                : "Thêm ảnh và địa chỉ hoặc ghim trên bản đồ."}
             </p>
             <p className="text-xs text-muted-foreground m-0">
               {isEn
-                ? "Submissions are reviewed by moderators before appearing publicly on the place directory."
-                : "Đề xuất sẽ được quản trị viên duyệt trước khi hiển thị công khai trên danh sách địa điểm."}
+                ? "Moderators review each proposal before it appears publicly."
+                : "Quản trị viên duyệt đề xuất trước khi hiển thị công khai."}
             </p>
           </header>
           <form data-form="place-proposal" className="space-y-5" onSubmit={submit}>
@@ -889,19 +889,19 @@ export function PlaceProposalForm() {
                 }}
               >
                 <div className="min-w-0 flex-1">
-                  <p className="m-0 text-sm font-medium truncate" style={{ color: "var(--text-main)" }}>
+                  <p className="m-0 text-sm font-medium break-words" style={{ color: "var(--text-main)" }}>
                     {file
                       ? file.name
                       : isEn
-                        ? "JPEG, PNG, GIF, or WebP (max 10 MB)"
-                        : "Chọn ảnh mặt tiền hoặc không gian quán (tối đa 10 MB)"}
+                        ? "Photo required: JPEG, PNG, GIF or WebP, up to 10 MB"
+                        : "Bắt buộc có ảnh: JPEG, PNG, GIF hoặc WebP, tối đa 10 MB"}
                   </p>
                   <p className="m-0 text-xs" style={{ color: "var(--text-sub)" }}>
                     {file
                       ? `${Math.max(1, Math.round(file.size / 1024))} KB`
                       : isEn
-                        ? "Required so reviewers can verify the branch."
-                        : "Bắt buộc để quản trị viên xác minh đúng chi nhánh."}
+                        ? "Helps reviewers verify the right branch."
+                        : "Giúp quản trị viên xác minh đúng chi nhánh."}
                   </p>
                 </div>
                 <Button
@@ -982,7 +982,7 @@ export function PlaceProposalForm() {
             </div>
             <div className="flex flex-col gap-1.5">
               <label htmlFor="proposal-address" className="!my-0 !block text-sm !font-medium">
-                {isEn ? "Address (required if no map pin is selected)" : "Địa chỉ (bắt buộc nếu chưa chọn ghim bản đồ)"}
+                {isEn ? "Address (required without a pin)" : "Địa chỉ (bắt buộc nếu chưa ghim)"}
               </label>
               <div className="relative">
                 <div className="flex flex-col sm:flex-row gap-2">

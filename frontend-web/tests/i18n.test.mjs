@@ -459,3 +459,10 @@ test('SE214-58 fanpage promotions and admin target keys exist in both vi and en 
     assert.ok(DICTIONARY.en[key]?.trim(), `en missing ${key}`);
   }
 });
+
+test('feed default tab is labelled as ranked recommendations, not time order (#272)', () => {
+  assert.equal(translate('vi', 'feed.filterRecents'), 'Đề xuất');
+  assert.equal(translate('en', 'feed.filterRecents'), 'Recommended');
+  assert.notEqual(translate('vi', 'feed.filterRecents'), 'Mới nhất');
+  assert.notEqual(translate('en', 'feed.filterRecents'), translate('en', 'feed.forYou'));
+});
