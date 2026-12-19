@@ -21,15 +21,16 @@ import { notificationHref } from '../src/lib/notification-link.ts';
  */
 function shim() {
   const slots = [];
+  const effects = [];
   let cursor = 0;
   const hooks = {
     useRef: initial => { const i = cursor++; return slots[i] ??= { current: initial }; },
     useState: initial => { const i = cursor++; if (!(i in slots)) slots[i] = initial; return [slots[i], value => { slots[i] = typeof value === 'function' ? value(slots[i]) : value; }]; },
     useCallback: callback => callback,
     useMemo: callback => callback(),
-    useEffect: () => {},
+    useEffect: effect => { effects.push(effect); },
   };
-  return { hooks, reset: () => { cursor = 0; } };
+  return { hooks, effects, reset: () => { cursor = 0; effects.length = 0; } };
 }
 
 /** Mirrors React's render: local function components are executed, host stubs stay as nodes. */
@@ -111,7 +112,7 @@ function loadModuleStub(component, hooks, social) {
 const person = (id, name) => ({ id, name, avatar: 'share_avatar_circle.png', bio: '', location: '' });
 
 function load(component, social) {
-  const { hooks, reset } = shim();
+  const { hooks, reset, effects } = shim();
   const exports = {};
   const file = `../src/components/${component}`;
   runInNewContext(ts.transpileModule(readFileSync(new URL(file, import.meta.url), 'utf8'), {
@@ -119,11 +120,13 @@ function load(component, social) {
   }).outputText, {
     exports,
     FormData: class { constructor(entries) { this.entries = entries; } get(k) { return this.entries.get(k); } },
+    setTimeout, clearTimeout,
     require: makeRequire(hooks, social),
   });
   let tree = [];
   return {
     render(element) { reset(); tree = flatten(element(exports)); return tree; },
+    runEffects() { effects.forEach(effect => effect()); },
     get nodes() { return tree; },
     find(predicate) { return tree.find(predicate); },
     list(predicate) { return tree.filter(predicate); },
@@ -224,4 +227,49 @@ test('regionStatus: missing key is loading, failed is error even after an earlie
   assert.equal(regionStatus({ feed: { loaded: false, failed: false, retrying: true } }, 'feed'), 'loading');
   assert.equal(regionStatus({ feed: { loaded: true, failed: true, retrying: false } }, 'feed'), 'error');
   assert.equal(regionStatus({ feed: { loaded: true, failed: false, retrying: false } }, 'feed'), 'ready');
+});
+
+test('Suggestions search: pending shows loading, success with nothing shows no-match, failure shows error, stale response is ignored', async () => {
+  const calls = [];
+  // The suggestions region itself failed: a search must still report its own outcome, never a blank list.
+  const s = social({ regionStatus: states({ suggestions: 'error' }), searchPeople: (keyword, options) => new Promise((resolve, reject) => { calls.push({ keyword, options, resolve, reject }); }) });
+  const view = load('screens.tsx', s);
+  const screen = () => view.render(exports => exports.FriendsScreen({ filter: 'suggestions' }));
+  const type = async text => {
+    screen();
+    view.find(node => node.props?.['data-search']).props.onChange({ target: { value: text } });
+    screen();
+    view.runEffects();
+    await new Promise(resolve => setTimeout(resolve, 350));
+    screen();
+  };
+  const settle = async () => { await tick(); screen(); };
+
+  await type('zed');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].options?.quiet, true);
+  assert.match(view.text(), /Đang tải/);
+  assert.doesNotMatch(view.text(), /Không tìm thấy kết quả/, 'no-match copy waits for the search to finish');
+  calls[0].resolve();
+  await settle();
+  assert.match(view.text(), /Không tìm thấy kết quả/);
+  assert.doesNotMatch(view.text(), /Đang tải/);
+
+  await type('boom');
+  assert.doesNotMatch(view.text(), /Không tìm thấy kết quả/, 'a new keyword is pending again');
+  calls[1].reject(new Error('500'));
+  await settle();
+  assert.ok(view.find(node => node.props?.testId === 'friends-search-error'));
+  assert.doesNotMatch(view.text(), /Không tìm thấy kết quả/);
+
+  await type('slow');
+  await type('slowly');
+  assert.equal(calls.length, 4);
+  calls[3].resolve();
+  await settle();
+  assert.match(view.text(), /Không tìm thấy kết quả/);
+  calls[2].reject(new Error('stale'));
+  await settle();
+  assert.equal(view.find(node => node.props?.testId === 'friends-search-error'), undefined, 'a stale failure is ignored');
+  assert.match(view.text(), /Không tìm thấy kết quả/);
 });
