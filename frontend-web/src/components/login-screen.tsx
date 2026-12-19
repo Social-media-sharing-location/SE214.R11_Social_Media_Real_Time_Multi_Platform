@@ -103,7 +103,13 @@ export function LoginScreen() {
       router.replace("/");
     } catch (cause) {
       const raw = cause instanceof Error ? cause.message : "";
-      const fallback = isEn ? "Could not connect. Please try again." : "Không thể kết nối. Hãy thử lại.";
+      const fallback = registering
+        ? isEn
+          ? "Could not create your account. Please check your details and try again."
+          : "Không thể đăng ký lúc này. Vui lòng kiểm tra thông tin và thử lại."
+        : isEn
+          ? "Could not sign in. Please try again."
+          : "Không thể đăng nhập lúc này. Vui lòng thử lại.";
       const localized = /invalid credentials|bad credentials|unauthorized/i.test(raw)
         ? isEn
           ? "Incorrect email or password. Please check and try again."

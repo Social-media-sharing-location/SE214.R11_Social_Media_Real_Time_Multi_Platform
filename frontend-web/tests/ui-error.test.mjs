@@ -126,3 +126,29 @@ test('userSafeError never shows English server text to a Vietnamese user or inte
   assert.equal(userSafeError(vi, VI_FALLBACK, 'vi'), 'Tên địa điểm đã tồn tại.');
   assert.equal(userSafeError(vi, EN_FALLBACK, 'en'), EN_FALLBACK);
 });
+
+test('#271 userSafeError maps 409 duplicate email and phone from AuthService in both vi and en without falling back to connection error', async () => {
+  const { userSafeError } = await import('../src/lib/ui-error.ts');
+  const loginFallbackVi = 'Không thể kết nối. Hãy thử lại.';
+  const loginFallbackEn = 'Could not connect. Please try again.';
+
+  const dupEmail = new ApiError('Email already in use', 409);
+  const emailVi = userSafeError(dupEmail, loginFallbackVi, 'vi');
+  const emailEn = userSafeError(dupEmail, loginFallbackEn, 'en');
+  assert.match(emailVi, /Email/i);
+  assert.doesNotMatch(emailVi, /kết nối/i);
+  assert.match(emailEn, /email/i);
+  assert.doesNotMatch(emailEn, /connect/i);
+
+  const dupPhone = new ApiError('Phone number already in use', 409);
+  const phoneVi = userSafeError(dupPhone, loginFallbackVi, 'vi');
+  const phoneEn = userSafeError(dupPhone, loginFallbackEn, 'en');
+  assert.match(phoneVi, /Số điện thoại/i);
+  assert.doesNotMatch(phoneVi, /kết nối/i);
+  assert.match(phoneEn, /phone number/i);
+  assert.doesNotMatch(phoneEn, /connect/i);
+
+  const invalidPhone = new ApiError('Phone number is required and must be valid', 400);
+  assert.match(userSafeError(invalidPhone, loginFallbackVi, 'vi'), /Số điện thoại/i);
+  assert.match(userSafeError(invalidPhone, loginFallbackEn, 'en'), /phone number/i);
+});

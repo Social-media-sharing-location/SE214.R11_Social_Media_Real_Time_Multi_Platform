@@ -114,6 +114,21 @@ const KNOWN_MESSAGES: readonly { test: RegExp; vi: (m: RegExpMatchArray) => stri
     vi: () => "Bạn không thể thực hiện thao tác này với chính mình.",
     en: () => "You cannot do this to yourself.",
   },
+  {
+    test: /email\s+already\s+(in\s+use|exists|registered)/i,
+    vi: () => "Email này đã được sử dụng. Hãy dùng email khác hoặc đăng nhập.",
+    en: () => "This email is already in use. Use another email or sign in.",
+  },
+  {
+    test: /phone(\s+number)?\s+already\s+(in\s+use|exists|registered)/i,
+    vi: () => "Số điện thoại này đã được sử dụng. Hãy kiểm tra lại hoặc dùng số khác.",
+    en: () => "This phone number is already in use. Check it or use another number.",
+  },
+  {
+    test: /phone\s+number\s+is\s+required\s+and\s+must\s+be\s+valid/i,
+    vi: () => "Số điện thoại chưa hợp lệ. Hãy kiểm tra lại.",
+    en: () => "Please enter a valid phone number.",
+  },
 ];
 
 const VIETNAMESE_LETTER = /[ăâđêôơưàáạảãằắặẳẵầấậẩẫèéẹẻẽềếệểễìíịỉĩòóọỏõồốộổỗờớợởỡùúụủũừứựửữỳýỵỷỹ]/i;
