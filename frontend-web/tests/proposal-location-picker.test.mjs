@@ -478,7 +478,7 @@ for (const value of [A, null]) {
         assert.ok(
           nodes.some(node =>
             String(node.props?.children).includes(
-              value ? '10.75, 106.66' : 'No pin selected',
+              value ? '10.75, 106.66' : 'No pin yet',
             ),
           ),
         );
@@ -589,4 +589,15 @@ test('Blocker #1: ProposalLocationPicker falls back to Leaflet when apiKey is em
   );
   assert.deepEqual(Array.from(await controlsRef.current.getSuggestions('18B')), []);
   c.close();
+});
+
+test('#272: pin guidance matches the active map provider', async () => {
+  for (const [apiKey, mentionsSearch] of [['test-key', true], ['', false]]) {
+    const c = componentHarness({ apiKey, loadLeaflet: async () => ({}) });
+    const nodes = c.render({ value: null, onChange() {}, locale: 'en' });
+    const text = JSON.stringify(nodes);
+    assert.equal(text.includes('Search an address'), mentionsSearch, `apiKey=${apiKey || 'none'}`);
+    assert.ok(text.toLowerCase().includes('click the map'));
+    c.close();
+  }
 });

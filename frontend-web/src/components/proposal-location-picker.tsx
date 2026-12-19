@@ -245,8 +245,12 @@ export function ProposalLocationPicker({
         {value
           ? `${isVi ? "Ghim đã chọn: " : "Selected pin: "}${value.latitude}, ${value.longitude}`
           : isVi
-            ? "Chưa chọn ghim. Bạn có thể tìm địa chỉ ở trên hoặc nhấp trực tiếp lên bản đồ."
-            : "No pin selected yet. Search an address above or click the map to drop a pin."}
+            ? useGoogleMaps
+              ? "Chưa có ghim. Tìm địa chỉ ở trên hoặc nhấp lên bản đồ."
+              : "Chưa có ghim. Nhấp lên bản đồ hoặc đặt ghim ở tâm."
+            : useGoogleMaps
+              ? "No pin yet. Search an address above or click the map."
+              : "No pin yet. Click the map or place a pin at the center."}
       </p>
     </section>
   );
