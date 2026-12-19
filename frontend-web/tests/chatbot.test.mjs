@@ -15,7 +15,6 @@ const place = {
   placeId: "cafe-a", name: "Cà phê A", link: "/places/cafe-a", rating: 4.5, reviewCount: 12,
   categoryId: "cafe", address: null, area: { id: "thu-duc", name: "Thủ Đức" }, priceLevel: null,
   attributes: [{ attributeId: "quiet", name: "Yên tĩnh", averageScore: 4.7 }],
-  aspects: [{ label: "Không gian", praiseCount: 2, complaintCount: 0 }],
 };
 const usage = { promptTokens: 3, completionTokens: 5, totalTokens: 8 };
 const encoder = new TextEncoder();
@@ -53,7 +52,6 @@ test("event validation checks nested facts and projects the fields the UI uses",
     { ...place, link: "https://example.test/cafe-a" }, { ...place, link: "/places/another" },
     { ...place, rating: 6 }, { ...place, reviewCount: 1.5 }, { ...place, area: "Thủ Đức" },
     { ...place, attributes: [{ ...place.attributes[0], averageScore: "4.7" }] },
-    { ...place, aspects: [{ ...place.aspects[0], complaintCount: -1 }] },
   ]) assert.equal(parseChatbotEvent("places", { places: [invalid] }), null);
   assert.equal(parseChatbotEvent("done", { usage: { ...usage, totalTokens: -1 } }), null);
 });
@@ -63,86 +61,6 @@ test("later place events update an existing place without moving it", () => {
   const update = { ...place, reviewCount: 14 };
   assert.deepEqual(mergePlaces([place, other], [update]), [update, other]);
   assert.deepEqual(mergePlaces([], [place, update, other]), [update, other]);
-});
-
-const stops = [
-  { activity: "Học bài", categoryId: "cafe", place },
-  { activity: "Ăn tối", categoryId: "restaurant-food", place: null },
-  { activity: "Mua áo", categoryId: "fashion-store", place: {
-    ...place, placeId: "shop", link: "/places/shop", name: "Tiệm Áo", categoryId: "fashion-store",
-  } },
-  { activity: "Uống cà phê", categoryId: "cafe", place: {
-    ...place, placeId: "last", link: "/places/last", name: "Cà phê B",
-  } },
-];
-const mapsBase = "https://www.google.com/maps/dir/?api=1&origin=10%2C106";
-const itinerary = {
-  stops, legKm: [2, 1.4], totalKm: 3.4, mapsUrl: mapsBase + "&destination=10%2C106.01&waypoints=10%2C106.02",
-  alternative: {
-    stops: [stops[0], stops[1], stops[3], stops[2]], legKm: [1, 1.4], totalKm: 2.4,
-    mapsUrl: mapsBase + "&destination=10%2C106.02&waypoints=10%2C106.01",
-  },
-};
-
-test("SSE parses an itinerary with both routes and rejects invalid distances and Maps URLs", async () => {
-  const events = [];
-  const frames = `event: itinerary\ndata: ${JSON.stringify(itinerary)}\n\n`;
-  for await (const event of parseChatbotStream(stream([encoder.encode(frames)]))) events.push(event);
-  assert.deepEqual(events, [{ type: "itinerary", itinerary }]);
-  for (const invalid of [
-    { ...itinerary, mapsUrl: "https://www.google.com.example/maps/dir/?api=1" },
-    { ...itinerary, mapsUrl: itinerary.mapsUrl + "&travelmode=walking" },
-    { ...itinerary, legKm: [1] },
-    { ...itinerary, totalKm: Infinity },
-    { ...itinerary, alternative: { ...itinerary.alternative, mapsUrl: "javascript:alert(1)" } },
-  ]) assert.equal(parseChatbotEvent("itinerary", invalid), null);
-});
-
-test("the itinerary toggle updates the stop list, distances and full Google Maps link", () => {
-  const source = readFileSync(new URL("../src/components/assistant/itinerary-card.tsx", import.meta.url), "utf8");
-  const { outputText } = ts.transpileModule(source, {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true },
-  });
-  const exports = {};
-  let selection = null;
-  const imports = {
-    "next/link": props => createElement("a", props),
-    "react": { useState: () => [selection, value => { selection = value; }] },
-    "react/jsx-runtime": jsxRuntime,
-    "./assistant.module.css": {},
-  };
-  runInNewContext(outputText, { exports, require: name => imports[name] });
-  const props = { itinerary, t: (key, values) => translate("vi", key, values), numbers: new Intl.NumberFormat("vi") };
-  const withMarkup = () => {
-    const view = exports.ItineraryCard(props);
-    const [toggle, list, footer] = view.props.children;
-    const markup = renderToStaticMarkup(view);
-    assert.match(markup, /Không tìm thấy địa điểm/);
-    assert.match(markup, /target="_blank" rel="noopener noreferrer"/);
-    return { toggle, list, footer, markup };
-  };
-  const original = withMarkup();
-  assert.match(original.markup, /Giữ thứ tự của bạn · 3,4 km/);
-  assert.match(original.markup, /Đường ngắn nhất · 2,4 km/);
-  assert.match(original.markup, /Tổng quãng đường · 3,4 km/);
-  assert.match(renderToStaticMarkup(original.list), /Học bài.*Ăn tối.*Mua áo.*Uống cà phê/);
-  assert.equal(original.footer.props.children[1].props.href, itinerary.mapsUrl);
-
-  const shortestButton = original.toggle.props.children[1];
-  assert.equal(shortestButton.props["aria-pressed"], false);
-  shortestButton.props.onClick();
-  const shortest = withMarkup();
-  assert.match(renderToStaticMarkup(shortest.list), /Học bài.*Ăn tối.*Uống cà phê.*Mua áo/);
-  assert.match(shortest.markup, /Tổng quãng đường · 2,4 km/);
-  assert.equal(shortest.footer.props.children[1].props.href, itinerary.alternative.mapsUrl);
-  assert.equal(shortest.toggle.props.children[1].props["aria-pressed"], true);
-
-  shortest.toggle.props.children[0].props.onClick();
-  assert.equal(withMarkup().footer.props.children[1].props.href, itinerary.mapsUrl);
-  const withoutAlternative = renderToStaticMarkup(exports.ItineraryCard({
-    ...props, itinerary: { ...itinerary, alternative: undefined },
-  }));
-  assert.doesNotMatch(withoutAlternative, /<button/);
 });
 
 test("answer Markdown renders safe elements and only links to individual places", () => {
@@ -249,7 +167,6 @@ test("MessageList preserves already-received place cards when a turn fails", () 
     "@/lib/chatbot-api": { chatbotError },
     "./answer-markdown": { AnswerMarkdown: ({ text }) => createElement("p", null, text) },
     "./comparison-table": { ComparisonTable: () => null },
-    "./itinerary-card": { ItineraryCard: () => null },
     "./place-chips": {
       PlaceChips: ({ places }) => createElement(
         "ul",
@@ -305,13 +222,12 @@ test("the assistant route stays intact with translations and global shell naviga
   const shell = readFileSync(new URL("../src/components/app-shell.tsx", import.meta.url), "utf8");
   const route = readFileSync(new URL("../src/app/assistant/page.tsx", import.meta.url), "utf8");
   assert.match(shell, /\["assistant",\s*"nav\.assistant"/);
-  assert.match(shell, /\["outings",\s*"nav\.outings"/);
   assert.match(route, /title: "Trợ lý AI · VibeSocial"/);
   assert.equal(translate("vi", "nav.assistant"), "Trợ lý AI");
   assert.equal(translate("en", "nav.assistant"), "AI Assistant");
 });
 
-test("near-me turns send location only in the POST body and fall back after denial or timeout", async t => {
+test("near-me turns send location only in the POST body and report why a fix failed", async t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const client = new ApiClient({ baseUrl: "http://gateway.test" });
   client.setSession({ accountId: "u", email: "u@example.test", accessToken: "tok", refreshToken: "ref" });
@@ -327,8 +243,11 @@ test("near-me turns send location only in the POST body and fall back after deni
   });
   t.after(() => { delete navigator.geolocation; });
   const history = [{ role: "user", text: "Xin chào" }];
-  const send = (message, signal = new AbortController().signal) => streamChatbot({ message, history }, () => {}, signal, client);
-  for (const message of ["Tìm quán gần Thủ Đức", "Gần đây mình bận, gợi ý quán yên tĩnh", "Tìm quán yên tĩnh"]) {
+  const issues = [];
+  const onEvent = event => { if (event.type === "location_failed") issues.push(event.issue); };
+  const send = (message, signal = new AbortController().signal) => streamChatbot({ message, history }, onEvent, signal, client);
+  for (const message of ["Tìm quán gần Thủ Đức", "Gần đây mình bận, gợi ý quán yên tĩnh", "dạo gần đây mình bận", "Tìm quán yên tĩnh",
+    "Vị trí của quán", "Địa chỉ quán", "Đọc review của mình"]) {
     await send(message);
     assert.deepEqual(calls.at(-1).body, { message, history });
   }
@@ -336,14 +255,17 @@ test("near-me turns send location only in the POST body and fall back after deni
 
   const location = { latitude: 10.123456789, longitude: 106.123456789 };
   for (const message of [
+    "lấy vị trí của mình", "quán gần mình", "quán gần đây", "near me",
     "lấy các quán có vị trí gần tôi", "tim quan gan toi", "quán nào gần đây?", "quán gần đây đang mở cửa", "Quanh đây có quán gì?",
     "quán gần chỗ mình", "Find a cafe near me", "What's nearby?",
+    "lấy vị trí hiện tại của mình, tìm 1 vài trung tâm mua sắm", "vi tri cua toi", "vị trí của mình",
+    "chỗ mình đang đứng", "quanh minh", "use my location", "current location", "around me",
   ]) {
     const count = fixes.length;
     const request = send(message);
     assert.equal(fixes.length, count + 1, message);
     const fix = fixes.at(-1);
-    assert.deepEqual(fix.options, { timeout: 5_000, enableHighAccuracy: false });
+    assert.deepEqual(fix.options, { timeout: 15_000, maximumAge: 0, enableHighAccuracy: true });
     fix.success({ coords: location });
     await request;
     assert.deepEqual(calls.at(-1), { url: "http://gateway.test/api/chatbot/messages", body: { message, history, location } });
@@ -352,12 +274,20 @@ test("near-me turns send location only in the POST body and fall back after deni
   const denied = send("Quán quanh đây");
   fixes.at(-1).fail({ code: 1 });
   await denied;
-  assert.deepEqual(calls.at(-1).body, { message: "Quán quanh đây", history });
+  assert.deepEqual(calls.at(-1).body, { message: "Quán quanh đây", history, locationDenied: true });
+  assert.deepEqual(issues.splice(0), ["denied"]);
+  for (const code of [2, 3]) {
+    const unavailable = send("Quán quanh đây");
+    fixes.at(-1).fail({ code });
+    await unavailable;
+    assert.deepEqual(issues.splice(0), ["timeout"]);
+  }
 
   const timedOut = send("Coffee nearby");
-  t.mock.timers.tick(5_000);
+  t.mock.timers.tick(30_000);
   await timedOut;
-  assert.deepEqual(calls.at(-1).body, { message: "Coffee nearby", history });
+  assert.deepEqual(calls.at(-1).body, { message: "Coffee nearby", history, locationDenied: true });
+  assert.deepEqual(issues.splice(0), ["timeout"]);
 
   const controller = new AbortController();
   const count = calls.length;
@@ -369,7 +299,112 @@ test("near-me turns send location only in the POST body and fall back after deni
 
   delete navigator.geolocation;
   await send("Quán gần tôi");
-  assert.deepEqual(calls.at(-1).body, { message: "Quán gần tôi", history });
+  assert.deepEqual(calls.at(-1).body, { message: "Quán gần tôi", history, locationDenied: true });
+  assert.deepEqual(issues.splice(0), ["unsupported"]);
+});
+
+test("two near-me turns request two fresh positions", async t => {
+  const client = new ApiClient({ baseUrl: "http://gateway.test" });
+  client.setSession({ accountId: "u", email: "u@example.test", accessToken: "tok", refreshToken: "ref" });
+  t.mock.method(globalThis, "fetch", async () =>
+    new Response(`event: done\ndata: ${JSON.stringify({ usage })}\n\n`, { headers: { "Content-Type": "text/event-stream" } }));
+  const requests = t.mock.fn(success => success({ coords: { latitude: 10, longitude: 106 } }));
+  Object.defineProperty(navigator, "geolocation", { configurable: true, value: { getCurrentPosition: requests } });
+  t.after(() => { delete navigator.geolocation; });
+  for (const message of ["quán gần mình", "quán gần mình"]) {
+    await streamChatbot({ message, history: [] }, () => {}, new AbortController().signal, client);
+  }
+  assert.equal(requests.mock.callCount(), 2);
+});
+
+test("a failed location shows its reason and a retry that asks again", () => {
+  const source = readFileSync(new URL("../src/components/assistant/message-list.tsx", import.meta.url), "utf8");
+  const { outputText } = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true },
+  });
+  const exports = {};
+  const imports = {
+    "lucide-react": { MessageSquareText: () => null },
+    "react": { useEffect: () => {}, useRef: initial => ({ current: initial }) },
+    "react/jsx-runtime": jsxRuntime,
+    "@/lib/chatbot-api": { chatbotError },
+    "./answer-markdown": { AnswerMarkdown: () => null },
+    "./comparison-table": { ComparisonTable: () => null },
+    "./place-chips": { PlaceChips: () => null },
+    "./assistant.module.css": {},
+  };
+  runInNewContext(outputText, { exports, require: name => imports[name] });
+  for (const locale of ["vi", "en"]) {
+    for (const [issue, key, retry] of [
+      ["denied", "assistant.locationDenied", true],
+      ["timeout", "assistant.locationTimeout", true],
+      ["unsupported", "assistant.locationUnsupported", false],
+    ]) {
+      const markup = renderToStaticMarkup(createElement(exports.MessageList, {
+        turns: [{ id: "t", question: "quán gần mình", text: "", status: "", places: [], comparison: [], phase: "complete", locationIssue: issue }],
+        locale, t: (name, values) => translate(locale, name, values), onRetry: () => {},
+      }));
+      assert.ok(markup.includes(renderToStaticMarkup(createElement("p", null, translate(locale, key))).slice(3, -4)), issue);
+      assert.equal(markup.includes("<button"), retry, issue);
+    }
+  }
+});
+
+test("location_required resends the same request once after done and Stop cancels the resend", async t => {
+  const client = new ApiClient({ baseUrl: "http://gateway.test" });
+  client.setSession({ accountId: "u", email: "u@example.test", accessToken: "tok", refreshToken: "ref" });
+  const location = { latitude: 10.123456789, longitude: 106.123456789 };
+  const body = { message: "Có chỗ nào để ngồi học?", history: [] };
+  const calls = [];
+  const events = [];
+  let repeat = false;
+  let signalLocation;
+  let fix;
+  Object.defineProperty(navigator, "geolocation", {
+    configurable: true,
+    value: { getCurrentPosition: (success, fail) => { fix = { success, fail }; signalLocation(); } },
+  });
+  t.after(() => { delete navigator.geolocation; });
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    const data = JSON.parse(options.body);
+    calls.push(data);
+    assert.equal(url, "http://gateway.test/api/chatbot/messages");
+    const frame = repeat || (!data.location && !data.locationDenied)
+      ? "event: location_required\ndata: {}\n\n"
+      : `event: places\ndata: ${JSON.stringify({ places: [place] })}\n\n`;
+    return new Response(frame + `event: done\ndata: ${JSON.stringify({ usage })}\n\n`, {
+      headers: { "Content-Type": "text/event-stream" },
+    });
+  });
+  const start = controller => {
+    const locating = new Promise(resolve => { signalLocation = resolve; });
+    const turn = streamChatbot(body, event => events.push(event), controller.signal, client);
+    return { locating, turn };
+  };
+
+  const first = start(new AbortController());
+  await first.locating;
+  assert.deepEqual(events, [{ type: "location_required" }]);
+  fix.success({ coords: location });
+  await first.turn;
+  assert.deepEqual(calls.splice(0), [body, { ...body, location }]);
+  assert.deepEqual(events.splice(0).map(event => event.type), ["location_required", "places", "done"]);
+
+  repeat = true;
+  const denied = start(new AbortController());
+  await denied.locating;
+  fix.fail({ code: 1 });
+  await assert.rejects(denied.turn, /requested location again/);
+  assert.deepEqual(calls.splice(0), [body, { ...body, locationDenied: true }]);
+  assert.deepEqual(events.splice(0), [{ type: "location_required" }, { type: "location_failed", issue: "denied" }]);
+
+  const controller = new AbortController();
+  const stopped = start(controller);
+  await stopped.locating;
+  controller.abort();
+  fix.success({ coords: location });
+  await assert.rejects(stopped.turn, { name: "AbortError" });
+  assert.deepEqual(calls, [body]);
 });
 
 test("nearby place cards preserve distance and format it for both locales", () => {

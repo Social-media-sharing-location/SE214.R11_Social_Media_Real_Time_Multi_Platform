@@ -10,7 +10,7 @@
   overflow-wrap: anywhere;
 }
 
-.header, .composeRow, .failure {
+.header, .composeRow {
   display: flex;
   align-items: center;
   gap: 0.65rem;
@@ -133,6 +133,9 @@
 .markdown a, .table a { color: var(--accent-ink); text-decoration: underline; }
 
 .progress, .notice { margin: 0; color: var(--text-sub); font-size: 0.85rem; }
+/* The button sits under its message, so a long message never squeezes it into several lines. */
+.failure { display: flex; flex-direction: column; align-items: flex-start; gap: 0.5rem; }
+.failure .secondary { min-height: 44px; white-space: nowrap; }
 .progress { display: flex; align-items: center; gap: 0.45rem; min-height: 30px; }
 .progress span {
   width: 0.5rem;
@@ -146,9 +149,7 @@
 
 .place { flex-direction: column; gap: 0.25rem; text-decoration: none; }
 .place strong { display: flex; justify-content: space-between; align-items: start; gap: 0.35rem; }
-.meta, .aspects { color: var(--text-sub); font-size: 0.78rem; }
-.aspects { display: flex; flex-wrap: wrap; gap: 0.28rem; }
-.aspects span { padding: 0.1rem 0.4rem; border-radius: 999px; background: var(--surface-subtle); }
+.meta { color: var(--text-sub); font-size: 0.78rem; }
 
 /* Intrinsic table width stays inside the keyboard-scrollable comparison region. */
 .tableScroll {
@@ -174,25 +175,6 @@
 .table th, .table td { min-width: 7.7rem; padding: 0.45rem 0.75rem; border-top: 1px solid var(--border-subtle); text-align: start; vertical-align: top; }
 .table th:last-child, .table td:last-child { padding-inline-end: 1.25rem; }
 .table thead { background: var(--surface-subtle); }
-
-.itinerary {
-  display: grid;
-  gap: 0.75rem;
-  min-width: 0;
-  padding: 0.75rem;
-  border: 1px solid var(--border-subtle);
-  border-radius: 0.7rem;
-  font-size: 0.875rem;
-}
-.routeOptions, .itineraryFooter { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
-.routeOptions button { flex: 1 1 10rem; min-width: 0; }
-.routeOptions button[aria-pressed="true"] { border-color: var(--border-accent); background: var(--accent-soft); color: var(--accent-ink); }
-.itineraryStops { list-style: decimal; margin: 0; padding-inline-start: 1.45rem; }
-.itineraryStops li + li { margin-block-start: 0.45rem; }
-.itineraryStops li::marker { color: var(--accent-ink); font-weight: 700; }
-.itineraryStops strong, .itineraryStops span { display: block; }
-.itineraryStops a { color: var(--accent-ink); text-decoration: underline; }
-.itineraryFooter { justify-content: space-between; border-top: 1px solid var(--border-subtle); padding-block-start: 0.65rem; }
 
 .composer { border-top: 1px solid var(--border-subtle); }
 .composeRow { align-items: end; }

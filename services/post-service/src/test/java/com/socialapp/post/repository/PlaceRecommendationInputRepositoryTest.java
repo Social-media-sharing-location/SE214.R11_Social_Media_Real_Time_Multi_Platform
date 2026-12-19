@@ -25,11 +25,9 @@ class PlaceRecommendationInputRepositoryTest {
                 "jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=PostgreSQL;DB_CLOSE_DELAY=-1", "sa", ""));
         jdbc.execute("create schema REC_INPUT");
         jdbc.execute("create table REC_INPUT.categories (id varchar primary key, name varchar)");
-        jdbc.execute("create table REC_INPUT.areas (id varchar primary key, name varchar)");
         jdbc.execute("create table REC_INPUT.places (id varchar primary key, name varchar, primary_category_id varchar,"
                 + " record_status varchar, business_status varchar, merged_into_place_id varchar,"
-                + " latitude double precision, longitude double precision, price_level varchar, area_id varchar,"
-                + " address varchar, capacity int, wheelchair_accessible boolean, max_spend_per_person int)");
+                + " latitude double precision, longitude double precision)");
         jdbc.execute("create table REC_INPUT.place_rating_summary (place_id varchar, rating numeric, review_count int)");
         jdbc.execute("create table REC_INPUT.posts (id varchar primary key, place_id varchar, post_type varchar,"
                 + " publish_status varchar, author_id varchar, privacy varchar, content varchar,"
@@ -44,7 +42,7 @@ class PlaceRecommendationInputRepositoryTest {
     }
 
     private void place(String id, String record, String business, String mergedInto) {
-        jdbc.update("insert into REC_INPUT.places values (?, ?, 'cafe', ?, ?, ?, 10, 106, 'MID', null, null, null, null, null)",
+        jdbc.update("insert into REC_INPUT.places values (?, ?, 'cafe', ?, ?, ?, 10, 106)",
                 id, id, record, business, mergedInto);
     }
 
@@ -79,9 +77,6 @@ class PlaceRecommendationInputRepositoryTest {
     void publishedInputRedactsFriendsAuthorsAndUsesLiveOfficialWeightedScore() {
         place("a", "ACTIVE", "ACTIVE", null);
         jdbc.update("insert into REC_INPUT.place_rating_summary values ('a', 1, 99)");
-        jdbc.update("insert into REC_INPUT.areas values ('td', 'Thủ Đức')");
-        jdbc.update("update REC_INPUT.places set area_id='td', capacity=20, wheelchair_accessible=true,"
-                + " max_spend_per_person=70000 where id='a'");
         review("old", "public-author", "PUBLIC", "PUBLISHED", 2, 0);
         review("new", "public-author", "PUBLIC", "PUBLISHED", 4, 1);
         review("friends", "secret-author", "FRIENDS", "PUBLISHED", 5, 2);
@@ -89,10 +84,6 @@ class PlaceRecommendationInputRepositoryTest {
         jdbc.update("insert into REC_INPUT.community_ratings values ('new', 3), ('new', 5)");
 
         var result = repository.page("", 100).places().get(0);
-        assertThat(result.capacity()).isEqualTo(20);
-        assertThat(result.areaName()).isEqualTo("Thủ Đức");
-        assertThat(result.wheelchairAccessible()).isTrue();
-        assertThat(result.maxSpendPerPerson()).isEqualTo(70000);
         assertThat(result.reviewCount()).isEqualTo(2);
         // Community mean 4; weight is 1 + log2(3). The 5/5 FRIENDS review has weight 1.
         assertThat(result.rating()).isCloseTo(4.2789, within(0.0001));

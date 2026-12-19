@@ -3,10 +3,10 @@
 import re
 from collections import Counter
 
-from app.safety.guardrails import is_vietnamese
+from app.facts import TurnFacts
+from app.safety.language import is_vietnamese
 from app.safety.links import clean_label
 from app.safety.text import fold
-from app.tools.base import ToolResult
 
 _VI_REVIEW = r"(?:bai )?(?:review|danh gia|nhan xet)"
 _VI_REVIEW_SUBJECT = rf"{_VI_REVIEW}(?: (?:nay|do|kia))?"
@@ -53,12 +53,14 @@ def redact_attribution(text: str) -> str:
     return text
 
 
-def review_attribution(raw_question: str, results: list[ToolResult]) -> str | None:
+def review_attribution(raw_question: str, results: list[TurnFacts]) -> str | None:
     question = _normalize_review_text(raw_question)
     if not _AUTHOR_QUESTION.search(question):
         return None
     # BR-09: attribute only a uniquely identified review, and only from the visible author projection.
     reviews = {review.review_id: review for result in results for review in result.reviews}
+    if not reviews and any(result.own_reviews is not None for result in results):
+        return None
     question_words = Counter(question.split())
     matches = []
     for review in reviews.values():

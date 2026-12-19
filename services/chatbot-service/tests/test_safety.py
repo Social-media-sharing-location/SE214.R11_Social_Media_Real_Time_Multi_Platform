@@ -6,10 +6,12 @@ import unicodedata
 
 import pytest
 
+from app.facts import PlaceFacts
 from app.llm.fake import FakeChat
+from app.safety.links import clean_links
 from app.safety.numbers import verify_numbers
 from app.safety.output_filters import GroundedNumbers, Output, PlaceMentions
-from app.tools.base import PlaceFacts, ToolResult
+from app.tools.base import ToolResult
 from tests import conftest
 from tests.helpers import answer, final_text, tool, turn
 
@@ -286,7 +288,7 @@ def test_wrong_comparison_numbers_are_replaced_with_per_place_api_facts(app_clie
     assert table[0]["attributes"] == [
         {"attributeId": "quiet-space", "name": "Không gian yên tĩnh", "averageScore": 4.7}
     ]
-    assert table[0]["aspects"] == [{"label": "Không gian", "praiseCount": 3, "complaintCount": 1}]
+    assert "aspects" not in table[0]
     assert all(not call.url.path.endswith("/posts") for call in services.calls)
     output = final_text(events)
     assert "[Mây](/places/cafe-a) · 4,3 sao, 12 lượt đánh giá" in output
@@ -484,3 +486,17 @@ def test_swapped_place_numbers_fall_back_to_grounded_answer_through_sse(app_clie
     assert "[Mây](/places/a) · 4,5 sao, 10 lượt đánh giá" in output
     assert "[Lá](/places/b) · 4 sao, 20 lượt đánh giá" in output
     assert "được" not in output and " có " not in output
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Quán ở 57A Tú Xương, Quận 3, TP.HCM.", "Quán ở 57A Tú Xương, Quận 3, TP.HCM."),
+        ("Tp.HCM, gần chợ", "Tp.HCM, gần chợ"),
+        ("Xem tp.hcm.example.com nhé", "Xem  nhé"),
+        ("Xem tp.hcm/khuyen-mai nhé", "Xem  nhé"),
+        ("Xem example.com nhé", "Xem  nhé"),
+    ],
+)
+def test_city_abbreviation_is_not_a_link_but_domains_still_are(text, expected):
+    assert clean_links(text, set()) == expected

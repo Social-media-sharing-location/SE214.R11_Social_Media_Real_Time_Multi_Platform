@@ -1,6 +1,7 @@
 """LLM · provider HTTP transport · turn remote failures into safe retry metadata."""
 
 import json
+import re
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
@@ -45,16 +46,26 @@ async def request_json(
     return data
 
 
+# Gemini's QuotaFailure may use GenerateRequestsPerDayPerProjectPerModel or a daily quota metric.
+_DAILY_QUOTA = re.compile(r"per[\s_-]*day|daily|per[\s_-]*24[\s_-]*hour", re.IGNORECASE)
+
+
 def _check_status(response: httpx.Response) -> None:
     status = response.status_code
     if not response.is_success:
         transient = status in {408, 429} or 500 <= status < 600
+        daily_quota = (
+            status == 429
+            and response.request.url.host == "generativelanguage.googleapis.com"
+            and bool(_DAILY_QUOTA.search(response.text))
+        )
         retry_after = response.headers.get("Retry-After")
         raise ProviderError(
             transient=transient,
             status_code=status,
             retry_after=_retry_after(retry_after) if transient and retry_after is not None else None,
             timed_out=status in {408, 504},
+            daily_quota=daily_quota,
         )
 
 
@@ -63,6 +74,8 @@ async def stream_json(
 ) -> AsyncIterator[dict[str, Any]]:
     try:
         async with http.stream("POST", url, headers=headers, json=body) as response:
+            if response.status_code == 429:
+                await response.aread()
             _check_status(response)
             lines = []
             async for line in response.aiter_lines():

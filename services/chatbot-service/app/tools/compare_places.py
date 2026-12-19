@@ -23,7 +23,8 @@ class CompareArguments(Arguments):
 class ComparePlaces(Command[CompareArguments]):
     name = "compare_places"
     description = "Compare two to four distinct place IDs using official rating, review counts and attribute scores."
-    status = "Đang so sánh các quán..."
+    status = ("Đang so sánh các quán...", "Comparing places...")
+    guidance = "Dùng khi cần so sánh các quán cụ thể. Ví dụ: So sánh Mây với Lá; Which is quieter, Mây or Lá?"
     arguments = CompareArguments
 
     def __init__(self, details: PlaceDetails) -> None:

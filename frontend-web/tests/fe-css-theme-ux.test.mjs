@@ -59,8 +59,7 @@ test("#238 CSS cascade, icons, overlays, mobile layout & off-palette cleanup", (
   assert.doesNotMatch(buttonTsx, /secondary:[\s\S]*backdrop-blur/);
 });
 
-test("#239 & #231 ForYou, Assistant, Layout FOUC script, and Route localization", () => {
-  const forYouCss = read("../src/components/for-you/for-you.module.css");
+test("#239 & #231 Assistant, Layout FOUC script, and Route localization", () => {
   const assistantCss = read("../src/components/assistant/assistant.module.css");
   const layoutTsx = read("../src/app/layout.tsx");
   const notFoundTsx = read("../src/app/not-found.tsx");
@@ -70,10 +69,9 @@ test("#239 & #231 ForYou, Assistant, Layout FOUC script, and Route localization"
   const resetTsx = read("../src/components/password-reset-dialog.tsx");
   const discoveryTsx = read("../src/components/place-discovery.tsx");
 
-  // For You: link color, 1fr <640px, UndoToast z-index 45 & bottom above mobile nav
-  assert.match(forYouCss, /\.placeLink\s*\{[^}]*color:\s*var\(--text-main\)/s);
-  assert.match(forYouCss, /\.grid\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/s);
-  assert.match(forYouCss, /\.toast\s*\{[^}]*z-index:\s*45[^}]*calc\(4\.5rem \+ env\(safe-area-inset-bottom, 0px\)\)/s);
+  // The retry button stays under its message, on one line, with a 44 px touch target.
+  assert.match(assistantCss, /\.failure\s*\{[^}]*flex-direction:\s*column/s);
+  assert.match(assistantCss, /\.failure \.secondary\s*\{[^}]*min-height:\s*44px;[^}]*white-space:\s*nowrap/s);
 
   // Assistant: resize:none, single focus ring, send text var(--accent-fg), scrollable table padding
   assert.match(assistantCss, /\.composeRow\s+textarea\s*\{[^}]*resize:\s*none/s);
@@ -255,7 +253,6 @@ test("B-10: Assistant MessageList resets followAnswer and scrolls to bottom when
         if (name === "@/lib/chatbot-api") return { chatbotError: () => ({ key: "shell.loadFailed", retryable: false }) };
         if (name === "./answer-markdown") return { AnswerMarkdown: "div" };
         if (name === "./comparison-table") return { ComparisonTable: "div" };
-        if (name === "./itinerary-card") return { ItineraryCard: "div" };
         if (name === "./place-chips") return { PlaceChips: "div" };
         if (name === "./assistant.module.css") return {};
         return {};

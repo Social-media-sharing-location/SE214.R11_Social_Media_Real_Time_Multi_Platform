@@ -18,13 +18,13 @@ Flow:
     Bước 1: validate arguments / environment, log in the Admin account.
     Bước 2: register (or log in) the demo users.
     Bước 3: create each demo place through the real flow (user proposes -> Admin approves ->
-            Admin sets price level / area / outing facts); skip places that already exist.
+            Admin sets price level / area); skip places that already exist.
     Bước 4: post the demo reviews as their authors.
     Bước 5: create the friendships (request + accept).
     Bước 6: print a summary; exit code is non-zero when any item failed.
 
-AI analysis happens when each demo user opens "Gu của bạn" / "Khám phá" (or when Kafka events
-are consumed), so recommendations only appear after that.
+AI analysis happens when each demo user opens the feed, which loads the suggestion strip (or when
+Kafka events are consumed), so recommendations only appear after that.
 """
 import argparse
 from dataclasses import dataclass
@@ -134,15 +134,6 @@ REVIEWS = [
 
 # (sender, receiver) demo user keys; the local-only "an" account does not exist on production.
 FRIENDSHIPS = [("minh", "lan"), ("minh", "mai"), ("lan", "vy"), ("hung", "khoa"), ("vy", "mai")]
-
-# Verified venue facts per price level: (capacity, wheelchairAccessible, maxSpendPerPerson in VND).
-OUTING_FACTS = {
-    "BUDGET": (30, False, 80_000),
-    "MODERATE": (50, True, 200_000),
-    "UPSCALE": (80, True, 500_000),
-    "LUXURY": (120, True, 1_500_000),
-}
-
 
 class SeedError(Exception):
     """One seed item failed; the run records it and moves on to the next item."""
@@ -309,14 +300,6 @@ def find_place(api, name):
     return next((item for item in items if item.get("name") == name), None)
 
 
-def put_outing_facts(api, admin_token, place, place_id):
-    """Full-replace PUT, so repeating it is harmless."""
-    capacity, wheelchair, max_spend = OUTING_FACTS[place.price_level]
-    path = f"/api/places/{place_id}/outing-facts"
-    api.expect(api.call("PUT", path, admin_token, {
-        "capacity": capacity, "wheelchairAccessible": wheelchair, "maxSpendPerPerson": max_spend}), path)
-
-
 def patch_price_area(api, admin_token, place, place_id):
     path = f"/api/places/{place_id}"
     api.expect(api.call("PATCH", path, admin_token, {
@@ -326,9 +309,6 @@ def patch_price_area(api, admin_token, place, place_id):
 def ensure_place(api, admin_token, proposer_token, place):
     existing = find_place(api, place.name)
     if existing:
-        # Outing facts cannot be read back from the public API, so a place with price/area may still lack
-        # them (an earlier run died between the two calls). The PUT is an idempotent full replace: always re-send.
-        put_outing_facts(api, admin_token, place, existing["id"])
         if existing.get("priceLevel") is None or existing.get("area") is None:
             patch_price_area(api, admin_token, place, existing["id"])
         return EXISTED, existing["id"]
@@ -348,8 +328,6 @@ def ensure_place(api, admin_token, proposer_token, place):
         "decision": "APPROVE",
         "location": {"address": address, "latitude": place.latitude, "longitude": place.longitude},
     }, idempotency_header()), path).data["placeId"]
-    # Facts first, price/area last: if this run dies in between, the next run still sees price/area missing.
-    put_outing_facts(api, admin_token, place, place_id)
     patch_price_area(api, admin_token, place, place_id)
     return CREATED, place_id
 
@@ -502,7 +480,7 @@ def main(argv=None, env=None, transport=http_transport, sleep=time.sleep):
     # Bước 6: summary.
     print("Bước 6: summary")
     print(summary.render())
-    print("AI analysis runs when each demo user opens the recommendation pages (or on Kafka events).")
+    print("AI analysis runs when each demo user opens the feed (or on Kafka events).")
     return 1 if summary.failed else 0
 
 

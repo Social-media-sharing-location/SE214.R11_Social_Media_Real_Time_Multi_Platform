@@ -10,7 +10,6 @@ public final class KafkaTopics {
     public static final String POST_CREATED = "post-created-events";
     public static final String POST_DISCARDED = "post-discarded-events";
     public static final String PLACE_MODERATION = "place-moderation-events";
-    public static final String OUTING = "outing-events";
     public static final String PLACE_RECOMMENDATION = "place-recommendation-events";
     public static final String FANPAGE_PLACE_VERIFIED = "fanpage-place-verified-events";
     public static final String COMMENT_CREATED = "comment-created-events";

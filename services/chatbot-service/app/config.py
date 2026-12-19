@@ -16,12 +16,7 @@ class Settings(BaseSettings):
     eureka_uri: str = "http://localhost:8761/eureka/"
     eureka_instance_host: str = ""
     post_service_url: str = ""
-    recommendation_service_url: str = ""
     user_service_url: str = ""
-    # Seconds to wait for a recommendation-service response. That service may spend up to its own
-    # ai_request_budget_seconds (15 s) analysing reviews on a first visit, then ranks; 20 s leaves room for both,
-    # so the agent no longer reports "chưa sẵn sàng" while the answer is still on its way.
-    recommendation_read_timeout: float = Field(default=20.0, gt=0)
 
     redis_host: str = "localhost"
     redis_port: int = 6381
@@ -33,9 +28,14 @@ class Settings(BaseSettings):
 
     gemini_api_key: SecretStr = SecretStr("")
     gemini_chat_model: str = "gemini-3.5-flash-lite"
+    gemini_fallback_model: str = "gemini-3.1-flash-lite"
     openai_api_key: SecretStr = SecretStr("")
     openai_chat_model: str = "gpt-4.1-mini"
     # USD per million prompt/completion tokens. Override for deployments using another model.
     chatbot_model_prices: dict[str, tuple[Price, Price]] = Field(
-        default_factory=lambda: {"gemini-3.5-flash-lite": (0.30, 2.50), "gpt-4.1-mini": (0.40, 1.60)}
+        default_factory=lambda: {
+            "gemini-3.5-flash-lite": (0.30, 2.50),
+            "gemini-3.1-flash-lite": (0.25, 1.50),
+            "gpt-4.1-mini": (0.40, 1.60),
+        }
     )

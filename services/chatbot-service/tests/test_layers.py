@@ -7,15 +7,17 @@ from pathlib import Path
 
 APP_DIR = Path(__file__).resolve().parents[1] / "app"
 LAYERS = {
-    "asgi": 5,
-    "main": 5,
-    "chat": 4,
-    "agent": 3,
-    "tools": 2,
+    "asgi": 6,
+    "main": 6,
+    "chat": 5,
+    "agent": 4,
+    "tools": 3,
     "safety": 2,
     "quota": 2,
     "llm": 1,
     "clients": 1,
+    "facts": 1,
+    "intents": 0,
     "config": 0,
     "errors": 0,
     "identity": 0,

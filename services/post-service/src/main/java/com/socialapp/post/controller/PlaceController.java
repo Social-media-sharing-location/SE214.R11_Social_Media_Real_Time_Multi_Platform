@@ -4,7 +4,6 @@ import com.socialapp.common.dto.ApiResponse;
 import com.socialapp.common.dto.PageResponse;
 import com.socialapp.common.exception.BadRequestException;
 import com.socialapp.post.dto.PlaceAttributesResponse;
-import com.socialapp.post.dto.OutingVenueFacts;
 import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.PutMapping;
 import com.socialapp.post.dto.PlaceResponse;
@@ -145,12 +144,6 @@ public class PlaceController {
         if ("true".equalsIgnoreCase(raw)) return true;
         if ("false".equalsIgnoreCase(raw)) return false;
         throw new BadRequestException("Invalid " + name);
-    }
-
-    @PutMapping("/{id}/outing-facts")
-    public ApiResponse<OutingVenueFacts> replaceOutingFacts(@PathVariable String id,
-                                                             @Valid @RequestBody OutingVenueFacts facts) {
-        return ApiResponse.success(places.replaceOutingFacts(id, facts));
     }
 
     @PatchMapping("/{id}")

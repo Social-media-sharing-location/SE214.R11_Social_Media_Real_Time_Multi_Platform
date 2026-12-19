@@ -1,9 +1,16 @@
-"""Shared · service discovery · register at startup and resolve app service URLs on demand."""
+"""Service discovery.
+
+Bước 1: Warm the unfixed services in the background.
+Bước 2: Serve the last good address and refresh it ahead of expiry.
+Bước 3: Cancel refresh before closing the HTTP client.
+"""
 
 import asyncio
+import logging
 import random
 import socket
 import time
+from contextlib import suppress
 from urllib.parse import urlsplit
 
 import httpx
@@ -11,22 +18,59 @@ import py_eureka_client.eureka_client as eureka_client
 
 from app.config import Settings
 
+log = logging.getLogger(__name__)
+_CACHE_SECONDS = 30.0
+_REFRESH_SECONDS = 20.0
+
 
 class ServiceDirectory:
     def __init__(self, settings: Settings, http: httpx.AsyncClient) -> None:
         self._uri = settings.eureka_uri.rstrip("/")
+        self._enabled = settings.eureka_enabled
         self._http = http
         self._cache: dict[str, tuple[float, str]] = {}
+        self._worker: asyncio.Task[None] | None = None
+
+    def start(self, services: dict[str, str]) -> None:
+        names = {name for name, fixed_url in services.items() if not fixed_url}
+        if self._enabled and names:
+            self._worker = asyncio.create_task(self._refresh_loop(names))
+
+    async def stop(self) -> None:
+        if self._worker is not None:
+            self._worker.cancel()
+            with suppress(asyncio.CancelledError):
+                await self._worker
+
+    async def _refresh_loop(self, names: set[str]) -> None:
+        while True:
+            await self._refresh(names)
+            await asyncio.sleep(_REFRESH_SECONDS)
+
+    async def _refresh(self, names: set[str]) -> None:
+        await asyncio.gather(*(self._try_refresh(name) for name in names | self._cache.keys()))
+
+    async def _try_refresh(self, name: str) -> None:
+        try:
+            await self._lookup(name)
+        except Exception as error:
+            log.warning("Eureka refresh failed: %s", type(error).__name__)
 
     async def resolve(self, name: str, fixed_url: str) -> str:
         if fixed_url:
             return fixed_url.rstrip("/")
         cached = self._cache.get(name)
-        if cached and time.monotonic() - cached[0] < 30:
+        # A failed refresh must never put discovery on the request path again.
+        if cached and (self._enabled or time.monotonic() - cached[0] < _CACHE_SECONDS):
             return cached[1]
+        return await self._lookup(name)
+
+    async def _lookup(self, name: str) -> str:
         response = await self._http.get(f"{self._uri}/apps/{name}", headers={"Accept": "application/json"})
         response.raise_for_status()
         instances = response.json()["application"]["instance"]
+        if isinstance(instances, dict):
+            instances = [instances]
         available = [entry for entry in instances if entry.get("status") == "UP"]
         if not available:
             raise LookupError("No active service instance")

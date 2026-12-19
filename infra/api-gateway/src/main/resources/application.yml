@@ -89,18 +89,6 @@ spring:
                 redis-rate-limiter.replenishRate: ${RATE_LIMIT_REPLENISH:120}
                 redis-rate-limiter.burstCapacity: ${RATE_LIMIT_BURST:250}
                 key-resolver: "#{@userOrIpKeyResolver}"
-        # SE214-99: Admin sets verified group-outing facts (capacity, wheelchair, max spend); post-service checks the role.
-        - id: place-outing-facts
-          uri: lb://POST-SERVICE
-          predicates:
-            - Path=/api/places/{id}/outing-facts
-            - Method=PUT
-          filters:
-            - name: RequestRateLimiter
-              args:
-                redis-rate-limiter.replenishRate: ${RATE_LIMIT_REPLENISH:120}
-                redis-rate-limiter.burstCapacity: ${RATE_LIMIT_BURST:250}
-                key-resolver: "#{@userOrIpKeyResolver}"
         - id: place-lifecycle
           uri: lb://POST-SERVICE
           predicates:

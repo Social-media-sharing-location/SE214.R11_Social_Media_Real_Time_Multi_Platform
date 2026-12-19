@@ -10,7 +10,6 @@ import com.socialapp.post.client.FanpageAmenitiesClient;
 import com.socialapp.post.dto.AreaResponse;
 import com.socialapp.post.dto.PlaceAttributesResponse;
 import com.socialapp.post.dto.PlacePriceLevel;
-import com.socialapp.post.dto.OutingVenueFacts;
 import com.socialapp.post.dto.PlaceResponse;
 import com.socialapp.post.dto.PlacePatchRequest;
 import com.socialapp.post.repository.PlaceReadRepository;
@@ -225,13 +224,6 @@ public class PlaceQueryService {
 
     private static final int MAX_KEYWORDS = 10;
     private static final Pattern WHITESPACE = Pattern.compile("[\\s\\p{Z}]+", Pattern.UNICODE_CHARACTER_CLASS);
-
-    @Transactional
-    public OutingVenueFacts replaceOutingFacts(String id, OutingVenueFacts facts) {
-        if (!CurrentUserContext.hasAdminRole()) throw new ForbiddenException("Admin role required");
-        places.replaceOutingFacts(id, facts);
-        return facts;
-    }
 
     @Transactional
     public PlaceResponse updatePlace(String id, PlacePatchRequest patch) {

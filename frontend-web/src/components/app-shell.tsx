@@ -7,7 +7,6 @@ import { Modal as AntModal } from "antd";
 import {
   BarChart3,
   Bot,
-  CalendarDays,
   ChevronDown,
   ChevronRight,
   Compass,
@@ -15,7 +14,6 @@ import {
   Globe,
   Loader2,
   Mail,
-  Sparkles,
   Users,
   Bell,
   Settings,
@@ -123,10 +121,7 @@ const KNOWN_APP_SECTIONS = new Set([
   "pages",
   "proposals",
   "admin",
-  "for-you",
-  "outings",
   "assistant",
-  "taste",
   "media",
 ]);
 
@@ -156,7 +151,6 @@ function detailRoute(path: string) {
     section === "post" ||
     section === "profile" ||
     (section === "places" && !!segment) ||
-    (section === "outings" && !!segment) ||
     (section === "pages" && !!segment) ||
     (section === "messages" && !!segment)
   );
@@ -165,8 +159,6 @@ function detailRoute(path: string) {
 const socialDestinations: readonly (readonly [string, CopyKey, typeof Compass])[] = [
   ["", "nav.feed", Compass],
   ["places", "nav.places", MapPin],
-  ["for-you", "nav.forYou", Sparkles],
-  ["outings", "nav.outings", CalendarDays],
   ["assistant", "nav.assistant", Bot],
   ["friends", "nav.friends", Users],
   ["pages", "nav.pages", Store],
@@ -465,7 +457,6 @@ export function AppShell({ children }: { children: ReactNode }) {
       return returnSource && !returnSource.startsWith("/pages/")
         ? returnSource
         : "/pages";
-    if (section === "outings" && pathname !== "/outings") return "/outings";
     return null;
   })();
 
@@ -486,10 +477,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       {
         messages: t("messages.title"),
         friends: t("friends.title"),
-        outings: t("nav.outings"),
-        "for-you": t("nav.forYou"),
         assistant: t("nav.assistant"),
-        taste: t("taste.title"),
         notifications: t("notifications.title"),
         settings: t("settings.title"),
         profile: isEditProfile
@@ -1399,7 +1387,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             </div>
           )}
 
-          {!isFeedRoute && !isRestrictedAdminRoute && section !== "for-you" && section !== "assistant" && section !== "outings" && (
+          {!isFeedRoute && !isRestrictedAdminRoute && section !== "assistant" && (
             <div className="flex items-center justify-between gap-3 flex-wrap">
               <div className="flex items-center gap-3 min-w-0">
                 {backHref && (
@@ -1561,8 +1549,6 @@ export function AppShell({ children }: { children: ReactNode }) {
             </div>
             {(
               [
-                ["for-you", "nav.forYou", Sparkles, 0],
-                ["outings", "nav.outings", CalendarDays, 0],
                 ["assistant", "nav.assistant", Bot, 0],
                 ["friends", "nav.friends", Users, requests.length],
                 ["notifications", "nav.notifications", Bell, unreadNotifications],

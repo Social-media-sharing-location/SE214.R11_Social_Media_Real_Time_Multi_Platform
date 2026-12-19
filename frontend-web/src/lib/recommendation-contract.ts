@@ -1,4 +1,3 @@
-export type Intent = "study" | "date" | "quick" | "chill";
 export type Tier = "strong" | "match";
 
 export type PlaceSummary = {
@@ -48,8 +47,6 @@ export type RecommendationResult = {
 };
 
 export type LearnedModel = { samples: number; trainedAt: string };
-
-export type FeedbackContext = Pick<RecommendationResult, "modelVersion" | "requestId"> & { position: number };
 
 export type RecommendationEvent = {
   placeId: string;

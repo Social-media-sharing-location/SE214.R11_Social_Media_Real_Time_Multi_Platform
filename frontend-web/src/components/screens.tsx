@@ -62,7 +62,7 @@ import {
 } from "@/lib/profile-contract";
 import { assetUrl } from "@/lib/adapters";
 import { orderSavedPosts } from "@/lib/saved-contract";
-import { getSavedPlaces, setSavedPlace } from "@/lib/recommendation-api";
+import { getSavedPlaces, removeSavedPlace } from "@/lib/recommendation-api";
 import type { PlaceSummary } from "@/lib/recommendation-contract";
 import { DEFAULT_LOCALE, normalizeLocale, resolveLocaleTools, translate, type CopyKey, type Locale } from "@/lib/i18n";
 import { sanitizeUiError } from "@/lib/ui-error";
@@ -2118,18 +2118,9 @@ export function ProfileScreen({ name = "" }: { name?: string }) {
                           className="bento-shell"
                         >
                           <div className="bento-core p-4 sm:p-5 space-y-3">
-                            <div className="flex items-center justify-between gap-2">
-                              <h2 className="m-0 text-sm font-bold" style={{ color: "var(--text-main)" }}>
-                                {t("forYou.savedTitle")} ({savedPlaces.length})
-                              </h2>
-                              <Link
-                                href="/for-you"
-                                className="text-xs font-semibold no-underline"
-                                style={{ color: "var(--accent-ink)" }}
-                              >
-                                {t("nav.forYou")} →
-                              </Link>
-                            </div>
+                            <h2 className="m-0 text-sm font-bold" style={{ color: "var(--text-main)" }}>
+                              {t("forYou.savedTitle")} ({savedPlaces.length})
+                            </h2>
                             <ul className="m-0 p-0 list-none grid gap-2 sm:grid-cols-2">
                               {savedPlaces.map((placeItem) => (
                                 <li
@@ -2155,7 +2146,7 @@ export function ProfileScreen({ name = "" }: { name?: string }) {
                                       {placeItem.rating != null ? ` · ★ ${placeItem.rating.toFixed(1)}` : ""}
                                     </div>
                                   </Link>
-                                  {typeof setSavedPlace === "function" && (
+                                  {typeof removeSavedPlace === "function" && (
                                     <Button
                                       type="button"
                                       size="sm"
@@ -2168,7 +2159,7 @@ export function ProfileScreen({ name = "" }: { name?: string }) {
                                         setSavedPlaces((curr) =>
                                           curr.filter((item) => item.placeId !== removed.placeId),
                                         );
-                                        void setSavedPlace(removed.placeId, false).catch(() => {
+                                        void removeSavedPlace(removed.placeId).catch(() => {
                                           setSavedPlaces((curr) =>
                                             curr.some((item) => item.placeId === removed.placeId)
                                               ? curr

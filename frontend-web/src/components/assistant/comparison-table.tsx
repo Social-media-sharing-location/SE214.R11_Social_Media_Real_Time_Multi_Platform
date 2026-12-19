@@ -21,7 +21,6 @@ export function ComparisonTable({ places, t, numbers }: {
       key: `attribute-${id}`, label,
       values: places.map(place => format(place.attributes.find(item => item.attributeId === id)?.averageScore)),
     })),
-    { key: "aspects", label: t("assistant.aspects"), values: places.map(place => place.aspects.map(item => item.label).join(", ") || "—") },
   ];
 
   return <div className={styles.tableScroll} tabIndex={0} role="region" aria-label={t("assistant.comparison")}>

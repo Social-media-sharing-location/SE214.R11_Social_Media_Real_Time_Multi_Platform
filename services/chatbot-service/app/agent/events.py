@@ -6,5 +6,5 @@ from typing import Any, Literal
 
 @dataclass(frozen=True)
 class ProgressEvent:
-    name: Literal["status", "places", "comparison", "itinerary"]
+    name: Literal["status", "places", "comparison", "location_required"]
     data: dict[str, Any]

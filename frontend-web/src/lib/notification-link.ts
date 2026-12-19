@@ -59,7 +59,6 @@ export function notificationHref(
     const peer = conversationPeer || item.actorId;
     return peer ? `/messages/${encodeURIComponent(peer)}` : "/messages";
   }
-  if (item.targetType === "OUTING") return id ? `/outings/${id}` : "/outings";
   if (item.targetType === "COMMENT") {
     const parentPostId = item.postId ? encodeURIComponent(item.postId) : "";
     return parentPostId ? `/post/${parentPostId}` : "/notifications";

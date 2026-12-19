@@ -6,7 +6,10 @@ from app.clients.http import ServiceReader
 from app.clients.models import (
     Area,
     Attribute,
+    AuthorPost,
+    AuthorPosts,
     CatalogPlace,
+    Identifier,
     Place,
     PlaceAttributes,
     PlacePage,
@@ -36,8 +39,18 @@ class PostService:
         return parse(PlacePage, payload).content
 
     async def place(self, caller: str, place_id: str) -> Place | None:
+        row = await self.catalog_place(caller, place_id)
+        return row.visible_place() if row is not None else None
+
+    async def catalog_place(self, caller: str, place_id: str) -> CatalogPlace | None:
         data = await self._reader.get(f"/api/places/{place_id}", caller)
-        return parse(CatalogPlace, data).visible_place() if data is not None else None
+        return parse(CatalogPlace, data) if data is not None else None
+
+    async def author_posts(self, caller: str, *, page: int, size: int) -> list[AuthorPost]:
+        # BR-09 / NFR-10: the same authenticated caller supplies both the path and the identity header.
+        author_id = parse(Identifier, caller)
+        data = await self._reader.get(f"/api/posts/author/{author_id}", caller, page=page, size=size)
+        return parse(AuthorPosts, data).content
 
     async def rating(self, caller: str, place_id: str) -> PlaceRating:
         return parse(PlaceRating, await self._reader.get(f"/api/places/{place_id}/rating", caller))

@@ -34,9 +34,6 @@ export function PlaceChips({ places, locale, t, numbers }: Pick<LocaleTools, "lo
             {place.rating === null ? t("assistant.noRating") : `${numbers.format(place.rating)} ★`}
             {" · "}{t("assistant.reviews", { count: numbers.format(place.reviewCount) })}
           </span>
-          {place.aspects.length > 0 && <span className={styles.aspects}>
-            {place.aspects.slice(0, 3).map(({ label }, index) => <span key={index}>{label}</span>)}
-          </span>}
         </Link>
       </li>;
     })}

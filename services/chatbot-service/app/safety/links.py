@@ -21,7 +21,8 @@ BARE_URL = re.compile(
     r"(?:[a-z][a-z0-9+.-]*://|(?:https?|javascript|data|vbscript|file|mailto|tel):)"
     r"(?:[^\s()<>\[\]]|\([^()\s<>]*\))+|"
     r"(?:\.{1,2}/|/+|www\.)[^\s),<>\[\]]+|"
-    r"(?:[\w-]+\.)+(?:xn--[\w-]+|[a-z]{2,63})\b[^\s),<>\[\]]*)",
+    # "TP.HCM" in an address has the shape of a domain. Skips it, but still matches "tp.hcm.example.com" and "tp.hcm/x".
+    r"(?!tp\.hcmc?(?![\w/-]|\.\w))(?:[\w-]+\.)+(?:xn--[\w-]+|[a-z]{2,63})\b[^\s),<>\[\]]*)",
     re.IGNORECASE,
 )
 # Matches "[Cafe](/places/cafe)" or "www.example.com". Skips "Cafe".

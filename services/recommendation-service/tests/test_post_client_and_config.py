@@ -162,14 +162,11 @@ def test_lifespan_wires_db_pool_and_gates_proactive_kafka_worker(
     make_engine_mock = Mock(return_value=fake_engine)
     proactive_worker_run = Mock()
     proactive_kafka_cls = Mock(return_value=Mock(run=proactive_worker_run))
-    outing_worker_run = Mock()
-    outing_worker_cls = Mock(return_value=Mock(run=outing_worker_run))
 
     monkeypatch.setattr(main.migrations, "upgrade_to_head", Mock())
     monkeypatch.setattr(main, "make_engine", make_engine_mock)
     monkeypatch.setattr(main, "make_session_factory", Mock(return_value=Mock()))
     monkeypatch.setattr(main, "ProactiveKafka", proactive_kafka_cls)
-    monkeypatch.setattr(main, "OutingNotificationWorker", outing_worker_cls)
 
     config = Settings(
         eureka_enabled=False,
@@ -182,8 +179,6 @@ def test_lifespan_wires_db_pool_and_gates_proactive_kafka_worker(
         assert client.get("/actuator/health").status_code == 200
 
     make_engine_mock.assert_called_once_with(config.database_url(), pool_size=2, max_overflow=0)
-    outing_worker_cls.assert_called_once()
-    outing_worker_run.assert_called_once()
     if proactive_enabled:
         proactive_kafka_cls.assert_called_once()
         proactive_worker_run.assert_called_once()

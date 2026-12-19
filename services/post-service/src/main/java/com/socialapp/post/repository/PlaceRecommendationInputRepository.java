@@ -36,11 +36,9 @@ public class PlaceRecommendationInputRepository {
         var places = jdbc.query("""
                 select p.id, p.name, p.primary_category_id, c.name category_name,
                        p.record_status, p.business_status, p.merged_into_place_id,
-                       r.rating, coalesce(r.review_count, 0) review_count, p.latitude, p.longitude, p.price_level,
-                       p.area_id, a.name area_name, p.address, p.capacity, p.wheelchair_accessible, p.max_spend_per_person
+                       r.rating, coalesce(r.review_count, 0) review_count, p.latitude, p.longitude
                 from %1$splaces p
                 join %1$scategories c on c.id = p.primary_category_id
-                left join %1$sareas a on a.id = p.area_id
                 left join %1$splace_rating_summary r on r.place_id = p.id
                 where p.id > :after and p.record_status = 'ACTIVE' and p.business_status = 'ACTIVE'
                   and p.merged_into_place_id is null
@@ -50,10 +48,7 @@ public class PlaceRecommendationInputRepository {
                         rs.getString("category_name"), rs.getString("record_status"), rs.getString("business_status"),
                         rs.getString("merged_into_place_id"), nullableDouble(rs, "rating"),
                         rs.getInt("review_count"), nullableDouble(rs, "latitude"),
-                        nullableDouble(rs, "longitude"), rs.getString("price_level"), rs.getString("area_id"),
-                        rs.getString("area_name"), rs.getString("address"), rs.getObject("capacity", Integer.class),
-                        rs.getObject("wheelchair_accessible", Boolean.class),
-                        rs.getObject("max_spend_per_person", Integer.class), new ArrayList<>()));
+                        nullableDouble(rs, "longitude"), new ArrayList<>()));
         var page = places.subList(0, Math.min(places.size(), limit));
         if (page.isEmpty()) return new PlaceRecommendationInput(List.of(), null);
         Map<String, List<Review>> reviews = new HashMap<>();
@@ -67,8 +62,7 @@ public class PlaceRecommendationInputRepository {
             return new Place(place.placeId(), place.name(), place.categoryId(), place.categoryName(),
                     place.recordStatus(), place.businessStatus(), place.mergedIntoPlaceId(),
                     official.rating(), official.reviewCount(), place.latitude(), place.longitude(),
-                    place.priceLevel(), place.areaId(), place.areaName(), place.address(), place.capacity(),
-                    place.wheelchairAccessible(), place.maxSpendPerPerson(), List.copyOf(place.reviews()));
+                    List.copyOf(place.reviews()));
         }).toList();
         return new PlaceRecommendationInput(result, places.size() > limit ? page.get(page.size() - 1).placeId() : null);
     }

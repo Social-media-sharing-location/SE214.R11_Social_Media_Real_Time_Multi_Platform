@@ -36,13 +36,6 @@ class PlaceInput(_Dto):
     review_count: int
     latitude: float | None = None
     longitude: float | None = None
-    price_level: str | None = None
-    area_id: str | None = None
-    area_name: str | None = None
-    address: str | None = None
-    capacity: int | None = None
-    wheelchair_accessible: bool | None = None
-    max_spend_per_person: int | None = None
     reviews: list[PlaceReview]
 
     def is_active(self) -> bool:

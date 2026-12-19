@@ -27,12 +27,6 @@ export type AdminPlacePatchInput = {
   areaId?: string | null;
 };
 
-export type AdminOutingFactsInput = {
-  capacity: number | null;
-  wheelchairAccessible: boolean | null;
-  maxSpendPerPerson: number | null;
-};
-
 export type AdminPlaceMergeInput = {
   targetPlaceId: string;
   reason: string;
@@ -236,13 +230,6 @@ export function createAdminDashboardApi(client: AdminRequestClient) {
     return requireParsed(parsePlacePage(raw), "PlacePage");
   }
 
-  async function getAdminPlace(placeId: string): Promise<PlaceDetail> {
-    const cleanId = placeId.trim();
-    if (!cleanId) throw new ApiError("Place ID is required.", 400);
-    const raw = await client.request<unknown>(`/api/places/${encodeURIComponent(cleanId)}`);
-    return requireParsed(parsePlaceDetail(raw), "PlaceDetail");
-  }
-
   async function listAdminAreas(): Promise<AdminAreaOption[]> {
     const raw = await client.request<unknown>("/api/areas");
     if (!Array.isArray(raw)) return [];
@@ -271,18 +258,6 @@ export function createAdminDashboardApi(client: AdminRequestClient) {
       body,
     });
     return requireParsed(parsePlaceDetail(raw), "PlaceDetail");
-  }
-
-  async function updateAdminPlaceOutingFacts(
-    placeId: string,
-    facts: AdminOutingFactsInput,
-  ): Promise<AdminOutingFactsInput> {
-    const cleanId = placeId.trim();
-    if (!cleanId) throw new ApiError("Place ID is required.", 400);
-    return client.request<AdminOutingFactsInput>(
-      `/api/places/${encodeURIComponent(cleanId)}/outing-facts`,
-      { method: "PUT", body: facts },
-    );
   }
 
   async function mergeAdminPlace(
@@ -343,10 +318,8 @@ export function createAdminDashboardApi(client: AdminRequestClient) {
     unbanAccount,
     fetchAdminQueueOverview,
     searchAdminPlaces,
-    getAdminPlace,
     listAdminAreas,
     patchAdminPlace,
-    updateAdminPlaceOutingFacts,
     mergeAdminPlace,
     relocateAdminPlace,
   };
@@ -363,10 +336,8 @@ export const {
   unbanAccount,
   fetchAdminQueueOverview,
   searchAdminPlaces,
-  getAdminPlace,
   listAdminAreas,
   patchAdminPlace,
-  updateAdminPlaceOutingFacts,
   mergeAdminPlace,
   relocateAdminPlace,
 } = defaultApi;

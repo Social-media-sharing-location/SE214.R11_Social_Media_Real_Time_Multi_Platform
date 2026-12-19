@@ -29,7 +29,6 @@ import {
 import { createIdempotencyKey } from "@/lib/place-post-contract";
 import {
   fetchAdminQueueOverview,
-  getAdminPlace,
   getModerationReport,
   listAdminAreas,
   listAdminAuditLogs,
@@ -39,11 +38,9 @@ import {
   relocateAdminPlace,
   resolveModerationReport,
   searchAdminPlaces,
-  updateAdminPlaceOutingFacts,
   banAccount,
   unbanAccount,
   type AdminAreaOption,
-  type AdminOutingFactsInput,
   type AdminPlacePatchInput,
   type AdminPlaceSummary,
   type AdminQueueOverview,
@@ -449,19 +446,6 @@ function AdminPaginationBar({
   );
 }
 
-const MAX_JAVA_INT = 2_147_483_647;
-
-function parseOptionalBoundedInt(raw: string, min: number): { ok: true; value: number | null } | { ok: false } {
-  const trimmed = raw.trim();
-  if (!trimmed) return { ok: true, value: null };
-  if (!/^\d+$/.test(trimmed)) return { ok: false };
-  const parsed = Number(trimmed);
-  if (!Number.isSafeInteger(parsed) || parsed < min || parsed > MAX_JAVA_INT) {
-    return { ok: false };
-  }
-  return { ok: true, value: parsed };
-}
-
 type EditablePlaceBusinessStatus = Exclude<PlaceBusinessStatus, "RELOCATED">;
 
 function toEditableBusinessStatus(status: PlaceBusinessStatus | undefined): EditablePlaceBusinessStatus {
@@ -488,15 +472,6 @@ function AdminPlacesLifecyclePanel({
   const [editPriceLevel, setEditPriceLevel] = useState<"" | PlacePriceLevel>("");
   const [editAreaId, setEditAreaId] = useState("");
 
-  const [factCapacity, setFactCapacity] = useState("");
-  const [factWheelchair, setFactWheelchair] = useState<"" | "true" | "false">("");
-  const [factMaxSpend, setFactMaxSpend] = useState("");
-  const [confirmFactsClear, setConfirmFactsClear] = useState<{
-    facts: AdminOutingFactsInput;
-    clearedFields: string[];
-    unhydrated: boolean;
-  } | null>(null);
-
   const [relocateAddress, setRelocateAddress] = useState("");
   const [relocateLat, setRelocateLat] = useState("");
   const [relocateLng, setRelocateLng] = useState("");
@@ -508,29 +483,13 @@ function AdminPlacesLifecyclePanel({
   const [busy, setBusy] = useState("");
   const [panelError, setPanelError] = useState("");
   const [panelNotice, setPanelNotice] = useState("");
-  const selectSeqRef = useRef(0);
-
-  function hydrateFactFields(facts: AdminPlaceSummary["outingFacts"]) {
-    setFactCapacity(facts?.capacity != null ? String(facts.capacity) : "");
-    setFactWheelchair(
-      facts?.wheelchairAccessible === true
-        ? "true"
-        : facts?.wheelchairAccessible === false
-          ? "false"
-          : "",
-    );
-    setFactMaxSpend(facts?.maxSpendPerPerson != null ? String(facts.maxSpendPerPerson) : "");
-    setConfirmFactsClear(null);
-  }
 
   function selectPlace(place: AdminPlaceSummary) {
-    const seq = ++selectSeqRef.current;
     setSelected(place);
     setEditName(place.name);
     setEditStatus(toEditableBusinessStatus(place.businessStatus));
     setEditPriceLevel(place.priceLevel ?? "");
     setEditAreaId(place.area?.id ?? "");
-    hydrateFactFields(place.outingFacts);
     setRelocateAddress(place.location.address ?? "");
     setRelocateLat(place.location.latitude != null ? String(place.location.latitude) : "");
     setRelocateLng(place.location.longitude != null ? String(place.location.longitude) : "");
@@ -539,19 +498,6 @@ function AdminPlacesLifecyclePanel({
     setMergeReason("");
     setPanelError("");
     setPanelNotice("");
-
-    if (place.outingFacts === undefined && typeof getAdminPlace === "function") {
-      void getAdminPlace(place.id)
-        .then((detail) => {
-          if (seq !== selectSeqRef.current || api.getVersion() !== version) return;
-          setSelected(detail);
-          setPlaces((prev) => prev.map((p) => (p.id === detail.id ? detail : p)));
-          hydrateFactFields(detail.outingFacts);
-        })
-        .catch(() => {
-          // Keep summary state; null-overwrite guard will warn if facts were not hydrated.
-        });
-    }
   }
 
   const isRelocated = selected?.businessStatus === "RELOCATED";
@@ -623,105 +569,15 @@ function AdminPlacesLifecyclePanel({
         patchPayload.businessStatus = editStatus;
       }
       const updated = await patchAdminPlace(selected.id, patchPayload);
-      const mergedUpdated =
-        updated.outingFacts === undefined && selected.outingFacts !== undefined
-          ? { ...updated, outingFacts: selected.outingFacts }
-          : updated;
-      setPlaces((prev) => prev.map((p) => (p.id === mergedUpdated.id ? mergedUpdated : p)));
-      setSelected(mergedUpdated);
-      setEditStatus(toEditableBusinessStatus(mergedUpdated.businessStatus));
+      setPlaces((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+      setSelected(updated);
+      setEditStatus(toEditableBusinessStatus(updated.businessStatus));
       setPanelNotice(isEn ? "Place metadata updated." : "Đã cập nhật thông tin địa điểm.");
     } catch (cause) {
       setPanelError(mapAdminError(cause, locale));
     } finally {
       setBusy("");
     }
-  }
-
-  async function commitOutingFacts(nextFacts: AdminOutingFactsInput) {
-    if (!selected || busy || selected.businessStatus === "RELOCATED") return;
-    setBusy("facts");
-    setPanelError("");
-    setPanelNotice("");
-    try {
-      const saved = await updateAdminPlaceOutingFacts(selected.id, nextFacts);
-      const resolvedFacts = {
-        capacity: saved?.capacity ?? nextFacts.capacity,
-        wheelchairAccessible: saved?.wheelchairAccessible ?? nextFacts.wheelchairAccessible,
-        maxSpendPerPerson: saved?.maxSpendPerPerson ?? nextFacts.maxSpendPerPerson,
-      };
-      const updatedPlace: AdminPlaceSummary = { ...selected, outingFacts: resolvedFacts };
-      setSelected(updatedPlace);
-      setPlaces((prev) => prev.map((p) => (p.id === updatedPlace.id ? updatedPlace : p)));
-      hydrateFactFields(resolvedFacts);
-      setPanelNotice(isEn ? "Outing facts updated." : "Đã cập nhật thông số nhóm (Outing facts).");
-    } catch (cause) {
-      setPanelError(mapAdminError(cause, locale));
-    } finally {
-      setBusy("");
-    }
-  }
-
-  async function handleOutingFacts(event: FormEvent) {
-    event.preventDefault();
-    if (!selected || busy || selected.businessStatus === "RELOCATED") return;
-    setPanelError("");
-    setPanelNotice("");
-
-    const parsedCapacity = parseOptionalBoundedInt(factCapacity, 1);
-    if (!parsedCapacity.ok) {
-      setPanelError(
-        isEn
-          ? "Capacity must be a positive whole number (>= 1)."
-          : "Sức chứa phải là số nguyên dương (>= 1).",
-      );
-      return;
-    }
-    const parsedMaxSpend = parseOptionalBoundedInt(factMaxSpend, 0);
-    if (!parsedMaxSpend.ok) {
-      setPanelError(
-        isEn
-          ? "Max spend per person must be a non-negative whole number (>= 0)."
-          : "Chi tối đa / người phải là số nguyên không âm (>= 0).",
-      );
-      return;
-    }
-
-    const nextFacts: AdminOutingFactsInput = {
-      capacity: parsedCapacity.value,
-      wheelchairAccessible: factWheelchair === "" ? null : factWheelchair === "true",
-      maxSpendPerPerson: parsedMaxSpend.value,
-    };
-
-    const prevFacts = selected.outingFacts;
-    const clearedFields: string[] = [];
-    if (prevFacts != null) {
-      if (prevFacts.capacity != null && nextFacts.capacity === null) {
-        clearedFields.push(isEn ? `Capacity (${prevFacts.capacity})` : `Sức chứa (${prevFacts.capacity})`);
-      }
-      if (prevFacts.wheelchairAccessible != null && nextFacts.wheelchairAccessible === null) {
-        clearedFields.push(isEn ? "Wheelchair access" : "Lối xe lăn");
-      }
-      if (prevFacts.maxSpendPerPerson != null && nextFacts.maxSpendPerPerson === null) {
-        clearedFields.push(isEn ? `Max spend (${prevFacts.maxSpendPerPerson})` : `Chi tối đa / người (${prevFacts.maxSpendPerPerson})`);
-      }
-    }
-    const hasNull =
-      nextFacts.capacity === null ||
-      nextFacts.wheelchairAccessible === null ||
-      nextFacts.maxSpendPerPerson === null;
-    const unhydratedNull = prevFacts == null && hasNull;
-
-    if (clearedFields.length > 0 || unhydratedNull) {
-      setConfirmFactsClear({
-        facts: nextFacts,
-        clearedFields,
-        unhydrated: unhydratedNull,
-      });
-      return;
-    }
-
-    await commitOutingFacts(nextFacts);
   }
 
   async function handleRelocate(event: FormEvent) {
@@ -924,7 +780,7 @@ function AdminPlacesLifecyclePanel({
                 >
                   <span>
                     {isEn
-                      ? "This place is marked RELOCATED and is read-only. Metadata, outing facts, relocation, and merge actions are locked."
+                      ? "This place is marked RELOCATED and is read-only. Metadata, relocation, and merge actions are locked."
                       : "Địa điểm này đã ở trạng thái ĐÃ DI DỜI (RELOCATED) và chỉ được xem. Không thể chỉnh sửa thông tin, thông số nhóm, di dời tiếp hoặc gộp."}
                   </span>
                   {selected.relocatedToPlaceId && (
@@ -1002,112 +858,6 @@ function AdminPlacesLifecyclePanel({
                   <div>
                     <Button type="submit" size="sm" className="rounded-full" disabled={!!busy || isRelocated} data-testid="admin-place-patch-submit">
                       {isEn ? "Save place details" : "Lưu thay đổi địa điểm"}
-                    </Button>
-                  </div>
-                </form>
-              </AntCard>
-
-              <AntCard size="small">
-                <form onSubmit={(e) => void handleOutingFacts(e)} className="flex flex-col gap-3" data-form="admin-place-facts">
-                  <h3 className="m-0 text-sm font-bold">{isEn ? "Outing facts" : "Thông số gợi ý nhóm (Outing facts)"}</h3>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-                    <label className="flex flex-col gap-1 font-medium !m-0">
-                      <span style={{ color: "var(--text-sub)" }}>{isEn ? "Capacity" : "Sức chứa"}</span>
-                      <Input
-                        data-testid="admin-place-fact-capacity"
-                        type="number"
-                        min={1}
-                        step={1}
-                        value={factCapacity}
-                        onChange={(e) => {
-                          setFactCapacity(e.target.value);
-                          setConfirmFactsClear(null);
-                        }}
-                        disabled={!!busy || isRelocated}
-                      />
-                    </label>
-                    <label className="flex flex-col gap-1 font-medium !m-0">
-                      <span style={{ color: "var(--text-sub)" }}>{isEn ? "Wheelchair access" : "Lối xe lăn"}</span>
-                      <select
-                        data-testid="admin-place-fact-wheelchair"
-                        value={factWheelchair}
-                        onChange={(e) => {
-                          setFactWheelchair(e.target.value as "" | "true" | "false");
-                          setConfirmFactsClear(null);
-                        }}
-                        disabled={!!busy || isRelocated}
-                        className="h-9 px-3 rounded-xl border text-xs"
-                        style={fieldSelectStyle}
-                      >
-                        <option value="">{isEn ? "Unknown" : "Chưa rõ"}</option>
-                        <option value="true">{isEn ? "Yes" : "Có"}</option>
-                        <option value="false">{isEn ? "No" : "Không"}</option>
-                      </select>
-                    </label>
-                    <label className="flex flex-col gap-1 font-medium !m-0">
-                      <span style={{ color: "var(--text-sub)" }}>{isEn ? "Max spend (VND)" : "Chi tối đa / người"}</span>
-                      <Input
-                        data-testid="admin-place-fact-maxspend"
-                        type="number"
-                        min={0}
-                        step={1}
-                        value={factMaxSpend}
-                        onChange={(e) => {
-                          setFactMaxSpend(e.target.value);
-                          setConfirmFactsClear(null);
-                        }}
-                        disabled={!!busy || isRelocated}
-                      />
-                    </label>
-                  </div>
-                  {confirmFactsClear && (
-                    <div
-                      role="alert"
-                      data-testid="admin-place-facts-confirm"
-                      className="rounded-xl border px-3.5 py-2.5 text-xs flex flex-col gap-2"
-                      style={{
-                        borderColor: "var(--danger)",
-                        backgroundColor: "var(--surface-subtle)",
-                        color: "var(--text-main)",
-                      }}
-                    >
-                      <p className="m-0 font-medium">
-                        {confirmFactsClear.clearedFields.length > 0
-                          ? isEn
-                            ? `Leaving fields blank will revoke previously verified outing facts: ${confirmFactsClear.clearedFields.join(", ")}. Continue?`
-                            : `Để trống sẽ xóa các thông số nhóm đã xác minh trước đó: ${confirmFactsClear.clearedFields.join(", ")}. Bạn có chắc chắn muốn lưu?`
-                          : isEn
-                            ? "Current outing facts could not be loaded from the server. Submitting blank fields will clear any previously saved facts. Continue?"
-                            : "Không thể tải thông số nhóm hiện tại từ máy chủ. Gửi các ô trống sẽ xóa mọi thông số đã lưu trước đó. Bạn có chắc chắn muốn tiếp tục?"}
-                      </p>
-                      <div className="flex flex-wrap gap-2">
-                        <Button
-                          type="button"
-                          size="sm"
-                          className="rounded-full"
-                          data-testid="admin-place-facts-confirm-btn"
-                          disabled={!!busy || isRelocated}
-                          onClick={() => void commitOutingFacts(confirmFactsClear.facts)}
-                        >
-                          {isEn ? "Confirm overwrite" : "Xác nhận ghi đè"}
-                        </Button>
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          className="rounded-full"
-                          data-testid="admin-place-facts-cancel-btn"
-                          disabled={!!busy}
-                          onClick={() => setConfirmFactsClear(null)}
-                        >
-                          {isEn ? "Cancel" : "Hủy"}
-                        </Button>
-                      </div>
-                    </div>
-                  )}
-                  <div>
-                    <Button type="submit" size="sm" variant="outline" className="rounded-full" disabled={!!busy || isRelocated} data-testid="admin-place-facts-submit">
-                      {isEn ? "Update outing facts" : "Lưu thông số nhóm"}
                     </Button>
                   </div>
                 </form>

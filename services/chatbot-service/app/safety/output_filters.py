@@ -3,13 +3,14 @@
 import re
 from dataclasses import dataclass
 
+from app.facts import PlaceFacts, TurnFacts
 from app.safety.attribution import review_attribution
 from app.safety.chain import Handler
-from app.safety.guardrails import check_output_guardrail, is_vietnamese
+from app.safety.language import is_vietnamese
+from app.safety.leak_guard import check_output_guardrail
 from app.safety.links import clean_label, clean_links, linked_paths, place_name_pattern, place_reference
 from app.safety.numbers import grounded_answer, verify_numbers
 from app.safety.text import fold, remaining_follow_up, visible_prose
-from app.tools.base import PlaceFacts, ToolResult
 
 _NO_MATCH = re.compile(
     r"\b(?:(?:chua|khong) (?:tim thay|tim duoc|co (?:du )?(?:thong tin|du lieu|quan nao|dia diem nao))|"
@@ -29,7 +30,8 @@ def _reports_no_match(answer: str) -> bool:
 class Output:
     question: str
     answer: str
-    results: list[ToolResult]
+    results: list[TurnFacts]
+    tool_names: tuple[str, ...] = ()
     blocked: bool = False
     stable_answer: str | None = None
 
@@ -40,7 +42,7 @@ class Output:
 
 class ScopeAndLeakGuard(Handler[Output]):
     async def handle(self, context: Output) -> None:
-        if (refusal := check_output_guardrail(context.question, context.answer)) is not None:
+        if (refusal := check_output_guardrail(context.question, context.answer, context.tool_names)) is not None:
             context.answer = refusal
             context.blocked = True
 
@@ -57,7 +59,13 @@ class GroundedNumbers(Handler[Output]):
             return
         places = context.places
         vietnamese = is_vietnamese(context.question)
-        answer, lost_context = verify_numbers(context.question, context.answer, places)
+        own = [result for result in context.results if result.own_reviews is not None]
+        reviews = [review for result in own for review in result.own_reviews or []]
+        if own and not reviews and all(result.empty_reason == "NO_OWN_REVIEWS" for result in own):
+            context.stable_answer = ""
+            context.answer = "Bạn chưa có đánh giá nào phù hợp." if vietnamese else "You have no matching reviews."
+            return
+        answer, lost_context = verify_numbers(context.question, context.answer, places, own_reviews=reviews)
         has_prose = any(char.isalnum() for char in answer)
         if has_prose and (not lost_context or _reports_no_match(answer)):
             context.answer = answer
@@ -68,7 +76,23 @@ class GroundedNumbers(Handler[Output]):
             no_match = _reports_no_match(context.answer)
             fallback_places = [] if no_match else comparison or places[:6]
             context.stable_answer = ""
-            context.answer = grounded_answer(fallback_places, vietnamese=vietnamese)
+            if reviews:
+                links = {place.place_id: place.link for place in places}
+                rows = []
+                for review in reviews:
+                    name = clean_label(review.place_name or "") or (
+                        "Địa điểm không còn thông tin" if vietnamese else "Unavailable place"
+                    )
+                    if review.place_id in links:
+                        name = place_reference(links[review.place_id], name)
+                    if review.score is not None:
+                        name += (
+                            f" · bạn chấm {review.score} sao" if vietnamese else f" · you rated it {review.score} stars"
+                        )
+                    rows.append(name)
+                context.answer = "\n".join(rows)
+            else:
+                context.answer = grounded_answer(fallback_places, vietnamese=vietnamese)
             if lost_context and (follow_up := remaining_follow_up(answer)):
                 context.answer += "\n\n" + follow_up
 
