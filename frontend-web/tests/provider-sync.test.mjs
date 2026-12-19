@@ -2241,65 +2241,6 @@ test('#269 & #51 reloading a comment page or reply branch removes deleted commen
   assert.equal(finalPost.commentCount, 0);
 });
 
-test('#270: loadConversations keeps conversations ready when active thread history GET fails 500', async () => {
-  const h = harness({ pathname: '/messages/friend' });
-  h.setRequest((path, options, previous) => {
-    if (path === '/api/chat/conversations') {
-      return [{ id: 'chat', type: 'PRIVATE', participantIds: ['self', 'friend'], lastMessagePreview: 'Chào bạn' }];
-    }
-    if (path.includes('/chat/messages')) {
-      throw new ApiError('history down', 500);
-    }
-    return previous(path, options);
-  });
-  await h.render().__test.loadConversations();
-  await tick();
-  const state = h.render();
-  assert.equal(state.regionStatus('conversations'), 'ready', 'conversation list stays ready when GET /conversations returned 200');
-  assert.equal(state.regionStatus('chat:friend'), 'error', 'active thread history is marked failed independently');
-  assert.ok(state.conversations.friend, 'conversation metadata is still populated in the list');
-});
-
-test('#270: retryRegion("requests") reloads only friend requests and never touches friends load state or endpoint', async () => {
-  const h = harness();
-  let failFriends = false;
-  let failRequests = true;
-  const calledPaths = [];
-  h.setRequest((path, options, previous) => {
-    calledPaths.push(path);
-    if (path.startsWith('/api/users/me/friends')) {
-      if (failFriends) throw new ApiError('friends down', 500);
-      return { content: [{ id: 'friend-1', fullName: 'Bạn Một' }], totalElements: 1, totalPages: 1, last: true };
-    }
-    if (path.startsWith('/api/users/me/friend-requests')) {
-      if (failRequests) throw new ApiError('requests down', 500);
-      return { content: [], totalElements: 0, totalPages: 0, last: true };
-    }
-    const stub = collectionStub(path);
-    if (stub !== undefined) return stub;
-    if (path.startsWith('/api/feed/me')) return [];
-    if (path.startsWith('/api/notifications/me')) return { content: [], totalElements: 0, totalPages: 0, last: true };
-    return previous(path, options);
-  });
-
-  await h.render().__test.refreshData();
-  await tick();
-  assert.equal(h.render().regionStatus('friends'), 'ready');
-  assert.equal(h.render().regionStatus('requests'), 'error');
-
-  // Now friends endpoint starts failing while requests recovers; retrying requests must NOT call /friends or flip friends to error
-  failFriends = true;
-  failRequests = false;
-  calledPaths.length = 0;
-  await h.render().retryRegion('requests');
-  await tick();
-  const after = h.render();
-  assert.equal(calledPaths.some(p => p.startsWith('/api/users/me/friends')), false, 'retrying requests must not call friends API');
-  assert.equal(calledPaths.some(p => p.startsWith('/api/users/me/friend-requests')), true, 'retrying requests calls friend-requests API');
-  assert.equal(after.regionStatus('requests'), 'ready', 'requests recovers cleanly to empty ready state');
-  assert.equal(after.regionStatus('friends'), 'ready', 'friends stays ready and untouched');
-});
-
 test('#269 posting reply #21 keeps the confirmed reply when ASC page-0 refresh returns last=false, and top-level refresh keeps loaded page-1 items', async () => {
   const h = harness();
   const replies = Array.from({ length: 20 }, (_, i) => ({
@@ -2391,6 +2332,65 @@ test('#269 posting reply #21 keeps the confirmed reply when ASC page-0 refresh r
   assert.equal(current().comments.filter(c => !c.parentId).length, 25);
   assert.ok(!current().comments.some(c => c.id === "t-1" || c.parentId === "t-1"));
   assert.ok(current().comments.some(c => c.id === "t-2"));
+});
+
+test('#270: loadConversations keeps conversations ready when active thread history GET fails 500', async () => {
+  const h = harness({ pathname: '/messages/friend' });
+  h.setRequest((path, options, previous) => {
+    if (path === '/api/chat/conversations') {
+      return [{ id: 'chat', type: 'PRIVATE', participantIds: ['self', 'friend'], lastMessagePreview: 'Chào bạn' }];
+    }
+    if (path.includes('/chat/messages')) {
+      throw new ApiError('history down', 500);
+    }
+    return previous(path, options);
+  });
+  await h.render().__test.loadConversations();
+  await tick();
+  const state = h.render();
+  assert.equal(state.regionStatus('conversations'), 'ready', 'conversation list stays ready when GET /conversations returned 200');
+  assert.equal(state.regionStatus('chat:friend'), 'error', 'active thread history is marked failed independently');
+  assert.ok(state.conversations.friend, 'conversation metadata is still populated in the list');
+});
+
+test('#270: retryRegion("requests") reloads only friend requests and never touches friends load state or endpoint', async () => {
+  const h = harness();
+  let failFriends = false;
+  let failRequests = true;
+  const calledPaths = [];
+  h.setRequest((path, options, previous) => {
+    calledPaths.push(path);
+    if (path.startsWith('/api/users/me/friends')) {
+      if (failFriends) throw new ApiError('friends down', 500);
+      return { content: [{ id: 'friend-1', fullName: 'Bạn Một' }], totalElements: 1, totalPages: 1, last: true };
+    }
+    if (path.startsWith('/api/users/me/friend-requests')) {
+      if (failRequests) throw new ApiError('requests down', 500);
+      return { content: [], totalElements: 0, totalPages: 0, last: true };
+    }
+    const stub = collectionStub(path);
+    if (stub !== undefined) return stub;
+    if (path.startsWith('/api/feed/me')) return [];
+    if (path.startsWith('/api/notifications/me')) return { content: [], totalElements: 0, totalPages: 0, last: true };
+    return previous(path, options);
+  });
+
+  await h.render().__test.refreshData();
+  await tick();
+  assert.equal(h.render().regionStatus('friends'), 'ready');
+  assert.equal(h.render().regionStatus('requests'), 'error');
+
+  // Now friends endpoint starts failing while requests recovers; retrying requests must NOT call /friends or flip friends to error
+  failFriends = true;
+  failRequests = false;
+  calledPaths.length = 0;
+  await h.render().retryRegion('requests');
+  await tick();
+  const after = h.render();
+  assert.equal(calledPaths.some(p => p.startsWith('/api/users/me/friends')), false, 'retrying requests must not call friends API');
+  assert.equal(calledPaths.some(p => p.startsWith('/api/users/me/friend-requests')), true, 'retrying requests calls friend-requests API');
+  assert.equal(after.regionStatus('requests'), 'ready', 'requests recovers cleanly to empty ready state');
+  assert.equal(after.regionStatus('friends'), 'ready', 'friends stays ready and untouched');
 });
 
 test('#270: background loadConversations does not clear a failed openConversation history error before Retry', async () => {
