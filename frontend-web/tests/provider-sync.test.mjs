@@ -2239,3 +2239,85 @@ test('#269 & #51 reloading a comment page or reply branch removes deleted commen
   assert.deepEqual(Array.from(finalPost.comments, c => c.id), [], 'empty top-level response removes the last deleted comment');
   assert.equal(finalPost.commentCount, 0);
 });
+
+test('#269 posting reply #21 keeps the confirmed reply when ASC page-0 refresh returns last=false, and top-level refresh keeps loaded page-1 items', async () => {
+  const h = harness();
+  const replies = Array.from({ length: 20 }, (_, i) => ({
+    id: `r-${i + 1}`,
+    authorId: 'other',
+    content: `Reply ${i + 1}`,
+    parentCommentId: 't-1',
+    createdAt: new Date(Date.UTC(2026, 11, 18, 1, i, 0)).toISOString(),
+  }));
+  // 25 top-level comments ordered newest-first (t-25 newest -> t-1 oldest)
+  const topAll = Array.from({ length: 25 }, (_, i) => ({
+    id: `t-${25 - i}`,
+    authorId: 'other',
+    content: `Top ${25 - i}`,
+    createdAt: new Date(Date.UTC(2026, 11, 18, 0, 25 - i, 0)).toISOString(),
+  }));
+
+  h.setRequest((path, options, previous) => {
+    if (path === '/api/posts/post-21') {
+      return { id: 'post-21', authorId: 'other', content: 'x', privacy: 'PUBLIC', commentCount: topAll.length, reactionCount: 0, createdAt: '2026-12-18T00:00:00Z' };
+    }
+    if (path.startsWith('/api/reactions/me')) return undefined;
+    if (path === '/api/comments' && options?.method === 'POST') {
+      if (options.body.parentCommentId === 't-1') {
+        const created = {
+          id: 'r-21',
+          authorId: 'self',
+          content: options.body.content,
+          parentCommentId: 't-1',
+          createdAt: new Date(Date.UTC(2026, 11, 18, 1, 20, 0)).toISOString(),
+        };
+        replies.push(created);
+        return created;
+      }
+      const created = {
+        id: 't-26',
+        authorId: 'self',
+        content: options.body.content,
+        createdAt: new Date(Date.UTC(2026, 11, 18, 0, 26, 0)).toISOString(),
+      };
+      topAll.unshift(created);
+      return created;
+    }
+    if (path.startsWith('/api/comments/t-1/replies?')) {
+      const page = Number(new URLSearchParams(path.split('?')[1]).get('page') ?? 0);
+      const slice = replies.slice(page * 20, (page + 1) * 20);
+      return { content: slice, totalElements: replies.length, totalPages: Math.ceil(replies.length / 20), last: (page + 1) * 20 >= replies.length };
+    }
+    if (path.startsWith('/api/comments?')) {
+      const page = Number(new URLSearchParams(path.split('?')[1]).get('page') ?? 0);
+      const slice = topAll.slice(page * 20, (page + 1) * 20);
+      return { content: slice, totalElements: topAll.length, totalPages: Math.ceil(topAll.length / 20), last: (page + 1) * 20 >= topAll.length };
+    }
+    return previous(path, options);
+  });
+
+  await h.render().loadPost('post-21');
+  await tick();
+  // Load top-level page 0 (t-25..t-6) and page 1 via Load More (t-5..t-1), plus 20 replies on t-1
+  await h.render().loadComments('post-21', { page: 0 });
+  await h.render().loadComments('post-21', { page: 1 });
+  await h.render().loadComments('post-21', { parentId: 't-1', page: 0 });
+  await tick();
+
+  // Post reply #21: server ASC page 0 returns r-1..r-20 with last=false; r-21 MUST survive
+  await h.render().addComment('post-21', 'Reply 21', 't-1');
+  await new Promise(resolve => setTimeout(resolve, 20));
+  const afterReply = h.render().posts.find(p => p.id === 'post-21');
+  const replyIds = Array.from(afterReply.comments.filter(c => c.parentId === 't-1'), c => c.id);
+  assert.equal(replyIds.length, 21, 'all 20 page-0 replies plus confirmed reply #21 remain');
+  assert.ok(replyIds.includes('r-21'), 'confirmed reply #21 survives ASC page-0 refresh when last=false');
+
+  // Post top-level comment t-26: page 0 returns t-26..t-7 (last=false); previously loaded page-1 t-6..t-1 MUST survive
+  await h.render().addComment('post-21', 'Top 26');
+  await new Promise(resolve => setTimeout(resolve, 20));
+  const afterTop = h.render().posts.find(p => p.id === 'post-21');
+  const topIds = Array.from(afterTop.comments.filter(c => !c.parentId), c => c.id);
+  assert.ok(topIds.includes('t-26'), 'new top-level comment present');
+  assert.ok(topIds.includes('t-1') && topIds.includes('t-5'), 'previously loaded page-1 top-level comments remain visible');
+  assert.equal(afterTop.commentCount, 26);
+});
