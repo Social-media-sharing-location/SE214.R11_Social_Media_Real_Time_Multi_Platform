@@ -1354,10 +1354,18 @@ function useSocialState() {
       }
       throw failure;
     }
-    void api.request<{ total: number }>(`/api/reactions/summary?${target}`)
+    void api.request<{ total?: number; counts?: Record<string, number> }>(`/api/reactions/summary?${target}`)
       .then(summary => {
         if (version === api.getVersion() && typeof summary?.total === "number") {
-          setPosts(current => current.map(post => post.id === id ? { ...post, likes: summary.total } : post));
+          const counts = summary.counts && typeof summary.counts === "object" ? summary.counts : undefined;
+          setPosts(current => current.map(post => {
+            if (post.id !== id || post.reaction !== nextReaction) return post;
+            return {
+              ...post,
+              likes: summary.total!,
+              ...(counts ? { reactionSummary: { counts, total: summary.total!, reaction: nextReaction?.toUpperCase() } } : {}),
+            };
+          }));
         }
       })
       .catch(() => { /* Optimistic count already applied; background reconciliation is best-effort. */ });

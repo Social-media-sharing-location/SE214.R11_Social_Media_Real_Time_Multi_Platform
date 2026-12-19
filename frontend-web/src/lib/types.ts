@@ -95,6 +95,7 @@ export type Post = {
   time: string;
   likes: number;
   reaction?: string;
+  reactionSummary?: { counts: Record<string, number>; total: number; reaction?: string };
   comments: PostComment[];
   media?: Attachment[];
   location?: string;

@@ -280,3 +280,56 @@ test('lazy request limiter never runs more than three tasks at once', async () =
   await Promise.all(Array.from({ length: 10 }, () => env.exports.runLimited(task)));
   assert.equal(peak, 3);
 });
+
+test('#274: reaction total and top types sync with latest server count when another user reacts concurrently', async () => {
+  let summaryCalls = 0;
+  let serverSummary = { counts: { LIKE: 1 }, total: 1 };
+  const env = load({
+    requests: async () => {
+      summaryCalls++;
+      return serverSummary;
+    },
+    loadComments: async () => ({}),
+  });
+  const top = nodes => nodes.filter(n => String(n.props?.className) === 'post-stat-emoji').flatMap(n => n.props.children.map(c => c.key));
+  const summaryNode = nodes => byId(nodes, 'post-reaction-summary')[0];
+
+  // Start with 1 LIKE on server (viewer has not reacted yet)
+  const props = { post: post({ likes: 1, commentCount: 0, reaction: undefined }), ...baseProps() };
+  const view = env.mount(env.exports.PostEngagement, props);
+  view.run();
+  env.observer.callback([{ isIntersecting: true }]);
+  view.run();
+  await env.settle();
+  let nodes = view.run();
+  assert.equal(summaryCalls, 1);
+  assert.match(summaryNode(nodes).props['aria-label'], /1 lượt/);
+  assert.deepEqual(top(nodes), ['LIKE']);
+
+  // B adds LOVE on server; A adds HAHA -> provider updates post.likes to 3 (without reactionCounts first)
+  serverSummary = { counts: { LIKE: 1, LOVE: 1, HAHA: 1 }, total: 3 };
+  view.setProps({ post: post({ likes: 3, commentCount: 0, reaction: 'haha' }) });
+  nodes = view.run();
+  assert.match(summaryNode(nodes).props['aria-label'], /3 lượt/, 'UI immediately shows server total 3 instead of stale 2');
+  await env.settle();
+  nodes = view.run();
+  assert.equal(summaryCalls, 2, 'diverged server total triggers summary refresh for top reaction types');
+  assert.match(summaryNode(nodes).props['aria-label'], /3 lượt/);
+  assert.deepEqual(top(nodes).sort(), ['HAHA', 'LIKE', 'LOVE']);
+
+  // When provider pushes reactionSummary directly from reactToPost, UI updates both total and types without extra GET
+  view.setProps({
+    post: post({
+      likes: 4,
+      commentCount: 0,
+      reaction: 'wow',
+      reactionSummary: { counts: { LIKE: 1, LOVE: 1, HAHA: 1, WOW: 1 }, total: 4, reaction: 'WOW' },
+    }),
+  });
+  nodes = view.run();
+  await env.settle();
+  nodes = view.run();
+  assert.equal(summaryCalls, 2, 'provider-supplied reactionSummary avoids extra GET');
+  assert.match(summaryNode(nodes).props['aria-label'], /4 lượt/);
+  assert.equal(top(nodes).length, 3);
+});

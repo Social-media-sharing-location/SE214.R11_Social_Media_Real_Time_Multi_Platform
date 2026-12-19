@@ -23,6 +23,7 @@ export type ReviewCommunityRatingProps = {
   own?: boolean;
   placeScore?: number | null;
   placeReviewCount?: number;
+  showPlaceScore?: boolean;
   authenticated: boolean;
   canRate: boolean;
   placeClosed?: boolean;
@@ -57,6 +58,7 @@ export function ReviewCommunityRating({
   own = false,
   placeScore = null,
   placeReviewCount,
+  showPlaceScore = true,
   authenticated,
   canRate,
   placeClosed = false,
@@ -327,23 +329,25 @@ export function ReviewCommunityRating({
             </dd>
           </div>
         )}
-        <div className="review-score-tile" data-testid="rating-place-score">
-          <dt>
-            {typeof placeReviewCount === "number" && placeReviewCount > 0
-              ? t("rating.placeLabelCount", { count: placeReviewCount })
-              : t("rating.placeLabel")}
-          </dt>
-          <dd>
-            {typeof placeScore === "number" ? (
-              <>
-                <Star className="size-3.5 fill-current" aria-hidden="true" />
-                {formatDecimal(placeScore)}/5
-              </>
-            ) : (
-              <span className="review-score-none">{t("rating.noScore")}</span>
-            )}
-          </dd>
-        </div>
+        {showPlaceScore && (
+          <div className="review-score-tile" data-testid="rating-place-score">
+            <dt>
+              {typeof placeReviewCount === "number" && placeReviewCount > 0
+                ? t("rating.placeLabelCount", { count: placeReviewCount })
+                : t("rating.placeLabel")}
+            </dt>
+            <dd>
+              {typeof placeScore === "number" ? (
+                <>
+                  <Star className="size-3.5 fill-current" aria-hidden="true" />
+                  {formatDecimal(placeScore)}/5
+                </>
+              ) : (
+                <span className="review-score-none">{t("rating.noScore")}</span>
+              )}
+            </dd>
+          </div>
+        )}
       </dl>
       <div className="mt-2 flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex flex-wrap items-center gap-2.5 tabular-nums">

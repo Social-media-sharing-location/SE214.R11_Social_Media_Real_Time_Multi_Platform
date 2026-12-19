@@ -852,6 +852,18 @@ test('#275: failed rating-summary (500) blocks confirm, offers retry in dialog, 
   assert.equal(submitted.length, 0);
 });
 
+test('#274: renders aggregated placeScore/placeReviewCount when provided and omits place tile when showPlaceScore is false', async () => {
+  const h = ratingHarness({ request: async () => rateableSummary });
+  await h.renderAndFlush({ ...baseProps, placeScore: 4.6, placeReviewCount: 12, showPlaceScore: true });
+  const tile = h.byTestId('rating-place-score');
+  assert.ok(tile, 'place score tile renders when showPlaceScore is true');
+  assert.match(textOfNode(tile), /4\.6\s*\/5/);
+  assert.match(textOfNode(tile), /12/);
+
+  await h.renderAndFlush({ ...baseProps, showPlaceScore: false });
+  assert.equal(h.byTestId('rating-place-score'), undefined, 'place score tile is hidden when showPlaceScore is false');
+});
+
 function textOfNode(node) {
   const parts = [];
   const walk = value => {

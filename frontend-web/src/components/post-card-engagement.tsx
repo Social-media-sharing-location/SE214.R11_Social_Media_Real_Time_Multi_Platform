@@ -155,7 +155,13 @@ export function PlacePhotoFallback({
   );
 }
 
-type SummaryState = { postId: string; counts: Record<string, number>; total: number; base?: string };
+type SummaryState = {
+  postId: string;
+  counts: Record<string, number>;
+  total: number;
+  base?: string;
+  baseLikes: number;
+};
 
 function reactionSummary(state: SummaryState | null, postId: string, current?: string) {
   if (!state || state.postId !== postId) return null;
@@ -209,26 +215,61 @@ export function PostEngagement({
 
   const [summary, setSummary] = useState<SummaryState | null>(null);
   const reactionNow = useRef(post.reaction);
+  const likesNow = useRef(likeCount);
   useEffect(() => {
     reactionNow.current = post.reaction;
-  }, [post.reaction]);
+    likesNow.current = likeCount;
+  }, [post.reaction, likeCount]);
+
+  const currentReaction = post.reaction?.toUpperCase();
+  const activeSummary: SummaryState | null = post.reactionSummary
+    ? {
+        postId: post.id,
+        counts: post.reactionSummary.counts,
+        total: post.reactionSummary.total,
+        base: post.reactionSummary.reaction?.toUpperCase(),
+        baseLikes: post.reactionSummary.total,
+      }
+    : summary && summary.postId === post.id
+      ? summary
+      : null;
+
+  const shown = reactionSummary(activeSummary, post.id, currentReaction);
+  const expectedOptimisticLikes = activeSummary
+    ? Math.max(0, activeSummary.baseLikes + (currentReaction ? 1 : 0) - (activeSummary.base ? 1 : 0))
+    : likeCount;
+  const serverLikesDiverged = Boolean(activeSummary && likeCount !== expectedOptimisticLikes);
+  const reactionTotal = shown && !serverLikesDiverged ? shown.total : likeCount;
+
   const summaryRequested = useRef<string | null>(null);
+  const summaryFetchKey = serverLikesDiverged
+    ? `${post.id}:${likeCount}:${currentReaction ?? ""}`
+    : post.id;
+  const hasSyncedSummary = Boolean(activeSummary && !serverLikesDiverged);
   useEffect(() => {
-    if (!near || !published || likeCount <= 0 || summaryRequested.current === post.id) return;
-    summaryRequested.current = post.id;
+    if (!near || !published || likeCount <= 0 || hasSyncedSummary) return;
+    if (summaryRequested.current === summaryFetchKey) return;
+    summaryRequested.current = summaryFetchKey;
     const postId = post.id;
     const version = api.getVersion();
     const startedWith = post.reaction;
+    const startedLikes = likeCount;
     const query = `targetType=POST&targetId=${encodeURIComponent(postId)}`;
     void runLimited(() => api.request<{ counts?: Record<string, number>; total?: number }>(`/api/reactions/summary?${query}`, { anonymous: !authenticated }))
       .then(result => {
-        // Stale (account switched) or the viewer reacted meanwhile: the read may or may not include it, so drop it.
-        if (version !== api.getVersion() || reactionNow.current !== startedWith) return;
+        // Stale (account switched) or the viewer/server updated meanwhile: drop stale read.
+        if (version !== api.getVersion() || reactionNow.current !== startedWith || likesNow.current !== startedLikes) return;
         if (!result || typeof result !== "object" || typeof result.total !== "number" || !result.counts) return;
-        setSummary({ postId, counts: result.counts, total: result.total, base: startedWith?.toUpperCase() });
+        setSummary({
+          postId,
+          counts: result.counts,
+          total: result.total,
+          base: startedWith?.toUpperCase(),
+          baseLikes: startedLikes,
+        });
       })
       .catch(() => { /* Silent: the plain total below stays. */ });
-  }, [near, published, likeCount, post.id, post.reaction, authenticated]);
+  }, [near, published, likeCount, post.id, post.reaction, authenticated, hasSyncedSummary, summaryFetchKey]);
 
   const previewRequested = useRef<string | null>(null);
   useEffect(() => {
@@ -238,8 +279,6 @@ export function PostEngagement({
       .catch(() => { /* Silent: "view all" still opens the full discussion. */ });
   }, [near, published, commentCount, post.id, loadComments]);
 
-  const shown = reactionSummary(summary, post.id, post.reaction?.toUpperCase());
-  const reactionTotal = shown ? shown.total : likeCount;
   const preview: PostComment[] = post.comments
     .filter(item => !item.parentId)
     .sort((a, b) => (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0))
