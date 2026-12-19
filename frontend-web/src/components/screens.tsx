@@ -1584,10 +1584,12 @@ export function FriendsScreen({ filter = "all" }: { filter?: string }) {
     return () => clearTimeout(timer);
   }, [query, runSearch]);
   const regionKey = selected === "all" ? "friends" : selected === "requests" ? "requests" : selected === "suggestions" ? "suggestions" : null;
-  const regionState = regionKey ? (social.regionStatus?.(regionKey) ?? "ready") : "ready";
-  const searchFailed = selected === "suggestions" && !!query.trim() && searchFailure === query.trim();
-  const regionFailed = regionState === "error" && !(selected === "suggestions" && query.trim());
-  const searchPending = selected === "suggestions" && !!query.trim() && !searchFailed && searchedOk !== query.trim();
+  // A people search has its own status, so the suggestions region only matters without a keyword.
+  const searching = selected === "suggestions" && !!query.trim();
+  const regionState = regionKey && !searching ? (social.regionStatus?.(regionKey) ?? "ready") : "ready";
+  const searchFailed = searching && searchFailure === query.trim();
+  const regionFailed = regionState === "error";
+  const searchPending = searching && !searchFailed && searchedOk !== query.trim();
   const listReady = regionState === "ready" && !searchFailed && !searchPending;
 
   return (

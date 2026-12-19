@@ -231,7 +231,8 @@ test('regionStatus: missing key is loading, failed is error even after an earlie
 
 test('Suggestions search: pending shows loading, success with nothing shows no-match, failure shows error, stale response is ignored', async () => {
   const calls = [];
-  const s = social({ searchPeople: (keyword, options) => new Promise((resolve, reject) => { calls.push({ keyword, options, resolve, reject }); }) });
+  // The suggestions region itself failed: a search must still report its own outcome, never a blank list.
+  const s = social({ regionStatus: states({ suggestions: 'error' }), searchPeople: (keyword, options) => new Promise((resolve, reject) => { calls.push({ keyword, options, resolve, reject }); }) });
   const view = load('screens.tsx', s);
   const screen = () => view.render(exports => exports.FriendsScreen({ filter: 'suggestions' }));
   const type = async text => {
