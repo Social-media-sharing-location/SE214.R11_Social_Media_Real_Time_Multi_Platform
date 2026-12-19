@@ -177,6 +177,20 @@ async def run(browser):
     await click(browser, '[data-testid="delete-post-confirm"]')
     await poll(browser, "!document.querySelector('#postpost-2')", "server delete removes post")
 
+    # #270: a failed feed load is an error with Retry, not "no posts match".
+    before = sum(r["path"] == "/api/feed/me" and r["status"] >= 500 for r in control("/__test/state")["requests"])
+    fail("/api/feed/me", "GET")
+    fail("/api/feed/me", "GET")
+    await browser.send("Page.navigate", {"url": BASE_URL + "/"})
+    await poll(browser, "document.querySelector('[data-testid=\"feed-load-error\"]')", "failed feed load shows an error", 30)
+    deadline = asyncio.get_running_loop().time() + 8
+    while sum(r["path"] == "/api/feed/me" and r["status"] >= 500 for r in control("/__test/state")["requests"]) < before + 2:
+        assert asyncio.get_running_loop().time() < deadline, "feed failed twice"
+        await asyncio.sleep(.1)
+    assert await browser.evaluate("!document.querySelector('[data-feed-empty]') && !document.body.textContent.includes('Chưa có bài viết nào phù hợp')"), "failed feed is not shown as empty"
+    await click(browser, '[data-testid="feed-load-error-retry"]')
+    await poll(browser, "!document.querySelector('[data-testid=\"feed-load-error\"]') && document.querySelector('[data-feed-post-id]')", "feed retry loads the posts", 15)
+
     await browser.send("Page.navigate", {"url": BASE_URL + "/post/post-1"})
     await poll(browser, "document.querySelector('#postpost-1')", "deep link loads through API", 30)
     requests = control("/__test/state")["requests"]

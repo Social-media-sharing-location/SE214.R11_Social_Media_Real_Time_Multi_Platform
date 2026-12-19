@@ -12,6 +12,7 @@ import { useSocial } from "./social-provider";
 import { useSpatialFocus } from "./app-shell";
 import { DEFAULT_LOCALE, resolveLocaleTools, translate, type CopyKey, type Locale } from "@/lib/i18n";
 import { sanitizeUiError } from "@/lib/ui-error";
+import { LoadError } from "./load-error";
 import type { Post } from "@/lib/types";
 
 function safeLocale(social: unknown): {
@@ -97,7 +98,8 @@ export function computeBentoSpans(posts: readonly Post[]): string[] {
 export function Feed() {
   const social = useSocial();
   const { locale, t } = safeLocale(social);
-  const { feedPosts: posts, friends = [], placesById = {}, loading, hasMoreFeed, loadMoreFeed, setToast, markFeedSeen } = social;
+  const { feedPosts: posts, friends = [], placesById = {}, loading, hasMoreFeed, loadMoreFeed, setToast, markFeedSeen, loadStates, retryRegion } = social;
+  const feedStatus = social.regionStatus?.("feed") ?? "ready";
   const { activePlaceId, setActivePlaceId } = useSpatialFocus();
   const [loadingMore, setLoadingMore] = useState(false);
   const loadingMoreRef = useRef(false);
@@ -241,6 +243,17 @@ export function Feed() {
       <FeedForYouStrip />
 
       <div id="feedStream" className="w-full min-w-0 flex flex-col gap-5">
+        {feedStatus === "error" && (
+          <LoadError
+            testId="feed-load-error"
+            message={t("load.failed.feed")}
+            hint={posts.length ? t("load.keptOld") : undefined}
+            retryLabel={t("shell.retry")}
+            retryingLabel={t("load.retrying")}
+            retrying={Boolean(loadStates?.feed?.retrying)}
+            onRetry={() => void retryRegion?.("feed")}
+          />
+        )}
         <motion.div
           ref={feedContainerRef}
           id="dynamicPostsFeed"
@@ -265,7 +278,7 @@ export function Feed() {
                 />
               </motion.div>
             ))
-          ) : loading ? (
+          ) : feedStatus === "error" ? null : loading || feedStatus === "loading" ? (
             <div
               role="status"
               aria-busy="true"
