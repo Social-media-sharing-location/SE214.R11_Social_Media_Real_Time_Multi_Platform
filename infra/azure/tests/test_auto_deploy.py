@@ -205,7 +205,8 @@ class NextProxyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / 'config').mkdir()
-            (root / 'config/local-stores.json').write_text(json.dumps({
+            stores_file = root / 'config/local-stores.json'
+            stores_file.write_text(json.dumps({
                 'backend_host': 'se214-r11-social.centralindia.cloudapp.azure.com',
                 'cors_allowed_origins': 'https://se214-r11-social.centralindia.cloudapp.azure.com',
                 'postgres': {
@@ -226,6 +227,7 @@ class NextProxyTests(unittest.TestCase):
                     'CLOUD_STORAGE_PUBLIC_ENDPOINT': 'https://se214-r11-social.centralindia.cloudapp.azure.com',
                 },
             }))
+            stores_file.chmod(0o600)
             manifest = {
                 'backend_host': 'old.invalid',
                 'database_admin': {'url': 'jdbc:postgresql://old/postgres', 'user': 'old', 'password': 'old'},
