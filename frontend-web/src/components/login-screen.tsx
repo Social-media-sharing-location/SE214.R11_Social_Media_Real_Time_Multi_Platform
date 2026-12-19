@@ -145,8 +145,8 @@ export function LoginScreen() {
           </h2>
           <p className="world-intro">
             {isEn
-              ? "Verified neighborhood places, structured attribute ratings, and group picks from people you trust."
-              : "Khám phá quán theo tọa độ thực, chấm điểm theo tiêu chí rõ ràng và chọn địa điểm cùng bạn bè."}
+              ? "Verified places, clear attribute ratings, and group picks with friends."
+              : "Địa điểm có tọa độ thật, điểm theo tiêu chí rõ ràng, chọn chỗ cùng bạn bè."}
           </p>
 
           <div className="world-stage-wrap">
@@ -219,15 +219,6 @@ export function LoginScreen() {
             {registering ? t("login.createAccount") : t("login.welcomeBack")}
             <span>.</span>
           </h1>
-          <p className="login-subtitle">
-            {registering
-              ? isEn
-                ? "Create your account with email and phone number."
-                : "Nhập thông tin bên dưới để tạo tài khoản mới."
-              : isEn
-                ? "Sign in with your account email and password."
-                : "Nhập email và mật khẩu tài khoản của bạn."}
-          </p>
 
           <div
             className="login-mode-tabs"
@@ -341,7 +332,6 @@ export function LoginScreen() {
                   name="password"
                   type={showPassword ? "text" : "password"}
                   autoComplete={registering ? "new-password" : "current-password"}
-                  placeholder={isEn ? "Enter your password" : "Nhập mật khẩu"}
                   required
                   minLength={registering ? 8 : undefined}
                   maxLength={128}

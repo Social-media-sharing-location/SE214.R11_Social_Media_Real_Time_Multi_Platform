@@ -194,7 +194,10 @@ class NextProxyTests(unittest.TestCase):
                 self.assertIn('root * /opt/doan/data/s3', rendered)
                 self.assertIn('@private_media path /post-private/*', rendered)
                 self.assertIn('respond 403', rendered)
-                self.assertIn('reverse_proxy 127.0.0.1:3000', rendered)
+                self.assertIn('reverse_proxy 127.0.0.1:3000 {', rendered)
+                frontend_block = rendered.split('reverse_proxy 127.0.0.1:3000 {', 1)[1]
+                self.assertIn('header_up X-Real-IP {http.request.remote.host}', frontend_block)
+                self.assertIn('header_up -Forwarded', frontend_block)
                 for bad in ['/etc/passwd', '/opt/doan/data/../etc', '/opt/doan/data/s3\nrespond 200']:
                     with self.subTest(bad=bad):
                         s3_flag.write_text(bad)

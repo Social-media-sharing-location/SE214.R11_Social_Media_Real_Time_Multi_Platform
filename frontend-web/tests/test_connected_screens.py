@@ -7,6 +7,7 @@ import asyncio
 import json
 import os
 import urllib.request
+from pathlib import Path
 
 from test_next import BASE_URL, check, click, escape, input_text, poll, submit, viewport
 from connected_ui_helpers import expect_single_safe_error, set_theme, switch_locale
@@ -119,6 +120,7 @@ async def user_safe_errors(browser):
     await navigate(browser, "/", '[data-testid="spatial-map-rail"]')
 
 
+
 async def run(browser):
     await navigate(browser, "/login", "#login-email")
     await click(browser, '[aria-label="Hiện mật khẩu"]')
@@ -131,6 +133,10 @@ async def run(browser):
 
     # Verify live VI <-> EN toggle, reload persistence, and zero horizontal overflow across 1440 / 390 / 320 in light & dark themes.
     await check(browser, 'document.documentElement.lang === "vi" && Boolean(document.querySelector(\'[data-testid="spatial-map-rail"]\'))', "default Vietnamese locale and Spatial Map Rail active on /")
+    await check(browser, '''(() => {
+        const tabs = [...document.querySelectorAll(".ant-segmented-item-label")].map(n => n.textContent.trim());
+        return tabs.includes("Đề xuất") && !tabs.includes("Mới nhất");
+    })()''', "#272 default feed tab is named Đề xuất, not Mới nhất")
     await switch_locale(browser, "en")
     await poll(browser, 'document.documentElement.lang === "en" && localStorage.getItem("vibesocial.locale") === "en"', "live switch to English updates document lang and storage")
     await browser.send("Page.reload")
@@ -150,7 +156,7 @@ async def run(browser):
     try:
         for theme_name in ("light", "dark"):
             await browser.evaluate(f"document.documentElement.setAttribute('data-theme', {json.dumps(theme_name)})")
-            for width, height, mobile in ((1440, 900, False), (390, 844, True), (320, 640, True)):
+            for width, height, mobile in ((1440, 900, False), (1024, 768, False), (768, 1024, True), (390, 844, True), (320, 640, True)):
                 await browser.send("Emulation.setDeviceMetricsOverride", {
                     "width": width, "height": height, "deviceScaleFactor": 1, "mobile": mobile,
                 })
@@ -160,6 +166,34 @@ async def run(browser):
                     f"window.innerWidth === {width} && document.documentElement.scrollWidth <= window.innerWidth && (document.querySelector({json.dumps(profile_sel)})?.getBoundingClientRect().width || 0) > 0",
                     f"zero horizontal overflow and visible profile dock at {width}x{height} in {theme_name} theme",
                 )
+                if not mobile:
+                    await check(
+                        browser,
+                        """(() => {
+                            const nav = document.querySelector('#navMenu');
+                            const rail = document.querySelector('.social-left-rail');
+                            const items = [...nav.querySelectorAll('.nav-item')];
+                            const create = document.querySelector('.left-rail-create').getBoundingClientRect();
+                            return nav.scrollWidth <= nav.clientWidth && rail.scrollWidth <= rail.clientWidth
+                                && items.length >= 6
+                                && items.every(el => el.getBoundingClientRect().height >= 44 && getComputedStyle(el).fontSize === '15px')
+                                && nav.getBoundingClientRect().bottom <= create.top && create.bottom <= innerHeight;
+                        })()""",
+                        f"left rail nav is 44px+ and unclipped with the create button in view at {width}x{height} in {theme_name} theme",
+                    )
+                    await check(
+                        browser,
+                        """(() => {
+                            const rail = document.querySelector('[data-testid="spatial-map-rail"]');
+                            return !rail.querySelector('.leaflet-container, [data-testid="spatial-write-review-btn"]')
+                                && Boolean(rail.querySelector('[data-testid="rail-assistant-link"][href="/assistant"]'))
+                                && [...rail.querySelectorAll('*')].every(el => el.getBoundingClientRect().right <= rail.getBoundingClientRect().right + 1);
+                        })()""",
+                        f"right rail has no embedded map and no overflow at {width}x{height} in {theme_name} theme",
+                    )
+                if screenshot_dir := os.environ.get("RAIL_SCREENSHOT_DIR"):
+                    Path(screenshot_dir).mkdir(parents=True, exist_ok=True)
+                    await browser.capture(Path(screenshot_dir) / f"feed_{width}_{theme_name}.png")
     finally:
         await browser.evaluate("document.documentElement.setAttribute('data-theme', 'light')")
         await browser.send("Emulation.setDeviceMetricsOverride", {
@@ -271,6 +305,7 @@ async def run(browser):
         }
     })
     await navigate(browser, "/settings", '[data-form="settings"]')
+    await check(browser, '''document.documentElement.scrollWidth <= window.innerWidth && !document.querySelector('[data-form="settings"]').textContent.includes("Áp dụng ngay trên trình duyệt này")''', "#272 settings has no horizontal overflow and dropped repeated hints")
     await click(browser, '[data-testid="dock-new-experience"]')
     await poll(browser, 'document.querySelector(\'[data-testid="composer-modal"] #shareTextInput\') !== null', "composer modal opens from dock outside feed")
     await click(browser, '[data-testid="composer-modal"] button[aria-label^="Chọn địa điểm"], [data-testid="composer-modal"] button[aria-label^="Choose place"]')

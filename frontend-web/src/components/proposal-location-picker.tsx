@@ -6,6 +6,7 @@ import {
   resolveGoogleMapsApiKey,
   resolveGoogleMapsMapId,
 } from "@/lib/google-maps-loader";
+import { createLeafletGeocoderClient } from "@/lib/leaflet-geocoder";
 import { createLeafletLocationPicker } from "@/lib/leaflet-map";
 import {
   createProposalLocationPicker,
@@ -20,6 +21,7 @@ import type { Locale } from "@/lib/i18n";
 export type { GeocodeOutcome, PickerStatus, PlaceSuggestion, ProposalPoint };
 
 export type ProposalLocationPickerControls = {
+  provider?: "google" | "leaflet";
   geocodeAddress(address: string): Promise<GeocodeOutcome>;
   selectPrediction(placeId: string): Promise<GeocodeOutcome>;
   getSuggestions(input: string): Promise<PlaceSuggestion[]>;
@@ -99,6 +101,8 @@ export function ProposalLocationPicker({
           },
         })
       : (() => {
+          let disposed = false;
+          const geocoder = createLeafletGeocoderClient();
           const leaflet = createLeafletLocationPicker({
             element: mapElement.current,
             value: latest.current.value,
@@ -106,21 +110,47 @@ export function ProposalLocationPicker({
             locale: latest.current.locale,
             onChange: onPointChange,
             onStatus,
+            onReverseGeocode: (address, point) => {
+              if (!disposed && !latest.current.disabled) {
+                latest.current.onReverseGeocode?.(address, point);
+              }
+            },
+            reverseGeocode: point => geocoder.reverseGeocode(point),
           });
+          const applyGeocodedOutcome = (outcome: GeocodeOutcome): GeocodeOutcome => {
+            if (!disposed && !latest.current.disabled && outcome.ok) {
+              leaflet.setValue(outcome.point, { pan: true });
+              onPointChange(outcome.point);
+            }
+            return outcome;
+          };
           return {
             ready: leaflet.ready,
-            setValue: point => leaflet.setValue(point),
+            setValue: (point, options) => leaflet.setValue(point, options),
             setDisabled: nextDisabled => leaflet.setDisabled(nextDisabled),
             placeAtCenter: () => leaflet.placeAtCenter(),
-            geocodeAddress: async () => ({ ok: false as const, reason: "unavailable" as const }),
-            selectPrediction: async () => ({ ok: false as const, reason: "unavailable" as const }),
-            getSuggestions: async () => [],
-            dispose: () => leaflet.dispose(),
+            geocodeAddress: async address => {
+              if (disposed) return { ok: false as const, reason: "unavailable" as const };
+              return applyGeocodedOutcome(await geocoder.geocodeAddress(address));
+            },
+            selectPrediction: async placeId => {
+              if (disposed) return { ok: false as const, reason: "unavailable" as const };
+              return applyGeocodedOutcome(await geocoder.selectPrediction(placeId));
+            },
+            getSuggestions: async input => {
+              if (disposed) return [];
+              return geocoder.getSuggestions(input);
+            },
+            dispose: () => {
+              disposed = true;
+              leaflet.dispose();
+            },
           };
         })();
     picker.current = session;
     if (controlsRef) {
       controlsRef.current = {
+        provider: useGoogleMaps ? "google" : "leaflet",
         geocodeAddress: address => session.geocodeAddress(address),
         selectPrediction: placeId => session.selectPrediction(placeId),
         getSuggestions: input => session.getSuggestions(input),
@@ -245,8 +275,8 @@ export function ProposalLocationPicker({
         {value
           ? `${isVi ? "Ghim đã chọn: " : "Selected pin: "}${value.latitude}, ${value.longitude}`
           : isVi
-            ? "Chưa chọn ghim. Bạn có thể tìm địa chỉ ở trên hoặc nhấp trực tiếp lên bản đồ."
-            : "No pin selected yet. Search an address above or click the map to drop a pin."}
+            ? "Chưa có ghim. Tìm địa chỉ ở trên hoặc nhấp lên bản đồ."
+            : "No pin yet. Search an address above or click the map."}
       </p>
     </section>
   );

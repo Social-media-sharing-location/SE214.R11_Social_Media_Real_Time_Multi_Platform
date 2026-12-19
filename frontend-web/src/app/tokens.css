@@ -287,11 +287,11 @@ option {
     justify-content: flex-start;
     width: 100%;
     height: auto;
-    min-height: 38px;
-    padding: 8px 11px;
-    gap: 10px;
-    border-radius: 9px;
-    font-size: 13.5px;
+    min-height: 46px;
+    padding: 10px 14px;
+    gap: 12px;
+    border-radius: 12px;
+    font-size: 15px;
   }
 
   .social-left-rail .social-nav-link .badge {
