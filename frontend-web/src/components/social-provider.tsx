@@ -425,10 +425,14 @@ function useSocialState() {
     }
     return reconciled;
   }, [hydrateSavedIds, updateSaved]);
+  const pendingPreviews = useRef(new Map<string, symbol>());
   // Loads ONE page: top-level comments (newest first) or the replies of `parentId` (oldest first).
   // Reconciles the loaded page (including empty responses) while keeping other branches and partial pages intact.
   // `silent` (feed preview) skips the failure toast and `size` shrinks the page; the caller owns error handling.
   const loadComments = useCallback((postId: string, options?: { parentId?: string; page?: number; silent?: boolean; size?: number; preserveId?: string }) => {
+    const preview = options?.silent ? Symbol() : undefined;
+    if (preview) pendingPreviews.current.set(postId, preview);
+    else pendingPreviews.current.delete(postId);
     const run = async () => {
     const version = api.getVersion(), page = options?.page ?? 0, parentId = options?.parentId, size = options?.size ?? COMMENT_PAGE_SIZE;
     const path = parentId ? `/api/comments/${encodeURIComponent(parentId)}/replies?` : `/api/comments?${query({ targetType: "POST", targetId: postId })}&`;
@@ -438,6 +442,9 @@ function useSocialState() {
     if (version !== api.getVersion()) throw new SessionChangedError();
     const incoming = items.map(comment => toComment(comment, profiles));
     const last = data?.last ?? (data?.totalPages !== undefined ? page + 1 >= data.totalPages : items.length < size);
+    // A newer preview, full read or confirmed write supersedes this snapshot.
+    if (preview && pendingPreviews.current.get(postId) !== preview) return { page, last };
+    pendingPreviews.current.delete(postId);
     // A top-level page carries the authoritative total (top-level comments only). Reply pages and partial lists never touch it.
     const total = !parentId && typeof data?.totalElements === "number" ? data.totalElements : undefined;
     setPosts(current => current.map(post => post.id === postId ? {
@@ -447,7 +454,10 @@ function useSocialState() {
     } : post));
     return { page, last };
     };
-    return options?.silent ? run() : perform(run);
+    if (!preview) return perform(run);
+    return run().finally(() => {
+      if (pendingPreviews.current.get(postId) === preview) pendingPreviews.current.delete(postId);
+    });
   }, [perform, ensureProfiles]);
   const loadPost = useCallback(async (id: string): Promise<Post | null> => {
     try {
@@ -1323,6 +1333,7 @@ function useSocialState() {
   const addComment = useCallback((postId: string, text: string, parentId?: string) => perform(async () => {
     // The backend resolves the post owner and checks access itself; a REVIEW reader never needs the reviewer's ID.
     const dto = await api.request<CommentDto>("/api/comments", { method: "POST", body: { targetType: "POST", targetId: postId, content: text.trim(), parentCommentId: parentId } });
+    pendingPreviews.current.delete(postId);
     const comment = toComment(dto, [...profileCache.current.values()]);
     const isTopLevel = !parentId && !comment.parentId;
     setPosts(current => current.map(item => {
@@ -1345,12 +1356,14 @@ function useSocialState() {
   }), [perform, loadComments, writeToast]);
   const editComment = useCallback((postId: string, commentId: string, text: string) => perform(async () => {
     const dto = await api.request<CommentDto>(`/api/comments/${encodeURIComponent(commentId)}`, { method: "PUT", body: { content: text.trim() } });
+    pendingPreviews.current.delete(postId);
     const comment = toComment(dto, [...profileCache.current.values()]);
     setPosts(current => current.map(item => item.id === postId ? { ...item, comments: item.comments.map(existing => existing.id === commentId ? comment : existing) } : item));
     return true;
   }), [perform]);
   const deleteComment = useCallback((postId: string, commentId: string) => perform(async () => {
     await api.request(`/api/comments/${encodeURIComponent(commentId)}`, { method: "DELETE" });
+    pendingPreviews.current.delete(postId);
     setPosts(current => current.map(post => {
       if (post.id !== postId) return post;
       const targetComment = post.comments.find(comment => comment.id === commentId);

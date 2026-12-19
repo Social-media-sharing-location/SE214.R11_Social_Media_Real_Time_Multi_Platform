@@ -2355,3 +2355,39 @@ test('#269 posting reply #21 keeps the confirmed reply when ASC page-0 refresh r
   assert.ok(!current().comments.some(c => c.id === "t-1" || c.parentId === "t-1"));
   assert.ok(current().comments.some(c => c.id === "t-2"));
 });
+
+test('#274 a delayed preview cannot roll back a confirmed comment and its refreshed count', async () => {
+  const h = harness();
+  const original = { id: 'old', authorId: 'other', content: 'Original', createdAt: '2026-12-18T01:00:00Z' };
+  const added = { id: 'new', authorId: 'self', content: 'New', createdAt: '2026-12-18T02:00:00Z' };
+  let release;
+  let refreshed = false;
+  h.setRequest((path, options, previous) => {
+    if (path === '/api/posts/preview') return {
+      id: 'preview', authorId: 'other', content: 'x', privacy: 'PUBLIC',
+      commentCount: 1, reactionCount: 0, createdAt: original.createdAt,
+    };
+    if (path.startsWith('/api/reactions/me')) return undefined;
+    if (path === '/api/comments' && options?.method === 'POST') return added;
+    if (path.startsWith('/api/comments?')) {
+      if (new URLSearchParams(path.split('?')[1]).get('size') === '2') {
+        return new Promise(resolve => { release = resolve; });
+      }
+      refreshed = true;
+      return { content: [added, original], totalElements: 2, last: true };
+    }
+    return previous(path, options);
+  });
+  await h.render().loadPost('preview');
+  const preview = h.render().loadComments('preview', { size: 2, silent: true });
+  await tick();
+  await h.render().addComment('preview', 'New');
+  await tick();
+  const post = () => h.render().posts.find(p => p.id === 'preview');
+  assert.ok(refreshed);
+  assert.equal(post().comments.length, 2);
+  release({ content: [original], totalElements: 1, last: true });
+  await preview;
+  assert.equal(post().commentCount, 2);
+  assert.deepEqual(Array.from(post().comments, c => c.id).sort(), ['new', 'old']);
+});
