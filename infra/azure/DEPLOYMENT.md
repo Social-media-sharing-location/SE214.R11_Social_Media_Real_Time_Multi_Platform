@@ -1,24 +1,23 @@
-# Azure Students + Cloudflare Workers
+# Azure Students All-in-One VM (Backend + Next.js + Local Stores)
 
-Current owner-requested state: VM deallocated on 06/10/2026 to save compute credit. See [Vietnamese start/stop guide](VM_CONTROL_VI.md). The Maven parameter-metadata fix and automatic backend updater have been deployed and verified; see [automatic deployment](AUTO_DEPLOY_VI.md).
+Production runs all-in-one on the Azure VM `doan1-backend` (`https://se214-r11-social.centralindia.cloudapp.azure.com`). Cloudflare Workers deployment has been retired from `.github/workflows/ci-cd.yml`; both backend services and the Next.js frontend are packaged into the immutable Azure Blob release by `.github/workflows/backend-release.yml`. See [Vietnamese start/stop guide](VM_CONTROL_VI.md) and [automatic deployment](AUTO_DEPLOY_VI.md).
 
-## Resources created on 06/10/2026
+## Resources
 
 | Item | Value |
 |---|---|
 | Subscription | Azure for Students, Enabled; spending limit On |
 | Resource group | `doan1-demo-rg` |
 | VM | `doan1-backend`, Ubuntu 24.04 x64, Trusted Launch |
-| Size / region | `Standard_E2as_v4`, 2 vCPU / 16 GB RAM, Central India |
 | Public IP | `20.219.159.34` |
-| Backend origin | `https://doan1-165c7def.centralindia.cloudapp.azure.com` |
-| Frontend production | Next.js Cloudflare Worker: `https://doan1-next.24521533.workers.dev` |
+| Production origin (UI + API + WS) | `https://se214-r11-social.centralindia.cloudapp.azure.com` |
+| Release storage account | `doan1deploy165c7def` (private container `releases`) |
 
-The backend runs Java 17 JARs, native Kafka, Grafana Alloy and Caddy under systemd. Java/Kafka/Eureka/Config Server listen on loopback. NSG opens TCP 80/443 for HTTPS and allows SSH only from the administrator's current IP. Caddy proxies API/WebSocket paths and returns 404 for other backend paths; actuator/internal/docs endpoints are not exposed by this proxy.
+All 16 backend services (14 Java 17 JARs + 2 Python Uvicorn services), native Kafka, local PostgreSQL 17, local MongoDB, local Redis, local VersityGW S3 (`/opt/doan/data/s3`), Next.js (`doan-nextjs.service` on `127.0.0.1:3000`), and Caddy run under systemd on the VM. Internal services bind strictly to loopback (`127.0.0.1`). NSG opens TCP 80/443 for Caddy HTTPS. Caddy routes `/api/*`, `/ws*`, `/ws-notifications*` to API Gateway (`127.0.0.1:18080`), `/social-media/*` to public media files, blocks `/post-private/*` with `403`, and serves all remaining routes from Next.js (`127.0.0.1:3000`). Actuator/internal/docs endpoints are never exposed.
 
-MongoDB Atlas was updated by the owner to allow the VM IP. A probe executed on the VM verified all ten Supabase schemas, all four MongoDB databases, Valkey AUTH/PING and Storage authenticated HeadBucket. The Maven reactor compiled successfully on target Java 17. Cloud runtime health and final frontend integration results are recorded in the deployment report after verification; source/unit evidence is separate from real login, upload and chat acceptance.
+The workflow `.github/workflows/backend-release.yml` packages CI-built backend JARs, Python service sources, and the CI-built Next.js production bundle (`frontend.tar`) into private Azure Blob storage. On the VM, `infra/azure/deploy_agent.py` preserves private all-in-one store overrides from `/opt/doan/config/local-stores.json` (must be `0600`, root-only) and `/opt/doan/config/local-s3-root`, and atomically promotes/rolls back both backend services and `doan-nextjs.service`.
 
-The current workflow deploys Next.js to Workers after production checks pass and publishes backend releases to private Azure Blob storage via `.github/workflows/backend-release.yml`.
+> **Upgrade order:** Always install the updated `infra/azure/deploy_agent.py` onto `/opt/doan/deploy-agent/deploy_agent.py` on the VM **before** re-enabling `doan-auto-update.timer` or publishing releases that bundle `frontend.tar`, so the VM agent understands `local-stores.json`, `local-s3-root`, and `doan-nextjs.service`.
 
 ## Start and stop
 
@@ -46,4 +45,4 @@ Sources: [Retail Prices API](https://learn.microsoft.com/en-us/rest/api/cost-man
 
 Push or merge into `main`. Successful CI triggers `.github/workflows/backend-release.yml`, which builds/packages the backend with `infra/azure/package_backend.py` and publishes a private immutable release to Azure Blob. The installed VM updater (`infra/azure/deploy_agent.py`) applies it on next boot or on its two-minute timer while running. GitHub does not start the VM. Backend changes and new executable modules use the discovery/configuration rules in [AUTO_DEPLOY_VI.md](AUTO_DEPLOY_VI.md).
 
-When the backend origin changes, update the GitHub Actions repository variable `AZURE_BACKEND_HOST` and rerun CI/CD to rebuild and deploy the Worker. Confirm the backend HTTPS routes and CORS before directing users to it.
+When the Azure VM hostname changes, update the GitHub Actions repository variables `AZURE_BACKEND_HOST` and `AZURE_PAGES_ORIGIN` (and `/opt/doan/config/local-stores.json` on the VM) before publishing a new release.
