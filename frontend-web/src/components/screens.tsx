@@ -63,10 +63,10 @@ import {
 import { assetUrl } from "@/lib/adapters";
 import { orderSavedPosts } from "@/lib/saved-contract";
 import { getSavedPlaces, removeSavedPlace } from "@/lib/recommendation-api";
-import type { PlaceSummary } from "@/lib/recommendation-contract";
-import { DEFAULT_LOCALE, normalizeLocale, resolveLocaleTools, translate, type CopyKey, type Locale } from "@/lib/i18n";
 import type { LoadRegion } from "@/lib/load-state";
 import { LoadError } from "./load-error";
+import type { PlaceSummary } from "@/lib/recommendation-contract";
+import { DEFAULT_LOCALE, normalizeLocale, resolveLocaleTools, translate, type CopyKey, type Locale } from "@/lib/i18n";
 import { sanitizeUiError } from "@/lib/ui-error";
 import type { Person, Post } from "@/lib/types";
 

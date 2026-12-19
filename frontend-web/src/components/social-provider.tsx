@@ -1859,7 +1859,7 @@ function useSocialState() {
     });
     void refreshData().catch(() => { /* the blocked list already dropped the row */ });
     writeToast(localeRef.current === "en" ? "User unblocked." : "Đã bỏ chặn người dùng.");
-  }), [perform, refreshData, writeToast]);
+  }, true), [perform, refreshData, writeToast]);
   const openConversationBody = useCallback(async (targetKey: string) => {
     const selfId = api.getSession()?.accountId || "";
     const fpTarget = parseFanpageConversationId(targetKey);
