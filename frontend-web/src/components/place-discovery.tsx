@@ -373,6 +373,15 @@ function normalizeInitialCategory(value: string | undefined): string {
   return "all";
 }
 
+function foldVietnameseSearchText(raw: string): string {
+  return raw
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/đ/g, "d")
+    .replace(/Đ/g, "D")
+    .toLowerCase();
+}
+
 export function PlaceDiscovery({
   initialCategory,
   requestPlaces,
@@ -415,7 +424,12 @@ export function PlaceDiscovery({
   const [reloadToken, setReloadToken] = useState(0);
   const [resultState, setResultState] = useState<ResultState | null>(null);
   const [savedOnly, setSavedOnly] = useState(false);
-  const [savedPlacesState, setSavedPlacesState] = useState<{ key: string; items: PlaceSummary[] }>({ key: "", items: [] });
+  const [savedReloadToken, setSavedReloadToken] = useState(0);
+  const [savedPlacesState, setSavedPlacesState] = useState<{
+    key: string;
+    status: "ready" | "error";
+    items: PlaceSummary[];
+  }>({ key: "", status: "ready", items: [] });
   const [hydratedSavedState, setHydratedSavedState] = useState<{ key: string; byId: Record<string, PlaceDetail> }>({ key: "", byId: {} });
   const [savedHydrationFailedState, setSavedHydrationFailedState] = useState<{ key: string; ids: Record<string, true> }>({ key: "", ids: {} });
   const [savingPlaceId, setSavingPlaceId] = useState<string | null>(null);
@@ -445,6 +459,7 @@ export function PlaceDiscovery({
     areasFetcherRef.current = requestAreas;
   }, [requestAreas]);
 
+  const savedListKey = `${sessionAccountKey}:${savedReloadToken}`;
   useEffect(() => {
     if (!authenticated || typeof getSavedPlaces !== "function") {
       return;
@@ -453,21 +468,37 @@ export function PlaceDiscovery({
     const controller = typeof AbortController === "function" ? new AbortController() : null;
     void getSavedPlaces(controller?.signal)
       .then(items => {
-        if (active && Array.isArray(items)) {
-          setSavedPlacesState({ key: sessionAccountKey, items });
+        if (!active) return;
+        if (Array.isArray(items)) {
+          setSavedPlacesState({ key: savedListKey, status: "ready", items });
+        } else {
+          setSavedPlacesState(prev => ({
+            key: savedListKey,
+            status: "error",
+            items: prev.key.startsWith(`${sessionAccountKey}:`) ? prev.items : [],
+          }));
         }
       })
-      .catch(() => {
-        /* Non-fatal: /places discovery works even if recommendation-service is offline. */
+      .catch(cause => {
+        if (!active || isAbortError(cause)) return;
+        setSavedPlacesState(prev => ({
+          key: savedListKey,
+          status: "error",
+          items: prev.key.startsWith(`${sessionAccountKey}:`) ? prev.items : [],
+        }));
       });
     return () => {
       active = false;
       controller?.abort();
     };
-  }, [authenticated, sessionAccountKey]);
+  }, [authenticated, savedListKey, sessionAccountKey]);
 
+  const savedListLoading =
+    authenticated && typeof getSavedPlaces === "function" && savedPlacesState.key !== savedListKey;
+  const savedListError =
+    authenticated && savedPlacesState.key === savedListKey && savedPlacesState.status === "error";
   const effectiveSavedPlaces =
-    authenticated && savedPlacesState.key === sessionAccountKey ? savedPlacesState.items : [];
+    authenticated && savedPlacesState.key.startsWith(`${sessionAccountKey}:`) ? savedPlacesState.items : [];
   const hydratedSavedById =
     authenticated && hydratedSavedState.key === sessionAccountKey ? hydratedSavedState.byId : {};
   const settledSavedFailures =
@@ -489,8 +520,9 @@ export function PlaceDiscovery({
     };
     const updateSavedItems = (updater: (curr: PlaceSummary[]) => PlaceSummary[]) => {
       setSavedPlacesState(prev => ({
-        key: sessionAccountKey,
-        items: updater(prev.key === sessionAccountKey ? prev.items : []),
+        key: savedListKey,
+        status: "ready",
+        items: updater(prev.key.startsWith(`${sessionAccountKey}:`) ? prev.items : []),
       }));
     };
     setSavingPlaceId(place.id);
@@ -740,6 +772,21 @@ export function PlaceDiscovery({
       : [];
   const pendingSavedKey = pendingSavedIds.join(",");
   const hydratingSaved = pendingSavedIds.length > 0;
+  const savedHydrationError =
+    effectiveSavedOnly &&
+    !hasServerOnlyPlaceFilters &&
+    Object.keys(settledSavedFailures).some(
+      id => savedPlaceIds.has(id) && !loadedPlaceIds.has(id) && !hydratedSavedById[id],
+    );
+  const savedBusy = effectiveSavedOnly && (savedListLoading || hydratingSaved);
+  const savedViewError = effectiveSavedOnly && !savedBusy && (savedListError || savedHydrationError);
+
+  function handleRetrySaved() {
+    setSavedHydrationFailedState({ key: sessionAccountKey, ids: {} });
+    if (savedListError) {
+      setSavedReloadToken(current => current + 1);
+    }
+  }
 
   useEffect(() => {
     if (!effectiveSavedOnly || hasServerOnlyPlaceFilters || !pendingSavedKey) return;
@@ -799,8 +846,8 @@ export function PlaceDiscovery({
       return false;
     }
     if (appliedQuery.trim()) {
-      const tokens = appliedQuery.trim().toLowerCase().split(/\s+/).filter(Boolean);
-      const hay = `${place.name} ${place.location.address}`.toLowerCase();
+      const tokens = foldVietnameseSearchText(appliedQuery.trim()).split(/\s+/).filter(Boolean);
+      const hay = foldVietnameseSearchText(`${place.name} ${place.location.address}`);
       if (!tokens.every(token => hay.includes(token))) return false;
     }
     return true;
@@ -1021,7 +1068,10 @@ export function PlaceDiscovery({
                     onClick={() => {
                       setSavedOnly(prev => {
                         const next = !prev;
-                        if (next) setSavedHydrationFailedState({ key: sessionAccountKey, ids: {} });
+                        if (next) {
+                          setSavedHydrationFailedState({ key: sessionAccountKey, ids: {} });
+                          if (savedListError) setSavedReloadToken(current => current + 1);
+                        }
                         return next;
                       });
                     }}
@@ -1468,14 +1518,16 @@ export function PlaceDiscovery({
       <div className="flex flex-wrap items-center justify-between gap-2 min-w-0 px-1">
         {readyData ? (
           <p data-testid="place-discovery-summary" className="m-0 text-xs font-semibold tabular-nums" style={{ color: "var(--text-sub)" }}>
-            {effectiveSavedOnly && hydratingSaved && visiblePlaces.length === 0
+            {savedBusy && visiblePlaces.length === 0
               ? t("places.discoveryLoading")
-              : t("places.resultsSummary", { total: effectiveSavedOnly ? visiblePlaces.length : readyData.totalElements })}
+              : savedViewError && visiblePlaces.length === 0
+                ? (locale === "en" ? "Could not load saved places" : "Không tải được địa điểm đã lưu")
+                : t("places.resultsSummary", { total: effectiveSavedOnly ? visiblePlaces.length : readyData.totalElements })}
           </p>
         ) : (
           <span />
         )}
-        {(loading || (effectiveSavedOnly && hydratingSaved)) && readyData && (
+        {(loading || savedBusy) && readyData && (
           <div
             role="status"
             data-testid="place-discovery-loading"
@@ -1557,7 +1609,7 @@ export function PlaceDiscovery({
         </div>
       )}
 
-      {readyData && !loading && effectiveSavedOnly && hydratingSaved && visiblePlaces.length === 0 && (
+      {readyData && !loading && savedBusy && visiblePlaces.length === 0 && (
         <div
           role="status"
           data-testid="place-discovery-saved-loading"
@@ -1568,7 +1620,40 @@ export function PlaceDiscovery({
         </div>
       )}
 
-      {readyData && !loading && effectiveSavedOnly && !hydratingSaved && visiblePlaces.length === 0 && (
+      {readyData && !loading && savedViewError && visiblePlaces.length === 0 && (
+        <div className="bento-shell">
+          <div role="alert" data-testid="place-discovery-saved-error" className="bento-core p-6 text-center flex flex-col items-center gap-2.5">
+            <p className="m-0 text-sm font-semibold" style={{ color: "var(--danger)" }}>
+              {locale === "en"
+                ? "Could not load your saved places right now."
+                : "Không tải được danh sách địa điểm đã lưu lúc này."}
+            </p>
+            <div className="flex flex-wrap items-center justify-center gap-2 mt-1">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                data-testid="place-discovery-saved-retry"
+                onClick={handleRetrySaved}
+                className="rounded-lg min-h-[38px]"
+              >
+                {t("shell.retry")}
+              </Button>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => setSavedOnly(false)}
+                className="rounded-lg min-h-[38px]"
+              >
+                {locale === "en" ? "Show all places" : "Xem tất cả địa điểm"}
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {readyData && !loading && effectiveSavedOnly && !savedBusy && !savedViewError && visiblePlaces.length === 0 && (
         <div className="bento-shell">
           <div data-testid="place-discovery-saved-empty" className="bento-core p-8 text-center flex flex-col items-center gap-2.5">
             <p className="m-0 text-sm font-semibold" style={{ color: "var(--text-main)" }}>

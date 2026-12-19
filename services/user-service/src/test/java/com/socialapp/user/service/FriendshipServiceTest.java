@@ -403,10 +403,12 @@ class FriendshipServiceTest {
         Pageable pageable = PageRequest.of(0, 10);
         Friendship sent = friendship("f-sent-1", "user-1", "user-9", FriendshipStatus.PENDING);
         Page<Friendship> page = new PageImpl<>(List.of(sent), pageable, 1);
-        when(friendshipRepository.findByRequesterIdAndStatus("user-1", FriendshipStatus.PENDING, pageable)).thenReturn(page);
+        org.mockito.ArgumentCaptor<Pageable> pageableCaptor = org.mockito.ArgumentCaptor.forClass(Pageable.class);
+        when(friendshipRepository.findByRequesterIdAndStatus(eq("user-1"), eq(FriendshipStatus.PENDING), pageableCaptor.capture())).thenReturn(page);
 
         PageResponse<FriendshipResponse> response = friendshipService.listSentFriendRequests("user-1", pageable);
 
+        assertThat(pageableCaptor.getValue().getSort().getOrderFor("createdAt")).isNotNull();
         assertThat(response.content()).hasSize(1);
         assertThat(response.content().get(0).addresseeId()).isEqualTo("user-9");
     }

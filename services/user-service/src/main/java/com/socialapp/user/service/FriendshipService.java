@@ -171,7 +171,13 @@ public class FriendshipService {
     /** Outgoing pending friend requests sent by the authenticated caller (C-15). */
     public PageResponse<FriendshipResponse> listSentFriendRequests(String currentUserId, Pageable pageable) {
         requireAuth(currentUserId);
-        Page<Friendship> page = friendshipRepository.findByRequesterIdAndStatus(currentUserId, FriendshipStatus.PENDING, pageable);
+        Pageable effectivePageable = (pageable == null || pageable.getSort().isUnsorted())
+                ? org.springframework.data.domain.PageRequest.of(
+                        pageable == null ? 0 : pageable.getPageNumber(),
+                        pageable == null ? 20 : pageable.getPageSize(),
+                        org.springframework.data.domain.Sort.by(org.springframework.data.domain.Sort.Direction.DESC, "createdAt"))
+                : pageable;
+        Page<Friendship> page = friendshipRepository.findByRequesterIdAndStatus(currentUserId, FriendshipStatus.PENDING, effectivePageable);
         Page<FriendshipResponse> responsePage = page.map(FriendshipResponse::from);
         return PageResponse.from(responsePage);
     }
