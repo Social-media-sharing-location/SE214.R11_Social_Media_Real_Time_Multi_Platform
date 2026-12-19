@@ -45,23 +45,25 @@ async def menu(browser, post_id, label):
 async def run(browser):
     await browser.send("Page.navigate", {"url": BASE_URL + "/login"})
     await poll(browser, "document.querySelector('#login-email')", "login form loads", 30)
-    await input_text(browser, "#login-email", "son@example.test")
-    await input_text(browser, "#login-password", "Passw0rd!test")
-    # #271: no connection at login reads as such, once, in the chosen language, with no technical words.
-    for lang, pattern in (("vi", "kết nối mạng"), ("en", "No connection")):
+
+    async def reload_login(lang):
+        previous = await browser.evaluate("performance.timeOrigin")
         await browser.evaluate(f"localStorage.setItem('vibesocial.locale', '{lang}')")
         await browser.send("Page.reload")
-        await poll(browser, f"document.documentElement.lang === '{lang}' && document.querySelector('#login-email')", f"login page in {lang}", 30)
+        await poll(browser, f"performance.timeOrigin !== {json.dumps(previous)} && "
+                   f"document.readyState === 'complete' && document.documentElement?.lang === '{lang}' && "
+                   "document.querySelector('#login-email') && document.querySelector('#login-password')",
+                   f"login page in {lang}", timeout=30)
         await input_text(browser, "#login-email", "son@example.test")
         await input_text(browser, "#login-password", "Passw0rd!test")
+
+    # #271: no connection at login reads as such, once, in the chosen language, with no technical words.
+    for lang, pattern in (("vi", "kết nối mạng"), ("en", "No connection")):
+        await reload_login(lang)
         async with offline(browser):
             await click(browser, ".login-submit")
             await expect_single_safe_error(browser, f"offline login ({lang})", pattern)
-    await browser.evaluate("localStorage.setItem('vibesocial.locale', 'vi')")
-    await browser.send("Page.reload")
-    await poll(browser, "document.documentElement.lang === 'vi' && document.querySelector('#login-email')", "login page back in vi", 30)
-    await input_text(browser, "#login-email", "son@example.test")
-    await input_text(browser, "#login-password", "Passw0rd!test")
+    await reload_login("vi")
     fail("/api/auth/login")
     await click(browser, ".login-submit")
     await poll(browser, "document.querySelector('#login-error')", "HTTP login error is shown")
