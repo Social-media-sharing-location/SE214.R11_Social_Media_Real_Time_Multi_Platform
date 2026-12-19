@@ -233,9 +233,16 @@ async def run(browser):
     assert status == 201, (status, closed_post_env)
     closed_post_id = closed_post_env["data"]["postId"]
     old_place_comment = "Bình luận trước khi đóng cửa"
-    status, _ = request(
+    status, old_comment_env = request(
         "/api/comments",
         {"targetType": "POST", "targetId": closed_post_id, "content": old_place_comment},
+        token="access-user-1",
+    )
+    assert status == 201, status
+    old_reply = "Phản hồi trước khi đóng cửa"
+    status, _ = request(
+        "/api/comments",
+        {"targetType": "POST", "targetId": closed_post_id, "content": old_reply, "parentCommentId": old_comment_env["data"]["id"]},
         token="access-user-1",
     )
     assert status == 201, status
@@ -256,6 +263,9 @@ async def run(browser):
     await poll(browser, f'''[...document.querySelectorAll('[role="dialog"]')].some(d => d.textContent.includes({json.dumps(old_place_comment)}))''', "closed-place post opens comment dialog with historical comment")
     await check(browser, '''[...document.querySelectorAll('[role="dialog"]')].some(d => d.textContent.includes('Không thể bình luận mới'))''', "closed-place comment dialog shows read-only notice")
     await check(browser, '''!document.querySelector('[role="dialog"] .comment-input-wrap') && ![...document.querySelectorAll('[role="dialog"] .comment-reply-btn')].some(el => el.textContent?.includes('Reply'))''', "closed-place comment dialog hides input and Reply buttons")
+    await hit(browser, '[role="dialog"] [data-testid="comment-show-replies"]')
+    await poll(browser, f'''[...document.querySelectorAll('[role="dialog"]')].some(d => d.textContent.includes({json.dumps(old_reply)}))''', "read-only viewer can open a reply branch")
+    await check(browser, '''!document.querySelector('[role="dialog"] .comment-input-wrap')''', "reply branch stays read-only without a send box")
 
     # --- AC2: Server-side unfriend (A unfriends B) in the same SPA session ---
     status, _ = request("/__test/reset")

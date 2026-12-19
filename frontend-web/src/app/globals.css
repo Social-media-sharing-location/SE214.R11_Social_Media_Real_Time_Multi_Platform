@@ -626,7 +626,7 @@ select:focus-visible {
   flex-direction: column !important;
   align-items: stretch !important;
   justify-content: flex-start !important;
-  gap: 2px !important;
+  gap: 4px !important;
   width: 100% !important;
   margin: 0 !important;
   padding: 0 !important;
@@ -643,12 +643,12 @@ select:focus-visible {
   justify-content: flex-start !important;
   width: 100% !important;
   min-width: 0 !important;
-  min-height: 36px !important;
+  min-height: 46px !important;
   height: auto !important;
-  padding: 8px 11px !important;
-  border-radius: 9px !important;
-  gap: 10px !important;
-  font-size: 13.5px !important;
+  padding: 10px 14px !important;
+  border-radius: 12px !important;
+  gap: 12px !important;
+  font-size: 15px !important;
   font-weight: 500 !important;
   color: var(--text-sub) !important;
   background: transparent !important;
@@ -659,9 +659,19 @@ select:focus-visible {
   color: var(--text-main) !important;
 }
 .social-left-rail #navMenu .nav-item.active {
-  background: var(--surface-subtle) !important;
-  color: var(--text-main) !important;
+  background: var(--accent-soft) !important;
+  color: var(--accent-ink) !important;
   font-weight: 600 !important;
+}
+.social-left-rail #navMenu .nav-item.active::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 12px;
+  bottom: 12px;
+  width: 3px;
+  border-radius: 9999px;
+  background: var(--accent);
 }
 .social-left-rail #navMenu .nav-item .nav-label {
   flex: 1 1 auto !important;
@@ -686,6 +696,50 @@ select:focus-visible {
   align-items: center !important;
   justify-content: center !important;
   flex-shrink: 0 !important;
+}
+.left-rail-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex-shrink: 0;
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border-subtle);
+}
+.left-rail-profile {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  color: var(--text-main);
+  text-decoration: none;
+  transition: background-color 0.14s ease;
+}
+.left-rail-profile:hover,
+.left-rail-profile[aria-current="page"] {
+  background: var(--surface-subtle);
+}
+.left-rail-create {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 46px;
+  border: 0;
+  border-radius: 12px;
+  background: var(--accent);
+  color: var(--accent-fg);
+  font: inherit;
+  font-size: 15px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: opacity 0.14s ease;
+}
+.left-rail-create:hover {
+  opacity: 0.9;
 }
 .feed-filter-tabs .filter-tab {
   min-height: 30px !important;
@@ -1457,7 +1511,7 @@ input[type="file"]::file-selector-button:hover {
 
 /* Sidebar Section Headers & Dedicated AI Group */
 .nav-section-label {
-  padding: 4px 11px 6px;
+  padding: 4px 14px 6px;
   font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.055em;

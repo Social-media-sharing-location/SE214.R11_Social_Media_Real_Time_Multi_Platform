@@ -7,8 +7,9 @@ import asyncio
 import json
 import os
 import urllib.request
+from pathlib import Path
 
-from test_next import BASE_URL, check, click, input_text, poll, submit
+from test_next import BASE_URL, check, click, escape, input_text, poll, submit, viewport
 from connected_ui_helpers import set_theme, switch_locale
 
 FIXTURE_URL = os.environ.get("FIXTURE_URL", "http://127.0.0.1:3399").rstrip("/")
@@ -56,6 +57,48 @@ async def navigate(browser, route, selector):
     await poll(browser, f"performance.timeOrigin !== {json.dumps(previous_document)} && location.pathname === {json.dumps(route)} && document.querySelector({json.dumps(selector)}) !== null", "open " + route, timeout=30)
 
 
+LONG_NAME = "Nguyễn Thị Hoàng Kim Phương Thảo Nguyên Anh Thư Trần Lê Phạm Đặng Võ"
+LONG_ADDR = "Số 1234/56/78 Đường Nguyễn Văn Linh Nhị Thiên Đường Phường Tân Phong Quận 7 Thành phố Hồ Chí Minh Việt Nam"
+
+
+async def friends_layout(browser, route):
+    """SE214-273: long name and address in a friends tab at 1440 / 390 / 320 px."""
+    await navigate(browser, route, ".bento-core")
+    await poll(browser, "document.querySelector('.friend-row') || document.querySelector('.empty-state')", "friends tab settles")
+    if not await browser.evaluate("Boolean(document.querySelector('.friend-row'))"):
+        print(f"  SKIP {route}: fixture has no rows", flush=True)
+        return
+    await browser.evaluate(f"""(() => {{
+        for (const row of document.querySelectorAll('.friend-row')) {{
+            row.querySelector('.row-copy .text-link').textContent = {json.dumps(LONG_NAME)};
+            row.querySelector('.row-copy p').textContent = {json.dumps(LONG_ADDR)};
+        }}
+    }})()""")
+    for width in (1440, 390, 320):
+        await viewport(browser, width, 900)
+        ok = await browser.evaluate("""(() => {
+            const doc = document.documentElement;
+            if (doc.scrollWidth > window.innerWidth) return 'overflow';
+            for (const row of document.querySelectorAll('.friend-row')) {
+                const copy = row.querySelector('.row-copy').getBoundingClientRect();
+                const name = row.querySelector('.row-copy .text-link');
+                const lines = name.getBoundingClientRect().height / parseFloat(getComputedStyle(name).lineHeight || 20);
+                if (lines > 2.6 || copy.width < 120) return 'copy squeezed ' + copy.width + ' lines ' + lines;
+                const boxes = [...row.querySelectorAll('.row-actions :is(button, a)')].map(e => e.getBoundingClientRect());
+                if (boxes.some(b => b.height < 43.5)) return 'small target';
+                for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < boxes.length; j++) {
+                    const a = boxes[i], b = boxes[j];
+                    if (a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5) return 'buttons overlap';
+                }
+                if (boxes.some(b => b.right > window.innerWidth + 0.5)) return 'button off screen';
+            }
+            return 'ok';
+        })()""")
+        assert ok == "ok", f"{route} @ {width}: {ok}"
+        print(f"  PASS friends rows {route} @ {width}", flush=True)
+    await viewport(browser, 1440, 900)
+
+
 async def run(browser):
     await navigate(browser, "/login", "#login-email")
     await click(browser, '[aria-label="Hiện mật khẩu"]')
@@ -67,6 +110,10 @@ async def run(browser):
 
     # Verify live VI <-> EN toggle, reload persistence, and zero horizontal overflow across 1440 / 390 / 320 in light & dark themes.
     await check(browser, 'document.documentElement.lang === "vi" && Boolean(document.querySelector(\'[data-testid="spatial-map-rail"]\'))', "default Vietnamese locale and Spatial Map Rail active on /")
+    await check(browser, '''(() => {
+        const tabs = [...document.querySelectorAll(".ant-segmented-item-label")].map(n => n.textContent.trim());
+        return tabs.includes("Đề xuất") && !tabs.includes("Mới nhất");
+    })()''', "#272 default feed tab is named Đề xuất, not Mới nhất")
     await switch_locale(browser, "en")
     await poll(browser, 'document.documentElement.lang === "en" && localStorage.getItem("vibesocial.locale") === "en"', "live switch to English updates document lang and storage")
     await browser.send("Page.reload")
@@ -86,7 +133,7 @@ async def run(browser):
     try:
         for theme_name in ("light", "dark"):
             await browser.evaluate(f"document.documentElement.setAttribute('data-theme', {json.dumps(theme_name)})")
-            for width, height, mobile in ((1440, 900, False), (390, 844, True), (320, 640, True)):
+            for width, height, mobile in ((1440, 900, False), (1024, 768, False), (768, 1024, True), (390, 844, True), (320, 640, True)):
                 await browser.send("Emulation.setDeviceMetricsOverride", {
                     "width": width, "height": height, "deviceScaleFactor": 1, "mobile": mobile,
                 })
@@ -96,6 +143,34 @@ async def run(browser):
                     f"window.innerWidth === {width} && document.documentElement.scrollWidth <= window.innerWidth && (document.querySelector({json.dumps(profile_sel)})?.getBoundingClientRect().width || 0) > 0",
                     f"zero horizontal overflow and visible profile dock at {width}x{height} in {theme_name} theme",
                 )
+                if not mobile:
+                    await check(
+                        browser,
+                        """(() => {
+                            const nav = document.querySelector('#navMenu');
+                            const rail = document.querySelector('.social-left-rail');
+                            const items = [...nav.querySelectorAll('.nav-item')];
+                            const create = document.querySelector('.left-rail-create').getBoundingClientRect();
+                            return nav.scrollWidth <= nav.clientWidth && rail.scrollWidth <= rail.clientWidth
+                                && items.length >= 6
+                                && items.every(el => el.getBoundingClientRect().height >= 44 && getComputedStyle(el).fontSize === '15px')
+                                && nav.getBoundingClientRect().bottom <= create.top && create.bottom <= innerHeight;
+                        })()""",
+                        f"left rail nav is 44px+ and unclipped with the create button in view at {width}x{height} in {theme_name} theme",
+                    )
+                    await check(
+                        browser,
+                        """(() => {
+                            const rail = document.querySelector('[data-testid="spatial-map-rail"]');
+                            return !rail.querySelector('.leaflet-container, [data-testid="spatial-write-review-btn"]')
+                                && Boolean(rail.querySelector('[data-testid="rail-assistant-link"][href="/assistant"]'))
+                                && [...rail.querySelectorAll('*')].every(el => el.getBoundingClientRect().right <= rail.getBoundingClientRect().right + 1);
+                        })()""",
+                        f"right rail has no embedded map and no overflow at {width}x{height} in {theme_name} theme",
+                    )
+                if screenshot_dir := os.environ.get("RAIL_SCREENSHOT_DIR"):
+                    Path(screenshot_dir).mkdir(parents=True, exist_ok=True)
+                    await browser.capture(Path(screenshot_dir) / f"feed_{width}_{theme_name}.png")
     finally:
         await browser.evaluate("document.documentElement.setAttribute('data-theme', 'light')")
         await browser.send("Emulation.setDeviceMetricsOverride", {
@@ -137,6 +212,8 @@ async def run(browser):
     await click(browser, '.chat-history a[href="/post/post-1"]')
     await check(browser, "location.pathname === '/post/post-1' && document.querySelector('#postpost-1 [data-post-text]')?.textContent.trim() === 'Bài viết từ backend'", "shared message opens loaded post detail", timeout=30)
 
+    await navigate(browser, "/friends/requests", '[data-action="accept"][data-value="user-3"]')
+    await friends_layout(browser, "/friends/requests")
     await navigate(browser, "/friends/requests", '[data-action="accept"][data-value="user-3"]')
     await click(browser, '[data-action="accept"][data-value="user-3"]')
     await server_check(lambda state: any(r["path"] == "/api/users/friend-requests/friendship-1/accept" and r["method"] == "PUT" and 200 <= r["status"] < 300 for r in state["requests"]), "accept request uses server friendship ID")
@@ -205,6 +282,7 @@ async def run(browser):
         }
     })
     await navigate(browser, "/settings", '[data-form="settings"]')
+    await check(browser, '''document.documentElement.scrollWidth <= window.innerWidth && !document.querySelector('[data-form="settings"]').textContent.includes("Áp dụng ngay trên trình duyệt này")''', "#272 settings has no horizontal overflow and dropped repeated hints")
     await click(browser, '[data-testid="dock-new-experience"]')
     await poll(browser, 'document.querySelector(\'[data-testid="composer-modal"] #shareTextInput\') !== null', "composer modal opens from dock outside feed")
     await click(browser, '[data-testid="composer-modal"] button[aria-label^="Chọn địa điểm"], [data-testid="composer-modal"] button[aria-label^="Choose place"]')
@@ -224,5 +302,35 @@ async def run(browser):
     await poll(browser, 'document.querySelector(".place-target-dialog button[data-place-id]") !== null', "place picker lists matching places")
     await click(browser, ".place-target-dialog button[data-place-id]")
     await poll(browser, 'document.querySelector(".place-target-dialog") === null && document.querySelector(\'[data-testid="composer-modal"] .preview-open-btn\') !== null', "selected place attaches back into composer modal")
-
-
+    # SE214-273: unfriend from /friends asks first, sends one DELETE, and a failure is retryable.
+    await friends_layout(browser, "/friends")
+    def deletes(state):
+        return [r for r in state["requests"] if r["path"] == "/api/users/friends/user-2" and r["method"] == "DELETE"]
+    ROW = '[data-action="unfriend"][data-value="user-2"]'
+    DLG = '[data-testid="friends-unfriend-dialog"]'
+    await navigate(browser, "/friends", ROW)
+    await click(browser, ROW)
+    await poll(browser, f'document.querySelector({json.dumps(DLG)})?.textContent.includes("Bạn Kiểm Thử")', "unfriend confirmation names the person")
+    await click(browser, DLG + ' button.secondary-btn')
+    await poll(browser, f'!document.querySelector({json.dumps(DLG)}) && document.activeElement === document.querySelector({json.dumps(ROW)})', "cancel closes and returns focus to the row button")
+    await click(browser, ROW)
+    await poll(browser, f'document.querySelector({json.dumps(DLG)})', "confirmation reopens")
+    await escape(browser)
+    await poll(browser, f'!document.querySelector({json.dumps(DLG)})', "Esc closes the confirmation")
+    await check(browser, "true", "cancel and Esc send no DELETE")
+    assert not deletes(control("/__test/state")), "no DELETE after cancel/Esc"
+    # Failure keeps the friend, shows one error, and retry succeeds.
+    control("/__test/fail-next", {"path": "/api/users/friends/user-2", "method": "DELETE", "message": "Lỗi thử nghiệm"})
+    await click(browser, ROW)
+    await click(browser, DLG + ' [data-action="confirm-unfriend"]')
+    await poll(browser, f'document.querySelectorAll({json.dumps(DLG)} + " [role=alert]").length === 1', "failed unfriend shows one error in the dialog")
+    await check(browser, f'document.querySelector({json.dumps(ROW)}) !== null && document.querySelector({json.dumps(DLG)}) !== null', "failed unfriend keeps the friend and the dialog")
+    # Fast double click on confirm: one DELETE only.
+    await browser.evaluate(f'(() => {{ const b = document.querySelector({json.dumps(DLG + " [data-action=confirm-unfriend]")}); b.click(); b.click(); }})()')
+    await poll(browser, f'document.querySelector({json.dumps(ROW)}) === null && !document.querySelector({json.dumps(DLG)})', "retry succeeds, friend leaves the list")
+    state = await server_check(lambda st: len(deletes(st)) >= 2, "failed attempt and retry both reached the Backend")
+    assert len(deletes(state)) == 2, "double click sent exactly one DELETE for the retry"
+    await navigate(browser, "/profile/user-2", '[data-action="friend-request"]')
+    await check(browser, 'document.querySelector(\'[data-action="unfriend"]\') === null', "profile shows the new relationship")
+    for route in ("/friends/suggestions", "/friends/following", "/friends/blocked"):
+        await friends_layout(browser, route)

@@ -4,6 +4,7 @@ import { runInNewContext } from 'node:vm';
 import { test as nodeTest } from 'node:test';
 import ts from 'typescript';
 import * as googleLoader from '../src/lib/google-maps-loader.ts';
+import * as leafletGeocoder from '../src/lib/leaflet-geocoder.ts';
 import * as leafletMap from '../src/lib/leaflet-map.ts';
 import { createProposalLocationPicker } from '../src/lib/proposal-location-picker.ts';
 
@@ -369,7 +370,16 @@ function componentHarness(h) {
                     resolveGoogleMapsApiKey: () => h.apiKey ?? 'test-key',
                     resolveGoogleMapsMapId: () => 'map-id',
                   }
-                : name.includes('leaflet-map')
+                : name.includes('leaflet-geocoder')
+                  ? {
+                      ...leafletGeocoder,
+                      createLeafletGeocoderClient: options =>
+                        leafletGeocoder.createLeafletGeocoderClient({
+                          ...options,
+                          fetchImpl: h.fetchImpl ?? (async () => ({ ok: false, status: 503, async json() { return {}; } })),
+                        }),
+                    }
+                  : name.includes('leaflet-map')
                   ? {
                       ...leafletMap,
                       createLeafletLocationPicker: options => {
@@ -478,7 +488,7 @@ for (const value of [A, null]) {
         assert.ok(
           nodes.some(node =>
             String(node.props?.children).includes(
-              value ? '10.75, 106.66' : 'No pin selected',
+              value ? '10.75, 106.66' : 'No pin yet',
             ),
           ),
         );
@@ -589,4 +599,124 @@ test('Blocker #1: ProposalLocationPicker falls back to Leaflet when apiKey is em
   );
   assert.deepEqual(Array.from(await controlsRef.current.getSuggestions('18B')), []);
   c.close();
+});
+
+test('#265: Leaflet fallback geocodes Vietnamese addresses via /geocode, pans & pins map, blocks gibberish via zero_results, and reverse-geocodes map clicks', async () => {
+  const flyCalls = [];
+  const placedMarkers = [];
+  const clickHandlers = [];
+  const fakeLeaflet = {
+    map: () => ({
+      setView(center, zoom) { flyCalls.push({ center, zoom }); return this; },
+      flyTo(center, zoom) { flyCalls.push({ center, zoom }); return this; },
+      getZoom: () => 13,
+      getCenter: () => ({ lat: A.latitude, lng: A.longitude }),
+      on(type, fn) { if (type === 'click') clickHandlers.push(fn); return this; },
+      off() { return this; },
+      remove() { return this; },
+    }),
+    tileLayer: () => ({ addTo() { return this; }, on() { return this; }, off() { return this; } }),
+    divIcon: opts => opts,
+    marker: latlng => {
+      const m = {
+        latlng,
+        addTo() { placedMarkers.push(m); return m; },
+        remove() { return m; },
+        setLatLng(next) { m.latlng = next; return m; },
+        getLatLng: () => ({ lat: m.latlng[0], lng: m.latlng[1] }),
+        on() { return m; },
+        off() { return m; },
+        dragging: { enable() {}, disable() {} },
+      };
+      return m;
+    },
+  };
+  const fakeFetch = async url => {
+    const parsed = new URL(String(url), 'http://localhost');
+    const mode = parsed.searchParams.get('mode');
+    const q = parsed.searchParams.get('q') || '';
+    if (mode === 'reverse') {
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return {
+            status: 'OK',
+            items: [{
+              placeId: 'osm:W:rev',
+              description: '15 Lý Tự Trọng, Quận 1, TP.HCM',
+              mainText: '15 Lý Tự Trọng',
+              secondaryText: 'Quận 1, TP.HCM',
+              point: A,
+            }],
+          };
+        },
+      };
+    }
+    if (q.includes('Không Tồn Tại')) {
+      return { ok: true, status: 200, async json() { return { status: 'ZERO_RESULTS', items: [] }; } };
+    }
+    return {
+      ok: true,
+      status: 200,
+      async json() {
+        return {
+          status: 'OK',
+          items: [{
+            placeId: 'osm:W:227',
+            description: '227 Nguyễn Văn Cừ, Quận 5, TP.HCM',
+            mainText: '227 Nguyễn Văn Cừ',
+            secondaryText: 'Quận 5, TP.HCM',
+            point: B,
+          }],
+        };
+      },
+    };
+  };
+
+  const c = componentHarness({ apiKey: '', loadLeaflet: async () => fakeLeaflet, fetchImpl: fakeFetch });
+  const controlsRef = { current: null };
+  const changes = [];
+  const reversed = [];
+  const props = {
+    value: null,
+    onChange: pt => changes.push(pt),
+    onReverseGeocode: (addr, pt) => reversed.push({ addr, pt }),
+    locale: 'vi',
+    controlsRef,
+  };
+  c.render(props);
+  await c.sessions[0].ready;
+  c.render(props);
+
+  // 1. Autocomplete suggestions + selectPrediction drops pin and zooms to 16
+  const list = await controlsRef.current.getSuggestions('227 Nguyễn Văn Cừ');
+  assert.equal(list.length, 1);
+  assert.equal(list[0].mainText, '227 Nguyễn Văn Cừ');
+
+  const picked = await controlsRef.current.selectPrediction(list[0].placeId);
+  assert.equal(picked.ok, true);
+  assert.deepEqual(changes.at(-1), B);
+  assert.deepEqual(placedMarkers[0].latlng, [B.latitude, B.longitude]);
+  assert.equal(flyCalls.at(-1).zoom, 16);
+
+  // 2. Gibberish address returns zero_results (so form blocks submit)
+  const missing = await controlsRef.current.geocodeAddress('99999 Đường Không Tồn Tại');
+  assert.deepEqual(missing, { ok: false, reason: 'zero_results' });
+
+  // 3. Clicking Leaflet map reverse-geocodes and notifies parent
+  clickHandlers[0]({ latlng: { lat: A.latitude, lng: A.longitude } });
+  await tick();
+  assert.deepEqual(reversed.at(-1), { addr: '15 Lý Tự Trọng, Quận 1, TP.HCM', pt: A });
+
+  c.close();
+});
+
+test('#272: pin guidance mentions address search on both map providers', async () => {
+  for (const apiKey of ['test-key', '']) {
+    const c = componentHarness({ apiKey, loadLeaflet: async () => ({}) });
+    const nodes = c.render({ value: null, onChange() {}, locale: 'en' });
+    assert.ok(JSON.stringify(nodes).includes('Search an address above or click the map'), `apiKey=${apiKey || 'none'}`);
+    c.close();
+  }
 });

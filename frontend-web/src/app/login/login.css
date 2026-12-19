@@ -150,7 +150,7 @@
 }
 
 .login-form-content h1 {
-  margin: 0 0 8px;
+  margin: 0 0 18px;
   font-family: var(--font-editorial, var(--font-bento-sans));
   font-size: clamp(26px, 2.4vw, 32px);
   line-height: 1.2;
@@ -161,13 +161,6 @@
 
 .login-form-content h1 > span {
   color: var(--accent);
-}
-
-.login-subtitle {
-  color: var(--text-sub);
-  font-size: 13.5px;
-  line-height: 1.5;
-  margin: 0 0 22px;
 }
 
 .login-mode-tabs {

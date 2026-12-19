@@ -1,5 +1,5 @@
 import type { ApiError } from "./api-client.ts";
-import type { Locale } from "./i18n.ts";
+import { translate, type Locale } from "./i18n.ts";
 import { isPlaceInteractionClosed, type PlaceBusinessStatus, type PlaceDetail, type PlaceRecordStatus } from "./place-contract.ts";
 import { parseProposalView, type ProposalView } from "./proposal-contract.ts";
 
@@ -650,6 +650,7 @@ export function mapTypedPostError(
     if (context === "visibility" && (status === 404 || status === 501)) {
       return ERROR_MESSAGES.VISIBILITY_NOT_SUPPORTED[lang];
     }
+    if (context === "rating" && status === 429) return translate(lang, "rating.rateLimited");
     if (status === 404) return ERROR_MESSAGES.RESOURCE_NOT_FOUND[lang];
     if (status === 403) return ERROR_MESSAGES.PERMISSION_DENIED[lang];
     if (status === 409) return ERROR_MESSAGES.CONCURRENT_MODIFICATION[lang];

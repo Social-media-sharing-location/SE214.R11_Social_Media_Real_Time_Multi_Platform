@@ -189,6 +189,7 @@ export function PlaceProposalForm() {
 
   // Google Places Autocomplete / Geocoding / Reverse-Geocoding state
   const [pickerStatus, setPickerStatus] = useState<"loading" | "ready" | "unconfigured" | "error">("loading");
+  const [mapProvider, setMapProvider] = useState<"google" | "leaflet">("google");
   const [geocoding, setGeocoding] = useState(false);
   const [geocodeHint, setGeocodeHint] = useState("");
   const [geocodeError, setGeocodeError] = useState("");
@@ -277,6 +278,10 @@ export function PlaceProposalForm() {
             : "error"
           : "loading";
     setPickerStatus(prev => (prev === next ? prev : next));
+    if (pickerControls.current?.provider) {
+      const nextProvider = pickerControls.current.provider;
+      setMapProvider(prev => (prev === nextProvider ? prev : nextProvider));
+    }
   }
 
   function selectPoint(point: ProposalPoint | null) {
@@ -355,6 +360,7 @@ export function PlaceProposalForm() {
       const outcome = await pickerControls.current.geocodeAddress(query);
       if (!alive.current) return;
       if (outcome.ok) {
+        const isLeaflet = pickerControls.current?.provider === "leaflet";
         latestCoordinates.current = outcome.point;
         setCoordinates(outcome.point);
         const finalAddress = (outcome.formattedAddress || query).normalize("NFC");
@@ -365,14 +371,37 @@ export function PlaceProposalForm() {
         setError("");
         setGeocodeHint(
           isEn
-            ? "Location pinned on Google Maps. Drag the pin if you want to fine-tune it."
-            : "Đã ghim vị trí trên Google Maps. Bạn có thể kéo ghim để chỉnh chính xác hơn.",
+            ? isLeaflet
+              ? "Location pinned on the map. Drag the pin if you want to fine-tune it."
+              : "Location pinned on Google Maps. Drag the pin if you want to fine-tune it."
+            : isLeaflet
+              ? "Đã ghim vị trí trên bản đồ. Bạn có thể kéo ghim để chỉnh chính xác hơn."
+              : "Đã ghim vị trí trên Google Maps. Bạn có thể kéo ghim để chỉnh chính xác hơn.",
         );
-      } else if (outcome.reason === "zero_results") {
+      } else if (outcome.reason === "ambiguous") {
+        setSuggestions(outcome.suggestions);
+        setSuggestionsOpen(outcome.suggestions.length > 0);
+        setGeocodeHint(
+          isEn
+            ? "Could not match the exact house number or area. Pick a nearby suggestion below or drop a pin directly on the map."
+            : "Chưa khớp chính xác số nhà hoặc khu vực. Chọn gợi ý gần nhất bên dưới hoặc đặt ghim trực tiếp trên bản đồ.",
+        );
+      } else if (outcome.reason === "rate_limited") {
         setGeocodeError(
           isEn
-            ? "No matching location found on Google Maps. Check the spelling or drop a pin directly on the map."
-            : "Không tìm thấy địa chỉ này trên Google Maps. Kiểm tra lại địa chỉ hoặc nhấp trực tiếp lên bản đồ để đặt ghim.",
+            ? "Too many address lookups. Please wait a few seconds and try again, or drop a pin directly on the map."
+            : "Bạn đang tra cứu địa chỉ quá nhanh. Vui lòng thử lại sau vài giây hoặc đặt ghim trực tiếp trên bản đồ.",
+        );
+      } else if (outcome.reason === "zero_results") {
+        const isLeaflet = pickerControls.current?.provider === "leaflet";
+        setGeocodeError(
+          isEn
+            ? isLeaflet
+              ? "No matching location found on the map. Check the spelling or drop a pin directly on the map."
+              : "No matching location found on Google Maps. Check the spelling or drop a pin directly on the map."
+            : isLeaflet
+              ? "Không tìm thấy địa chỉ này trên bản đồ. Kiểm tra lại địa chỉ hoặc nhấp trực tiếp lên bản đồ để đặt ghim."
+              : "Không tìm thấy địa chỉ này trên Google Maps. Kiểm tra lại địa chỉ hoặc nhấp trực tiếp lên bản đồ để đặt ghim.",
         );
       } else {
         setGeocodeHint(
@@ -399,6 +428,7 @@ export function PlaceProposalForm() {
       const outcome = await pickerControls.current.selectPrediction(item.placeId);
       if (!alive.current) return;
       if (outcome.ok) {
+        const isLeaflet = pickerControls.current?.provider === "leaflet";
         latestCoordinates.current = outcome.point;
         setCoordinates(outcome.point);
         const finalAddress = outcome.formattedAddress || item.description;
@@ -409,8 +439,12 @@ export function PlaceProposalForm() {
         setError("");
         setGeocodeHint(
           isEn
-            ? "Location pinned from Google Places."
-            : "Đã ghim vị trí từ gợi ý Google Maps.",
+            ? isLeaflet
+              ? "Location pinned from map suggestion."
+              : "Location pinned from Google Places."
+            : isLeaflet
+              ? "Đã ghim vị trí từ gợi ý bản đồ."
+              : "Đã ghim vị trí từ gợi ý Google Maps.",
         );
       } else {
         await geocodeCurrentAddress();
@@ -418,6 +452,17 @@ export function PlaceProposalForm() {
     } finally {
       if (alive.current) setGeocoding(false);
     }
+  }
+
+  function handleAddressBlur() {
+    setSuggestionsOpen(false);
+    if (submitting.current || pendingRequest.current || geocoding) return;
+    if (!pickerOpen || pickerStatus !== "ready") return;
+    if (addressSourceRef.current !== "user" || latestCoordinates.current) return;
+    const query = addressRef.current.normalize("NFC").trim();
+    if (!query || verifiedAddressRef.current === query) return;
+    if (validateProposalAddress(query, locale)) return;
+    void geocodeCurrentAddress();
   }
 
   function handleAddressKeyDown(event: KeyboardEvent<HTMLInputElement>) {
@@ -654,11 +699,34 @@ export function PlaceProposalForm() {
             : ({ ok: false, reason: "unavailable" } as const);
           if (!current()) return;
           if (!outcome.ok) {
-            if (outcome.reason === "zero_results") {
+            if (outcome.reason === "ambiguous") {
+              setSuggestions(outcome.suggestions);
+              setSuggestionsOpen(outcome.suggestions.length > 0);
               setError(
                 isEn
-                  ? "Could not verify this address on Google Maps. Pick a suggestion, enter a real address, or drop a pin on the map."
-                  : "Không tìm thấy địa chỉ này trên Google Maps. Vui lòng chọn từ gợi ý, nhập địa chỉ có thật hoặc đặt ghim trực tiếp trên bản đồ.",
+                  ? "Could not match the exact house number or area. Pick a suggestion below or drop a pin directly on the map before submitting."
+                  : "Chưa khớp chính xác số nhà hoặc khu vực. Vui lòng chọn một gợi ý bên dưới hoặc đặt ghim trực tiếp trên bản đồ trước khi gửi.",
+              );
+              return;
+            }
+            if (outcome.reason === "rate_limited") {
+              setError(
+                isEn
+                  ? "Address lookup is temporarily rate-limited. Wait a few seconds and retry, or drop a pin directly on the map."
+                  : "Tra cứu địa chỉ tạm thời vượt giới hạn lượt gọi. Vui lòng thử lại sau vài giây hoặc đặt ghim trực tiếp trên bản đồ.",
+              );
+              return;
+            }
+            if (outcome.reason === "zero_results") {
+              const isLeaflet = pickerControls.current?.provider === "leaflet";
+              setError(
+                isEn
+                  ? isLeaflet
+                    ? "Could not verify this address on the map. Pick a suggestion, enter a real address, or drop a pin on the map."
+                    : "Could not verify this address on Google Maps. Pick a suggestion, enter a real address, or drop a pin on the map."
+                  : isLeaflet
+                    ? "Không tìm thấy địa chỉ này trên bản đồ. Vui lòng chọn từ gợi ý, nhập địa chỉ có thật hoặc đặt ghim trực tiếp trên bản đồ."
+                    : "Không tìm thấy địa chỉ này trên Google Maps. Vui lòng chọn từ gợi ý, nhập địa chỉ có thật hoặc đặt ghim trực tiếp trên bản đồ.",
               );
               return;
             }
@@ -799,13 +867,13 @@ export function PlaceProposalForm() {
             </h2>
             <p className="page-intro !mb-1">
               {isEn
-                ? "Share a place with a photo and either a verified address or a Google Maps pin."
-                : "Chia sẻ một địa điểm với hình ảnh cùng địa chỉ xác thực hoặc ghim trên Google Maps."}
+                ? "Add a photo and either an address or a map pin."
+                : "Thêm ảnh và địa chỉ hoặc ghim trên bản đồ."}
             </p>
             <p className="text-xs text-muted-foreground m-0">
               {isEn
-                ? "Submissions are reviewed by moderators before appearing publicly on the place directory."
-                : "Đề xuất sẽ được quản trị viên duyệt trước khi hiển thị công khai trên danh sách địa điểm."}
+                ? "Moderators review each proposal before it appears publicly."
+                : "Quản trị viên duyệt đề xuất trước khi hiển thị công khai."}
             </p>
           </header>
           <form data-form="place-proposal" className="space-y-5" onSubmit={submit}>
@@ -821,19 +889,19 @@ export function PlaceProposalForm() {
                 }}
               >
                 <div className="min-w-0 flex-1">
-                  <p className="m-0 text-sm font-medium truncate" style={{ color: "var(--text-main)" }}>
+                  <p className="m-0 text-sm font-medium break-words" style={{ color: "var(--text-main)" }}>
                     {file
                       ? file.name
                       : isEn
-                        ? "JPEG, PNG, GIF, or WebP (max 10 MB)"
-                        : "Chọn ảnh mặt tiền hoặc không gian quán (tối đa 10 MB)"}
+                        ? "Photo required: JPEG, PNG, GIF or WebP, up to 10 MB"
+                        : "Bắt buộc có ảnh: JPEG, PNG, GIF hoặc WebP, tối đa 10 MB"}
                   </p>
                   <p className="m-0 text-xs" style={{ color: "var(--text-sub)" }}>
                     {file
                       ? `${Math.max(1, Math.round(file.size / 1024))} KB`
                       : isEn
-                        ? "Required so reviewers can verify the branch."
-                        : "Bắt buộc để quản trị viên xác minh đúng chi nhánh."}
+                        ? "Helps reviewers verify the right branch."
+                        : "Giúp quản trị viên xác minh đúng chi nhánh."}
                   </p>
                 </div>
                 <Button
@@ -914,7 +982,7 @@ export function PlaceProposalForm() {
             </div>
             <div className="flex flex-col gap-1.5">
               <label htmlFor="proposal-address" className="!my-0 !block text-sm !font-medium">
-                {isEn ? "Address (required if no map pin is selected)" : "Địa chỉ (bắt buộc nếu chưa chọn ghim bản đồ)"}
+                {isEn ? "Address (required without a pin)" : "Địa chỉ (bắt buộc nếu chưa ghim)"}
               </label>
               <div className="relative">
                 <div className="flex flex-col sm:flex-row gap-2">
@@ -938,6 +1006,7 @@ export function PlaceProposalForm() {
                       }
                     }}
                     onKeyDown={handleAddressKeyDown}
+                    onBlur={handleAddressBlur}
                     disabled={busy || uncertain}
                   />
                   {pickerOpen && pickerStatus === "ready" && (
@@ -946,6 +1015,7 @@ export function PlaceProposalForm() {
                       variant="outline"
                       data-action="geocode-address"
                       disabled={busy || uncertain || geocoding || !address.trim()}
+                      onMouseDown={event => event.preventDefault()}
                       onClick={() => void geocodeCurrentAddress()}
                       className="rounded-xl px-3.5 min-h-[42px] text-xs font-semibold shrink-0 gap-1.5"
                     >
@@ -981,6 +1051,7 @@ export function PlaceProposalForm() {
                           role="option"
                           aria-selected={false}
                           data-place-id={item.placeId}
+                          onMouseDown={event => event.preventDefault()}
                           onClick={() => void pickSuggestion(item)}
                           className="w-full rounded-lg px-3 py-2 text-left text-sm transition-colors hover:bg-[var(--surface-subtle)] flex items-start gap-2 cursor-pointer border-0 bg-transparent"
                           style={{ color: "var(--text-main)" }}
@@ -1016,7 +1087,16 @@ export function PlaceProposalForm() {
                   style={{ color: "var(--status-open)" }}
                 >
                   <CheckCircle2 size={13} aria-hidden="true" />
-                  <span>{geocodeHint || (isEn ? "Verified on Google Maps." : "Đã xác minh vị trí trên Google Maps.")}</span>
+                  <span>
+                    {geocodeHint ||
+                      (mapProvider === "leaflet"
+                        ? isEn
+                          ? "Verified on the map."
+                          : "Đã xác minh vị trí trên bản đồ."
+                        : isEn
+                          ? "Verified on Google Maps."
+                          : "Đã xác minh vị trí trên Google Maps.")}
+                  </span>
                 </p>
               )}
 
