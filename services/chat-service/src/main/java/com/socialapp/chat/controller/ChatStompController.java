@@ -97,9 +97,7 @@ public class ChatStompController {
         String preview = request.content() == null || request.content().isBlank()
                 ? (request.mediaUrl() != null ? "Đã gửi tệp đính kèm" : null)
                 : truncate(request.content());
-        conversation.setLastMessagePreview(preview);
-        conversation.setLastMessageAt(saved.getSentAt());
-        conversationRepository.save(conversation);
+        conversationRepository.updateLastMessage(conversation.getId(), preview, saved.getSentAt());
 
         String recipientId = null;
         boolean customerToFanpage = false;

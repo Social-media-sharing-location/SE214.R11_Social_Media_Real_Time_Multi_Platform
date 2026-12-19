@@ -297,6 +297,15 @@ class ChatWebSocketStompIntegrationTest {
                     }
                     return c;
                 });
+        lenient().doAnswer(inv -> {
+            Conversation c = conversationDb.get(inv.<String>getArgument(0));
+            c.setLastMessagePreview(inv.getArgument(1));
+            c.setLastMessageAt(inv.getArgument(2));
+            return null;
+        }).when(conversationRepository).updateLastMessage(anyString(), any(), any());
+        lenient().doAnswer(inv -> conversationDb.get(inv.<String>getArgument(0))
+                        .recordLocalRead(inv.getArgument(1), inv.getArgument(2)))
+                .when(conversationRepository).updateLastReadAt(anyString(), anyString(), any());
         lenient().when(conversationRepository.save(any(Conversation.class)))
                 .thenAnswer(inv -> {
                     Conversation c = inv.getArgument(0);

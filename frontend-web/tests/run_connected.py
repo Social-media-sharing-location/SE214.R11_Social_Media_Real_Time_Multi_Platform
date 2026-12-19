@@ -194,19 +194,19 @@ def stop(process):
         return
     try:
         os.killpg(process.pid, signal.SIGTERM)
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):  # macOS may reuse a reaped leader PID
         pass
     try:
         process.wait(timeout=5)
     except subprocess.TimeoutExpired:
         try:
             os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
+        except (ProcessLookupError, PermissionError):  # macOS may reuse a reaped leader PID
             pass
         process.wait(timeout=5)
     try:
         os.killpg(process.pid, signal.SIGKILL)
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):  # macOS may reuse a reaped leader PID
         pass
 
 
@@ -249,7 +249,7 @@ async def main():
                 await wait_http(url, process)
             print(f'Connected fixture regressions: {BASE_URL}; fixture {FIXTURE_URL} (not live Java)', flush=True)
             supported_modules = ['test_connected_posts', 'test_connected_screens', 'test_connected_chat',
-                                 'test_connected_chat_requests',
+                                 'test_connected_chat_requests', 'test_connected_group_chat',
                                  'test_connected_password_reset', 'test_connected_private_media', 'test_connected_proposals',
                                  'test_connected_places', 'test_connected_place_filters', 'test_connected_g2_gate',
                                  'test_connected_share_review', 'test_connected_social_privacy', 'test_connected_profile_access',

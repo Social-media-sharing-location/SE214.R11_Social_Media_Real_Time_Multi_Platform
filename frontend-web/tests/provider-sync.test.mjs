@@ -14,6 +14,7 @@ import * as profileContract from '../src/lib/profile-contract.ts';
 import * as route from '../src/lib/route.ts';
 import * as savedContract from '../src/lib/saved-contract.ts';
 import * as socialContract from '../src/lib/social-relationship-contract.ts';
+import * as groupChatContract from '../src/lib/group-chat-contract.ts';
 import * as notificationLink from '../src/lib/notification-link.ts';
 import * as uiError from '../src/lib/ui-error.ts';
 import { ApiError, SessionChangedError } from '../src/lib/api-client.ts';
@@ -62,7 +63,7 @@ function harness(options = {}) {
     + '\nexport { useSocialState };';
   const exports = {};
   runInNewContext(ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText, {
-    exports, require: name => name === 'react' ? hooks : name.includes('api-client') ? { api, ApiError, SessionChangedError } : name.includes('adapters') ? adapters : name.includes('chat-request-contract') ? chatRequestContract : name.includes('chat-request-api') ? chatRequestApi : name.includes('fanpage-contract') ? fanpageContract : name.includes('i18n') ? i18n : name.includes('route') ? route : name.includes('place-contract') ? placeContract : name.includes('place-post-contract') ? postContract : name.includes('profile-contract') ? profileContract : name.includes('saved-contract') ? savedContract : name.includes('social-relationship-contract') ? socialContract : name.includes('realtime') ? { StompConnection: Socket } : name.includes('notification-link') ? notificationLink : name.includes('ui-error') ? uiError : {},
+    exports, require: name => name === 'react' ? hooks : name.includes('api-client') ? { api, ApiError, SessionChangedError } : name.includes('adapters') ? adapters : name.includes('group-chat-contract') ? groupChatContract : name.includes('chat-request-contract') ? chatRequestContract : name.includes('chat-request-api') ? chatRequestApi : name.includes('fanpage-contract') ? fanpageContract : name.includes('i18n') ? i18n : name.includes('route') ? route : name.includes('place-contract') ? placeContract : name.includes('place-post-contract') ? postContract : name.includes('profile-contract') ? profileContract : name.includes('saved-contract') ? savedContract : name.includes('social-relationship-contract') ? socialContract : name.includes('realtime') ? { StompConnection: Socket } : name.includes('notification-link') ? notificationLink : name.includes('ui-error') ? uiError : {},
     window: { location: { pathname: options.pathname ?? '/messages/friend', origin: 'http://localhost' } }, process: { env: {} }, URL, URLSearchParams,
     setTimeout: (...args) => { const timer = setTimeout(...args); timer.unref(); return timer; }, clearTimeout,
     setInterval: (fn, ms) => { intervals.push({ fn, ms }); return intervals.length; }, clearInterval, FormData, Blob, File,
@@ -2089,4 +2090,143 @@ test('C-12 / C-13 / C-15: receiveReadReceipt ignores id-less messages, updatePro
   const postsAfter = h.render().posts;
   assert.equal(postsAfter.find(p => p.id === 'post-fp-1')?.author, 'Fanpage', 'BR-17: Fanpage post keeps Fanpage author after manager rename');
   assert.equal(postsAfter.find(p => p.id === 'post-own-1')?.author, 'Renamed Self', 'personal post reflects renamed author');
+});
+
+// ---------- group chat ----------
+
+test('group chat: loadConversations includes GROUP conversations under a group- key with name/owner', async () => {
+  const h = harness();
+  h.setRequest((path, options, previous) => {
+    if (path === '/api/chat/conversations') return [
+      { id: 'chat', type: 'PRIVATE', participantIds: ['self', 'friend'] },
+      { id: 'g1', type: 'GROUP', name: 'Team', ownerId: 'self', participantIds: ['self', 'friend', 'other'], unreadCount: 2 },
+    ];
+    if (path.startsWith('/api/chat/conversations/g1/messages')) return { content: [message('gm1', { conversationId: 'g1', senderId: 'friend', content: 'hello group' })], last: true };
+    return previous(path, options);
+  });
+  const state = h.render();
+  await state.__test.loadConversations();
+  await tick();
+  const group = h.render().conversations['group-g1'];
+  assert.equal(group.id, 'g1');
+  assert.equal(group.type, 'GROUP');
+  assert.equal(group.name, 'Team');
+  assert.equal(group.ownerId, 'self');
+  assert.deepEqual(Array.from(group.participantIds), ['self', 'friend', 'other']);
+  assert.equal(group.unread, 2, 'unread comes from the backend summary');
+  assert.equal(group.participantId, undefined);
+});
+
+test('group chat: createGroupConversation posts name + participants and exposes the group thread', async () => {
+  const h = harness();
+  h.setRequest((path, options, previous) => {
+    if (path === '/api/chat/conversations' && options?.method === 'POST') {
+      return { id: 'g2', type: 'GROUP', name: options.body.name, ownerId: 'self', participantIds: ['self', ...options.body.participantIds] };
+    }
+    return previous(path, options);
+  });
+  const state = h.render();
+  const key = await state.createGroupConversation('  Team 2  ', ['friend', 'other']);
+  await tick();
+  assert.equal(key, 'group-g2');
+  const post = h.calls.find(([path, options]) => path === '/api/chat/conversations' && options?.method === 'POST');
+  assert.deepEqual(JSON.parse(JSON.stringify(post[1].body)), { name: 'Team 2', participantIds: ['friend', 'other'] });
+  const group = h.render().conversations['group-g2'];
+  assert.equal(group.type, 'GROUP');
+  assert.equal(group.name, 'Team 2');
+  assert.deepEqual(Array.from(group.participantIds), ['self', 'friend', 'other']);
+});
+
+test('group chat: sendMessage reuses the group conversation ID and STOMP echoes land in the group thread', async () => {
+  const h = harness();
+  h.setRequest((path, options, previous) => {
+    if (path === '/api/chat/conversations') return [{ id: 'g1', type: 'GROUP', name: 'Team', ownerId: 'self', participantIds: ['self', 'friend', 'other'] }];
+    if (path.startsWith('/api/chat/conversations/g1/messages')) return { content: [], last: true };
+    return previous(path, options);
+  });
+  const state = h.render();
+  await state.__test.loadConversations();
+  await tick();
+  const sent = [];
+  h.render().__test.chatSocket.current = { connect: async () => {}, send: (destination, payload) => sent.push([destination, payload]) };
+  const sending = h.render().sendMessage('group-g1', 'hi team');
+  await tick();
+  assert.deepEqual(JSON.parse(JSON.stringify(sent[0])), ['/app/chat.send', { conversationId: 'g1', content: 'hi team', clientMessageId: sent[0][1].clientMessageId }]);
+  assert.ok(!h.calls.some(([path, options]) => path === '/api/chat/conversations' && options?.method === 'POST'), 'group send must not recreate a conversation');
+  await h.render().__test.receiveMessage({ id: 'gm-echo', conversationId: 'g1', senderId: 'self', content: 'hi team', sentAt: '2026-10-25T02:00:00Z' });
+  await sending;
+  await tick();
+  assert.deepEqual(Array.from(h.render().conversations['group-g1'].messages, item => item.text), ['hi team']);
+});
+
+test('group chat: leaveGroupConversation calls the leave endpoint and removes the local thread', async () => {
+  const h = harness();
+  h.setRequest((path, options, previous) => {
+    if (path === '/api/chat/conversations') return [{ id: 'g1', type: 'GROUP', name: 'Team', ownerId: 'self', participantIds: ['self', 'friend', 'other'] }];
+    if (path.startsWith('/api/chat/conversations/g1/messages')) return { content: [], last: true };
+    if (path === '/api/chat/conversations/g1/leave') return null;
+    return previous(path, options);
+  });
+  const state = h.render();
+  await state.__test.loadConversations();
+  await tick();
+  await h.render().leaveGroupConversation('group-g1');
+  await tick();
+  assert.ok(h.calls.some(([path, options]) => path === '/api/chat/conversations/g1/leave' && options?.method === 'POST'));
+  assert.equal(h.render().conversations['group-g1'], undefined);
+});
+
+const GROUP = { id: 'g1', type: 'GROUP', name: 'Team', ownerId: 'self', participantIds: ['self', 'friend', 'other'] };
+
+test('group chat: a list request already in flight neither drops a new group nor restores a left one', async () => {
+  const h = harness();
+  let list = [GROUP];
+  const held = [];
+  let hold = false;
+  h.setRequest((path, options, previous) => {
+    if (path === '/api/chat/conversations' && options?.method === 'POST') return { ...GROUP, id: 'g2', name: 'New' };
+    if (path === '/api/chat/conversations') return hold ? new Promise(resolve => held.push(resolve)) : list;
+    if (path === '/api/chat/conversations/g1/leave') return null;
+    return previous(path, options);
+  });
+  await h.render().__test.loadConversations();
+  await tick();
+  hold = true;
+  const stale = h.render().__test.loadConversations();
+  await tick();
+  await h.render().createGroupConversation('New', ['friend', 'other']);
+  await h.render().leaveGroupConversation('group-g1');
+  held.splice(0).forEach(resolve => resolve([GROUP]));
+  await stale;
+  await tick();
+  assert.equal(h.render().conversations['group-g2']?.name, 'New', 'the new group survives the stale list');
+  assert.equal(h.render().conversations['group-g1'], undefined, 'the left group stays gone');
+
+  hold = false; list = [];
+  await h.render().__test.loadConversations();
+  await tick();
+  assert.equal(h.render().conversations['group-g2'], undefined, 'a group left on another device disappears');
+});
+
+test('group chat: the first live message of an unknown group counts as one unread', async () => {
+  const h = harness();
+  h.setRequest((path, options, previous) => path === '/api/chat/conversations' ? [{ ...GROUP, unreadCount: 1 }] : previous(path, options));
+  await h.render().__test.receiveMessage({ id: 'gm1', conversationId: 'g1', senderId: 'friend', content: 'hello', sentAt: '2026-12-19T02:00:00Z' });
+  await tick();
+  assert.equal(h.render().conversations['group-g1'].unread, 1);
+});
+
+test('group chat: a block with one member rejects the send but does not lock the group', async () => {
+  const h = harness();
+  h.setRequest((path, options, previous) => path === '/api/chat/conversations' ? [GROUP] : previous(path, options));
+  await h.render().__test.loadConversations();
+  await tick();
+  h.render().__test.chatSocket.current = { connect: async () => {}, send: () => {} };
+  const sending = assert.rejects(h.render().sendMessage('group-g1', 'hi'), /thành viên trong nhóm/);
+  await tick();
+  h.render().__test.receiveChatError({ conversationId: 'g1', clientMessageId: null, status: 403, code: 'BLOCKED', message: 'blocked' });
+  await sending;
+  await tick();
+  assert.equal(h.render().threadLocks['group-g1'], undefined);
+  assert.equal(h.render().conversations['group-g1'].messages.length, 0, 'the optimistic bubble is removed');
 });

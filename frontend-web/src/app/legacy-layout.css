@@ -2605,6 +2605,23 @@ select:focus-visible {
 .person-choice:hover {
   background: var(--nav-hover);
 }
+.group-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--nav-hover);
+  font-size: 18px;
+}
+.group-member-choice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+}
+.chat-header > div {
+  flex: 1;
+  min-width: 0;
+}
 .emoji-menu {
   position: absolute;
   right: 0;

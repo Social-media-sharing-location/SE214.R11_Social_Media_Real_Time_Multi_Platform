@@ -97,7 +97,7 @@ class ChatServiceTest {
         doThrow(new ForbiddenException(DirectChatAccess.BLOCKED, "blocked"))
                 .when(access).requireCanOpenPersonal(anyString(), anyString());
 
-        assertThatThrownBy(() -> chatService.createConversation(List.of("alice")))
+        assertThatThrownBy(() -> chatService.createConversation(List.of("alice"), null))
                 .isInstanceOf(ForbiddenException.class);
         verify(conversationRepository, never()).save(any());
         verify(conversationRepository, never()).insert(any(Conversation.class));
@@ -115,7 +115,7 @@ class ChatServiceTest {
         Conversation existing = conversation("conv-1", ConversationType.PRIVATE, List.of("alice", "bob"));
         when(conversationRepository.findPrivateConversations(anyString(), anyString())).thenReturn(List.of(existing));
 
-        Conversation result = chatService.createConversation(List.of("bob"));
+        Conversation result = chatService.createConversation(List.of("bob"), null);
 
         assertThat(result).isSameAs(existing);
         verify(conversationRepository, never()).save(any());
@@ -130,7 +130,7 @@ class ChatServiceTest {
         lenient().doThrow(new ForbiddenException(DirectChatAccess.BLOCKED, "blocked"))
                 .when(access).requireCanOpenPersonal("bob", "alice");
 
-        Conversation result = chatService.createConversation(List.of("alice"));
+        Conversation result = chatService.createConversation(List.of("alice"), null);
 
         assertThat(result).isSameAs(existing);
         verify(access, never()).requireCanOpenPersonal(anyString(), anyString());
@@ -146,7 +146,7 @@ class ChatServiceTest {
         when(conversationRepository.findPrivateConversations(anyString(), anyString()))
                 .thenReturn(List.of(newer, older));
 
-        assertThat(chatService.createConversation(List.of("bob")).getId()).isEqualTo("conv-old");
+        assertThat(chatService.createConversation(List.of("bob"), null).getId()).isEqualTo("conv-old");
         verify(conversationRepository, never()).insert(any(Conversation.class));
     }
 
@@ -158,7 +158,7 @@ class ChatServiceTest {
         when(conversationRepository.insert(any(Conversation.class))).thenThrow(new DuplicateKeyException("dup"));
         when(conversationRepository.findById("dm:alice:bob")).thenReturn(Optional.of(winner));
 
-        assertThat(chatService.createConversation(List.of("alice"))).isSameAs(winner);
+        assertThat(chatService.createConversation(List.of("alice"), null)).isSameAs(winner);
     }
 
     @Test
@@ -167,7 +167,7 @@ class ChatServiceTest {
         when(conversationRepository.findPrivateConversations(anyString(), anyString())).thenReturn(List.of());
         when(conversationRepository.insert(any(Conversation.class))).thenAnswer(inv -> inv.getArgument(0));
 
-        Conversation result = chatService.createConversation(List.of("bob"));
+        Conversation result = chatService.createConversation(List.of("bob"), null);
 
         assertThat(result.getType()).isEqualTo(ConversationType.PRIVATE);
         assertThat(result.getParticipantIds()).containsExactlyInAnyOrder("alice", "bob");
@@ -181,10 +181,12 @@ class ChatServiceTest {
         CurrentUserContext.setForTests("alice", List.of("USER"));
         when(conversationRepository.save(any(Conversation.class))).thenAnswer(inv -> inv.getArgument(0));
 
-        Conversation result = chatService.createConversation(List.of("bob", "carol"));
+        Conversation result = chatService.createConversation(List.of("bob", "carol"), "  Team  ");
 
         assertThat(result.getType()).isEqualTo(ConversationType.GROUP);
         assertThat(result.getParticipantIds()).containsExactlyInAnyOrder("alice", "bob", "carol");
+        assertThat(result.getName()).isEqualTo("Team");
+        assertThat(result.getOwnerId()).isEqualTo("alice");
         verify(conversationRepository, never()).findPrivateConversations(anyString(), anyString());
         verify(access).requireFriends("alice", "bob");
         verify(access).requireFriends("alice", "carol");
@@ -343,11 +345,11 @@ class ChatServiceTest {
     void createConversation_selfOnlyOrEmpty_throwsBadRequestInsteadOfSingleMemberGroup() {
         CurrentUserContext.setForTests("alice", List.of("USER"));
 
-        assertThatThrownBy(() -> chatService.createConversation(List.of()))
+        assertThatThrownBy(() -> chatService.createConversation(List.of(), null))
                 .isInstanceOf(BadRequestException.class);
-        assertThatThrownBy(() -> chatService.createConversation(List.of("alice")))
+        assertThatThrownBy(() -> chatService.createConversation(List.of("alice"), null))
                 .isInstanceOf(BadRequestException.class);
-        assertThatThrownBy(() -> chatService.createConversation(List.of("   ", "alice")))
+        assertThatThrownBy(() -> chatService.createConversation(List.of("   ", "alice"), null))
                 .isInstanceOf(BadRequestException.class);
         verify(conversationRepository, never()).save(any());
     }
@@ -415,8 +417,8 @@ class ChatServiceTest {
 
         verify(messageRepository, never()).findByConversationId(anyString());
         verify(messageRepository, never()).save(any(Message.class));
-        verify(conversationRepository).save(conv);
-        assertThat(conv.lastReadAtFor("alice")).isNotNull();
+        verify(conversationRepository).updateLastReadAt(eq("dm:alice:bob"), eq("alice"), any(Instant.class));
+        verify(conversationRepository, never()).save(any());
     }
 
     @Test
@@ -436,8 +438,8 @@ class ChatServiceTest {
 
         chatService.deleteMessage("m-last", "alice");
 
-        assertThat(conv.getLastMessagePreview()).isEqualTo(ChatService.RECALLED_MESSAGE_PREVIEW);
-        verify(conversationRepository).save(conv);
+        verify(conversationRepository).updateLastMessagePreview("dm:alice:bob", ChatService.RECALLED_MESSAGE_PREVIEW);
+        verify(conversationRepository, never()).save(any());
     }
 
     @Test
@@ -508,7 +510,7 @@ class ChatServiceTest {
         serviceWithStomp.markRead("dm:alice:bob", "alice");
 
         verify(messageRepository).save(unread);
-        verify(conversationRepository).save(conv);
+        verify(conversationRepository).updateLastReadAt(eq("dm:alice:bob"), eq("alice"), any(Instant.class));
         assertThat(unread.getReadBy()).contains("alice");
     }
 
@@ -534,5 +536,107 @@ class ChatServiceTest {
         verify(stomp, never()).convertAndSendToUser(anyString(), anyString(), any());
         assertThat(ownMsg.getReadBy()).isEmpty();
         assertThat(deletedMsg.getReadBy()).isEmpty();
+    }
+
+    // ---------- SE214-155 group chat ----------
+
+    private static List<String> otherMembers(int count) {
+        List<String> ids = new ArrayList<>();
+        for (int i = 1; i <= count; i++) {
+            ids.add("user-" + i);
+        }
+        return ids;
+    }
+
+    private void assertGroupRejected(List<String> participantIds, String name) {
+        assertThatThrownBy(() -> chatService.createConversation(participantIds, name))
+                .isInstanceOf(BadRequestException.class);
+        verify(conversationRepository, never()).save(any());
+    }
+
+    @Test
+    void createGroup_invalidNameOrMemberCount_isRejectedWithoutSaving() {
+        CurrentUserContext.setForTests("alice", List.of("USER"));
+
+        assertGroupRejected(List.of("bob", "carol"), null);
+        assertGroupRejected(List.of("bob", "carol"), "   ");
+        assertGroupRejected(List.of("bob", "carol"), "x".repeat(101));
+        assertGroupRejected(List.of("bob", "bob", "alice"), "Team");
+        assertGroupRejected(otherMembers(100), "Team");
+    }
+
+    @Test
+    void createGroup_atTheNameAndMemberLimits_isAllowed() {
+        CurrentUserContext.setForTests("alice", List.of("USER"));
+        when(conversationRepository.save(any(Conversation.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        Conversation result = chatService.createConversation(otherMembers(99), "x".repeat(100));
+
+        assertThat(result.getParticipantIds()).hasSize(100);
+    }
+
+    @Test
+    void createGroup_withNonFriend_isForbiddenAndNotSaved() {
+        CurrentUserContext.setForTests("alice", List.of("USER"));
+        lenient().doThrow(new ForbiddenException("not friends")).when(access).requireFriends("alice", "carol");
+
+        assertThatThrownBy(() -> chatService.createConversation(List.of("bob", "carol"), "Team"))
+                .isInstanceOf(ForbiddenException.class);
+        verify(conversationRepository, never()).save(any());
+    }
+
+    private Conversation group(String ownerId, String... members) {
+        Conversation group = conversation("g1", ConversationType.GROUP, List.of(members));
+        group.setOwnerId(ownerId);
+        return group;
+    }
+
+    @Test
+    void leaveGroup_nonOwner_keepsTheOwner() {
+        when(conversationRepository.findById("g1")).thenReturn(Optional.of(group("alice", "alice", "bob", "carol")));
+        when(conversationRepository.removeGroupMember("g1", "bob"))
+                .thenReturn(Optional.of(group("alice", "alice", "carol")));
+
+        chatService.leaveGroup("g1", "bob");
+
+        verify(conversationRepository, never()).transferGroupOwner(any(), any(), any());
+        verify(conversationRepository, never()).deleteGroupIfEmpty(any());
+        verify(conversationRepository, never()).save(any());
+    }
+
+    @Test
+    void leaveGroup_owner_retriesWithFreshStateWhenTheChosenSuccessorLeftMeanwhile() {
+        when(conversationRepository.findById("g1")).thenReturn(
+                Optional.of(group("alice", "alice", "bob", "carol")), Optional.of(group("alice", "carol")));
+        when(conversationRepository.removeGroupMember("g1", "alice"))
+                .thenReturn(Optional.of(group("alice", "bob")));
+        when(conversationRepository.transferGroupOwner("g1", "alice", "bob")).thenReturn(false);
+        when(conversationRepository.transferGroupOwner("g1", "alice", "carol")).thenReturn(true);
+
+        chatService.leaveGroup("g1", "alice");
+
+        verify(conversationRepository).transferGroupOwner("g1", "alice", "carol");
+    }
+
+    @Test
+    void leaveGroup_lastMember_removesTheEmptyGroup() {
+        when(conversationRepository.findById("g1")).thenReturn(Optional.of(group("alice", "alice")));
+        when(conversationRepository.removeGroupMember("g1", "alice")).thenReturn(Optional.of(group("alice")));
+
+        chatService.leaveGroup("g1", "alice");
+
+        verify(conversationRepository).deleteGroupIfEmpty("g1");
+    }
+
+    @Test
+    void leaveGroup_outsiderOrPrivateConversation_isRejected() {
+        when(conversationRepository.findById("g1")).thenReturn(Optional.of(group("alice", "alice", "bob", "carol")));
+        when(conversationRepository.removeGroupMember("g1", "eve")).thenReturn(Optional.empty());
+        assertThatThrownBy(() -> chatService.leaveGroup("g1", "eve")).isInstanceOf(ForbiddenException.class);
+
+        when(conversationRepository.findById("p1"))
+                .thenReturn(Optional.of(conversation("p1", ConversationType.PRIVATE, List.of("alice", "bob"))));
+        assertThatThrownBy(() -> chatService.leaveGroup("p1", "alice")).isInstanceOf(BadRequestException.class);
+        verify(conversationRepository, never()).removeGroupMember("p1", "alice");
     }
 }

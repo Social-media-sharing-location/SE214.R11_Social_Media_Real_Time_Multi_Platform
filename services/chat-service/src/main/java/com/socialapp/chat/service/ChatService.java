@@ -31,6 +31,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ThreadLocalRandom;
 
 @Slf4j
 @Service
@@ -39,6 +40,10 @@ public class ChatService {
     public static final int MAX_PRESENCE_BATCH_SIZE = 100;
     public static final String RECALLED_MESSAGE_PREVIEW = "Tin nhắn đã được thu hồi";
     public static final String READ_RECEIPTS_DESTINATION = "/queue/read-receipts";
+
+    static final int MIN_GROUP_MEMBERS = 3;
+    static final int MAX_GROUP_MEMBERS = 100;
+    static final int MAX_GROUP_NAME_LENGTH = 100;
 
     private final ConversationRepository conversationRepository;
     private final MessageRepository messageRepository;
@@ -73,9 +78,10 @@ public class ChatService {
      * returned so clients such as {@code openConversation(userId)} can keep reading history after
      * Block or Unfriend (AT-37, SE214-64) while {@link DirectChatAccess#requireCanSend} blocks new
      * messages. Creating a brand-new 1-1 conversation requires friendship or an accepted chat
-     * request and no active block (SE214-44).
+     * request and no active block (SE214-44). Three or more members, or a non-blank {@code name}, means a
+     * named GROUP of friends owned by the caller (SE214-155).
      */
-    public Conversation createConversation(List<String> participantIds) {
+    public Conversation createConversation(List<String> participantIds, String name) {
         String currentUserId = CurrentUserContext.getUserId();
         if (currentUserId == null || currentUserId.isBlank()) {
             throw new UnauthorizedException("Authentication required");
@@ -93,7 +99,8 @@ public class ChatService {
             throw new BadRequestException("A conversation requires at least one other participant");
         }
 
-        if (distinct.size() == 2) {
+        String groupName = name == null ? "" : name.trim();
+        if (distinct.size() == 2 && groupName.isEmpty()) {
             String otherId = distinct.stream().filter(id -> !id.equals(currentUserId)).findFirst().orElseThrow();
             Optional<Conversation> existing = findExistingPrivate(currentUserId, otherId);
             if (existing.isPresent()) {
@@ -103,6 +110,12 @@ public class ChatService {
             return createNewPrivate(currentUserId, otherId);
         }
 
+        if (groupName.isEmpty() || groupName.length() > MAX_GROUP_NAME_LENGTH) {
+            throw new BadRequestException("Group name is required and must be at most 100 characters");
+        }
+        if (distinct.size() < MIN_GROUP_MEMBERS || distinct.size() > MAX_GROUP_MEMBERS) {
+            throw new BadRequestException("A group chat must have between 3 and 100 members");
+        }
         for (String participantId : distinct) {
             if (!participantId.equals(currentUserId)) {
                 access.requireFriends(currentUserId, participantId);
@@ -110,10 +123,39 @@ public class ChatService {
         }
         Conversation conversation = Conversation.builder()
                 .type(ConversationType.GROUP)
+                .name(groupName)
+                .ownerId(currentUserId.trim())
                 .participantIds(new ArrayList<>(distinct))
                 .createdAt(Instant.now())
                 .build();
         return conversationRepository.save(conversation);
+    }
+
+    /**
+     * Leaves a GROUP. A random remaining member takes over when the owner leaves, and the conversation
+     * is removed with its last member. Every step is a conditional write, so concurrent leaves and
+     * messages cannot restore a member or leave the group owned by someone outside it.
+     */
+    public void leaveGroup(String conversationId, String userId) {
+        Conversation conversation = getConversationOrThrow(conversationId);
+        if (conversation.getType() != ConversationType.GROUP) {
+            throw new BadRequestException("Only group conversations can be left");
+        }
+        Conversation current = conversationRepository.removeGroupMember(conversationId, userId)
+                .orElseThrow(() -> new ForbiddenException("Not a participant of this conversation"));
+        while (current != null && !current.getParticipantIds().isEmpty()
+                && !current.getParticipantIds().contains(current.getOwnerId())) {
+            List<String> remaining = current.getParticipantIds();
+            String newOwnerId = remaining.get(ThreadLocalRandom.current().nextInt(remaining.size()));
+            if (conversationRepository.transferGroupOwner(conversationId, current.getOwnerId(), newOwnerId)) {
+                return;
+            }
+            // Someone else left or took over in between; decide again from the stored state.
+            current = conversationRepository.findById(conversationId).orElse(null);
+        }
+        if (current != null && current.getParticipantIds().isEmpty()) {
+            conversationRepository.deleteGroupIfEmpty(conversationId);
+        }
     }
 
     /**
@@ -248,7 +290,7 @@ public class ChatService {
                 ? conversation.getLastMessageAt()
                 : now;
         if (conversation.recordLocalRead(reader, readAt)) {
-            conversationRepository.save(conversation);
+            conversationRepository.updateLastReadAt(conversationId, reader, readAt);
         }
         if (publishReceipt && !newlyReadIds.isEmpty() && messagingTemplate != null) {
             ChatReadReceiptEvent receipt = new ChatReadReceiptEvent(conversationId, reader, readAt, newlyReadIds);
@@ -418,8 +460,7 @@ public class ChatService {
                         && deletedMessage.getSentAt() != null
                         && conversation.getLastMessageAt().equals(deletedMessage.getSentAt()));
         if (isLatest) {
-            conversation.setLastMessagePreview(RECALLED_MESSAGE_PREVIEW);
-            conversationRepository.save(conversation);
+            conversationRepository.updateLastMessagePreview(conversation.getId(), RECALLED_MESSAGE_PREVIEW);
         }
     }
 

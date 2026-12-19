@@ -169,10 +169,12 @@ class StopTests(unittest.TestCase):
                 self.assertEqual(process.kill_calls, 0)
 
     def test_nonwindows_missing_owned_group_is_already_stopped(self):
-        cleanup, boundary = load_cleanup('posix')
-        boundary.os.killpg.side_effect = ProcessLookupError()
-        cleanup.stop(Process(returncode=0))
-        boundary.subprocess.run.assert_not_called()
+        for error in (ProcessLookupError(), PermissionError(1, 'Operation not permitted')):
+            with self.subTest(error=type(error).__name__):
+                cleanup, boundary = load_cleanup('posix')
+                boundary.os.killpg.side_effect = error
+                cleanup.stop(Process(returncode=0))
+                boundary.subprocess.run.assert_not_called()
 
 
 class ProfileTests(unittest.IsolatedAsyncioTestCase):

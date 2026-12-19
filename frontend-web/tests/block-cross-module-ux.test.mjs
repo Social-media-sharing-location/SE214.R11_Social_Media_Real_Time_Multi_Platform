@@ -12,6 +12,7 @@ import * as adapters from '../src/lib/adapters.ts';
 import * as i18n from '../src/lib/i18n.ts';
 import * as savedContract from '../src/lib/saved-contract.ts';
 import * as socialContract from '../src/lib/social-relationship-contract.ts';
+import * as groupChatContract from '../src/lib/group-chat-contract.ts';
 import { ApiError } from '../src/lib/api-client.ts';
 import { notificationHref } from '../src/lib/notification-link.ts';
 
@@ -95,6 +96,7 @@ function makeRequire(hooks, social) {
                         : name.includes('deep-review-section') ? { DeepReviewSection: 'deep-review-section' }
                           : name.includes('api-client') ? { ApiError }
                             : name.includes('lib/adapters') ? adapters
+                              : name.includes('group-chat-contract') ? groupChatContract
                               : name.includes('lib/i18n') ? i18n
                                 : name.includes('place-contract') ? placeContract
                                   : name.includes('place-post-contract') ? postContract

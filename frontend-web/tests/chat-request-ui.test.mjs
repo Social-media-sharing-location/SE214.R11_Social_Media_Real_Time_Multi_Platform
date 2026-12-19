@@ -4,6 +4,7 @@ import { runInNewContext } from 'node:vm';
 import { test } from 'node:test';
 import ts from 'typescript';
 import * as chatRequestContract from '../src/lib/chat-request-contract.ts';
+import * as groupChatContract from '../src/lib/group-chat-contract.ts';
 import * as fanpageContract from '../src/lib/fanpage-contract.ts';
 import * as relationshipContract from '../src/lib/social-relationship-contract.ts';
 import * as i18n from '../src/lib/i18n.ts';
@@ -304,6 +305,7 @@ function loadMessagesScreen({ social, managedPages = [], resolveManagedImmediate
     if (name.includes('ui/button')) return { Button: 'button' };
     if (name.includes('ui/input')) return { Input: 'input' };
     if (name.includes('ui/textarea')) return { Textarea: 'textarea' };
+    if (name.includes('group-chat-contract')) return groupChatContract;
     if (name.includes('ui/dialog')) return { Dialog: 'dialog', DialogContent: 'dialog-content', DialogHeader: 'dialog-header', DialogTitle: 'dialog-title', DialogDescription: 'dialog-description' };
     if (name.includes('ui/popover')) return { Popover: 'popover', PopoverContent: 'popover-content', PopoverTrigger: 'popover-trigger' };
     if (name.includes('ui/dropdown-menu')) return { DropdownMenu: 'dropdown', DropdownMenuTrigger: 'dropdown-trigger', DropdownMenuContent: 'dropdown-content', DropdownMenuItem: 'dropdown-item' };

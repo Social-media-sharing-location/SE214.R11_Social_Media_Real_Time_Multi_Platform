@@ -42,7 +42,8 @@ export type ConversationDto = {
   participantIds: string[];
   fanpageId?: string | null;
   chatRequestId?: string | null;
-  name?: string;
+  name?: string | null;
+  ownerId?: string | null;
   lastMessagePreview?: string;
   lastMessageAt?: string;
   unreadCount?: number;

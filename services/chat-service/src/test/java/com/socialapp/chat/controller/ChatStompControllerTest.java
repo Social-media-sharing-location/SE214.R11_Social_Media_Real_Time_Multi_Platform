@@ -259,8 +259,8 @@ class ChatStompControllerTest {
 
         controller.sendMessage(request, new StompPrincipal("alice"));
 
-        ArgumentCaptor<Conversation> convCaptor = ArgumentCaptor.forClass(Conversation.class);
-        verify(conversationRepository).save(convCaptor.capture());
-        assertThat(convCaptor.getValue().getLastMessagePreview()).hasSize(100);
+        verify(conversationRepository).updateLastMessage(eq("conv-1"), eq("x".repeat(100)), any());
+        // SE214-155: a full save would restore members who left after this conversation was read.
+        verify(conversationRepository, never()).save(any());
     }
 }

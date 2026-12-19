@@ -5,6 +5,7 @@ import { MotionConfig } from "motion/react";
 import { api, ApiError, SessionChangedError } from "@/lib/api-client";
 import { normalizePostDto, privacyToApi, toComment, toMessage, toPerson, toPost } from "@/lib/adapters";
 import { buildProfileUpdatePayload, validateProfileImageFile, type ProfileUpdateInput } from "@/lib/profile-contract";
+import { groupConversationId, groupConversationKey, groupFields, isGroupConversationKey } from "@/lib/group-chat-contract";
 import { StompConnection, type StompConnectionState } from "@/lib/realtime";
 import { notificationHref } from "@/lib/notification-link";
 import { decodeRoute } from "@/lib/route";
@@ -218,7 +219,7 @@ function useSocialState() {
   const blockedRef = useRef(new Set<string>());
   const requestCache = useRef(new Map<string, FriendshipDto>());
   const conversationIndex = useRef(new Map<string, string>());
-  const peerConversationIds = useRef(new Map<string, string>());
+  const peerConversationIds = useRef(new Map<string, string>()), leftGroupIds = useRef(new Set<string>());
   const seenPostIdsRef = useRef(new Set<string>());
   const seenQueueRef = useRef(new Set<string>());
   const seenFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -600,7 +601,9 @@ function useSocialState() {
   }, [ensureProfiles, ensureFanpageProfile]);
   const refreshNotifications = useCallback(async () => { await renderNotifications(await pages<NotificationDto>("/api/notifications/me")); }, [renderNotifications]);
   const loadConversations = useCallback(async () => {
-    const selfId = api.getSession()?.accountId || "", data = await api.request<ConversationDto[]>("/api/chat/conversations"), chats = data.filter(item => item.type === "PRIVATE");
+    // Groups created or opened while this request is in flight are missing from its response, not left.
+    const knownKeys = new Set(conversationIndex.current.values());
+    const selfId = api.getSession()?.accountId || "", data = await api.request<ConversationDto[]>("/api/chat/conversations"), chats = data.filter(item => item.type === "PRIVATE" || (item.type === "GROUP" && !leftGroupIds.current.has(item.id)));
     const userIds: string[] = [];
     const fanpageIds = new Set<string>();
     for (const item of chats) {
@@ -620,17 +623,19 @@ function useSocialState() {
     const entries = await Promise.all(chats.map(async item => {
       const fpTarget = parseFanpageConversationId(item.id);
       const fpId = item.fanpageId || fpTarget?.fanpageId || undefined;
-      const threadKey = fpId ? item.id : item.participantIds.find(id => id !== selfId)!;
-      const participantId = fpId ? (fpTarget?.recipientId || item.participantIds.find(id => id !== fpId) || selfId) : threadKey;
+      const group: Partial<ReturnType<typeof groupFields>> = item.type === "GROUP" ? groupFields(item) : {};
+      const threadKey = item.type === "GROUP" ? groupConversationKey(item.id) : fpId ? item.id : item.participantIds.find(id => id !== selfId)!;
+      const participantId = item.type === "GROUP" ? undefined : fpId ? (fpTarget?.recipientId || item.participantIds.find(id => id !== fpId) || selfId) : threadKey;
       const reading = isReadingThread(threadKey);
       conversationIndex.current.set(item.id, threadKey);
-      if (!fpId) peerConversationIds.current.set(threadKey, item.id);
+      if (!fpId && item.type !== "GROUP") peerConversationIds.current.set(threadKey, item.id);
       const previewText = typeof item.lastMessagePreview === "string" ? item.lastMessagePreview : undefined;
       const lastAt = typeof item.lastMessageAt === "string" ? item.lastMessageAt : undefined;
       if (!reading) {
         return [threadKey, {
           id: item.id,
           participantId,
+          ...group,
           ...(fpId ? { fanpageId: fpId } : {}),
           ...(item.chatRequestId ? { chatRequestId: item.chatRequestId } : {}),
           ...(previewText !== undefined ? { lastMessagePreview: previewText } : {}),
@@ -647,6 +652,7 @@ function useSocialState() {
       return [threadKey, {
         id: item.id,
         participantId,
+        ...group,
         ...(fpId ? { fanpageId: fpId } : {}),
         ...(item.chatRequestId ? { chatRequestId: item.chatRequestId } : {}),
         ...(previewText !== undefined || lastMapped?.text ? { lastMessagePreview: previewText ?? lastMapped?.text } : {}),
@@ -658,6 +664,7 @@ function useSocialState() {
     setConversations(current => {
       const next = { ...current };
       for (const [key, snapshot] of entries) {
+        if (snapshot.type && leftGroupIds.current.has(snapshot.id)) continue;
         const existing = current[key];
         const live = existing?.messages || [];
         const reading = isReadingThread(key);
@@ -667,6 +674,7 @@ function useSocialState() {
           next[key] = {
             id: snapshot.id,
             participantId: snapshot.participantId,
+            ...(snapshot.type ? { type: snapshot.type, name: snapshot.name, ownerId: snapshot.ownerId, participantIds: snapshot.participantIds } : {}),
             ...(snapshot.fanpageId ? { fanpageId: snapshot.fanpageId } : {}),
             ...(snapshot.chatRequestId ? { chatRequestId: snapshot.chatRequestId } : {}),
             ...(lastMessagePreview !== undefined ? { lastMessagePreview } : {}),
@@ -682,6 +690,7 @@ function useSocialState() {
         next[key] = {
           id: snapshot.id,
           participantId: snapshot.participantId,
+          ...(snapshot.type ? { type: snapshot.type, name: snapshot.name, ownerId: snapshot.ownerId, participantIds: snapshot.participantIds } : {}),
           ...(snapshot.fanpageId ? { fanpageId: snapshot.fanpageId } : {}),
           ...(snapshot.chatRequestId ? { chatRequestId: snapshot.chatRequestId } : {}),
           ...(latest?.text || lastMessagePreview !== undefined ? { lastMessagePreview: latest?.text ?? lastMessagePreview } : {}),
@@ -690,6 +699,9 @@ function useSocialState() {
           unread: reading ? 0 : (snapshot.unread ?? 0) + live.filter(message => !message.own && !ids.has(message.id)).length,
         };
       }
+      // A group left from another tab or device disappears here too.
+      const loadedKeys = new Set(entries.map(([key]) => key));
+      for (const key of Object.keys(next)) if (isGroupConversationKey(key) && knownKeys.has(key) && !loadedKeys.has(key)) delete next[key];
       return next;
     });
   }, [ensureProfiles, ensureFanpageProfile, isReadingThread]);
@@ -1564,6 +1576,24 @@ function useSocialState() {
       return;
     }
 
+    if (isGroupConversationKey(targetKey)) {
+      const conversationId = groupConversationId(targetKey);
+      const data = await pages<MessageDto>(`/api/chat/conversations/${encodeURIComponent(conversationId)}/messages`);
+      await api.request(`/api/chat/conversations/${encodeURIComponent(conversationId)}/read`, { method: "POST" });
+      conversationIndex.current.set(conversationId, targetKey);
+      data.forEach(message => knownMessageIds.current.add(message.id));
+      const mapped = data.slice().reverse().map(message => toMessage(message, selfId));
+      setConversations(current => ({
+        ...current,
+        [targetKey]: {
+          ...(current[targetKey] || { id: conversationId, type: "GROUP" }),
+          unread: 0,
+          messages: mergeMessages(current[targetKey]?.messages || [], mapped),
+        },
+      }));
+      return;
+    }
+
     await ensureProfiles([targetKey]);
     try {
       const dto = await api.request<ConversationDto>("/api/chat/conversations", { method: "POST", body: { participantIds: [targetKey] } });
@@ -1605,6 +1635,21 @@ function useSocialState() {
       throw failure;
     }
   }), [perform, ensureProfiles, ensureFanpageProfile, clearChatLock, refreshChatRequests, writeToast]);
+  const createGroupConversation = useCallback((name: string, participantIds: string[]) => perform(async () => {
+    const dto = await api.request<ConversationDto>("/api/chat/conversations", { method: "POST", body: { name: name.trim(), participantIds } });
+    const key = groupConversationKey(dto.id);
+    conversationIndex.current.set(dto.id, key);
+    await ensureProfiles(dto.participantIds);
+    setConversations(current => ({ ...current, [key]: { ...(current[key] || { unread: 0, messages: [] }), id: dto.id, ...groupFields(dto) } }));
+    return key;
+  }), [perform, ensureProfiles]);
+  const leaveGroupConversation = useCallback((key: string) => perform(async () => {
+    const conversationId = groupConversationId(key);
+    await api.request(`/api/chat/conversations/${encodeURIComponent(conversationId)}/leave`, { method: "POST" });
+    leftGroupIds.current.add(conversationId);
+    conversationIndex.current.delete(conversationId);
+    setConversations(current => { const next = { ...current }; delete next[key]; return next; });
+  }), [perform]);
   const removeOptimisticMessage = useCallback((targetKey: string, clientMessageId: string, fanpageId?: string, isCustomer = true) => {
     if (fanpageId && !isCustomer) {
       setFanpageConversations(current => {
@@ -1695,8 +1740,9 @@ function useSocialState() {
       return;
     }
 
-    let userId = conversationIndex.current.get(dto.conversationId); if (!userId) { await loadConversations(); userId = conversationIndex.current.get(dto.conversationId); } if (!userId) return;
-    peerConversationIds.current.set(userId, dto.conversationId);
+    let userId = conversationIndex.current.get(dto.conversationId); const firstSeen = !userId; if (!userId) { await loadConversations(); userId = conversationIndex.current.get(dto.conversationId); } if (!userId) return;
+    const isGroup = isGroupConversationKey(userId);
+    if (!isGroup) peerConversationIds.current.set(userId, dto.conversationId);
     const key = userId, message = toMessage(dto, selfId);
     knownMessageIds.current.add(dto.id);
     const reading = isReadingThread(key);
@@ -1712,7 +1758,7 @@ function useSocialState() {
       pending && !pending.knownIds.has(dto.id) && dto.senderId === pending.ownIdentityId && (dto.content || "") === pending.text && (dto.mediaUrl || undefined) === pending.mediaUrl,
     );
     setConversations(current => {
-      const chat = current[key] || { id: dto.conversationId, participantId: key, unread: 0, messages: [] };
+      const chat = current[key] || { id: dto.conversationId, ...(isGroup ? { type: "GROUP" as const } : { participantId: key }), unread: 0, messages: [] };
       if (chat.messages.some(item => item.id === dto.id)) return current;
       const baseMessages = matchedPending && pending ? chat.messages.filter(item => item.id !== pending.clientMessageId) : chat.messages;
       return {
@@ -1722,7 +1768,8 @@ function useSocialState() {
           lastMessagePreview: message.text,
           lastMessageAt: message.sentAt,
           messages: [...baseMessages, message],
-          unread: reading ? 0 : chat.unread + (message.own ? 0 : 1),
+          // The list just loaded for a first-seen conversation may already count this message.
+          unread: reading ? 0 : message.own ? chat.unread : firstSeen ? Math.max(chat.unread, 1) : chat.unread + 1,
         },
       };
     });
@@ -1754,13 +1801,19 @@ function useSocialState() {
       : err.code === "BLOCKED" || err.code === "CHAT_REQUEST_REQUIRED" || err.code === "FANPAGE_CHAT_NOT_ALLOWED"
         ? err.code
         : null;
-    if (lockReason && err.conversationId) {
+    const groupBlocked = err.code === "BLOCKED" && Boolean(err.conversationId && isGroupConversationKey(conversationIndex.current.get(err.conversationId) ?? ""));
+    // A block with one member must not lock the group thread: it stays readable and may be unblocked or left.
+    if (lockReason && err.conversationId && !groupBlocked) {
       const lockKey = isFanpageConversationId(err.conversationId)
         ? err.conversationId
         : (conversationIndex.current.get(err.conversationId) ?? err.conversationId);
       setThreadLocks(current => ({ ...current, [lockKey]: lockReason }));
     }
-    const translated = mapChatRequestError(err, "send_message", localeRef.current, err.conversationId);
+    const translated = groupBlocked
+      ? (localeRef.current === "en"
+          ? "Message not sent: there is a block between you and a member of this group."
+          : "Chưa gửi được tin: đang có chặn giữa bạn và một thành viên trong nhóm.")
+      : mapChatRequestError(err, "send_message", localeRef.current, err.conversationId);
     writeToast(translated);
     if (matchedPending && matchedKey) {
       clearTimeout(matchedPending.timeout);
@@ -1937,6 +1990,9 @@ function useSocialState() {
     let ownIdentityId = selfId;
     if (fpTarget) {
       ownIdentityId = isCustomer ? selfId : fpTarget.fanpageId;
+    } else if (isGroupConversationKey(targetKey)) {
+      conversationId = groupConversationId(targetKey);
+      conversationIndex.current.set(conversationId, targetKey);
     } else {
       await ensureProfiles([targetKey]);
       const cachedConvId = peerConversationIds.current.get(targetKey);
@@ -2010,7 +2066,7 @@ function useSocialState() {
       setConversations(current => {
         const chat = current[targetKey] || {
           id: conversationId,
-          participantId: fpTarget ? fpTarget.recipientId : targetKey,
+          ...(isGroupConversationKey(targetKey) ? { type: "GROUP" as const } : { participantId: fpTarget ? fpTarget.recipientId : targetKey }),
           ...(fpTarget ? { fanpageId: fpTarget.fanpageId } : {}),
           unread: 0,
           messages: [],
@@ -2069,7 +2125,7 @@ function useSocialState() {
     const urls = objectURLs.current;
     void Promise.resolve().then(async () => {
       if (!active) return;
-      profileCache.current.clear(); profilePending.current.clear(); profileLoadSeqRef.current.clear(); blockedRef.current.clear(); conversationIndex.current.clear(); peerConversationIds.current.clear(); requestCache.current.clear();
+      profileCache.current.clear(); profilePending.current.clear(); profileLoadSeqRef.current.clear(); blockedRef.current.clear(); conversationIndex.current.clear(); peerConversationIds.current.clear(); leftGroupIds.current.clear(); requestCache.current.clear();
       seenPostIdsRef.current.clear(); seenQueueRef.current.clear();
       if (seenFlushTimerRef.current) {
         clearTimeout(seenFlushTimerRef.current);
@@ -2355,7 +2411,7 @@ function useSocialState() {
     createPost, createTypedPost, upgradePostVisibility, openComposer, openComposerForPlace, composerSignal,
     editPost, editSharePost, editReviewPost, submitCommunityRating, refreshPlaceSummary, deletePost, addComment, loadComments, editComment, deleteComment, reactToPost, toggleSave, reportPost, reportTarget, markFeedSeen,
     loadPost, loadProfile, clearProfilePosts, searchPeople, ensureProfiles, updateProfile, updateAvatar, updateCover, toggleFollow, acceptFriend, declineFriend, cancelFriendRequest, requestFriend, removeFriend, blockUser, unblockUser,
-    openConversation, sendMessage, sharePost, readNotifications,
+    openConversation, createGroupConversation, leaveGroupConversation, sendMessage, sharePost, readNotifications,
     uploadMedia, trackObjectURL, releaseObjectURL,
   }), [
     session, ready, resolvedLoading, error, refreshData, login, register, logout,
@@ -2371,7 +2427,7 @@ function useSocialState() {
     createPost, createTypedPost, upgradePostVisibility, openComposer, openComposerForPlace, composerSignal,
     editPost, editSharePost, editReviewPost, submitCommunityRating, refreshPlaceSummary, deletePost, addComment, loadComments, editComment, deleteComment, reactToPost, toggleSave, reportPost, reportTarget, markFeedSeen,
     loadPost, loadProfile, clearProfilePosts, searchPeople, ensureProfiles, updateProfile, updateAvatar, updateCover, toggleFollow, acceptFriend, declineFriend, cancelFriendRequest, requestFriend, removeFriend, blockUser, unblockUser,
-    openConversation, sendMessage, sharePost, readNotifications,
+    openConversation, createGroupConversation, leaveGroupConversation, sendMessage, sharePost, readNotifications,
     uploadMedia, trackObjectURL, releaseObjectURL,
   ]);
 }

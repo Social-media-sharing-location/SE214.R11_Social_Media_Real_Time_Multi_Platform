@@ -39,6 +39,11 @@ export type Conversation = {
   fanpageId?: string;
   chatRequestId?: string;
   lockedReason?: ThreadLockReason;
+  /** Set only for group chats, together with the fields below. */
+  type?: "GROUP";
+  name?: string;
+  ownerId?: string;
+  participantIds?: string[];
   unread: number;
   lastMessagePreview?: string;
   lastMessageAt?: string;

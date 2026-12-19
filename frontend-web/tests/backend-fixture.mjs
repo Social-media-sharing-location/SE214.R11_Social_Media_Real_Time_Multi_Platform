@@ -1435,16 +1435,36 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
     }
     if (path === '/api/chat/conversations' && method === 'POST') {
       const participants = [...new Set([...(body.participantIds || []), actor])];
-      const existing = participants.length === 2 && state.conversations.find(c => c.type === 'PRIVATE' && !c.fanpageId && c.participantIds.length === 2 && participants.every(p => c.participantIds.includes(p)));
+      const groupName = typeof body.name === 'string' ? body.name.trim() : '';
+      const existing = participants.length === 2 && !groupName && state.conversations.find(c => c.type === 'PRIVATE' && !c.fanpageId && c.participantIds.length === 2 && participants.every(p => c.participantIds.includes(p)));
       if (existing) return existing;
-      if (participants.length === 2) {
+      if (participants.length === 2 && !groupName) {
         const other = participants.find(pid => pid !== actor);
         valid(!isBlockedEitherWay(actor, other), 'Không thể tạo cuộc trò chuyện: đang có chặn giữa hai bên', 403, 'BLOCKED');
         valid(friends(actor).includes(other) || hasAcceptedPersonalRequest(actor, other), 'Cần gửi yêu cầu tin nhắn trước khi trò chuyện với người lạ', 403, 'CHAT_REQUEST_REQUIRED');
       }
-      const c = { id: id('conversation'), type: participants.length === 2 ? 'PRIVATE' : 'GROUP', fanpageId: null, participantIds: participants, lastMessagePreview: null, lastMessageAt: null, createdAt: stamp() };
+      const isGroup = participants.length !== 2 || Boolean(groupName);
+      if (isGroup) {
+        // Mirrors ChatService.createConversation (SE214-155).
+        valid(groupName.length >= 1 && groupName.length <= 100, 'Group name is required and must be at most 100 characters', 400, 'INVALID_REQUEST');
+        valid(participants.length >= 3 && participants.length <= 100, 'A group chat must have between 3 and 100 members', 400, 'INVALID_REQUEST');
+        for (const pid of participants) if (pid !== actor) {
+          valid(!isBlockedEitherWay(actor, pid), 'A block exists between these users', 403, 'BLOCKED');
+          valid(friends(actor).includes(pid), 'Only friends can be added to a group chat', 403, 'CHAT_REQUEST_REQUIRED');
+        }
+      }
+      const c = { id: id('conversation'), type: isGroup ? 'GROUP' : 'PRIVATE', name: isGroup ? groupName : null, ownerId: isGroup ? actor : null, fanpageId: null, participantIds: participants, lastMessagePreview: null, lastMessageAt: null, createdAt: stamp() };
       state.conversations.unshift(c);
       return c;
+    }
+    if ((match = path.match(/^\/api\/chat\/conversations\/([^/]+)\/leave$/)) && method === 'POST') {
+      const c = find('conversations', decodeURIComponent(match[1]));
+      valid(c.type === 'GROUP', 'Only group conversations can be left', 400, 'INVALID_REQUEST');
+      valid(c.participantIds.includes(actor), 'Not a participant of this conversation', 403, 'FORBIDDEN');
+      c.participantIds = c.participantIds.filter(pid => pid !== actor);
+      if (!c.participantIds.length) state.conversations = state.conversations.filter(item => item !== c);
+      else if (!c.participantIds.includes(c.ownerId)) c.ownerId = c.participantIds[Math.floor(Math.random() * c.participantIds.length)];
+      return null;
     }
     if ((match = path.match(/^\/api\/chat\/conversations\/([^/]+)\/(messages|read)$/))) {
       const conversationId = decodeURIComponent(match[1]);
@@ -3138,6 +3158,7 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
               valid(friends(socket.actor).includes(other) || hasAcceptedPersonalRequest(socket.actor, other), 'Cần gửi yêu cầu tin nhắn trước khi trò chuyện với người lạ', 403, 'CHAT_REQUEST_REQUIRED');
             } else {
               valid(isParticipant, 'Not a participant', 403);
+              valid(!conversation.participantIds.some(uid => uid !== socket.actor && isBlockedEitherWay(socket.actor, uid)), 'A block exists between these users', 403, 'BLOCKED');
             }
             valid(body.content?.trim() || body.mediaUrl, 'Text or attachment required', 400, 'INVALID_REQUEST');
             const senderId = isMgr ? conversation.fanpageId : socket.actor;

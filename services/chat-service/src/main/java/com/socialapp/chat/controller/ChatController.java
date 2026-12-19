@@ -38,8 +38,14 @@ public class ChatController {
 
     @PostMapping("/conversations")
     public ResponseEntity<ApiResponse<Conversation>> createConversation(@RequestBody CreateConversationRequest request) {
-        Conversation conversation = chatService.createConversation(request.participantIds());
+        Conversation conversation = chatService.createConversation(request.participantIds(), request.name());
         return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.success(conversation));
+    }
+
+    @PostMapping("/conversations/{id}/leave")
+    public ResponseEntity<ApiResponse<Void>> leaveGroup(@PathVariable String id) {
+        chatService.leaveGroup(id, CurrentUserContext.getUserId());
+        return ResponseEntity.ok(ApiResponse.success("Left group chat", null));
     }
 
     /** The caller's conversations, or with {@code fanpageId} the inbox of a Fanpage the caller manages now (SE214-44). */

@@ -61,6 +61,7 @@ import {
   validateProfileImageFile,
 } from "@/lib/profile-contract";
 import { assetUrl } from "@/lib/adapters";
+import { GROUP_NAME_MAX_LENGTH, isGroupConversationKey, validateGroupDraft } from "@/lib/group-chat-contract";
 import { orderSavedPosts } from "@/lib/saved-contract";
 import { getSavedPlaces, removeSavedPlace } from "@/lib/recommendation-api";
 import type { PlaceSummary } from "@/lib/recommendation-contract";
@@ -332,6 +333,10 @@ const CHAT_REQUEST_CODES = new Set([
   "CHAT_REQUEST_ACCEPTED",
 ]);
 
+function GroupAvatar() {
+  return <span className="person-avatar group-avatar" aria-hidden="true">👥</span>;
+}
+
 export function MessagesScreen({
   name = "",
   initialTab = "chats",
@@ -351,6 +356,8 @@ export function MessagesScreen({
     friends = [],
     conversations,
     openConversation,
+    createGroupConversation,
+    leaveGroupConversation,
     sendMessage,
     messageDrafts,
     setMessageDrafts,
@@ -504,6 +511,11 @@ export function MessagesScreen({
   const [fanpagePickerNote, setFanpagePickerNote] = useState("");
   const [fanpagePickerQuery, setFanpagePickerQuery] = useState("");
   const [fanpagePickerError, setFanpagePickerError] = useState("");
+  const [groupOpen, setGroupOpen] = useState(false);
+  const [groupName, setGroupName] = useState("");
+  const [groupMembers, setGroupMembers] = useState<string[]>([]);
+  const [groupQuery, setGroupQuery] = useState("");
+  const [leaveOpen, setLeaveOpen] = useState(false);
   const history = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const pickerTrigger = useRef<HTMLButtonElement>(null);
@@ -548,6 +560,10 @@ export function MessagesScreen({
       });
       return;
     }
+    if (isGroupConversationKey(name)) {
+      void run("conversation", () => openConversation(name));
+      return;
+    }
     void run("conversation", async () => {
       await loadProfile(name);
       await openConversation(name);
@@ -568,6 +584,9 @@ export function MessagesScreen({
     return () => clearTimeout(timer);
   }, [pickerOpen, pickerQuery, fanpagePickerOpen, fanpagePickerQuery, searchPeople]);
 
+  const isGroupRoute = isGroupConversationKey(name);
+  const group = isGroupRoute ? conversations[name] : undefined;
+  const fallbackGroupLabel = isEn ? "Group chat" : "Nhóm chat";
   const person = !fanpageTarget
     ? people.find((item) => item.id === name && item.id !== self.id)
     : undefined;
@@ -581,7 +600,7 @@ export function MessagesScreen({
     ? (viewerRole === "customer"
         ? conversations[name]
         : fanpageConversations[fanpageTarget.fanpageId]?.[name])
-    : (person ? conversations[person.id] : undefined);
+    : group ?? (person ? conversations[person.id] : undefined);
 
   const nearBottomRef = useRef(true);
   const prevThreadRef = useRef(name);
@@ -636,7 +655,7 @@ export function MessagesScreen({
         lockedReason: threadLocks[name],
         isBlockedBySelf: isBlocked,
       })
-    : (name && name !== self.id
+    : (name && name !== self.id && !isGroupRoute
         ? resolvePersonalThreadState({
             hasConversation: Boolean(chat),
             isFriend: friends.includes(name),
@@ -649,7 +668,7 @@ export function MessagesScreen({
         : ({ kind: "active" } as const));
 
   const hasPanelTarget = Boolean(
-    fanpageTarget || person || (name && name !== self.id && threadState.kind !== "active"),
+    fanpageTarget || group || person || (name && name !== self.id && threadState.kind !== "active"),
   );
   const showBlockedBar = threadState.kind === "blocked";
   const isComposerActive = threadState.kind === "active" || threadState.kind === "blocked";
@@ -666,7 +685,9 @@ export function MessagesScreen({
       ? (effectiveFanpageId
           ? (people.find((item) => item.id === fpParsed.recipientId)?.name || (isEn ? "Customer" : "Khách hàng"))
           : (fanpageProfiles[fpParsed.fanpageId]?.name || t("fanpage.officialBadge")))
-      : (people.find((item) => item.id === id)?.name || "");
+      : conversation.type === "GROUP"
+        ? (conversation.name || fallbackGroupLabel)
+        : (people.find((item) => item.id === id)?.name || "");
     const previewText = conversation.messages.at(-1)?.text || conversation.lastMessagePreview || "";
     return matches(`${displayName} ${previewText}`, query);
   });
@@ -687,7 +708,7 @@ export function MessagesScreen({
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const targetKey = fanpageTarget ? name : person?.id;
+    const targetKey = fanpageTarget || group ? name : person?.id;
     const textToSend = localMessageRef.current;
     if (!targetKey || !textToSend.trim() || threadState.kind !== "active") return;
     const optimisticClear = connectionState === "connected";
@@ -714,6 +735,45 @@ export function MessagesScreen({
         }
         throw failure;
       }
+    });
+  }
+
+  const friendChoices = people.filter(
+    (item) =>
+      item.id !== self.id &&
+      friends.includes(item.id) &&
+      !blocked.includes(item.id) &&
+      matches(`${item.name} ${item.location}`, groupQuery),
+  );
+  const groupError = validateGroupDraft(groupName, groupMembers, locale);
+
+  function openGroupDialog() {
+    setGroupName("");
+    setGroupMembers([]);
+    setGroupQuery("");
+    setGroupOpen(true);
+  }
+
+  function toggleGroupMember(id: string) {
+    setGroupMembers((current) =>
+      current.includes(id) ? current.filter((member) => member !== id) : [...current, id],
+    );
+  }
+
+  function createGroup() {
+    if (groupError) return;
+    void run("create-group", async () => {
+      const key = await createGroupConversation(groupName.trim(), groupMembers);
+      setGroupOpen(false);
+      router.push(path("messages", key));
+    });
+  }
+
+  function leaveGroup() {
+    void run("leave-group", async () => {
+      await leaveGroupConversation(name);
+      setLeaveOpen(false);
+      router.push("/messages");
     });
   }
 
@@ -819,14 +879,18 @@ export function MessagesScreen({
     ? (viewerRole === "customer"
         ? (isEn ? `Conversation with ${fanpageHeaderName}` : `Trò chuyện với ${fanpageHeaderName}`)
         : (isEn ? `Conversation with ${customerProfile?.name || fallbackCustomerLabel}` : `Trò chuyện với ${customerProfile?.name || fallbackCustomerLabel}`))
-    : (person
+    : group
+      ? (isEn ? `Group ${group.name || fallbackGroupLabel}` : `Nhóm ${group.name || fallbackGroupLabel}`)
+      : (person
         ? (isEn ? `Conversation with ${person.name}` : `Trò chuyện với ${person.name}`)
         : t("messages.conversations"));
   const activeHeaderTitle = fanpageTarget
     ? (viewerRole === "customer"
         ? fanpageHeaderName
         : (customerProfile?.name || fallbackCustomerLabel))
-    : (person?.name || fallbackConversationLabel);
+    : group
+      ? (group.name || fallbackGroupLabel)
+      : (person?.name || fallbackConversationLabel);
   const requestBadgeCount = effectiveFanpageId
     ? (fanpageOutgoingChatRequests[effectiveFanpageId] ?? []).length
     : incomingChatRequests.length;
@@ -991,7 +1055,9 @@ export function MessagesScreen({
                     ? (effectiveFanpageId
                         ? (contact?.name || fallbackCustomerLabel)
                         : (fpProfile?.name || t("fanpage.officialBadge")))
-                    : (contact?.name || fallbackConversationLabel);
+                    : conversation.type === "GROUP"
+                      ? (conversation.name || fallbackGroupLabel)
+                      : (contact?.name || fallbackConversationLabel);
                   const isSelected = id === (fanpageTarget ? name : (person?.id || name));
                   const rowHref = effectiveFanpageId
                     ? `${path("messages", id)}?fanpage=${encodeURIComponent(effectiveFanpageId)}`
@@ -1010,6 +1076,7 @@ export function MessagesScreen({
                       href={rowHref}
                     >
                       {contact && <Avatar person={contact} />}
+                      {conversation.type === "GROUP" && <GroupAvatar />}
                       <div className="row-copy">
                         <strong>{rowTitle}</strong>
                         <p>{rowPreview}</p>
@@ -1059,18 +1126,28 @@ export function MessagesScreen({
                     <span>{t("messages.sendFromFanpage")}</span>
                   </Button>
                 ) : (
-                  <Button
-                    type="button"
-                    data-action="new-chat"
-                    className="primary-btn full-width h-auto rounded-full"
-                    onClick={(event) => {
-                      pickerTrigger.current = event.currentTarget;
-                      setPickerQuery("");
-                      setPickerOpen(true);
-                    }}
-                  >
-                    {isEn ? "+ New message" : "+ Tin nhắn mới"}
-                  </Button>
+                  <>
+                    <Button
+                      type="button"
+                      data-action="new-chat"
+                      className="primary-btn full-width h-auto rounded-full"
+                      onClick={(event) => {
+                        pickerTrigger.current = event.currentTarget;
+                        setPickerQuery("");
+                        setPickerOpen(true);
+                      }}
+                    >
+                      {isEn ? "+ New message" : "+ Tin nhắn mới"}
+                    </Button>
+                    <Button
+                      type="button"
+                      data-action="new-group"
+                      className="secondary-btn full-width h-auto rounded-full"
+                      onClick={openGroupDialog}
+                    >
+                      {isEn ? "+ New group" : "+ Nhóm mới"}
+                    </Button>
+                  </>
                 )}
               </>
             )}
@@ -1091,6 +1168,7 @@ export function MessagesScreen({
                     ←
                   </Link>
                   {person && <Avatar person={person} />}
+                  {group && <GroupAvatar />}
                   {fanpageTarget && viewerRole === "manager" && customerProfile && (
                     <Avatar person={customerProfile} />
                   )}
@@ -1117,6 +1195,8 @@ export function MessagesScreen({
                             </span>
                           </span>
                         </>
+                      ) : group ? (
+                        <strong>{activeHeaderTitle}</strong>
                       ) : (
                         <Link
                           className="text-link"
@@ -1131,9 +1211,24 @@ export function MessagesScreen({
                         ? (viewerRole === "customer"
                             ? t("messages.fanpageThreadSubtitle")
                             : t("messages.customerThreadSubtitle"))
-                        : (isEn ? "Personal conversation" : "Cuộc trò chuyện riêng")}
+                        : group
+                          ? (group.participantIds
+                              ? `${group.participantIds.length} ${isEn ? "members" : "thành viên"}`
+                              : fallbackGroupLabel)
+                          : (isEn ? "Personal conversation" : "Cuộc trò chuyện riêng")}
                     </p>
                   </div>
+                  {group && (
+                    <Button
+                      type="button"
+                      data-action="leave-group"
+                      className="secondary-btn h-auto rounded-full"
+                      disabled={!!action.pending}
+                      onClick={() => setLeaveOpen(true)}
+                    >
+                      {isEn ? "Leave group" : "Rời nhóm"}
+                    </Button>
+                  )}
                 </header>
                 {(isComposerActive ||
                   threadState.kind === "fanpage_revoked" ||
@@ -1176,7 +1271,9 @@ export function MessagesScreen({
                                   : (customerProfile?.name || fallbackCustomerLabel)))
                           : (messageItem.own
                               ? `${isEn ? "You" : "Bạn"} · ${sentStatus}`
-                              : (person?.name || fallbackConversationLabel));
+                              : group
+                                ? (people.find((item) => item.id === messageItem.senderId)?.name || (isEn ? "Member" : "Thành viên"))
+                                : (person?.name || fallbackConversationLabel));
                         const mediaUrl = messageItem.mediaUrl?.trim();
                         const isVideoAttachment = Boolean(mediaUrl && /\.(mp4|webm|mov|m4v)(?:$|[?#])/i.test(mediaUrl));
                         const isAudioAttachment = Boolean(mediaUrl && /\.(mp3|ogg|m4a|wav|aac|flac)(?:$|[?#])/i.test(mediaUrl));
@@ -1395,6 +1492,76 @@ export function MessagesScreen({
               </>
             )}
           </div>
+        </DialogContent>
+      </Dialog>
+      <Dialog open={groupOpen} onOpenChange={setGroupOpen}>
+        <DialogContent className="platform-dialog !m-0 overflow-y-auto">
+          <DialogHeader className="dialog-heading">
+            <DialogTitle>{isEn ? "New group chat" : "Nhóm chat mới"}</DialogTitle>
+          </DialogHeader>
+          <DialogDescription>
+            {isEn ? "Name the group and choose at least 2 friends." : "Đặt tên nhóm và chọn ít nhất 2 người bạn."}
+          </DialogDescription>
+          <Input
+            className="h-auto"
+            name="group-name"
+            aria-label={isEn ? "Group name" : "Tên nhóm"}
+            placeholder={isEn ? "Group name" : "Tên nhóm"}
+            maxLength={GROUP_NAME_MAX_LENGTH}
+            autoComplete="off"
+            value={groupName}
+            onChange={(event) => setGroupName(event.target.value)}
+          />
+          <Search
+            label={isEn ? "Search friends" : "Tìm bạn bè"}
+            value={groupQuery}
+            onChange={setGroupQuery}
+          />
+          <div className="new-chat-list">
+            {friendChoices.map((friend) => (
+              <label key={friend.id} className="person-choice group-member-choice">
+                <input
+                  type="checkbox"
+                  checked={groupMembers.includes(friend.id)}
+                  onChange={() => toggleGroupMember(friend.id)}
+                />
+                <span className="min-w-0 truncate font-medium">{friend.name}</span>
+              </label>
+            ))}
+            {!friendChoices.length && <NoMatches isEn={isEn} />}
+          </div>
+          {groupError && <p className="muted" role="status">{groupError}</p>}
+          {action.error && <p role="alert" className="chat-gate-error">{action.error}</p>}
+          <Button
+            type="button"
+            data-action="create-group"
+            className="primary-btn h-auto rounded-full"
+            disabled={!!groupError || !!action.pending}
+            onClick={createGroup}
+          >
+            {isEn ? "Create group" : "Tạo nhóm"}
+          </Button>
+        </DialogContent>
+      </Dialog>
+      <Dialog open={leaveOpen && Boolean(group)} onOpenChange={setLeaveOpen}>
+        <DialogContent className="platform-dialog !m-0">
+          <DialogHeader className="dialog-heading">
+            <DialogTitle>{isEn ? "Leave this group?" : "Rời nhóm này?"}</DialogTitle>
+          </DialogHeader>
+          <DialogDescription>
+            {isEn
+              ? "You will no longer see this group or its messages, and you cannot rejoin by yourself."
+              : "Bạn sẽ không còn xem được nhóm và tin nhắn của nhóm, và không thể tự tham gia lại."}
+          </DialogDescription>
+          <Button
+            type="button"
+            data-action="confirm-leave-group"
+            className="primary-btn h-auto rounded-full"
+            disabled={!!action.pending}
+            onClick={leaveGroup}
+          >
+            {isEn ? "Leave group" : "Rời nhóm"}
+          </Button>
         </DialogContent>
       </Dialog>
       <Dialog open={fanpagePickerOpen} onOpenChange={setFanpagePickerOpen}>

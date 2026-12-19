@@ -33,6 +33,12 @@ public class Conversation {
     @Builder.Default
     private List<String> participantIds = new ArrayList<>();
 
+    /** Group chat display name; null for PRIVATE conversations. Duplicate names are allowed. */
+    private String name;
+
+    /** Creator/current owner of a GROUP conversation; null for PRIVATE conversations. */
+    private String ownerId;
+
     /**
      * SE214-44: set when this PRIVATE conversation was opened by an accepted request from an Official
      * Fanpage. The participants are then {@code [fanpageId, recipientId]}: no manager's personal id is
