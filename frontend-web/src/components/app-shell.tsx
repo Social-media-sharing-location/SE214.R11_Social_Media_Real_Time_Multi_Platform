@@ -637,6 +637,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     .slice(0, 6);
 
   const recentNotifications = notifications.slice(0, 7);
+  const railAvatar = resolveAvatar(self.avatar, self.name);
 
   function triggerNewExperience() {
     if (!composerVisible) {
@@ -848,7 +849,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                 }}
               >
                 <Compass size={14} aria-hidden="true" />
-                <span className="hidden min-[380px]:inline">{mobileShowMap ? t("shell.showFeed") : (locale === "en" ? "Explore" : "Khám phá")}</span>
+                <span className="hidden min-[380px]:inline">{mobileShowMap ? t("shell.showFeed") : t("shell.showMap")}</span>
               </button>
             )}
 
@@ -1305,7 +1306,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                   data-tab={path || "feed"}
                 >
                   <Icon
-                    size={17}
+                    size={20}
                     strokeWidth={isActive ? 2.1 : 1.75}
                     className="shrink-0"
                     style={isActive ? { color: "var(--accent-ink)" } : undefined}
@@ -1334,7 +1335,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             )}
 
             {/* Group 2: Conditional Admin Tools */}
-            <div className={`flex flex-col gap-0.5 w-full min-w-0 ${systemAdmin.authorized || proposalAdmin.authorized ? "pt-2" : ""}`}>
+            <div className={`flex flex-col gap-1 w-full min-w-0 ${systemAdmin.authorized || proposalAdmin.authorized ? "pt-2" : ""}`}>
               <FanpageAdminNavItem
                 active={pathname === "/pages/verifications/admin"}
                 label={t("nav.fanpageAdmin")}
@@ -1349,12 +1350,39 @@ export function AppShell({ children }: { children: ReactNode }) {
                   href="/proposals/admin"
                   aria-current={pathname === "/proposals/admin" ? "page" : undefined}
                 >
-                  <Flag size={17} strokeWidth={1.75} className="shrink-0" aria-hidden="true" />
+                  <Flag size={20} strokeWidth={1.75} className="shrink-0" aria-hidden="true" />
                   <span className="nav-label">{t("nav.proposalsAdmin")}</span>
                 </Link>
               )}
             </div>
           </nav>
+
+          <div className="left-rail-footer" data-testid="left-rail-footer">
+            <Link
+              href="/profile"
+              className="left-rail-profile"
+              aria-current={isSelf ? "page" : undefined}
+            >
+              <img
+                src={railAvatar.src}
+                onError={railAvatar.onError}
+                alt=""
+                width={36}
+                height={36}
+                className="w-9 h-9 rounded-full object-cover shrink-0"
+              />
+              <span className="min-w-0 flex-1">
+                <span className="block text-sm font-semibold truncate">{self.name}</span>
+                <span className="block text-xs" style={{ color: "var(--text-sub)" }}>
+                  {t("shell.viewProfile")}
+                </span>
+              </span>
+            </Link>
+            <button type="button" className="left-rail-create" onClick={triggerNewExperience}>
+              <Plus size={18} strokeWidth={2.2} aria-hidden="true" />
+              <span>{t("shell.newExperience")}</span>
+            </button>
+          </div>
         </aside>
 
         {/* Center Stream + Right Discovery Rail */}
@@ -1427,10 +1455,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 
         {isFeedRoute && (
           <div className={mobileShowMap ? "block min-w-0" : "hidden lg:block min-w-0"}>
-            <SpatialMapRail
-              activePlaceId={activePlaceId}
-              onSelectPlace={placeId => setActivePlaceId(placeId)}
-            />
+            <SpatialMapRail />
           </div>
         )}
         </div>
