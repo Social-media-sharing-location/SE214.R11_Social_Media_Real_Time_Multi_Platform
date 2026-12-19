@@ -115,7 +115,7 @@ function reconcileCommentPage(
   options: { parentId?: string; page: number; last: boolean; total?: number; preserveId?: string },
 ): Post["comments"] {
   const { parentId, page, last, total, preserveId } = options;
-  if (page > 0) return unique([...existing, ...incoming]);
+
   const incomingIds = new Set(incoming.map(comment => comment.id));
   const fullScope = last || (!parentId && total === 0);
 
@@ -133,6 +133,22 @@ function reconcileCommentPage(
     }
     return removedIds;
   };
+
+  if (page > 0) {
+    // Match server order within this branch. A full page can push its old tail
+    // onto the next page, so only the final page owns the entire remaining tail.
+    const direction = parentId ? 1 : -1;
+    const order = (date: string) => direction * Date.parse(date);
+    const offset = page * COMMENT_PAGE_SIZE;
+    const tail = existing.filter(c => c.parentId === parentId)
+      .sort((a, b) => order(a.createdAt) - order(b.createdAt))
+      .slice(offset, last ? undefined : offset + COMMENT_PAGE_SIZE);
+    const boundary = last || !incoming.length ? Infinity : order(incoming[incoming.length - 1].createdAt);
+    const missing = tail.filter(c => !incomingIds.has(c.id) && c.id !== preserveId &&
+      (last || order(c.createdAt) <= boundary));
+    const removed = pruneDescendants(existing, new Set(missing.map(c => c.id)));
+    return unique([...existing.filter(c => !removed.has(c.id)), ...incoming]);
+  }
 
   if (!parentId) {
     // Top-level comments are newest-first (DESC).
@@ -410,7 +426,7 @@ function useSocialState() {
     return reconciled;
   }, [hydrateSavedIds, updateSaved]);
   // Loads ONE page: top-level comments (newest first) or the replies of `parentId` (oldest first).
-  // Reconciles the loaded scope on page 0 (including empty responses) while keeping other branches and partial pages intact.
+  // Reconciles the loaded page (including empty responses) while keeping other branches and partial pages intact.
   const loadComments = useCallback((postId: string, options?: { parentId?: string; page?: number; preserveId?: string }) => perform(async () => {
     const version = api.getVersion(), page = options?.page ?? 0, parentId = options?.parentId;
     const path = parentId ? `/api/comments/${encodeURIComponent(parentId)}/replies?` : `/api/comments?${query({ targetType: "POST", targetId: postId })}&`;

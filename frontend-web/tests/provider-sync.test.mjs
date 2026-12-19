@@ -2320,4 +2320,15 @@ test('#269 posting reply #21 keeps the confirmed reply when ASC page-0 refresh r
   assert.ok(topIds.includes('t-26'), 'new top-level comment present');
   assert.ok(topIds.includes('t-1') && topIds.includes('t-5'), 'previously loaded page-1 top-level comments remain visible');
   assert.equal(afterTop.commentCount, 26);
+
+  // Page 0 cannot decide what disappeared on page 1.
+  topAll.pop();
+  await h.render().loadComments("post-21", { page: 0 });
+  const current = () => h.render().posts.find(p => p.id === "post-21");
+  assert.ok(current().comments.some(c => c.id === "t-1"));
+  await h.render().loadComments("post-21", { page: 1 });
+  assert.equal(current().commentCount, 25);
+  assert.equal(current().comments.filter(c => !c.parentId).length, 25);
+  assert.ok(!current().comments.some(c => c.id === "t-1" || c.parentId === "t-1"));
+  assert.ok(current().comments.some(c => c.id === "t-2"));
 });
