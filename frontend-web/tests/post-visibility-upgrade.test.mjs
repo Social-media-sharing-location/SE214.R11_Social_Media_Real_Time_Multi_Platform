@@ -173,8 +173,8 @@ test('REVIEW cards link to the Place and show the author score badge', () => {
   const h = postCardHarness({ post: basePost({}) });
   const link = h.render().find(node => node.props?.['data-testid'] === 'post-place-link');
   assert.equal(link.props.href, '/places/place-1');
-  const score = h.render().find(node => node.props?.['data-testid'] === 'post-review-score');
-  assert.ok(score, 'REVIEW badge is rendered');
+  const score = h.render().find(node => node.type === 'review-community-rating');
+  assert.ok(score, 'REVIEW score section is rendered');
 });
 
 // --- SE214-27 deep review fixes -------------------------------------------------

@@ -4,11 +4,15 @@
 - Place Closure Rules (SE214-60) across TEMPORARILY_CLOSED & PERMANENTLY_CLOSED,
   light/dark themes, VI/EN locales, desktop (1440x900) and mobile (375x812).
 """
+import asyncio
 import json
 import os
 import urllib.error
 import urllib.request
 
+from pathlib import Path
+
+from connected_ui_helpers import set_theme
 from test_connected_screens import navigate
 from test_next import BASE_URL, check, click, escape, input_text, poll
 
@@ -166,8 +170,8 @@ async def run(browser):
     await navigate(browser, f"/places/{ACTIVE_PLACE['id']}", '[data-testid="review-community-rating"]')
     await poll(
         browser,
-        "document.querySelector('[data-testid=\"rating-readonly-hint\"]') !== null && document.querySelectorAll('[data-community-rate-score]').length === 0",
-        "author sees read-only rating on own review",
+        "document.querySelector('[data-testid=\"rating-author-score\"]') !== null && document.querySelector('[data-testid=\"rating-readonly-hint\"]') === null && !document.querySelector('[data-testid=\"review-community-rating\"]').textContent.includes('tự chấm') && document.querySelectorAll('[data-community-rate-score]').length === 0",
+        "author sees labelled scores, no self-rating prompt and no stars on own review",
     )
     print("PASS SE214-31: author cannot self-rate on /places/[id]", flush=True)
 
@@ -226,7 +230,7 @@ async def run(browser):
     await navigate(browser, f"/post/{review_id}", '[data-testid="review-community-rating"]')
     await poll(
         browser,
-        "document.querySelector('[data-community-rate-score=\"5\"]')?.getAttribute('aria-pressed') === 'true' && document.querySelector('[data-testid=\"post-review-score\"]')?.textContent.includes('4.0')",
+        "document.querySelector('[data-community-rate-score=\"5\"]')?.getAttribute('aria-pressed') === 'true' && document.querySelector('[data-testid=\"rating-effective-score\"]')?.textContent.includes('4.0')",
         "post detail shows live effective score 4.0 and myScore 5",
         timeout=15,
     )
@@ -379,3 +383,135 @@ async def run(browser):
     )
     await browser.evaluate("localStorage.setItem('vibesocial.locale', 'vi'); localStorage.setItem('vibesocial_theme', 'light');")
     print("PASS SE214-60: closure rules verified across VI/EN, Light/Dark, Desktop/Mobile with 0 overflow", flush=True)
+    await run_card_refresh(browser)
+
+
+CARD_PLACE = {
+    "id": "place-card-cover",
+    "name": "Quán Có Ảnh Bìa",
+    "primaryCategoryId": "cafe",
+    "secondaryCategoryIds": [],
+    "businessStatus": "ACTIVE",
+    "recordStatus": "ACTIVE",
+    "location": {"address": "1 Nguyễn Huệ", "latitude": 10.77, "longitude": 106.70},
+    "coverImageUrl": BASE_URL + "/icon.svg",
+}
+CARD_PLAIN_PLACE = {**CARD_PLACE, "id": "place-card-plain", "name": "Quán Không Ảnh", "coverImageUrl": None}
+CARD_CLOSED_PLACE = {**CARD_PLACE, "id": "place-card-closed", "name": "Quán Sắp Đóng", "coverImageUrl": None}
+
+
+def make_post(token, payload, key):
+    s, env = req("/api/posts", payload, token=token, idempotency_key=key)
+    assert s == 201, (s, env)
+    return env["data"]["postId"]
+
+
+async def run_card_refresh(browser):
+    """SE214 #274: refreshed REVIEW/SHARE cards (order, scores, counts, lazy preview, overflow, themes)."""
+    seed_place(CARD_PLACE)
+    seed_place(CARD_PLAIN_PLACE)
+    seed_place(CARD_CLOSED_PLACE)
+    req("/__test/seed-place", {"place": CARD_PLACE, "rating": {"placeId": CARD_PLACE["id"], "rating": 4.0, "nReview": 5, "summaryVersion": 1}})
+    own_review = make_post(USER1_TOKEN, {"postType": "REVIEW", "placeId": CARD_PLACE["id"], "visibility": "PUBLIC", "content": "Review của tôi", "review": {"authorScore": 4, "attributes": [{"attributeId": "drink-quality", "score": 4}]}}, "card-own-review")
+    other_review = make_post(USER2_TOKEN, {"postType": "REVIEW", "placeId": CARD_PLAIN_PLACE["id"], "visibility": "PUBLIC", "content": "Review của bạn", "review": {"authorScore": 5, "attributes": [{"attributeId": "drink-quality", "score": 5}]}}, "card-other-review")
+    long_share = make_post(USER1_TOKEN, {"postType": "SHARE", "placeId": CARD_PLACE["id"], "visibility": "PUBLIC", "content": "Dòng văn bản rất dài. " * 80}, "card-long-share")
+    busy_share = make_post(USER1_TOKEN, {"postType": "SHARE", "placeId": CARD_PLAIN_PLACE["id"], "visibility": "PUBLIC", "content": "Nhiều bình luận"}, "card-busy-share")
+    quiet_share = make_post(USER1_TOKEN, {"postType": "SHARE", "placeId": CARD_PLAIN_PLACE["id"], "visibility": "PUBLIC", "content": "Chưa có tương tác"}, "card-quiet-share")
+    closed_share = make_post(USER1_TOKEN, {"postType": "SHARE", "placeId": CARD_CLOSED_PLACE["id"], "visibility": "PUBLIC", "content": "Bài ở quán đã đóng"}, "card-closed-share")
+    for index in range(25):
+        status, _ = req("/api/comments", {"targetType": "POST", "targetId": busy_share, "content": f"Bình luận số {index + 1} " + ("rất dài " * 40 if index == 24 else "")}, token=USER2_TOKEN)
+        assert status == 201
+    status, body = req("/api/comments", {"targetType": "POST", "targetId": closed_share, "content": "Bình luận cũ vẫn đọc được"}, token=USER2_TOKEN)
+    assert status == 201, (status, body)
+    req("/api/reactions", {"targetType": "POST", "targetId": busy_share, "type": "LOVE"}, method="PUT", token=USER2_TOKEN)
+    seed_place({**CARD_CLOSED_PLACE, "businessStatus": "PERMANENTLY_CLOSED"})
+
+    def comment_gets(post_id):
+        return [r for r in state()["requests"] if r["method"] == "GET" and r["path"] == "/api/comments" and post_id in json.dumps(r.get("query"))]
+
+    await browser.send("Emulation.setDeviceMetricsOverride", {"width": 1440, "height": 900, "deviceScaleFactor": 1, "mobile": False})
+    await login(browser, "son@example.test")
+    await poll(browser, f"document.querySelector('#post{busy_share}') !== null && document.querySelector('#post{own_review}') !== null", "new cards in feed", timeout=20)
+
+    # Own REVIEW: labelled author/place scores, no self-rating prompt, no stars.
+    await poll(browser, f"(() => {{ const c = document.querySelector('#post{own_review}'); return c?.querySelector('[data-testid=\"rating-author-score\"]') && c.querySelector('[data-testid=\"rating-place-score\"]')?.textContent.includes('4.0') && !c.querySelector('[data-community-rate-score]') && !c.textContent.includes('tự chấm') && !c.querySelector('[data-testid=\"rating-effective-score\"]'); }})()", "own REVIEW shows author + place scores only", timeout=15)
+    # SHARE has no rating area; plain place shows the labelled default visual, cover place shows the labelled cover.
+    await check(browser, f"!document.querySelector('#post{busy_share} [data-testid=\"review-community-rating\"]') && document.querySelector('#post{busy_share} [data-testid=\"post-place-default-visual\"]')", "SHARE without photo or cover gets a default visual and no rating area")
+    await check(browser, f"document.querySelector('#post{long_share} [data-testid=\"post-place-cover\"] figcaption')?.textContent.includes('không phải ảnh người đăng')", "place cover is labelled as the place's photo")
+    # Reading order inside a card.
+    await check(browser, f"""(() => {{ const c = document.querySelector('#post{long_share}'); const order = ['.author-name', '[data-post-text]', '[data-testid=\"post-place-cover\"]', '[data-testid=\"post-place-link\"]', '[data-testid=\"post-engagement\"]', '.post-actions-footer'].map(s => c.querySelector(s));
+        return order.every(Boolean) && order.every((el, i) => i === 0 || (order[i - 1].compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING)); }})()""", "reading order: author, caption, photo, place, interactions")
+    # Long caption toggle only on the long post.
+    await check(browser, f"document.querySelector('#post{long_share} [data-testid=\"post-text-toggle\"]')?.textContent === 'Xem thêm' && !document.querySelector('#post{quiet_share} [data-testid=\"post-text-toggle\"]')", "Xem thêm only when the caption is long")
+    await click(browser, f"#post{long_share} [data-testid=\"post-text-toggle\"]")
+    await check(browser, f"document.querySelector('#post{long_share} [data-testid=\"post-text-toggle\"]')?.textContent === 'Thu gọn' && document.querySelector('#post{long_share} [data-post-text]').getBoundingClientRect().height > 200", "caption expands and offers Thu gọn")
+    # No interactions: no stats, no preview, no lazy requests for that card.
+    await check(browser, f"!document.querySelector('#post{quiet_share} [data-testid=\"post-stats\"]') && !document.querySelector('#post{quiet_share} [data-testid=\"post-comment-preview\"]')", "post with no interactions hides zero counts")
+    assert not comment_gets(quiet_share), "no comment request for a post with zero comments"
+    # Many comments: counts, at most 2 preview items, one small request, no reply branches.
+    await browser.evaluate(f"document.querySelector('#post{busy_share}').scrollIntoView({{block:'center'}})")
+    await poll(browser, f"document.querySelectorAll('#post{busy_share} [data-testid=\"post-preview-comment\"]').length === 2", "two preview comments", timeout=15)
+    await check(browser, f"document.querySelector('#post{busy_share} [data-testid=\"post-comment-count\"]')?.textContent.includes('25') && document.querySelector('#post{busy_share} [data-testid=\"post-reaction-summary\"]')?.getAttribute('aria-label').includes('1 ') && document.querySelector('#post{busy_share} .post-stat-emoji')?.children.length === 1", "counts and top reaction types come from real data")
+    gets = [r for r in comment_gets(busy_share)]
+    assert len(gets) == 1 and gets[0]["query"]["size"] == "2", gets
+    assert not [r for r in state()["requests"] if "/replies" in r["path"]], "feed cards never load reply branches"
+    # Own reaction keeps the summary right (and rolls back on failure).
+    await click(browser, f"#post{busy_share} [data-testid=\"post-react\"]")
+    await poll(browser, f"document.querySelector('#post{busy_share} [data-testid=post-react]').dataset.reaction === 'love' && document.querySelector('#post{busy_share} [data-testid=\"post-reaction-summary\"]').getAttribute('aria-label').includes('2 ') && document.querySelector('#post{busy_share} .post-stat-emoji')?.children.length === 1", "own reaction raises the total and keeps the top types consistent", timeout=15)
+    # Open the full discussion and reply directly from the preview.
+    await click(browser, f"#post{busy_share} [data-testid=\"post-view-all-comments\"]")
+    await poll(browser, "document.querySelector('[data-testid=\"comment-dialog\"]')", "full discussion opens from the preview", timeout=15)
+    await escape(browser)
+    await click(browser, f"#post{busy_share} .post-preview-reply")
+    await poll(browser, "document.querySelector('[data-testid=\"comment-dialog\"]')?.textContent.includes('Đang trả lời')", "reply from the preview targets that comment", timeout=15)
+    await escape(browser)
+    # Direct write.
+    await input_text(browser, f"#post{busy_share} [data-testid=\"post-preview-composer\"] input", "Viết từ bản xem trước")
+    await click(browser, f"#post{busy_share} [data-testid=\"post-preview-composer\"] button")
+    await poll(browser, f"document.querySelector('#post{busy_share} [data-testid=\"post-preview-comment\"] .post-preview-text')?.textContent.includes('Viết từ bản xem trước')", "inline comment appears in the preview", timeout=15)
+    # Other user's REVIEW can be rated (prompt present), own is not.
+    await check(browser, f"document.querySelector('#post{other_review} [data-community-rate-score]') !== null", "someone else's REVIEW still offers rating (#278 confirm flow lives behind it)")
+
+    # Failure of each lazy request is silent.
+    req("/__test/fail-next", {"path": "/api/reactions/summary", "method": "GET", "status": 500})
+    req("/__test/fail-next", {"path": "/api/comments", "method": "GET", "status": 500})
+    await browser.send("Page.navigate", {"url": BASE_URL + "/"})
+    await poll(browser, f"document.querySelector('#post{busy_share}') !== null", "feed reloads", timeout=20)
+    await browser.evaluate(f"document.querySelector('#post{busy_share}').scrollIntoView({{block:'center'}})")
+    await poll(browser, f"document.querySelector('#post{busy_share} [data-testid=\"post-view-all-comments\"]') && document.querySelector('#post{busy_share} [data-testid=\"post-reaction-summary\"]')", "card main content survives failed lazy requests", timeout=20)
+    assert not await browser.evaluate("Boolean(document.querySelector('.toast, [role=alert]'))"), "failed lazy requests never raise a toast"
+
+    # Read-only viewer on a closed place: sees the historical preview but has no composer or reply.
+    await login(browser, "friend@example.test")
+    await navigate(browser, f"/post/{closed_share}", '[data-testid="post-closure-banner"]')
+    await poll(browser, "document.querySelector('[data-testid=\"post-preview-comment\"]') !== null", "read-only viewer sees the preview", timeout=15)
+    await check(browser, "!document.querySelector('[data-testid=\"post-preview-composer\"]') && !document.querySelector('.post-preview-reply')", "read-only viewer has no composer or reply")
+
+    # Layout: no overflow and the action row stays inside the card at all required widths.
+    await login(browser, "son@example.test")
+    shots = os.environ.get("CARD_SHOTS_DIR")
+    for width, height in [(1440, 900), (1024, 768), (390, 844), (320, 640)]:
+        await browser.send("Emulation.setDeviceMetricsOverride", {"width": width, "height": height, "deviceScaleFactor": 1, "mobile": width < 700})
+        await browser.send("Page.navigate", {"url": BASE_URL + "/"})
+        await poll(browser, f"document.querySelector('#post{busy_share}') !== null", f"feed at {width}", timeout=20)
+        await browser.evaluate(f"document.querySelector('#post{busy_share}').scrollIntoView({{block:'center'}})")
+        await poll(browser, f"document.querySelectorAll('#post{busy_share} [data-testid=\"post-preview-comment\"]').length === 2", f"preview at {width}", timeout=15)
+        await assert_no_overflow(browser, f"feed {width}")
+        bad = await browser.evaluate("""(() => [...document.querySelectorAll('.post-card')].flatMap(card => {
+          const row = card.querySelector('.post-actions-footer'); if (!row) return [];
+          const edge = card.getBoundingClientRect().right + 1;
+          return [...row.querySelectorAll(':scope > *')].filter(el => el.getBoundingClientRect().right > edge || el.getBoundingClientRect().left < card.getBoundingClientRect().left - 1).map(el => el.className);
+        }))()""")
+        assert not bad, f"action row overflows the card at {width}: {bad}"
+        save_visible = await browser.evaluate(f"(() => {{ const b = document.querySelector('#post{busy_share} [data-testid=\"post-save-btn\"]'); const r = b.getBoundingClientRect(); return r.width > 0 && r.right <= innerWidth + 1; }})()")
+        assert save_visible, f"Lưu stays reachable at {width}"
+        if shots and width in (1440, 390):
+            for theme in ("light", "dark"):
+                await set_theme(browser, theme)
+                for name, pid in (("review", own_review), ("busy", busy_share)):
+                    await browser.evaluate(f"document.querySelector('#post{pid}').scrollIntoView({{block:'start'}})")
+                    await asyncio.sleep(1)
+                    await browser.capture(Path(shots) / f"feed-{width}-{theme}-{name}.png")
+            await set_theme(browser, "light")
+    await browser.send("Emulation.setDeviceMetricsOverride", {"width": 1440, "height": 900, "deviceScaleFactor": 1, "mobile": False})
+    print("PASS #274: refreshed REVIEW/SHARE cards verified (order, scores, counts, lazy preview, silent failures, overflow)", flush=True)

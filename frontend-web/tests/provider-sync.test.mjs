@@ -2240,6 +2240,29 @@ test('#269 & #51 reloading a comment page or reply branch removes deleted commen
   assert.equal(finalPost.commentCount, 0);
 });
 
+test('#274 reactToPost syncs both server reaction total and counts from /api/reactions/summary', async () => {
+  const h = harness();
+  h.setRequest((path, options, previous) => {
+    if (path === '/api/posts/post-rx') {
+      return { id: 'post-rx', authorId: 'other', content: 'hi', privacy: 'PUBLIC', commentCount: 0, reactionCount: 1, createdAt: '2026-12-18T00:00:00Z' };
+    }
+    if (path.startsWith('/api/reactions/me')) return undefined;
+    if (path === '/api/reactions' && options?.method === 'PUT') return { ok: true };
+    if (path.startsWith('/api/reactions/summary')) return { total: 3, counts: { LIKE: 1, LOVE: 1, HAHA: 1 } };
+    return previous(path, options);
+  });
+  await h.render().loadPost('post-rx');
+  await tick();
+  await h.render().reactToPost('post-rx', 'HAHA');
+  await tick();
+  const updated = h.render().posts.find(p => p.id === 'post-rx');
+  assert.equal(updated.likes, 3, 'provider updates post.likes to server total 3');
+  assert.equal(updated.reaction, 'haha');
+  assert.deepEqual({ ...updated.reactionSummary?.counts }, { LIKE: 1, LOVE: 1, HAHA: 1 }, 'provider preserves server reaction breakdown');
+  assert.equal(updated.reactionSummary?.total, 3);
+  assert.equal(updated.reactionSummary?.reaction, 'HAHA');
+});
+
 test('#269 posting reply #21 keeps the confirmed reply when ASC page-0 refresh returns last=false, and top-level refresh keeps loaded page-1 items', async () => {
   const h = harness();
   const replies = Array.from({ length: 20 }, (_, i) => ({
@@ -2331,4 +2354,40 @@ test('#269 posting reply #21 keeps the confirmed reply when ASC page-0 refresh r
   assert.equal(current().comments.filter(c => !c.parentId).length, 25);
   assert.ok(!current().comments.some(c => c.id === "t-1" || c.parentId === "t-1"));
   assert.ok(current().comments.some(c => c.id === "t-2"));
+});
+
+test('#274 a delayed preview cannot roll back a confirmed comment and its refreshed count', async () => {
+  const h = harness();
+  const original = { id: 'old', authorId: 'other', content: 'Original', createdAt: '2026-12-18T01:00:00Z' };
+  const added = { id: 'new', authorId: 'self', content: 'New', createdAt: '2026-12-18T02:00:00Z' };
+  let release;
+  let refreshed = false;
+  h.setRequest((path, options, previous) => {
+    if (path === '/api/posts/preview') return {
+      id: 'preview', authorId: 'other', content: 'x', privacy: 'PUBLIC',
+      commentCount: 1, reactionCount: 0, createdAt: original.createdAt,
+    };
+    if (path.startsWith('/api/reactions/me')) return undefined;
+    if (path === '/api/comments' && options?.method === 'POST') return added;
+    if (path.startsWith('/api/comments?')) {
+      if (new URLSearchParams(path.split('?')[1]).get('size') === '2') {
+        return new Promise(resolve => { release = resolve; });
+      }
+      refreshed = true;
+      return { content: [added, original], totalElements: 2, last: true };
+    }
+    return previous(path, options);
+  });
+  await h.render().loadPost('preview');
+  const preview = h.render().loadComments('preview', { size: 2, silent: true });
+  await tick();
+  await h.render().addComment('preview', 'New');
+  await tick();
+  const post = () => h.render().posts.find(p => p.id === 'preview');
+  assert.ok(refreshed);
+  assert.equal(post().comments.length, 2);
+  release({ content: [original], totalElements: 1, last: true });
+  await preview;
+  assert.equal(post().commentCount, 2);
+  assert.deepEqual(Array.from(post().comments, c => c.id).sort(), ['new', 'old']);
 });
