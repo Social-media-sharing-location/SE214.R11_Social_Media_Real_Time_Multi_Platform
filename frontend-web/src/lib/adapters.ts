@@ -84,6 +84,7 @@ export function toPost(dto: PostDto, people: Person[], currentUserId: string, lo
     author: dto.pageId ? "Fanpage" : (people.find(person => person.id === authorId)?.name || dto.author?.displayName || authorId),
     text: dto.content || "", theme: "blue", time: timeOf(dto.publishedAt || dto.createdAt, locale),
     likes: dto.reactionCount || 0, comments: [], commentCount: dto.commentCount || 0,
+    ...(dto.shareCount && dto.shareCount > 0 ? { shareCount: dto.shareCount } : {}),
     own: authorId === currentUserId, sharedPostId: dto.sharedPostId,
     audience: audienceOf(dto.visibility || dto.privacy),
     media: (dto.mediaUrls || []).map(url => ({ url, type: /\.(mp4|webm|mov)(\?|$)/i.test(url) ? "video" : "image", name: decodeURIComponent(url.split("/").at(-1)?.split("?")[0] || "Media") })),

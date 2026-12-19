@@ -205,7 +205,12 @@ test('loads GET /api/reviews/{id}/rating-summary with anonymous flag and renders
   assert.equal(h.calls[0][1]?.anonymous, false);
   const text = h.allText();
   assert.match(text, /4\.25|4\.3/);
-  assert.doesNotMatch(text, /Tác giả:|Author:|Cộng đồng|Community|n=\s*\d|Trọng số|Weight/i);
+  // #274: the author, community, effective and place scores are labelled; internal jargon (weight, n=) stays hidden.
+  assert.match(text, /Tác giả.*5\.0 \/5/);
+  assert.match(text, /Cộng đồng \(3\).*3\.5 \/5/);
+  assert.match(text, /Điểm hiệu lực.*4\.25 \/5/);
+  assert.match(text, /Điểm quán/);
+  assert.doesNotMatch(text, /n=\s*\d|Trọng số|Weight/i);
   const stars = h.starButtons();
   assert.equal(stars.length, 5);
   assert.equal(stars.find(s => Number(s.props['data-community-rate-score']) === 4)?.props['aria-pressed'], 'true');
@@ -234,7 +239,10 @@ test('own review renders read-only summary + ownDisabled note and zero interacti
     locale: 'en',
   });
   assert.equal(h.starButtons().length, 0);
-  assert.match(h.allText(), /cannot rate your own review/i);
+  // #274: no self-rating prompt on one's own review, and no number repeated for an empty community.
+  assert.doesNotMatch(h.allText(), /cannot rate your own review|Rate this review/i);
+  assert.match(h.allText(), /Community \(0\)\s*None yet/);
+  assert.equal((h.allText().match(/5\.0 \/5/g) ?? []).length >= 1, true);
 });
 
 test('guest renders read-only summary with anonymous: true, omits buttons, and shows guestPrompt without myScore', async () => {
@@ -843,6 +851,19 @@ test('#275: failed rating-summary (500) blocks confirm, offers retry in dialog, 
   assert.equal(h.dialogOpen(), false);
   assert.equal(submitted.length, 0);
 });
+
+test('#274: renders aggregated placeScore/placeReviewCount when provided and omits place tile when showPlaceScore is false', async () => {
+  const h = ratingHarness({ request: async () => rateableSummary });
+  await h.renderAndFlush({ ...baseProps, placeScore: 4.6, placeReviewCount: 12, showPlaceScore: true });
+  const tile = h.byTestId('rating-place-score');
+  assert.ok(tile, 'place score tile renders when showPlaceScore is true');
+  assert.match(textOfNode(tile), /4\.6\s*\/5/);
+  assert.match(textOfNode(tile), /12/);
+
+  await h.renderAndFlush({ ...baseProps, showPlaceScore: false });
+  assert.equal(h.byTestId('rating-place-score'), undefined, 'place score tile is hidden when showPlaceScore is false');
+});
+
 
 function textOfNode(node) {
   const parts = [];

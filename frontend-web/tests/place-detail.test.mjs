@@ -1313,3 +1313,56 @@ test('C-11: renders SecureVideo/video for .mp4/.webm/.mov media and loads additi
   assert.ok(finalJson.includes('Review trang 2'));
   assert.equal(nodes.find(n => n.props?.['data-testid'] === 'place-posts-load-more'), undefined, 'button hidden once last === true');
 });
+
+test('#274 PlaceDetail forwards aggregated placeScore and placeReviewCount to ReviewCommunityRating and hides place tile when rating is unavailable', async () => {
+  const reviewPost = {
+    postId: 'rev-place-score',
+    postType: 'REVIEW',
+    visibility: 'PUBLIC',
+    placeId: 'p-agg',
+    accessMode: 'FULL',
+    author: { id: 'u-2', displayName: 'Reviewer' },
+    content: 'Quán ngon',
+    publishedAt: '2026-12-18T10:00:00Z',
+    publishStatus: 'PUBLISHED',
+    permissions: { canViewAuthor: true, canReact: true, canComment: true, canRate: true },
+    review: { authorScore: 5 },
+  };
+  const ready = mountPlaceDetail({
+    session: { accountId: 'u-1', accessToken: 'tok' },
+    responder: async path => {
+      if (path === '/api/places/p-agg') return { ...PLACE_A, id: 'p-agg' };
+      if (path === '/api/places/p-agg/rating') return { placeId: 'p-agg', rating: 4.6, nReview: 12, summaryVersion: 3 };
+      if (path.startsWith('/api/places/p-agg/posts')) {
+        return { content: [reviewPost], page: 0, size: 20, totalElements: 1, totalPages: 1, last: true };
+      }
+      throw new ready.ApiError('Not found', 404);
+    },
+  });
+  ready.render('p-agg');
+  await tick();
+  const readyNodes = ready.render('p-agg');
+  const readyWidget = readyNodes.find(n => n.type === 'ReviewCommunityRating');
+  assert.ok(readyWidget);
+  assert.equal(readyWidget.props.placeScore, 4.6, 'forwards header place rating score');
+  assert.equal(readyWidget.props.placeReviewCount, 12, 'forwards header place review count');
+  assert.equal(readyWidget.props.showPlaceScore, true);
+
+  const failedRating = mountPlaceDetail({
+    session: { accountId: 'u-1', accessToken: 'tok' },
+    responder: async path => {
+      if (path === '/api/places/p-agg') return { ...PLACE_A, id: 'p-agg' };
+      if (path === '/api/places/p-agg/rating') throw new failedRating.ApiError('rating down', 500);
+      if (path.startsWith('/api/places/p-agg/posts')) {
+        return { content: [reviewPost], page: 0, size: 20, totalElements: 1, totalPages: 1, last: true };
+      }
+      throw new failedRating.ApiError('Not found', 404);
+    },
+  });
+  failedRating.render('p-agg');
+  await tick();
+  const failedNodes = failedRating.render('p-agg');
+  const failedWidget = failedNodes.find(n => n.type === 'ReviewCommunityRating');
+  assert.ok(failedWidget);
+  assert.equal(failedWidget.props.showPlaceScore, false, 'hides redundant place score tile when header rating failed');
+});
