@@ -646,6 +646,8 @@ function useSocialState() {
       ensureProfiles(userIds),
       ...[...fanpageIds].map(fpId => ensureFanpageProfile(fpId).catch(() => null)),
     ]);
+    const version = api.getVersion();
+    const historyUpdates: Record<string, "ok" | "fail"> = {};
     const entries = await Promise.all(chats.map(async item => {
       const fpTarget = parseFanpageConversationId(item.id);
       const fpId = item.fanpageId || fpTarget?.fanpageId || undefined;
@@ -656,34 +658,45 @@ function useSocialState() {
       if (!fpId) peerConversationIds.current.set(threadKey, item.id);
       const previewText = typeof item.lastMessagePreview === "string" ? item.lastMessagePreview : undefined;
       const lastAt = typeof item.lastMessageAt === "string" ? item.lastMessageAt : undefined;
+      const metadataEntry = {
+        id: item.id,
+        participantId,
+        ...(fpId ? { fanpageId: fpId } : {}),
+        ...(item.chatRequestId ? { chatRequestId: item.chatRequestId } : {}),
+        ...(previewText !== undefined ? { lastMessagePreview: previewText } : {}),
+        ...(lastAt !== undefined ? { lastMessageAt: lastAt } : {}),
+        unread: typeof item.unreadCount === "number" ? item.unreadCount : undefined,
+        messages: null as Message[] | null,
+      };
       if (!reading) {
+        return [threadKey, metadataEntry] as const;
+      }
+      try {
+        const msgs = await pages<MessageDto>(`/api/chat/conversations/${encodeURIComponent(item.id)}/messages`);
+        await api.request(`/api/chat/conversations/${encodeURIComponent(item.id)}/read`, { method: "POST" }).catch(cause => {
+          if (cause instanceof SessionChangedError) throw cause;
+        });
+        msgs.forEach(message => knownMessageIds.current.add(message.id));
+        const mapped = msgs.slice().reverse().map(message => toMessage(message, selfId));
+        const lastMapped = mapped[mapped.length - 1];
+        historyUpdates[`chat:${threadKey}`] = "ok";
         return [threadKey, {
           id: item.id,
           participantId,
           ...(fpId ? { fanpageId: fpId } : {}),
           ...(item.chatRequestId ? { chatRequestId: item.chatRequestId } : {}),
-          ...(previewText !== undefined ? { lastMessagePreview: previewText } : {}),
-          ...(lastAt !== undefined ? { lastMessageAt: lastAt } : {}),
-          unread: typeof item.unreadCount === "number" ? item.unreadCount : undefined,
-          messages: null as Message[] | null,
+          ...(previewText !== undefined || lastMapped?.text ? { lastMessagePreview: previewText ?? lastMapped?.text } : {}),
+          ...(lastAt !== undefined || lastMapped?.sentAt ? { lastMessageAt: lastAt ?? lastMapped?.sentAt } : {}),
+          unread: 0,
+          messages: mapped,
         }] as const;
+      } catch (cause) {
+        if (cause instanceof SessionChangedError) throw cause;
+        historyUpdates[`chat:${threadKey}`] = "fail";
+        return [threadKey, metadataEntry] as const;
       }
-      const msgs = await pages<MessageDto>(`/api/chat/conversations/${encodeURIComponent(item.id)}/messages`);
-      await api.request(`/api/chat/conversations/${encodeURIComponent(item.id)}/read`, { method: "POST" });
-      msgs.forEach(message => knownMessageIds.current.add(message.id));
-      const mapped = msgs.slice().reverse().map(message => toMessage(message, selfId));
-      const lastMapped = mapped[mapped.length - 1];
-      return [threadKey, {
-        id: item.id,
-        participantId,
-        ...(fpId ? { fanpageId: fpId } : {}),
-        ...(item.chatRequestId ? { chatRequestId: item.chatRequestId } : {}),
-        ...(previewText !== undefined || lastMapped?.text ? { lastMessagePreview: previewText ?? lastMapped?.text } : {}),
-        ...(lastAt !== undefined || lastMapped?.sentAt ? { lastMessageAt: lastAt ?? lastMapped?.sentAt } : {}),
-        unread: 0,
-        messages: mapped,
-      }] as const;
     }));
+    if (version !== api.getVersion()) throw new SessionChangedError();
     setConversations(current => {
       const next = { ...current };
       for (const [key, snapshot] of entries) {
@@ -721,12 +734,13 @@ function useSocialState() {
       }
       return next;
     });
+    return historyUpdates;
   }, [ensureProfiles, ensureFanpageProfile, isReadingThread]);
   const loadConversations = useCallback(async () => {
     const version = api.getVersion();
     try {
-      await loadConversationsBody();
-      markLoad(version, { conversations: "ok" });
+      const historyUpdates = await loadConversationsBody();
+      markLoad(version, { conversations: "ok", ...historyUpdates });
     } catch (failure) {
       if (!(failure instanceof SessionChangedError)) markLoad(version, { conversations: "fail" });
       throw failure;
@@ -982,18 +996,14 @@ function useSocialState() {
       finally { if (version === api.getVersion()) setLoading(false); if (refreshPending.current?.version === version) refreshPending.current = null; }
     })(); refreshPending.current = { version, promise }; return promise;
   }, [ensureProfiles, hydratePosts, hydrateSavedIds, updateSaved, refreshNotifications, loadConversations, refreshChatRequests, markLoad]);
-  const refreshSocialConnections = useCallback(async () => {
+  const refreshFriends = useCallback(async () => {
     if (!api.getSession()) return;
     const version = api.getVersion();
-    const [friendsRes, reqsRes] = await Promise.allSettled([
-      pages<ProfileDto>("/api/users/me/friends"),
-      pages<FriendshipDto>("/api/users/me/friend-requests"),
-    ]);
-    if (version !== api.getVersion()) return;
-    markLoad(version, { friends: friendsRes.status === "fulfilled" ? "ok" : "fail", requests: reqsRes.status === "fulfilled" ? "ok" : "fail" });
-    const blockedSet = blockedRef.current;
-    if (friendsRes.status === "fulfilled") {
-      const activeFriends = friendsRes.value.filter(profile => !blockedSet.has(profile.id));
+    try {
+      const friendsList = await pages<ProfileDto>("/api/users/me/friends");
+      if (version !== api.getVersion()) return;
+      const blockedSet = blockedRef.current;
+      const activeFriends = friendsList.filter(profile => !blockedSet.has(profile.id));
       activeFriends.forEach(profile => profileCache.current.set(profile.id, toPerson(profile)));
       syncPeople();
       setFriends(activeFriends.map(profile => profile.id));
@@ -1004,9 +1014,20 @@ function useSocialState() {
         }
         return next;
       });
+      markLoad(version, { friends: "ok" });
+    } catch (failure) {
+      if (!(failure instanceof SessionChangedError)) markLoad(version, { friends: "fail" });
+      throw failure;
     }
-    if (reqsRes.status === "fulfilled") {
-      const activeIncoming = reqsRes.value.filter(item => !blockedSet.has(item.requesterId));
+  }, [syncPeople, markLoad]);
+  const refreshFriendRequests = useCallback(async () => {
+    if (!api.getSession()) return;
+    const version = api.getVersion();
+    try {
+      const reqsList = await pages<FriendshipDto>("/api/users/me/friend-requests");
+      if (version !== api.getVersion()) return;
+      const blockedSet = blockedRef.current;
+      const activeIncoming = reqsList.filter(item => !blockedSet.has(item.requesterId));
       requestCache.current = new Map(activeIncoming.map(item => [item.requesterId, item]));
       setRequests(activeIncoming.map(item => item.requesterId));
       await ensureProfiles(activeIncoming.map(item => item.requesterId)).catch(() => {});
@@ -1018,8 +1039,16 @@ function useSocialState() {
         }
         return next;
       });
+      markLoad(version, { requests: "ok" });
+    } catch (failure) {
+      if (!(failure instanceof SessionChangedError)) markLoad(version, { requests: "fail" });
+      throw failure;
     }
-  }, [ensureProfiles, syncPeople, markLoad]);
+  }, [ensureProfiles, markLoad]);
+  const refreshSocialConnections = useCallback(async () => {
+    if (!api.getSession()) return;
+    await Promise.allSettled([refreshFriends(), refreshFriendRequests()]);
+  }, [refreshFriends, refreshFriendRequests]);
   const markFeedSeen = useCallback((postIds: readonly string[]) => {
     if (!api.getSession() || !postIds.length) return;
     let added = false;
@@ -1074,11 +1103,12 @@ function useSocialState() {
         if (version !== api.getVersion()) return;
         items.forEach(item => profileCache.current.set(item.profile.id, toPerson(item.profile))); syncPeople();
         markLoad(version, { suggestions: "ok" });
-      } else await refreshSocialConnections();
+      } else if (region === "friends") await refreshFriends();
+      else if (region === "requests") await refreshFriendRequests();
     } catch (failure) {
       if (!(failure instanceof SessionChangedError)) markLoad(version, { [region]: "fail" });
     } finally { retryingRegions.current.delete(region); }
-  }, [markLoad, hydratePosts, refreshNotifications, loadConversations, refreshSocialConnections, syncPeople]);
+  }, [markLoad, hydratePosts, refreshNotifications, loadConversations, refreshFriends, refreshFriendRequests, syncPeople]);
   const uploadMedia = useCallback((file: File, purpose: string) => perform(async (): Promise<Attachment> => {
     const previous = uploadedFiles.current.get(file)?.get(purpose);
     if (previous) return previous;

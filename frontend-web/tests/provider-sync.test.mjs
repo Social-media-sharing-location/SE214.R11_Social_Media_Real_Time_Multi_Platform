@@ -16,6 +16,7 @@ import * as savedContract from '../src/lib/saved-contract.ts';
 import * as socialContract from '../src/lib/social-relationship-contract.ts';
 import * as notificationLink from '../src/lib/notification-link.ts';
 import * as uiError from '../src/lib/ui-error.ts';
+import * as loadState from '../src/lib/load-state.ts';
 import { ApiError, SessionChangedError } from '../src/lib/api-client.ts';
 
 // Execute the actual hook with controlled HTTP/socket scheduling. Only expose
@@ -62,7 +63,7 @@ function harness(options = {}) {
     + '\nexport { useSocialState };';
   const exports = {};
   runInNewContext(ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText, {
-    exports, require: name => name === 'react' ? hooks : name.includes('api-client') ? { api, ApiError, SessionChangedError } : name.includes('adapters') ? adapters : name.includes('chat-request-contract') ? chatRequestContract : name.includes('chat-request-api') ? chatRequestApi : name.includes('fanpage-contract') ? fanpageContract : name.includes('i18n') ? i18n : name.includes('route') ? route : name.includes('place-contract') ? placeContract : name.includes('place-post-contract') ? postContract : name.includes('profile-contract') ? profileContract : name.includes('saved-contract') ? savedContract : name.includes('social-relationship-contract') ? socialContract : name.includes('realtime') ? { StompConnection: Socket } : name.includes('notification-link') ? notificationLink : name.includes('ui-error') ? uiError : {},
+    exports, require: name => name === 'react' ? hooks : name.includes('api-client') ? { api, ApiError, SessionChangedError } : name.includes('adapters') ? adapters : name.includes('chat-request-contract') ? chatRequestContract : name.includes('chat-request-api') ? chatRequestApi : name.includes('fanpage-contract') ? fanpageContract : name.includes('i18n') ? i18n : name.includes('route') ? route : name.includes('place-contract') ? placeContract : name.includes('place-post-contract') ? postContract : name.includes('profile-contract') ? profileContract : name.includes('saved-contract') ? savedContract : name.includes('social-relationship-contract') ? socialContract : name.includes('realtime') ? { StompConnection: Socket } : name.includes('notification-link') ? notificationLink : name.includes('ui-error') ? uiError : name.includes('load-state') ? loadState : {},
     window: { location: { pathname: options.pathname ?? '/messages/friend', origin: 'http://localhost' } }, process: { env: {} }, URL, URLSearchParams,
     setTimeout: (...args) => { const timer = setTimeout(...args); timer.unref(); return timer; }, clearTimeout,
     setInterval: (fn, ms) => { intervals.push({ fn, ms }); return intervals.length; }, clearInterval, FormData, Blob, File,
@@ -2089,4 +2090,63 @@ test('C-12 / C-13 / C-15: receiveReadReceipt ignores id-less messages, updatePro
   const postsAfter = h.render().posts;
   assert.equal(postsAfter.find(p => p.id === 'post-fp-1')?.author, 'Fanpage', 'BR-17: Fanpage post keeps Fanpage author after manager rename');
   assert.equal(postsAfter.find(p => p.id === 'post-own-1')?.author, 'Renamed Self', 'personal post reflects renamed author');
+});
+
+test('#270: loadConversations keeps conversations ready when active thread history GET fails 500', async () => {
+  const h = harness({ pathname: '/messages/friend' });
+  h.setRequest((path, options, previous) => {
+    if (path === '/api/chat/conversations') {
+      return [{ id: 'chat', type: 'PRIVATE', participantIds: ['self', 'friend'], lastMessagePreview: 'Chào bạn' }];
+    }
+    if (path.includes('/chat/messages')) {
+      throw new ApiError('history down', 500);
+    }
+    return previous(path, options);
+  });
+  await h.render().__test.loadConversations();
+  await tick();
+  const state = h.render();
+  assert.equal(state.regionStatus('conversations'), 'ready', 'conversation list stays ready when GET /conversations returned 200');
+  assert.equal(state.regionStatus('chat:friend'), 'error', 'active thread history is marked failed independently');
+  assert.ok(state.conversations.friend, 'conversation metadata is still populated in the list');
+});
+
+test('#270: retryRegion("requests") reloads only friend requests and never touches friends load state or endpoint', async () => {
+  const h = harness();
+  let failFriends = false;
+  let failRequests = true;
+  const calledPaths = [];
+  h.setRequest((path, options, previous) => {
+    calledPaths.push(path);
+    if (path.startsWith('/api/users/me/friends')) {
+      if (failFriends) throw new ApiError('friends down', 500);
+      return { content: [{ id: 'friend-1', fullName: 'Bạn Một' }], totalElements: 1, totalPages: 1, last: true };
+    }
+    if (path.startsWith('/api/users/me/friend-requests')) {
+      if (failRequests) throw new ApiError('requests down', 500);
+      return { content: [], totalElements: 0, totalPages: 0, last: true };
+    }
+    const stub = collectionStub(path);
+    if (stub !== undefined) return stub;
+    if (path.startsWith('/api/feed/me')) return [];
+    if (path.startsWith('/api/notifications/me')) return { content: [], totalElements: 0, totalPages: 0, last: true };
+    return previous(path, options);
+  });
+
+  await h.render().__test.refreshData();
+  await tick();
+  assert.equal(h.render().regionStatus('friends'), 'ready');
+  assert.equal(h.render().regionStatus('requests'), 'error');
+
+  // Now friends endpoint starts failing while requests recovers; retrying requests must NOT call /friends or flip friends to error
+  failFriends = true;
+  failRequests = false;
+  calledPaths.length = 0;
+  await h.render().retryRegion('requests');
+  await tick();
+  const after = h.render();
+  assert.equal(calledPaths.some(p => p.startsWith('/api/users/me/friends')), false, 'retrying requests must not call friends API');
+  assert.equal(calledPaths.some(p => p.startsWith('/api/users/me/friend-requests')), true, 'retrying requests calls friend-requests API');
+  assert.equal(after.regionStatus('requests'), 'ready', 'requests recovers cleanly to empty ready state');
+  assert.equal(after.regionStatus('friends'), 'ready', 'friends stays ready and untouched');
 });

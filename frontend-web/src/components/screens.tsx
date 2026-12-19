@@ -364,7 +364,7 @@ export function MessagesScreen({
     sendMessage,
     messageDrafts,
     setMessageDrafts,
-    loadProfile,
+    ensureProfiles,
     searchPeople,
     blocked,
     unblockUser,
@@ -554,20 +554,16 @@ export function MessagesScreen({
     if (!name || name === self.id) return;
     const targetFanpage = parseFanpageConversationId(name);
     if (targetFanpage) {
-      void run("conversation", async () => {
-        await ensureFanpageProfile?.(targetFanpage.fanpageId);
-        await openThreadQuietly(openConversation, name);
-      });
+      void ensureFanpageProfile?.(targetFanpage.fanpageId).catch(() => {});
+      void run("conversation", () => openThreadQuietly(openConversation, name));
       return;
     }
-    void run("conversation", async () => {
-      await loadProfile(name);
-      await openThreadQuietly(openConversation, name);
-    });
+    void ensureProfiles?.([name]).catch(() => {});
+    void run("conversation", () => openThreadQuietly(openConversation, name));
   }, [
     name,
     self.id,
-    loadProfile,
+    ensureProfiles,
     openConversation,
     ensureFanpageProfile,
     run,
@@ -593,7 +589,7 @@ export function MessagesScreen({
     ? (viewerRole === "customer"
         ? conversations[name]
         : fanpageConversations[fanpageTarget.fanpageId]?.[name])
-    : (person ? conversations[person.id] : undefined);
+    : (name && name !== self.id ? conversations[name] : undefined);
 
   const historyStatus = name ? (social.regionStatus?.(`chat:${name}`) ?? "ready") : "ready";
   const conversationsStatus = social.regionStatus?.("conversations") ?? "ready";
@@ -663,7 +659,7 @@ export function MessagesScreen({
         : ({ kind: "active" } as const));
 
   const hasPanelTarget = Boolean(
-    fanpageTarget || person || (name && name !== self.id && threadState.kind !== "active"),
+    fanpageTarget || person || (name && name !== self.id && (Boolean(chat) || historyStatus === "error" || threadState.kind !== "active")),
   );
   const showBlockedBar = threadState.kind === "blocked";
   const isComposerActive = threadState.kind === "active" || threadState.kind === "blocked";
