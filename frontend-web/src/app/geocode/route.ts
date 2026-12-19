@@ -1,4 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { createGeocodeRateLimiter, resolveClientIp } from "@/lib/geocode-rate-limit";
 import {
   HCMC_GEOCODE_BIAS,
   VIETNAM_BBOX,
@@ -16,6 +17,12 @@ const USER_AGENT = "VibeSocial-SE214/1.0 (https://se214-r11-social.centralindia.
 const PHOTON_BBOX = `${VIETNAM_BBOX.minLon},${VIETNAM_BBOX.minLat},${VIETNAM_BBOX.maxLon},${VIETNAM_BBOX.maxLat}`;
 
 const cache = new Map<string, { expiresAt: number; payload: GeocodeProxyResponse }>();
+const upstreamLimiter = createGeocodeRateLimiter({
+  windowMs: 60_000,
+  perClientLimit: 20,
+  globalLimit: 30,
+  maxTrackedClients: 500,
+});
 
 function getCached(key: string): GeocodeProxyResponse | null {
   const entry = cache.get(key);
@@ -70,6 +77,10 @@ function parseNominatimList(payload: unknown): GeocodedCandidate[] {
       lon?: unknown;
       display_name?: unknown;
       name?: unknown;
+      address?: {
+        house_number?: unknown;
+        road?: unknown;
+      };
     } | null;
     if (!row || typeof row !== "object") continue;
     const latitude = Number(row.lat);
@@ -90,11 +101,16 @@ function parseNominatimList(payload: unknown): GeocodedCandidate[] {
       parts[0] ||
       displayName;
     const secondaryText = parts.slice(1).join(", ");
+    const street = typeof row.address?.road === "string" ? row.address.road.normalize("NFC").trim() : "";
+    const houseNumber =
+      typeof row.address?.house_number === "string" ? row.address.house_number.normalize("NFC").trim() : "";
     items.push({
       placeId: `nom:${String(row.place_id ?? i)}:${latitude.toFixed(6)},${longitude.toFixed(6)}`,
       description: displayName,
       mainText,
       secondaryText,
+      ...(street ? { street } : {}),
+      ...(houseNumber ? { houseNumber } : {}),
       point: { latitude, longitude },
     });
   }
@@ -118,6 +134,7 @@ async function querySearch(query: string, limit: number): Promise<GeocodeProxyRe
   // Fallback to Nominatim only when Photon upstream is unreachable.
   const nomParams = new URLSearchParams({
     format: "jsonv2",
+    addressdetails: "1",
     countrycodes: "vn",
     limit: String(limit),
     q: query,
@@ -144,6 +161,7 @@ async function queryReverse(lat: number, lng: number): Promise<GeocodeProxyRespo
 
   const nomParams = new URLSearchParams({
     format: "jsonv2",
+    addressdetails: "1",
     lat: String(lat),
     lon: String(lng),
   });
@@ -155,9 +173,17 @@ async function queryReverse(lat: number, lng: number): Promise<GeocodeProxyRespo
   return null;
 }
 
+function rateLimitExceeded(retryAfterSeconds: number) {
+  return NextResponse.json(
+    { error: "Too many geocoding requests" },
+    { status: 429, headers: { "Retry-After": String(retryAfterSeconds) } },
+  );
+}
+
 export async function GET(request: NextRequest) {
   const { searchParams } = new URL(request.url);
   const mode = (searchParams.get("mode") || "search").trim().toLowerCase();
+  const clientIp = resolveClientIp(request.headers);
 
   if (mode === "reverse") {
     const lat = Number(searchParams.get("lat"));
@@ -169,6 +195,10 @@ export async function GET(request: NextRequest) {
     const cached = getCached(cacheKey);
     if (cached) {
       return NextResponse.json(cached, { headers: { "Cache-Control": "private, max-age=60" } });
+    }
+    const gate = upstreamLimiter.consume(clientIp);
+    if (!gate.allowed) {
+      return rateLimitExceeded(gate.retryAfterSeconds);
     }
     const result = await queryReverse(lat, lng);
     if (!result) {
@@ -190,11 +220,16 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ status: "ZERO_RESULTS", items: [] }, { status: 200 });
   }
 
-  const limit = mode === "suggest" ? 5 : 3;
+  const limit = 5;
   const cacheKey = `${mode}:${rawQuery.toLowerCase()}`;
   const cached = getCached(cacheKey);
   if (cached) {
     return NextResponse.json(cached, { headers: { "Cache-Control": "private, max-age=60" } });
+  }
+
+  const gate = upstreamLimiter.consume(clientIp);
+  if (!gate.allowed) {
+    return rateLimitExceeded(gate.retryAfterSeconds);
   }
 
   const result = await querySearch(rawQuery, limit);

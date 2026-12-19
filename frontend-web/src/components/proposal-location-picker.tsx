@@ -21,6 +21,7 @@ import type { Locale } from "@/lib/i18n";
 export type { GeocodeOutcome, PickerStatus, PlaceSuggestion, ProposalPoint };
 
 export type ProposalLocationPickerControls = {
+  provider?: "google" | "leaflet";
   geocodeAddress(address: string): Promise<GeocodeOutcome>;
   selectPrediction(placeId: string): Promise<GeocodeOutcome>;
   getSuggestions(input: string): Promise<PlaceSuggestion[]>;
@@ -149,6 +150,7 @@ export function ProposalLocationPicker({
     picker.current = session;
     if (controlsRef) {
       controlsRef.current = {
+        provider: useGoogleMaps ? "google" : "leaflet",
         geocodeAddress: address => session.geocodeAddress(address),
         selectPrediction: placeId => session.selectPrediction(placeId),
         getSuggestions: input => session.getSuggestions(input),

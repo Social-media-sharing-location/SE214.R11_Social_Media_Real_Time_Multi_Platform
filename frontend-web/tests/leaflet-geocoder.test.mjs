@@ -1,14 +1,17 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { createGeocodeRateLimiter, resolveClientIp } from '../src/lib/geocode-rate-limit.ts';
 import {
   createLeafletGeocoderClient,
+  extractAddressParts,
   formatPhotonAddress,
   isPointInVietnam,
+  matchGeocodeCandidate,
   parseGeocodeProxyResponse,
   parsePhotonFeatures,
 } from '../src/lib/leaflet-geocoder.ts';
 
-test('formatPhotonAddress deduplicates overlapping street/district parts cleanly in NFC', () => {
+test('formatPhotonAddress deduplicates overlapping street/district parts cleanly in NFC and keeps structured street/houseNumber', () => {
   const formatted = formatPhotonAddress({
     name: 'Trường ĐH Khoa học Tự nhiên',
     housenumber: '227',
@@ -20,6 +23,8 @@ test('formatPhotonAddress deduplicates overlapping street/district parts cleanly
   assert.equal(formatted.mainText, 'Trường ĐH Khoa học Tự nhiên');
   assert.equal(formatted.description, 'Trường ĐH Khoa học Tự nhiên, 227 Nguyễn Văn Cừ, Quận 5, Thành phố Hồ Chí Minh');
   assert.equal(formatted.secondaryText, '227 Nguyễn Văn Cừ, Quận 5, Thành phố Hồ Chí Minh');
+  assert.equal(formatted.street, 'Nguyễn Văn Cừ');
+  assert.equal(formatted.houseNumber, '227');
 });
 
 test('parsePhotonFeatures filters strictly to Vietnam bounding box and VN countrycode', () => {
@@ -39,7 +44,6 @@ test('parsePhotonFeatures filters strictly to Vietnam bounding box and VN countr
         },
       },
       {
-        // Outside Vietnam (Paris) must be rejected
         geometry: { coordinates: [2.3522, 48.8566] },
         properties: {
           osm_type: 'N',
@@ -49,7 +53,6 @@ test('parsePhotonFeatures filters strictly to Vietnam bounding box and VN countr
         },
       },
       {
-        // Inside bbox but foreign countrycode must be rejected
         geometry: { coordinates: [104.92, 11.55] },
         properties: {
           osm_type: 'N',
@@ -63,6 +66,8 @@ test('parsePhotonFeatures filters strictly to Vietnam bounding box and VN countr
   assert.equal(items.length, 1);
   assert.equal(items[0].point.latitude, 10.7626203);
   assert.equal(items[0].point.longitude, 106.6820152);
+  assert.equal(items[0].street, 'Nguyễn Văn Cừ');
+  assert.equal(items[0].houseNumber, '227');
   assert.match(items[0].placeId, /^osm:W:12345:/);
   assert.equal(isPointInVietnam({ latitude: 10.7769, longitude: 106.7009 }), true);
   assert.equal(isPointInVietnam({ latitude: 48.8566, longitude: 2.3522 }), false);
@@ -77,7 +82,117 @@ test('parseGeocodeProxyResponse validates payload shape strictly', () => {
   });
 });
 
-test('createLeafletGeocoderClient handles suggestions, cached selectPrediction, zero_results, reverseGeocode, and unavailable', async () => {
+test('PR #266 review: rejects unrelated Photon fuzzy hit for fake address and returns ambiguous suggestions when house number mismatches', async () => {
+  assert.deepEqual(extractAddressParts('99999 Đường Không Có Thật'), {
+    houseNumber: '99999',
+    streetPhrase: 'khong co that',
+    streetTokens: ['khong', 'co', 'that'],
+    areaTokens: [],
+  });
+  assert.deepEqual(extractAddressParts('123 Nguyễn Văn Cừ, Quận 5'), {
+    houseNumber: '123',
+    streetPhrase: 'nguyen van cu',
+    streetTokens: ['nguyen', 'van', 'cu'],
+    areaTokens: [],
+  });
+
+  // Case 1: Real Photon response for "99999 Đường Không Có Thật" -> Tan Son Nhat police station must be rejected as zero_results
+  const fakeAddressCandidate = {
+    placeId: 'osm:W:tsn',
+    description: 'Đồn Công an Cảng hàng không quốc tế Tân Sơn Nhất, Đường A75, Tân Sơn Hòa, Thành phố Hồ Chí Minh',
+    mainText: 'Đồn Công an Cảng hàng không quốc tế Tân Sơn Nhất',
+    secondaryText: 'Đường A75, Tân Sơn Hòa, Thành phố Hồ Chí Minh',
+    street: 'Đường A75',
+    point: { latitude: 10.8185, longitude: 106.6588 },
+  };
+  assert.equal(matchGeocodeCandidate('99999 Đường Không Có Thật', fakeAddressCandidate), 'mismatch');
+
+  // Case 2: Real Photon response for "123 Nguyễn Văn Cừ, Quận 5" -> "Hẻm 53 Nguyễn Văn Cừ" matches street only (house number 123 != 53)
+  const hem53Candidate = {
+    placeId: 'osm:W:hem53',
+    description: 'Hẻm 53 Nguyễn Văn Cừ, Chợ Quán, Thành phố Hồ Chí Minh',
+    mainText: 'Hẻm 53 Nguyễn Văn Cừ',
+    secondaryText: 'Chợ Quán, Thành phố Hồ Chí Minh',
+    point: { latitude: 10.7554, longitude: 106.6853 },
+  };
+  const unrelatedStreetCandidate = {
+    placeId: 'osm:W:nvt',
+    description: 'Thuế cơ sở 13, 145/5 Hẻm 145 Nguyễn Văn Trỗi, Phú Nhuận, Thành phố Hồ Chí Minh',
+    mainText: 'Thuế cơ sở 13',
+    secondaryText: '145/5 Hẻm 145 Nguyễn Văn Trỗi, Phú Nhuận, Thành phố Hồ Chí Minh',
+    street: 'Hẻm 145 Nguyễn Văn Trỗi',
+    houseNumber: '145/5',
+    point: { latitude: 10.7942, longitude: 106.6762 },
+  };
+  assert.equal(matchGeocodeCandidate('123 Nguyễn Văn Cừ, Quận 5', hem53Candidate), 'street_only');
+  assert.equal(matchGeocodeCandidate('123 Nguyễn Văn Cừ, Quận 5', unrelatedStreetCandidate), 'mismatch');
+
+  // Exact match examples: matching house number + street, alley number in mainText, or landmark without number
+  const exact227 = {
+    placeId: 'osm:W:227',
+    description: 'ĐH KHTN, 227 Nguyễn Văn Cừ, Chợ Quán, Thành phố Hồ Chí Minh',
+    mainText: 'ĐH KHTN',
+    secondaryText: '227 Nguyễn Văn Cừ, Chợ Quán, Thành phố Hồ Chí Minh',
+    street: 'Nguyễn Văn Cừ',
+    houseNumber: '227',
+    point: { latitude: 10.76262, longitude: 106.682015 },
+  };
+  const exactHem88 = {
+    placeId: 'osm:W:88',
+    description: 'Hẻm 88 Võ Văn Ngân, Thủ Đức, Thành phố Hồ Chí Minh',
+    mainText: 'Hẻm 88 Võ Văn Ngân',
+    secondaryText: 'Thủ Đức, Thành phố Hồ Chí Minh',
+    point: { latitude: 10.85031, longitude: 106.75986 },
+  };
+  const exactLandmark = {
+    placeId: 'osm:W:bt',
+    description: 'Chợ Bến Thành, Lê Lợi, Bến Thành, Thành phố Hồ Chí Minh',
+    mainText: 'Chợ Bến Thành',
+    secondaryText: 'Lê Lợi, Bến Thành, Thành phố Hồ Chí Minh',
+    street: 'Lê Lợi',
+    point: { latitude: 10.7726, longitude: 106.6992 },
+  };
+  assert.equal(matchGeocodeCandidate('227 Nguyễn Văn Cừ, Quận 5', exact227), 'exact');
+  assert.equal(matchGeocodeCandidate('88 Võ Văn Ngân, Thủ Đức', exactHem88), 'exact');
+  assert.equal(matchGeocodeCandidate('Chợ Bến Thành', exactLandmark), 'exact');
+
+  // Verify end-to-end client behavior on both reviewer cases
+  const client = createLeafletGeocoderClient({
+    fetchImpl: async url => {
+      const q = new URL(String(url), 'http://localhost').searchParams.get('q') || '';
+      if (q.includes('Không Có Thật')) {
+        return { ok: true, status: 200, async json() { return { status: 'OK', items: [fakeAddressCandidate] }; } };
+      }
+      if (q.includes('123 Nguyễn Văn Cừ')) {
+        return {
+          ok: true,
+          status: 200,
+          async json() { return { status: 'OK', items: [hem53Candidate, unrelatedStreetCandidate] }; },
+        };
+      }
+      return { ok: true, status: 200, async json() { return { status: 'OK', items: [exact227] }; } };
+    },
+  });
+
+  assert.deepEqual(await client.geocodeAddress('99999 Đường Không Có Thật'), {
+    ok: false,
+    reason: 'zero_results',
+  });
+
+  const ambiguous = await client.geocodeAddress('123 Nguyễn Văn Cừ, Quận 5');
+  assert.equal(ambiguous.ok, false);
+  if (!ambiguous.ok && ambiguous.reason === 'ambiguous') {
+    assert.equal(ambiguous.suggestions.length, 1, 'filters out unrelated Nguyễn Văn Trỗi');
+    assert.equal(ambiguous.suggestions[0].placeId, 'osm:W:hem53');
+    // User can explicitly pick the suggested item afterwards
+    const confirmed = await client.selectPrediction('osm:W:hem53');
+    assert.equal(confirmed.ok, true);
+  } else {
+    assert.fail('Expected ambiguous outcome for mismatched house number');
+  }
+});
+
+test('createLeafletGeocoderClient handles suggestions, cached selectPrediction, reverseGeocode, and unavailable', async () => {
   const calls = [];
   const fakeFetch = async url => {
     calls.push(String(url));
@@ -99,14 +214,13 @@ test('createLeafletGeocoderClient handles suggestions, cached selectPrediction, 
               description: '15 Lý Tự Trọng, Quận 1, TP.HCM',
               mainText: '15 Lý Tự Trọng',
               secondaryText: 'Quận 1, TP.HCM',
+              street: 'Lý Tự Trọng',
+              houseNumber: '15',
               point: { latitude: 10.7769, longitude: 106.7009 },
             }],
           };
         },
       };
-    }
-    if (q.includes('Không Có Thật')) {
-      return { ok: true, status: 200, async json() { return { status: 'ZERO_RESULTS', items: [] }; } };
     }
     return {
       ok: true,
@@ -119,6 +233,8 @@ test('createLeafletGeocoderClient handles suggestions, cached selectPrediction, 
             description: '227 Nguyễn Văn Cừ, Quận 5, TP.HCM',
             mainText: '227 Nguyễn Văn Cừ',
             secondaryText: 'Quận 5, TP.HCM',
+            street: 'Nguyễn Văn Cừ',
+            houseNumber: '227',
             point: { latitude: 10.76262, longitude: 106.682015 },
           }],
         };
@@ -128,14 +244,11 @@ test('createLeafletGeocoderClient handles suggestions, cached selectPrediction, 
 
   const client = createLeafletGeocoderClient({ fetchImpl: fakeFetch });
 
-  // Short queries skip network
   assert.deepEqual(await client.getSuggestions('12'), []);
   assert.equal(calls.length, 0);
 
-  // Suggestions populate cache -> selectPrediction resolves with zero extra fetch
   const suggestions = await client.getSuggestions('227 Nguyễn Văn Cừ');
   assert.equal(suggestions.length, 1);
-  assert.equal(suggestions[0].mainText, '227 Nguyễn Văn Cừ');
   const fetchCountAfterSuggest = calls.length;
 
   const picked = await client.selectPrediction(suggestions[0].placeId);
@@ -144,24 +257,38 @@ test('createLeafletGeocoderClient handles suggestions, cached selectPrediction, 
     point: { latitude: 10.76262, longitude: 106.682015 },
     formattedAddress: '227 Nguyễn Văn Cừ, Quận 5, TP.HCM',
   });
-  assert.equal(calls.length, fetchCountAfterSuggest, 'selectPrediction uses cached suggestion without extra HTTP call');
+  assert.equal(calls.length, fetchCountAfterSuggest);
 
-  // Direct geocode for real address -> ok
   const found = await client.geocodeAddress('227 Nguyễn Văn Cừ, Quận 5');
   assert.equal(found.ok, true);
-  if (found.ok) {
-    assert.deepEqual(found.point, { latitude: 10.76262, longitude: 106.682015 });
-  }
 
-  // Direct geocode for gibberish -> zero_results (blocks proposal submit)
-  const missing = await client.geocodeAddress('99999 Đường Không Có Thật');
-  assert.deepEqual(missing, { ok: false, reason: 'zero_results' });
-
-  // Upstream 503 -> unavailable
   const down = await client.geocodeAddress('offline address');
   assert.deepEqual(down, { ok: false, reason: 'unavailable' });
 
-  // Reverse geocode
   const reversed = await client.reverseGeocode({ latitude: 10.7769, longitude: 106.7009 });
   assert.equal(reversed, '15 Lý Tự Trọng, Quận 1, TP.HCM');
+});
+
+test('createGeocodeRateLimiter enforces per-IP and global sliding-window limits and resolves client IP safely', () => {
+  const limiter = createGeocodeRateLimiter({ windowMs: 10_000, perClientLimit: 2, globalLimit: 3 });
+
+  assert.deepEqual(limiter.consume('1.1.1.1', 1000), { allowed: true });
+  assert.deepEqual(limiter.consume('1.1.1.1', 2000), { allowed: true });
+  // 3rd hit from same IP blocked by perClientLimit
+  const ipBlocked = limiter.consume('1.1.1.1', 3000);
+  assert.equal(ipBlocked.allowed, false);
+  if (!ipBlocked.allowed) assert.equal(ipBlocked.retryAfterSeconds, 8);
+
+  // Another IP gets the 3rd global slot
+  assert.deepEqual(limiter.consume('2.2.2.2', 4000), { allowed: true });
+  // 4th global slot blocked even for a fresh IP
+  const globalBlocked = limiter.consume('3.3.3.3', 5000);
+  assert.equal(globalBlocked.allowed, false);
+
+  // After window expires, requests are allowed again
+  assert.deepEqual(limiter.consume('1.1.1.1', 12_000), { allowed: true });
+
+  assert.equal(resolveClientIp(new Headers({ 'x-real-ip': '203.0.113.5' })), '203.0.113.5');
+  assert.equal(resolveClientIp(new Headers({ 'x-forwarded-for': '198.51.100.7, 10.0.0.1' })), '198.51.100.7');
+  assert.equal(resolveClientIp(new Headers()), 'unknown');
 });

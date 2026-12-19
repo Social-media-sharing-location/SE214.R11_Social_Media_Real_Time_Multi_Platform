@@ -22,6 +22,8 @@ export type GeocodedCandidate = {
   description: string;
   mainText: string;
   secondaryText: string;
+  street?: string;
+  houseNumber?: string;
   point: GeoPoint;
 };
 
@@ -56,6 +58,20 @@ export type PhotonPayload = {
   features?: unknown;
 };
 
+export type ParsedQueryAddress = {
+  houseNumber: string | null;
+  streetPhrase: string;
+  streetTokens: string[];
+  areaTokens: string[];
+};
+
+export type CandidateMatchKind = "exact" | "street_only" | "mismatch";
+
+const ROAD_PREFIX_RE = /^(?:duong|pho|hem|ngo|kiet|so|street|st|road|rd|avenue|ave|lane|ln)\s+/;
+const GENERIC_AREA_TOKENS = new Set([
+  "quan", "q", "phuong", "p", "thanh", "tp", "tphcm", "hcm", "viet", "nam", "vn", "district", "ward", "city",
+]);
+
 function cleanText(value: unknown): string {
   return typeof value === "string" ? value.normalize("NFC").trim() : "";
 }
@@ -66,8 +82,116 @@ function foldForCompare(value: string): string {
     .replace(/[\u0300-\u036f]/g, "")
     .replace(/[đĐ]/g, "d")
     .toLowerCase()
-    .replace(/[^a-z0-9]+/g, " ")
+    .replace(/[^a-z0-9/]+/g, " ")
+    .replace(/\s+/g, " ")
     .trim();
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function containsWholePhrase(haystack: string, needle: string): boolean {
+  if (!haystack || !needle) return false;
+  return new RegExp(`(?:^|\\s)${escapeRegExp(needle)}(?:$|\\s)`).test(haystack);
+}
+
+export function extractAddressParts(query: string): ParsedQueryAddress {
+  const normalized = cleanText(query);
+  const segments = normalized
+    .split(",")
+    .map(part => part.trim())
+    .filter(Boolean);
+  const primaryRaw = segments[0] ?? normalized;
+  const primaryFolded = foldForCompare(primaryRaw);
+
+  let houseNumber: string | null = null;
+  let streetWork = primaryFolded;
+
+  const leadingNum = streetWork.match(
+    /^(?:(?:so|hem|ngo|kiet)\s+)?(\d+[a-z]?(?:\/\d+[a-z]?)*)(?:\s+(.*))?$/,
+  );
+  if (leadingNum) {
+    houseNumber = leadingNum[1];
+    streetWork = (leadingNum[2] ?? "").trim();
+  }
+
+  // Strip generic road prefixes like "duong", "pho", "hem" repeatedly from the street portion.
+  let previous = "";
+  while (streetWork && streetWork !== previous) {
+    previous = streetWork;
+    streetWork = streetWork.replace(ROAD_PREFIX_RE, "").trim();
+  }
+
+  const streetTokens = streetWork
+    .split(" ")
+    .filter(token => token.length > 0);
+
+  const areaTokens = segments
+    .slice(1)
+    .flatMap(seg => foldForCompare(seg).split(" "))
+    .filter(token => token.length >= 2 && !GENERIC_AREA_TOKENS.has(token));
+
+  return {
+    houseNumber,
+    streetPhrase: streetWork,
+    streetTokens,
+    areaTokens,
+  };
+}
+
+function candidateHasHouseNumber(candidate: GeocodedCandidate, expectedHouseNumber: string): boolean {
+  const expected = foldForCompare(expectedHouseNumber);
+  if (!expected) return true;
+
+  const candidateNum = foldForCompare(candidate.houseNumber ?? "");
+  if (candidateNum) {
+    if (candidateNum === expected) return true;
+    const candidateParts = candidateNum.split(/[\s-]+/).filter(Boolean);
+    if (candidateParts.includes(expected)) return true;
+  }
+
+  // Match alley/house numbers embedded directly in street or mainText (e.g. "Hẻm 88 Võ Văn Ngân").
+  const streetAndMain = foldForCompare([candidate.street ?? "", candidate.mainText].join(" "));
+  return containsWholePhrase(streetAndMain, expected);
+}
+
+export function matchGeocodeCandidate(
+  query: string,
+  candidate: GeocodedCandidate,
+): CandidateMatchKind {
+  const parsed = extractAddressParts(query);
+  if (!parsed.streetPhrase) {
+    return "mismatch";
+  }
+
+  const candidateText = foldForCompare(
+    [candidate.street ?? "", candidate.mainText, candidate.description].join(" "),
+  );
+  if (!candidateText) {
+    return "mismatch";
+  }
+
+  const streetMatched = containsWholePhrase(candidateText, parsed.streetPhrase);
+  if (!streetMatched) {
+    return "mismatch";
+  }
+
+  if (!parsed.houseNumber) {
+    return "exact";
+  }
+
+  return candidateHasHouseNumber(candidate, parsed.houseNumber) ? "exact" : "street_only";
+}
+
+function areaOverlapScore(areaTokens: string[], candidate: GeocodedCandidate): number {
+  if (areaTokens.length === 0) return 0;
+  const desc = foldForCompare(candidate.description);
+  let score = 0;
+  for (const token of areaTokens) {
+    if (containsWholePhrase(desc, token)) score += 1;
+  }
+  return score;
 }
 
 export function isPointInVietnam(point: GeoPoint): boolean {
@@ -102,6 +226,8 @@ export function formatPhotonAddress(props: PhotonFeatureProperties | undefined):
   description: string;
   mainText: string;
   secondaryText: string;
+  street?: string;
+  houseNumber?: string;
 } {
   if (!props) {
     return { description: "", mainText: "", secondaryText: "" };
@@ -138,7 +264,13 @@ export function formatPhotonAddress(props: PhotonFeatureProperties | undefined):
 
   const description = allParts.join(", ");
   const secondaryText = secondaryParts.join(", ");
-  return { description, mainText: mainText || description, secondaryText };
+  return {
+    description,
+    mainText: mainText || description,
+    secondaryText,
+    ...(street ? { street } : {}),
+    ...(housenumber ? { houseNumber: housenumber } : {}),
+  };
 }
 
 export function parsePhotonFeatures(payload: unknown): GeocodedCandidate[] {
@@ -166,7 +298,7 @@ export function parsePhotonFeatures(payload: unknown): GeocodedCandidate[] {
     const countryCode = cleanText(props?.countrycode).toUpperCase();
     if (countryCode && countryCode !== "VN") continue;
 
-    const { description, mainText, secondaryText } = formatPhotonAddress(props);
+    const { description, mainText, secondaryText, street, houseNumber } = formatPhotonAddress(props);
     if (!description) continue;
 
     const dedupeKey = `${foldForCompare(description)}:${point.latitude.toFixed(4)},${point.longitude.toFixed(4)}`;
@@ -185,6 +317,8 @@ export function parsePhotonFeatures(payload: unknown): GeocodedCandidate[] {
       description,
       mainText,
       secondaryText,
+      ...(street ? { street } : {}),
+      ...(houseNumber ? { houseNumber } : {}),
       point,
     });
   }
@@ -206,6 +340,8 @@ export function parseGeocodeProxyResponse(payload: unknown): GeocodeProxyRespons
     const description = cleanText(item.description);
     const mainText = cleanText(item.mainText) || description;
     const secondaryText = cleanText(item.secondaryText);
+    const street = cleanText(item.street);
+    const houseNumber = cleanText(item.houseNumber);
     const point = item.point;
     if (!placeId || !description || !point || !isValidGeoPoint(point)) continue;
     items.push({
@@ -213,6 +349,8 @@ export function parseGeocodeProxyResponse(payload: unknown): GeocodeProxyRespons
       description,
       mainText,
       secondaryText,
+      ...(street ? { street } : {}),
+      ...(houseNumber ? { houseNumber } : {}),
       point: {
         latitude: normalizeCoordinate(point.latitude),
         longitude: normalizeCoordinate(point.longitude),
@@ -233,6 +371,15 @@ export type LeafletGeocoderClient = {
 };
 
 const MAX_CACHED_CANDIDATES = 64;
+
+function toSuggestion(item: GeocodedCandidate): PlaceSuggestion {
+  return {
+    placeId: item.placeId,
+    description: item.description,
+    mainText: item.mainText,
+    secondaryText: item.secondaryText,
+  };
+}
 
 export function createLeafletGeocoderClient({
   endpoint = "/geocode",
@@ -280,12 +427,7 @@ export function createLeafletGeocoderClient({
       for (const item of data.items) {
         rememberCandidate(item);
       }
-      return data.items.map(item => ({
-        placeId: item.placeId,
-        description: item.description,
-        mainText: item.mainText,
-        secondaryText: item.secondaryText,
-      }));
+      return data.items.map(toSuggestion);
     },
 
     async geocodeAddress(address: string): Promise<GeocodeOutcome> {
@@ -296,13 +438,45 @@ export function createLeafletGeocoderClient({
       if (data.status !== "OK" || data.items.length === 0) {
         return { ok: false, reason: "zero_results" };
       }
-      const first = data.items[0];
-      rememberCandidate(first);
-      return {
-        ok: true,
-        point: first.point,
-        formattedAddress: first.description,
-      };
+
+      const parsed = extractAddressParts(trimmed);
+      const exactMatches: GeocodedCandidate[] = [];
+      const streetOnlyMatches: GeocodedCandidate[] = [];
+
+      for (const item of data.items) {
+        const match = matchGeocodeCandidate(trimmed, item);
+        if (match === "exact") exactMatches.push(item);
+        else if (match === "street_only") streetOnlyMatches.push(item);
+      }
+
+      if (exactMatches.length > 0) {
+        exactMatches.sort(
+          (a, b) => areaOverlapScore(parsed.areaTokens, b) - areaOverlapScore(parsed.areaTokens, a),
+        );
+        const best = exactMatches[0];
+        rememberCandidate(best);
+        return {
+          ok: true,
+          point: best.point,
+          formattedAddress: best.description,
+        };
+      }
+
+      if (streetOnlyMatches.length > 0) {
+        streetOnlyMatches.sort(
+          (a, b) => areaOverlapScore(parsed.areaTokens, b) - areaOverlapScore(parsed.areaTokens, a),
+        );
+        for (const item of streetOnlyMatches) {
+          rememberCandidate(item);
+        }
+        return {
+          ok: false,
+          reason: "ambiguous",
+          suggestions: streetOnlyMatches.map(toSuggestion),
+        };
+      }
+
+      return { ok: false, reason: "zero_results" };
     },
 
     async selectPrediction(placeId: string): Promise<GeocodeOutcome> {

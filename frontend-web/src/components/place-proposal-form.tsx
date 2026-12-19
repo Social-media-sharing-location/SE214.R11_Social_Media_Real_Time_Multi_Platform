@@ -189,6 +189,7 @@ export function PlaceProposalForm() {
 
   // Google Places Autocomplete / Geocoding / Reverse-Geocoding state
   const [pickerStatus, setPickerStatus] = useState<"loading" | "ready" | "unconfigured" | "error">("loading");
+  const [mapProvider, setMapProvider] = useState<"google" | "leaflet">("google");
   const [geocoding, setGeocoding] = useState(false);
   const [geocodeHint, setGeocodeHint] = useState("");
   const [geocodeError, setGeocodeError] = useState("");
@@ -277,6 +278,10 @@ export function PlaceProposalForm() {
             : "error"
           : "loading";
     setPickerStatus(prev => (prev === next ? prev : next));
+    if (pickerControls.current?.provider) {
+      const nextProvider = pickerControls.current.provider;
+      setMapProvider(prev => (prev === nextProvider ? prev : nextProvider));
+    }
   }
 
   function selectPoint(point: ProposalPoint | null) {
@@ -355,6 +360,7 @@ export function PlaceProposalForm() {
       const outcome = await pickerControls.current.geocodeAddress(query);
       if (!alive.current) return;
       if (outcome.ok) {
+        const isLeaflet = pickerControls.current?.provider === "leaflet";
         latestCoordinates.current = outcome.point;
         setCoordinates(outcome.point);
         const finalAddress = (outcome.formattedAddress || query).normalize("NFC");
@@ -365,14 +371,31 @@ export function PlaceProposalForm() {
         setError("");
         setGeocodeHint(
           isEn
-            ? "Location pinned on Google Maps. Drag the pin if you want to fine-tune it."
-            : "Đã ghim vị trí trên Google Maps. Bạn có thể kéo ghim để chỉnh chính xác hơn.",
+            ? isLeaflet
+              ? "Location pinned on the map. Drag the pin if you want to fine-tune it."
+              : "Location pinned on Google Maps. Drag the pin if you want to fine-tune it."
+            : isLeaflet
+              ? "Đã ghim vị trí trên bản đồ. Bạn có thể kéo ghim để chỉnh chính xác hơn."
+              : "Đã ghim vị trí trên Google Maps. Bạn có thể kéo ghim để chỉnh chính xác hơn.",
+        );
+      } else if (outcome.reason === "ambiguous") {
+        setSuggestions(outcome.suggestions);
+        setSuggestionsOpen(outcome.suggestions.length > 0);
+        setGeocodeHint(
+          isEn
+            ? "Exact house number did not match. Pick a nearby suggestion below or drop a pin directly on the map."
+            : "Không khớp chính xác số nhà. Chọn gợi ý gần nhất bên dưới hoặc đặt ghim trực tiếp trên bản đồ.",
         );
       } else if (outcome.reason === "zero_results") {
+        const isLeaflet = pickerControls.current?.provider === "leaflet";
         setGeocodeError(
           isEn
-            ? "No matching location found on Google Maps. Check the spelling or drop a pin directly on the map."
-            : "Không tìm thấy địa chỉ này trên Google Maps. Kiểm tra lại địa chỉ hoặc nhấp trực tiếp lên bản đồ để đặt ghim.",
+            ? isLeaflet
+              ? "No matching location found on the map. Check the spelling or drop a pin directly on the map."
+              : "No matching location found on Google Maps. Check the spelling or drop a pin directly on the map."
+            : isLeaflet
+              ? "Không tìm thấy địa chỉ này trên bản đồ. Kiểm tra lại địa chỉ hoặc nhấp trực tiếp lên bản đồ để đặt ghim."
+              : "Không tìm thấy địa chỉ này trên Google Maps. Kiểm tra lại địa chỉ hoặc nhấp trực tiếp lên bản đồ để đặt ghim.",
         );
       } else {
         setGeocodeHint(
@@ -399,6 +422,7 @@ export function PlaceProposalForm() {
       const outcome = await pickerControls.current.selectPrediction(item.placeId);
       if (!alive.current) return;
       if (outcome.ok) {
+        const isLeaflet = pickerControls.current?.provider === "leaflet";
         latestCoordinates.current = outcome.point;
         setCoordinates(outcome.point);
         const finalAddress = outcome.formattedAddress || item.description;
@@ -409,8 +433,12 @@ export function PlaceProposalForm() {
         setError("");
         setGeocodeHint(
           isEn
-            ? "Location pinned from Google Places."
-            : "Đã ghim vị trí từ gợi ý Google Maps.",
+            ? isLeaflet
+              ? "Location pinned from map suggestion."
+              : "Location pinned from Google Places."
+            : isLeaflet
+              ? "Đã ghim vị trí từ gợi ý bản đồ."
+              : "Đã ghim vị trí từ gợi ý Google Maps.",
         );
       } else {
         await geocodeCurrentAddress();
@@ -665,11 +693,26 @@ export function PlaceProposalForm() {
             : ({ ok: false, reason: "unavailable" } as const);
           if (!current()) return;
           if (!outcome.ok) {
-            if (outcome.reason === "zero_results") {
+            if (outcome.reason === "ambiguous") {
+              setSuggestions(outcome.suggestions);
+              setSuggestionsOpen(outcome.suggestions.length > 0);
               setError(
                 isEn
-                  ? "Could not verify this address on Google Maps. Pick a suggestion, enter a real address, or drop a pin on the map."
-                  : "Không tìm thấy địa chỉ này trên Google Maps. Vui lòng chọn từ gợi ý, nhập địa chỉ có thật hoặc đặt ghim trực tiếp trên bản đồ.",
+                  ? "Exact house number did not match. Pick a suggestion below or drop a pin directly on the map before submitting."
+                  : "Không khớp chính xác số nhà. Vui lòng chọn một gợi ý bên dưới hoặc đặt ghim trực tiếp trên bản đồ trước khi gửi.",
+              );
+              return;
+            }
+            if (outcome.reason === "zero_results") {
+              const isLeaflet = pickerControls.current?.provider === "leaflet";
+              setError(
+                isEn
+                  ? isLeaflet
+                    ? "Could not verify this address on the map. Pick a suggestion, enter a real address, or drop a pin on the map."
+                    : "Could not verify this address on Google Maps. Pick a suggestion, enter a real address, or drop a pin on the map."
+                  : isLeaflet
+                    ? "Không tìm thấy địa chỉ này trên bản đồ. Vui lòng chọn từ gợi ý, nhập địa chỉ có thật hoặc đặt ghim trực tiếp trên bản đồ."
+                    : "Không tìm thấy địa chỉ này trên Google Maps. Vui lòng chọn từ gợi ý, nhập địa chỉ có thật hoặc đặt ghim trực tiếp trên bản đồ.",
               );
               return;
             }
@@ -1030,7 +1073,16 @@ export function PlaceProposalForm() {
                   style={{ color: "var(--status-open)" }}
                 >
                   <CheckCircle2 size={13} aria-hidden="true" />
-                  <span>{geocodeHint || (isEn ? "Verified on Google Maps." : "Đã xác minh vị trí trên Google Maps.")}</span>
+                  <span>
+                    {geocodeHint ||
+                      (mapProvider === "leaflet"
+                        ? isEn
+                          ? "Verified on the map."
+                          : "Đã xác minh vị trí trên bản đồ."
+                        : isEn
+                          ? "Verified on Google Maps."
+                          : "Đã xác minh vị trí trên Google Maps.")}
+                  </span>
                 </p>
               )}
 

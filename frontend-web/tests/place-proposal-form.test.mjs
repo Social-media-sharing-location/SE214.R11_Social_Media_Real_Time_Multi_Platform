@@ -888,3 +888,56 @@ test('#265: blurring address input auto-geocodes and pins real address without c
   assert.equal(h.node(n => n.type === 'picker').props.value, null);
   assert.ok(h.node(n => n.props?.['data-testid'] === 'geocode-error'), 'blur on fake address shows geocode-error');
 });
+
+test('#266 review: ambiguous house-number mismatch on Leaflet keeps typed address, opens suggestions, blocks unconfirmed submit, and avoids Google Maps copy', async () => {
+  let mode = 'ambiguous';
+  const controls = {
+    provider: 'leaflet',
+    async geocodeAddress() {
+      if (mode === 'zero_results') return { ok: false, reason: 'zero_results' };
+      return {
+        ok: false,
+        reason: 'ambiguous',
+        suggestions: [{
+          placeId: 'osm:W:hem53',
+          description: 'Hẻm 53 Nguyễn Văn Cừ, Chợ Quán, TP.HCM',
+          mainText: 'Hẻm 53 Nguyễn Văn Cừ',
+          secondaryText: 'Chợ Quán, TP.HCM',
+        }],
+      };
+    },
+    async selectPrediction() {
+      return { ok: true, point: B, formattedAddress: 'Hẻm 53 Nguyễn Văn Cừ, Chợ Quán, TP.HCM' };
+    },
+    async getSuggestions() { return []; },
+    panTo() {},
+  };
+
+  const h = formHarness(undefined, undefined, { locale: 'vi', pickerControls: controls });
+  h.setPickerReady();
+  await h.fill({ address: '123 Nguyễn Văn Cừ, Quận 5' });
+  h.node(n => n.props?.name === 'address').props.onBlur();
+  await tick();
+  h.render();
+
+  // Must NOT auto-pin or overwrite user's typed address
+  assert.equal(h.node(n => n.type === 'picker').props.value, null);
+  assert.equal(h.node(n => n.props?.name === 'address').props.value, '123 Nguyễn Văn Cừ, Quận 5');
+  assert.ok(h.node(n => n.props?.['data-testid'] === 'address-suggestions'), 'shows suggestions for user confirmation');
+
+  // Submitting without confirming suggestion or pinning is blocked
+  await h.submit();
+  h.render();
+  assert.equal(h.writeCalls().length, 0);
+  assert.match(h.text('alert'), /Không khớp chính xác số nhà/);
+  assert.doesNotMatch(h.text('alert'), /Google Maps/);
+
+  // Zero results in Leaflet mode also avoids "Google Maps" copy
+  mode = 'zero_results';
+  h.set('address', '99999 Đường Không Có Thật');
+  await h.submit();
+  h.render();
+  assert.equal(h.writeCalls().length, 0);
+  assert.match(h.text('alert'), /Không tìm thấy địa chỉ này trên bản đồ/);
+  assert.doesNotMatch(h.text('alert'), /Google Maps/);
+});

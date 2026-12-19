@@ -113,7 +113,8 @@ export type PlaceSuggestion = {
 
 export type GeocodeOutcome =
   | { ok: true; point: GeoPoint; formattedAddress: string; partialMatch?: boolean }
-  | { ok: false; reason: "zero_results" | "unavailable" };
+  | { ok: false; reason: "zero_results" | "unavailable" }
+  | { ok: false; reason: "ambiguous"; suggestions: PlaceSuggestion[] };
 
 export const MAPS_AUTH_MESSAGE =
   "Google Maps authentication failed. You can still use a street address. Check your API key configuration, billing, and access restrictions; save your draft before reloading the page.";
