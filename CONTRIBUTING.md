@@ -52,6 +52,6 @@ Thay số PR bằng PR cần xét. Lệnh từ chối khi một check thiếu/fa
 
 ### Phạm vi workflow hiện hành
 
-Đề tài hiện tại là mạng xã hội khám phá địa điểm. CI giữ kiểm tra PR, Next.js và backend microservices, bao gồm migration Place/Review của `post-service`. Cloudflare Workers vẫn deploy frontend production; workflow `Publish backend release` vẫn phục vụ Azure VM.
+Đề tài hiện tại là mạng xã hội khám phá địa điểm. CI giữ kiểm tra PR, Next.js và backend microservices, bao gồm migration Place/Review của `post-service`. Toàn bộ production (backend + Next.js frontend) đã chuyển sang đóng gói và triển khai all-in-one trên Azure VM qua workflow `Publish backend release`; luồng deploy Cloudflare Workers đã được gỡ bỏ.
 
 Đã gỡ preview trỏ tới nhánh không còn tồn tại `codex/ui-backend-integration` và job đóng gói Windows tùy chọn. Script chạy local được giữ cho phát triển. Workflow chỉ tự chạy khi push vào `main` hoặc khi có PR vào `main`; có thể chạy CI thủ công bằng `workflow_dispatch`. Check `Validate PR workflow` chỉ chạy cho PR nên hiển thị `Skipped` khi push là đúng. Khi có cập nhật mới cùng ref, lượt cũ bị hủy để ưu tiên mã mới.

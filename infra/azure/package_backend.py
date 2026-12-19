@@ -4,6 +4,7 @@ import io
 import gzip
 import hashlib
 import json
+import os
 import re
 import subprocess
 import tarfile
@@ -158,22 +159,38 @@ def discover(root, cloud, pages_origin):
     return sorted(services, key=lambda item: (item["stage"], item["name"]))
 
 
-def backend_digest(source, manifest, frontend=None):
+def frontend_source_digest(frontend_source_tar, frontend_env=None):
+    """Deterministic digest over git-tracked frontend sources (excluding docs) and NEXT_PUBLIC_* build inputs."""
+    digest = hashlib.sha256()
+    with tarfile.open(fileobj=io.BytesIO(frontend_source_tar)) as archive:
+        for member in sorted(archive.getmembers(), key=lambda item: item.name):
+            if member.isfile() and not member.name.endswith('.md'):
+                digest.update(member.name.encode() + b'\0')
+                digest.update(archive.extractfile(member).read())
+    if frontend_env:
+        tracked = {
+            str(k): str(v)
+            for k, v in sorted(frontend_env.items())
+            if str(k).startswith('NEXT_PUBLIC_') or str(k) == 'GATEWAY_UPSTREAM'
+        }
+        digest.update(b'frontend_env\0')
+        digest.update(json.dumps(tracked, sort_keys=True).encode())
+    return digest.hexdigest()
+
+
+def backend_digest(source, manifest):
     digest = hashlib.sha256()
     with tarfile.open(fileobj=io.BytesIO(source)) as archive:
         for member in sorted(archive.getmembers(), key=lambda item: item.name):
             if member.isfile() and not member.name.endswith('.md'):
                 digest.update(member.name.encode() + b'\0')
                 digest.update(archive.extractfile(member).read())
-    if frontend is not None:
-        digest.update(b'frontend.tar\0')
-        digest.update(frontend)
-    settings = {key:value for key,value in manifest.items() if key not in {'revision','backend_digest'}}
+    settings = {key: value for key, value in manifest.items() if key not in {'revision', 'backend_digest'}}
     digest.update(json.dumps(settings, sort_keys=True).encode())
     return digest.hexdigest()
 
 
-def build_frontend_archive(root, frontend_dir):
+def build_frontend_archive(root, frontend_dir, source_digest=None):
     fe_path = (root / frontend_dir).resolve()
     if not fe_path.is_relative_to(root.resolve()) or not fe_path.is_dir():
         raise ValueError('Frontend directory must exist inside repository')
@@ -218,8 +235,9 @@ def build_frontend_archive(root, frontend_dir):
     metadata = {
         'archive': 'frontend.tar',
         'lock_sha256': hashlib.sha256(lock_path.read_bytes()).hexdigest(),
-        'build_id': build_id_path.read_text(encoding='utf-8').strip(),
     }
+    if source_digest is not None:
+        metadata['source_digest'] = source_digest
     return buf.getvalue(), metadata
 
 
@@ -265,10 +283,14 @@ def main():
     }
     frontend_tar = None
     if args.frontend_dir:
-        frontend_tar, frontend_meta = build_frontend_archive(root, args.frontend_dir)
+        fe_source = subprocess.check_output(
+            ["git", "archive", "--format=tar", args.revision, args.frontend_dir, "infra/no-docker/nextjs"]
+        )
+        fe_digest = frontend_source_digest(fe_source, os.environ)
+        frontend_tar, frontend_meta = build_frontend_archive(root, args.frontend_dir, source_digest=fe_digest)
         manifest["frontend"] = frontend_meta
     source = subprocess.check_output(["git", "archive", "--format=tar", args.revision, "pom.xml", "common", "services", "infra", "config-repo"])
-    manifest['backend_digest'] = backend_digest(source, manifest, frontend=frontend_tar)
+    manifest['backend_digest'] = backend_digest(source, manifest)
     Path(args.output + '.digest').write_text(manifest['backend_digest'])
     with open(args.output, 'wb') as output, gzip.GzipFile(fileobj=output, mode='wb', mtime=0, filename='') as compressed:
         with tarfile.open(fileobj=compressed, mode='w') as archive:

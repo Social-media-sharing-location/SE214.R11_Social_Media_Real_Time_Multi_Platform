@@ -188,6 +188,8 @@ def apply_local_stores(manifest):
     override_path = ROOT / 'config/local-stores.json'
     if not override_path.is_file():
         return manifest
+    if os.name != 'nt' and (override_path.stat().st_mode & 0o077) != 0:
+        raise ValueError('local-stores.json must have 0600 permissions (no group or world access)')
     cfg = json.loads(override_path.read_text(encoding='utf-8'))
     if cfg.get('backend_host'):
         host = str(cfg['backend_host']).strip()
@@ -471,6 +473,7 @@ def promote(release, manifest, log):
             command(['systemctl', 'start', 'doan-' + name], log)
         health(services)
         if has_frontend_unit:
+            command(['systemctl', 'enable', 'doan-nextjs.service'], log)
             command(['systemctl', 'restart', 'doan-nextjs.service'], log)
             upstream = parse_nextjs_upstream()
             if upstream:
@@ -486,9 +489,18 @@ def promote(release, manifest, log):
                 command(['systemctl', 'stop'] + ['doan-' + n for n in names], log)
             except subprocess.CalledProcessError:
                 pass  # Restore previous units even when a new unit failed to load.
+            if has_frontend_unit:
+                try:
+                    command(['systemctl', 'stop', 'doan-nextjs.service'], log)
+                except subprocess.CalledProcessError:
+                    pass
             for name in set(names) - set(previous):
                 (UNITS / ('doan-' + name + '.service')).unlink(missing_ok=True)
             if has_frontend_unit and not (backup / 'doan-nextjs.service').exists():
+                try:
+                    command(['systemctl', 'disable', 'doan-nextjs.service'], log)
+                except subprocess.CalledProcessError:
+                    pass
                 (UNITS / 'doan-nextjs.service').unlink(missing_ok=True)
             for file in backup.glob('*.service'):
                 shutil.copy2(file, UNITS / file.name)

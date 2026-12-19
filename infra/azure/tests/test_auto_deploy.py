@@ -274,16 +274,48 @@ class NextProxyTests(unittest.TestCase):
             (fe / 'package-lock.json').write_text('{"lockfileVersion":3}', encoding='utf-8')
             (fe / 'next.config.ts').write_text('export default {};', encoding='utf-8')
             (root / 'infra/no-docker/nextjs/run.mjs').write_text('// runner', encoding='utf-8')
-            first, meta1 = package.build_frontend_archive(root, 'frontend-web')
-            second, meta2 = package.build_frontend_archive(root, 'frontend-web')
+            first, meta1 = package.build_frontend_archive(root, 'frontend-web', source_digest='abc123')
+            second, meta2 = package.build_frontend_archive(root, 'frontend-web', source_digest='abc123')
             self.assertEqual(first, second)
             self.assertEqual(meta1, meta2)
-            self.assertEqual(meta1['build_id'], 'build-123')
+            self.assertEqual(meta1['source_digest'], 'abc123')
+            self.assertNotIn('build_id', meta1)
             with tarfile.open(fileobj=io.BytesIO(first)) as archive:
                 names = archive.getnames()
             self.assertIn('frontend-web/.next/BUILD_ID', names)
             self.assertIn('infra/no-docker/nextjs/run.mjs', names)
             self.assertFalse(any('.next/cache/' in name or name.endswith('.next/trace') for name in names))
+
+    def test_frontend_source_digest_ignores_docs_and_tracks_source_and_public_env(self):
+        def fe_archive(app_code, readme_text):
+            buf = io.BytesIO()
+            with tarfile.open(fileobj=buf, mode='w') as arc:
+                for name, data in [('frontend-web/src/app/page.tsx', app_code), ('frontend-web/README.md', readme_text), ('infra/no-docker/nextjs/run.mjs', b'runner')]:
+                    info = tarfile.TarInfo(name)
+                    info.size = len(data)
+                    arc.addfile(info, io.BytesIO(data))
+            return buf.getvalue()
+
+        base_env = {'NEXT_PUBLIC_GOOGLE_MAPS_API_KEY': '', 'GATEWAY_UPSTREAM': 'http://127.0.0.1:18080', 'UNRELATED_CI_VAR': 'run-1'}
+        d1 = package.frontend_source_digest(fe_archive(b'page-v1', b'old docs'), base_env)
+        d2 = package.frontend_source_digest(fe_archive(b'page-v1', b'updated docs'), dict(base_env, UNRELATED_CI_VAR='run-2'))
+        d3 = package.frontend_source_digest(fe_archive(b'page-v2', b'old docs'), base_env)
+        d4 = package.frontend_source_digest(fe_archive(b'page-v1', b'old docs'), dict(base_env, NEXT_PUBLIC_GOOGLE_MAPS_API_KEY='key-1'))
+        self.assertEqual(d1, d2)
+        self.assertNotEqual(d1, d3)
+        self.assertNotEqual(d1, d4)
+
+    def test_local_stores_rejects_group_or_world_accessible_permissions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'config').mkdir()
+            stores = root / 'config/local-stores.json'
+            stores.write_text('{"backend_host":"se214-r11-social.centralindia.cloudapp.azure.com"}')
+            fake_stat = type('FakeStat', (), {'st_mode': 0o100644})()
+            with patch.object(agent, 'ROOT', root), patch.object(agent.os, 'name', 'posix'), \
+                 patch.object(Path, 'stat', return_value=fake_stat):
+                with self.assertRaisesRegex(ValueError, '0600'):
+                    agent.apply_local_stores({'backend_host': 'old.invalid', 'services': []})
 
     def test_frontend_health_failure_rolls_back_nextjs_unit(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -319,7 +351,45 @@ class NextProxyTests(unittest.TestCase):
             self.assertEqual((units / 'doan-nextjs.service').read_text(), 'OLD NEXT UNIT')
             self.assertEqual((units / 'doan-api-gateway.service').read_text(), 'OLD GW UNIT')
             self.assertEqual(caddy.read_text(), 'OLD CADDY')
-            self.assertIn(['systemctl', 'restart', 'doan-nextjs.service'], calls)
+            self.assertIn(['systemctl', 'enable', 'doan-nextjs.service'], calls)
+            self.assertIn(['systemctl', 'stop', 'doan-nextjs.service'], calls)
+            # Restart must run twice: once during promote and once during rollback to restore OLD NEXT UNIT.
+            self.assertEqual(calls.count(['systemctl', 'restart', 'doan-nextjs.service']), 2)
+
+    def test_first_time_frontend_deploy_failure_stops_disables_and_removes_unit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / 'doan'
+            units = Path(directory) / 'systemd'
+            caddy = Path(directory) / 'Caddyfile'
+            (root / 'config').mkdir(parents=True)
+            units.mkdir()
+            (root / 'config/services.tsv').write_text('api-gateway\t18080\n')
+            (root / 'config/nextjs-upstream').write_text('127.0.0.1:3000\n')
+            (units / 'doan-api-gateway.service').write_text('OLD GW UNIT')
+            caddy.write_text('OLD CADDY')
+            release = root / 'releases/candidate'
+            (release / 'units').mkdir(parents=True)
+            (release / 'units/doan-api-gateway.service').write_text('NEW GW UNIT')
+            (release / 'units/doan-nextjs.service').write_text('NEW NEXT UNIT')
+            topics = release / 'source/infra/no-docker/config/kafka/topics.txt'
+            topics.parent.mkdir(parents=True)
+            topics.write_text('post-created-events\n')
+            (topics.parent / 'server.properties').write_text('log.dirs={{KAFKA_DATA_DIR}}\n')
+            (root / 'config/kafka.properties').write_text('log.dirs=/opt/doan/data/kafka\n')
+            manifest = {'backend_host': 'se214-r11-social.centralindia.cloudapp.azure.com',
+                        'services': [{'name': 'api-gateway', 'port': 18080}],
+                        'alloy_env': {'GRAFANA_ENABLED': 'false'}}
+            calls = []
+            with patch.object(agent, 'ROOT', root), patch.object(agent, 'UNITS', units), \
+                 patch.object(agent, 'CADDY', caddy), patch.object(agent, 'health'), \
+                 patch.object(agent, 'command', side_effect=lambda args, *a, **k: calls.append(args)), \
+                 patch.object(agent, 'frontend_health', side_effect=RuntimeError('first boot failed')):
+                with self.assertRaises(RuntimeError):
+                    agent.promote(release, manifest, None)
+            self.assertFalse((units / 'doan-nextjs.service').exists())
+            self.assertIn(['systemctl', 'stop', 'doan-nextjs.service'], calls)
+            self.assertIn(['systemctl', 'disable', 'doan-nextjs.service'], calls)
+            self.assertEqual(calls.count(['systemctl', 'restart', 'doan-nextjs.service']), 1)
 
 
 if __name__ == '__main__':

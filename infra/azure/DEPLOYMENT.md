@@ -15,7 +15,9 @@ Production runs all-in-one on the Azure VM `doan1-backend` (`https://se214-r11-s
 
 All 16 backend services (14 Java 17 JARs + 2 Python Uvicorn services), native Kafka, local PostgreSQL 17, local MongoDB, local Redis, local VersityGW S3 (`/opt/doan/data/s3`), Next.js (`doan-nextjs.service` on `127.0.0.1:3000`), and Caddy run under systemd on the VM. Internal services bind strictly to loopback (`127.0.0.1`). NSG opens TCP 80/443 for Caddy HTTPS. Caddy routes `/api/*`, `/ws*`, `/ws-notifications*` to API Gateway (`127.0.0.1:18080`), `/social-media/*` to public media files, blocks `/post-private/*` with `403`, and serves all remaining routes from Next.js (`127.0.0.1:3000`). Actuator/internal/docs endpoints are never exposed.
 
-The workflow `.github/workflows/backend-release.yml` packages CI-built backend JARs, Python service sources, and the CI-built Next.js production bundle (`frontend.tar`) into private Azure Blob storage. On the VM, `infra/azure/deploy_agent.py` preserves private all-in-one store overrides from `/opt/doan/config/local-stores.json` (`0600`) and `/opt/doan/config/local-s3-root`, and atomically promotes/rolls back both backend services and `doan-nextjs.service`.
+The workflow `.github/workflows/backend-release.yml` packages CI-built backend JARs, Python service sources, and the CI-built Next.js production bundle (`frontend.tar`) into private Azure Blob storage. On the VM, `infra/azure/deploy_agent.py` preserves private all-in-one store overrides from `/opt/doan/config/local-stores.json` (must be `0600`, root-only) and `/opt/doan/config/local-s3-root`, and atomically promotes/rolls back both backend services and `doan-nextjs.service`.
+
+> **Upgrade order:** Always install the updated `infra/azure/deploy_agent.py` onto `/opt/doan/deploy-agent/deploy_agent.py` on the VM **before** re-enabling `doan-auto-update.timer` or publishing releases that bundle `frontend.tar`, so the VM agent understands `local-stores.json`, `local-s3-root`, and `doan-nextjs.service`.
 
 ## Start and stop
 
