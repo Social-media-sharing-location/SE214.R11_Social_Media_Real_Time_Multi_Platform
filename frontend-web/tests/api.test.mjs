@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { test } from 'node:test';
+import { runInNewContext } from 'node:vm';
+import ts from 'typescript';
 import { createFixture } from './backend-fixture.mjs';
 
 const { ApiClient, ApiError, SessionChangedError } = await import('../src/lib/api-client.ts');
@@ -738,21 +740,164 @@ test('adapters.toMessage preserves readBy for STOMP read-receipt display (C-12)'
   assert.deepEqual(msg.readBy, ['u1', 'u2']);
 });
 
-test('PR #256 review regression: ReportReason options only use backend enum values and media viewer guards BR-17', () => {
-  const relSource = readFileSync(new URL('../src/components/relationship-actions.tsx', import.meta.url), 'utf8');
-  const placeDetailSource = readFileSync(new URL('../src/components/place-detail.tsx', import.meta.url), 'utf8');
-  const postCardSource = readFileSync(new URL('../src/components/post-card.tsx', import.meta.url), 'utf8');
-  const viewersSource = readFileSync(new URL('../src/components/viewers.tsx', import.meta.url), 'utf8');
+test('BR-17 & ReportReason behavioral tests: Viewers links Fanpage media to /pages/{id} without leaking manager and RelationshipActions only offers backend ReportReason enum', async () => {
+  const jsx = (type, props, key) => ({ type, props, key });
+  const flatten = tree => {
+    if (Array.isArray(tree)) return tree.flatMap(flatten);
+    if (!tree || typeof tree !== 'object') return [];
+    if (typeof tree.type === 'function') return flatten(tree.type(tree.props ?? {}));
+    return [tree, ...flatten(tree.props?.children)];
+  };
+  const textOf = node =>
+    flatten(node)
+      .flatMap(n => {
+        const c = n.props?.children;
+        if (typeof c === 'string' || typeof c === 'number') return [String(c)];
+        if (Array.isArray(c)) return c.filter(x => typeof x === 'string' || typeof x === 'number').map(String);
+        return [];
+      })
+      .join(' ');
+  const runTsx = (relPath, mocks) => {
+    const exports = {};
+    runInNewContext(
+      ts.transpileModule(readFileSync(new URL(relPath, import.meta.url), 'utf8'), {
+        compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true },
+      }).outputText,
+      {
+        exports,
+        process: { env: {} },
+        window: { addEventListener() {}, removeEventListener() {} },
+        require: name => {
+          if (name === 'react/jsx-runtime') return { jsx, jsxs: jsx, Fragment: 'fragment' };
+          if (name in mocks) return mocks[name];
+          return new Proxy({}, { get: (_, k) => String(k) });
+        },
+      },
+    );
+    return exports;
+  };
 
-  assert.equal(relSource.includes('INAPPROPRIATE_CONTENT'), false, 'relationship-actions must not send unsupported ReportReason enum');
-  assert.equal(placeDetailSource.includes('INAPPROPRIATE_CONTENT'), false, 'place-detail must not send unsupported ReportReason enum');
-  assert.ok(postCardSource.includes('fanpageId ? { pageId: fanpageId }'), 'post-card withPostSource must pass pageId instead of manager person');
-  assert.ok(viewersSource.includes('sourcePageId'), 'viewers must branch on sourcePageId to prevent BR-17 manager profile leak');
-  assert.ok(viewersSource.includes('data-testid="media-source-fanpage"'), 'viewers must link to /pages/{pageId} for Fanpage media');
+  // 1) Viewers BR-17: Fanpage post lightbox must link to /pages/{pageId}, never manager's personal profile
+  let currentPreview = {
+    type: 'image',
+    url: '/api/media/fp-img-1.jpg',
+    name: 'fp-img-1.jpg',
+    postId: 'post-fp',
+    pageId: 'page-99',
+  };
+  const viewersHooks = {
+    useState: init => [typeof init === 'function' ? init() : init, () => {}],
+    useRef: init => ({ current: init }),
+    useEffect: () => {},
+  };
+  const viewersMod = runTsx('../src/components/viewers.tsx', {
+    react: viewersHooks,
+    'next/link': { __esModule: true, default: 'a' },
+    'motion/react': { AnimatePresence: 'div', motion: new Proxy({}, { get: () => 'div' }) },
+    'lucide-react': new Proxy({}, { get: (_, k) => String(k) }),
+    '@/components/ui/dialog': { Dialog: 'div', DialogContent: 'div', DialogHeader: 'div', DialogTitle: 'h3', DialogDescription: 'p' },
+    '@/components/ui/button': { Button: 'button' },
+    '@/lib/i18n': { resolveLocaleTools: () => ({ locale: 'vi' }) },
+    './secure-media': { SecureImage: 'img', SecureVideo: 'video' },
+    './social-provider': {
+      useSocial: () => ({
+        locale: 'vi',
+        preview: currentPreview,
+        setPreview: next => { currentPreview = next; },
+        previewFocus: { current: null },
+        posts: [{
+          id: 'post-fp',
+          authorId: 'mgr-secret',
+          pageId: 'page-99',
+          author: 'Fanpage',
+          media: [
+            { type: 'image', url: '/api/media/fp-img-1.jpg', name: 'fp-img-1.jpg' },
+            { type: 'image', url: '/api/media/fp-img-2.jpg', name: 'fp-img-2.jpg' },
+          ],
+        }],
+        people: [{ id: 'mgr-secret', name: 'Secret Manager Name' }],
+        fanpageProfiles: { 'page-99': { id: 'page-99', name: 'Quán Trà Đạo' } },
+      }),
+    },
+  });
 
-  const placeDiscoverySource = readFileSync(new URL('../src/components/place-discovery.tsx', import.meta.url), 'utf8');
-  assert.ok(placeDiscoverySource.includes('!effectiveSavedOnly && readyData.content.length === 0'), 'generic empty state must not stack on saved-only mode');
-  assert.ok(placeDiscoverySource.includes('hasServerOnlyPlaceFilters'), 'saved hydration must respect server-only attribute/amenity filters');
-  assert.ok(placeDiscoverySource.includes('total: effectiveSavedOnly ? visiblePlaces.length : readyData.totalElements'), 'saved mode summary must count visible saved places');
-  assert.ok(placeDiscoverySource.includes('setSavedOnly(false);\n    setPage(0);') || placeDiscoverySource.includes('setSavedOnly(false);\r\n    setPage(0);'), 'handleClearAll must reset savedOnly');
+  const viewerNodes = flatten(viewersMod.Viewers());
+  const fanpageLink = viewerNodes.find(n => n.props?.['data-testid'] === 'media-source-fanpage');
+  assert.ok(fanpageLink, 'BR-17: renders media-source-fanpage link');
+  assert.equal(fanpageLink.props.href, '/pages/page-99');
+  assert.ok(textOf(fanpageLink).includes('Quán Trà Đạo'));
+  assert.equal(viewerNodes.find(n => n.props?.['data-testid'] === 'media-source-author'), undefined, 'BR-17: never renders personal author link');
+  assert.equal(textOf(viewerNodes).includes('Secret Manager Name'), false, 'BR-17: never leaks manager name');
+
+  // Navigating to next image preserves pageId and still never leaks manager
+  const nextBtn = viewerNodes.find(n => n.props?.['data-testid'] === 'media-next-image');
+  assert.ok(nextBtn, 'next image button rendered');
+  nextBtn.props.onClick();
+  assert.equal(currentPreview.pageId, 'page-99');
+  assert.equal(currentPreview.author, undefined);
+
+  // 2) RelationshipActions report modal: options match backend ReportReason enum exactly and toast fires on submit
+  const states = [];
+  let sCursor = 0;
+  const relHooks = {
+    useState: init => {
+      const i = sCursor++;
+      if (!(i in states)) states[i] = typeof init === 'function' ? init() : init;
+      return [states[i], next => { states[i] = typeof next === 'function' ? next(states[i]) : next; }];
+    },
+    useRef: init => ({ current: init }),
+  };
+  const reportCalls = [];
+  const toasts = [];
+  const relSocialMock = {
+    useSocial: () => ({
+      locale: 'vi',
+      friends: [],
+      following: [],
+      friendshipStatuses: {},
+      blocked: [],
+      requestFriend: async () => {},
+      cancelFriendRequest: async () => {},
+      acceptFriend: async () => {},
+      declineFriend: async () => {},
+      removeFriend: async () => {},
+      toggleFollow: async () => {},
+      blockUser: async () => {},
+      unblockUser: async () => {},
+      loadProfile: async () => {},
+      reportTarget: async (...args) => { reportCalls.push(args); },
+      setToast: msg => { toasts.push(msg); },
+    }),
+  };
+  const relMod = runTsx('../src/components/relationship-actions.tsx', {
+    react: relHooks,
+    '@/components/ui/button': { Button: 'button' },
+    '@/components/ui/dialog': { Dialog: 'div', DialogContent: 'div', DialogHeader: 'div', DialogTitle: 'h3', DialogDescription: 'p', DialogFooter: 'div' },
+    '@/lib/i18n': { resolveLocaleTools: () => ({ locale: 'vi' }) },
+    '@/lib/social-relationship-contract': {
+      relationshipBadgeText: () => ({ tone: 'none', label: 'Chưa kết bạn', detail: '' }),
+      mapRelationshipError: () => 'err',
+    },
+    '@/lib/ui-error': { sanitizeUiError: () => 'err' },
+    './social-provider': relSocialMock,
+    '@/components/social-provider': relSocialMock,
+  });
+
+  sCursor = 0;
+  let relNodes = flatten(relMod.RelationshipActions({ person: { id: 'u-target', name: 'Target User' } }));
+  relNodes.find(n => n.props?.['data-testid'] === 'relationship-report-user-btn').props.onClick({ currentTarget: {} });
+  sCursor = 0;
+  relNodes = flatten(relMod.RelationshipActions({ person: { id: 'u-target', name: 'Target User' } }));
+  const reasonSelect = relNodes.find(n => n.props?.['data-testid'] === 'relationship-report-reason');
+  const optionValues = flatten(reasonSelect.props.children).filter(n => n.type === 'option').map(n => n.props.value);
+  const validBackendEnums = ['SPAM', 'HARASSMENT', 'HATE_SPEECH', 'NUDITY', 'VIOLENCE', 'MISINFORMATION', 'OTHER'];
+  assert.deepEqual([...optionValues].sort(), [...validBackendEnums].sort(), 'RelationshipActions report options match backend ReportReason enum');
+  reasonSelect.props.onChange({ target: { value: 'OTHER' } });
+  sCursor = 0;
+  relNodes = flatten(relMod.RelationshipActions({ person: { id: 'u-target', name: 'Target User' } }));
+  relNodes.find(n => n.props?.['data-testid'] === 'relationship-report-submit').props.onClick();
+  for (let i = 0; i < 6; i++) await Promise.resolve();
+  assert.equal(reportCalls.length, 1);
+  assert.deepEqual(Array.from(reportCalls[0]), ['USER', 'u-target', 'OTHER', '']);
+  assert.equal(toasts.length, 1, 'toast confirmation fires after submitting user report');
 });

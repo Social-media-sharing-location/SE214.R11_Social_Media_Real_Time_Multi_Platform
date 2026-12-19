@@ -386,10 +386,13 @@ export function PlaceDiscovery({
 }) {
   const social = useSocial();
   const { locale, t } = safeLocale(social);
-  const authenticated = Boolean(
-    (social as { session?: unknown } | null | undefined)?.session ??
-      (typeof api.getSession === "function" ? api.getSession() : null),
-  );
+  const sessionObj =
+    (social as { session?: { accountId?: string; user?: { id?: string } } | null } | null | undefined)?.session ??
+    (typeof api.getSession === "function" ? (api.getSession() as { accountId?: string; user?: { id?: string } } | null) : null);
+  const authenticated = Boolean(sessionObj);
+  const sessionAccountKey = sessionObj
+    ? (sessionObj.accountId || sessionObj.user?.id || "__auth__")
+    : "";
 
   const normalizedInitialCategory = normalizeInitialCategory(initialCategory);
   const [searchInput, setSearchInput] = useState("");
@@ -412,9 +415,9 @@ export function PlaceDiscovery({
   const [reloadToken, setReloadToken] = useState(0);
   const [resultState, setResultState] = useState<ResultState | null>(null);
   const [savedOnly, setSavedOnly] = useState(false);
-  const [savedPlaces, setSavedPlaces] = useState<PlaceSummary[]>([]);
-  const [hydratedSavedById, setHydratedSavedById] = useState<Record<string, PlaceDetail>>({});
-  const hydratedSavedAttemptedRef = useRef<Set<string>>(new Set());
+  const [savedPlacesState, setSavedPlacesState] = useState<{ key: string; items: PlaceSummary[] }>({ key: "", items: [] });
+  const [hydratedSavedState, setHydratedSavedState] = useState<{ key: string; byId: Record<string, PlaceDetail> }>({ key: "", byId: {} });
+  const [savedHydrationFailedState, setSavedHydrationFailedState] = useState<{ key: string; ids: Record<string, true> }>({ key: "", ids: {} });
   const [savingPlaceId, setSavingPlaceId] = useState<string | null>(null);
   const [failedCoverUrls, setFailedCoverUrls] = useState<ReadonlySet<string>>(() => new Set());
   const markCoverFailed = (url: string) => {
@@ -450,7 +453,9 @@ export function PlaceDiscovery({
     const controller = typeof AbortController === "function" ? new AbortController() : null;
     void getSavedPlaces(controller?.signal)
       .then(items => {
-        if (active && Array.isArray(items)) setSavedPlaces(items);
+        if (active && Array.isArray(items)) {
+          setSavedPlacesState({ key: sessionAccountKey, items });
+        }
       })
       .catch(() => {
         /* Non-fatal: /places discovery works even if recommendation-service is offline. */
@@ -459,56 +464,17 @@ export function PlaceDiscovery({
       active = false;
       controller?.abort();
     };
-  }, [authenticated]);
+  }, [authenticated, sessionAccountKey]);
 
-  const effectiveSavedPlaces = authenticated ? savedPlaces : [];
+  const effectiveSavedPlaces =
+    authenticated && savedPlacesState.key === sessionAccountKey ? savedPlacesState.items : [];
+  const hydratedSavedById =
+    authenticated && hydratedSavedState.key === sessionAccountKey ? hydratedSavedState.byId : {};
+  const settledSavedFailures =
+    authenticated && savedHydrationFailedState.key === sessionAccountKey ? savedHydrationFailedState.ids : {};
   const effectiveSavedOnly = authenticated && savedOnly;
   const hasServerOnlyPlaceFilters = selectedAttributeIds.length > 0 || selectedAmenityIds.length > 0;
   const savedPlaceIds = new Set(effectiveSavedPlaces.map(item => item.placeId));
-  const savedIdsKey = effectiveSavedPlaces.map(item => item.placeId).sort().join(",");
-
-  useEffect(() => {
-    if (!effectiveSavedOnly || hasServerOnlyPlaceFilters || !savedIdsKey || resultState?.status !== "ready") return;
-    const attempted = hydratedSavedAttemptedRef.current;
-    const loadedIds = new Set(resultState.data.content.map(item => item.id));
-    const missingIds = savedIdsKey
-      .split(",")
-      .filter(id => id && !loadedIds.has(id) && !attempted.has(id));
-    if (missingIds.length === 0) return;
-    const batch = missingIds.slice(0, 30);
-    batch.forEach(id => attempted.add(id));
-    let active = true;
-    let settled = false;
-    const controller = typeof AbortController === "function" ? new AbortController() : null;
-    const call =
-      fetcherRef.current ??
-      ((path: string, options?: { signal?: AbortSignal; anonymous?: boolean }) => api.request<unknown>(path, options));
-    void Promise.allSettled(
-      batch.map(async id => {
-        const raw = await call(`/api/places/${encodeURIComponent(id)}`, controller ? { signal: controller.signal } : undefined);
-        return parsePlaceDetail(raw);
-      }),
-    ).then(results => {
-      settled = true;
-      if (!active) return;
-      const additions: Record<string, PlaceDetail> = {};
-      for (const entry of results) {
-        if (entry.status === "fulfilled" && entry.value) {
-          additions[entry.value.id] = entry.value;
-        }
-      }
-      if (Object.keys(additions).length > 0) {
-        setHydratedSavedById(curr => ({ ...curr, ...additions }));
-      }
-    });
-    return () => {
-      active = false;
-      if (!settled) {
-        batch.forEach(id => attempted.delete(id));
-      }
-      controller?.abort();
-    };
-  }, [effectiveSavedOnly, hasServerOnlyPlaceFilters, savedIdsKey, resultState]);
 
   function handleToggleSavePlace(place: PlaceDetail) {
     if (!authenticated || savingPlaceId === place.id || typeof setSavedPlace !== "function") return;
@@ -521,11 +487,17 @@ export function PlaceDiscovery({
       categoryName: categoryDisplayName(place.primaryCategoryId, locale, place.primaryCategory?.name),
       rating: place.rating ?? null,
     };
+    const updateSavedItems = (updater: (curr: PlaceSummary[]) => PlaceSummary[]) => {
+      setSavedPlacesState(prev => ({
+        key: sessionAccountKey,
+        items: updater(prev.key === sessionAccountKey ? prev.items : []),
+      }));
+    };
     setSavingPlaceId(place.id);
     if (nextSaved) {
-      setSavedPlaces(curr => [...curr.filter(item => item.placeId !== place.id), summary]);
+      updateSavedItems(curr => [...curr.filter(item => item.placeId !== place.id), summary]);
     } else {
-      setSavedPlaces(curr => curr.filter(item => item.placeId !== place.id));
+      updateSavedItems(curr => curr.filter(item => item.placeId !== place.id));
     }
     void setSavedPlace(place.id, nextSaved)
       .then(() => {
@@ -535,9 +507,9 @@ export function PlaceDiscovery({
       })
       .catch(() => {
         if (nextSaved) {
-          setSavedPlaces(curr => curr.filter(item => item.placeId !== place.id));
+          updateSavedItems(curr => curr.filter(item => item.placeId !== place.id));
         } else {
-          setSavedPlaces(curr => [...curr.filter(item => item.placeId !== place.id), summary]);
+          updateSavedItems(curr => [...curr.filter(item => item.placeId !== place.id), summary]);
         }
         if (typeof social.setToast === "function") {
           social.setToast(locale === "en" ? "Could not update saved place." : "Không thể cập nhật địa điểm đã lưu.", true);
@@ -753,10 +725,66 @@ export function PlaceDiscovery({
     setSelectedPriceLevels([]);
     setSelectedAreaIds([]);
     setSavedOnly(false);
+    setSavedHydrationFailedState({ key: sessionAccountKey, ids: {} });
     setPage(0);
   }
 
   const readyData = resultState?.status === "ready" ? resultState.data : null;
+  const loadedPlaceIds = new Set(readyData ? readyData.content.map(item => item.id) : []);
+  const pendingSavedIds =
+    effectiveSavedOnly && !hasServerOnlyPlaceFilters && readyData && !loading
+      ? effectiveSavedPlaces
+          .map(item => item.placeId)
+          .filter(id => id && !loadedPlaceIds.has(id) && !hydratedSavedById[id] && !settledSavedFailures[id])
+          .slice(0, 30)
+      : [];
+  const pendingSavedKey = pendingSavedIds.join(",");
+  const hydratingSaved = pendingSavedIds.length > 0;
+
+  useEffect(() => {
+    if (!effectiveSavedOnly || hasServerOnlyPlaceFilters || !pendingSavedKey) return;
+    const batch = pendingSavedKey.split(",").filter(Boolean);
+    if (batch.length === 0) return;
+    let active = true;
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    const call =
+      fetcherRef.current ??
+      ((path: string, options?: { signal?: AbortSignal; anonymous?: boolean }) => api.request<unknown>(path, options));
+    void Promise.allSettled(
+      batch.map(async id => {
+        const raw = await call(`/api/places/${encodeURIComponent(id)}`, controller ? { signal: controller.signal } : undefined);
+        return parsePlaceDetail(raw);
+      }),
+    ).then(results => {
+      if (!active) return;
+      const additions: Record<string, PlaceDetail> = {};
+      const failedIds: Record<string, true> = {};
+      results.forEach((entry, index) => {
+        if (entry.status === "fulfilled" && entry.value) {
+          additions[entry.value.id] = entry.value;
+        } else {
+          failedIds[batch[index]] = true;
+        }
+      });
+      if (Object.keys(additions).length > 0) {
+        setHydratedSavedState(prev => ({
+          key: sessionAccountKey,
+          byId: { ...(prev.key === sessionAccountKey ? prev.byId : {}), ...additions },
+        }));
+      }
+      if (Object.keys(failedIds).length > 0) {
+        setSavedHydrationFailedState(prev => ({
+          key: sessionAccountKey,
+          ids: { ...(prev.key === sessionAccountKey ? prev.ids : {}), ...failedIds },
+        }));
+      }
+    });
+    return () => {
+      active = false;
+      controller?.abort();
+    };
+  }, [effectiveSavedOnly, hasServerOnlyPlaceFilters, pendingSavedKey, sessionAccountKey]);
+
   const matchesActivePlaceFilters = (place: PlaceDetail) => {
     if (categoryId !== "all" && place.primaryCategoryId !== categoryId && !place.secondaryCategoryIds.includes(categoryId)) {
       return false;
@@ -771,9 +799,9 @@ export function PlaceDiscovery({
       return false;
     }
     if (appliedQuery.trim()) {
-      const needle = appliedQuery.trim().toLowerCase();
+      const tokens = appliedQuery.trim().toLowerCase().split(/\s+/).filter(Boolean);
       const hay = `${place.name} ${place.location.address}`.toLowerCase();
-      if (!hay.includes(needle)) return false;
+      if (!tokens.every(token => hay.includes(token))) return false;
     }
     return true;
   };
@@ -990,7 +1018,13 @@ export function PlaceDiscovery({
                     type="button"
                     data-testid="place-filter-saved-only"
                     aria-pressed={effectiveSavedOnly}
-                    onClick={() => setSavedOnly(prev => !prev)}
+                    onClick={() => {
+                      setSavedOnly(prev => {
+                        const next = !prev;
+                        if (next) setSavedHydrationFailedState({ key: sessionAccountKey, ids: {} });
+                        return next;
+                      });
+                    }}
                     className="inline-flex items-center gap-1.5 rounded-lg px-3 min-h-[38px] text-xs font-semibold tabular-nums border cursor-pointer"
                     style={{
                       backgroundColor: effectiveSavedOnly ? "var(--accent)" : "var(--surface-subtle)",
@@ -1434,12 +1468,14 @@ export function PlaceDiscovery({
       <div className="flex flex-wrap items-center justify-between gap-2 min-w-0 px-1">
         {readyData ? (
           <p data-testid="place-discovery-summary" className="m-0 text-xs font-semibold tabular-nums" style={{ color: "var(--text-sub)" }}>
-            {t("places.resultsSummary", { total: effectiveSavedOnly ? visiblePlaces.length : readyData.totalElements })}
+            {effectiveSavedOnly && hydratingSaved && visiblePlaces.length === 0
+              ? t("places.discoveryLoading")
+              : t("places.resultsSummary", { total: effectiveSavedOnly ? visiblePlaces.length : readyData.totalElements })}
           </p>
         ) : (
           <span />
         )}
-        {loading && readyData && (
+        {(loading || (effectiveSavedOnly && hydratingSaved)) && readyData && (
           <div
             role="status"
             data-testid="place-discovery-loading"
@@ -1521,7 +1557,18 @@ export function PlaceDiscovery({
         </div>
       )}
 
-      {readyData && effectiveSavedOnly && visiblePlaces.length === 0 && (
+      {readyData && !loading && effectiveSavedOnly && hydratingSaved && visiblePlaces.length === 0 && (
+        <div
+          role="status"
+          data-testid="place-discovery-saved-loading"
+          aria-label={t("places.discoveryLoading")}
+        >
+          <span className="sr-only">{t("places.discoveryLoading")}</span>
+          <PlaceCardSkeleton count={2} />
+        </div>
+      )}
+
+      {readyData && !loading && effectiveSavedOnly && !hydratingSaved && visiblePlaces.length === 0 && (
         <div className="bento-shell">
           <div data-testid="place-discovery-saved-empty" className="bento-core p-8 text-center flex flex-col items-center gap-2.5">
             <p className="m-0 text-sm font-semibold" style={{ color: "var(--text-main)" }}>

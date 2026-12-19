@@ -1367,7 +1367,7 @@ function useSocialState() {
     const built = buildProfileUpdatePayload(input, localeRef.current);
     if (!built.ok) throw new ApiError(built.error, 0);
     const dto = await api.request<ProfileDto>("/api/users/me", { method: "PUT", body: built.payload }); profileCache.current.set(dto.id, toPerson(dto)); syncPeople();
-    setPosts(current => current.map(post => ({ ...post, author: profileCache.current.get(post.authorId || "")?.name || post.author, comments: post.comments.map(comment => ({ ...comment, author: profileCache.current.get(comment.authorId || "")?.name || comment.author })) })));
+    setPosts(current => current.map(post => ({ ...post, author: post.pageId ? "Fanpage" : (profileCache.current.get(post.authorId || "")?.name || post.author), comments: post.comments.map(comment => ({ ...comment, author: profileCache.current.get(comment.authorId || "")?.name || comment.author })) })));
   }), [perform, syncPeople]);
   /** `POST /api/media/upload (purpose=AVATAR)` then `PUT /api/users/me/avatar`. */
   const updateAvatar = useCallback((file: File) => perform(async () => {
@@ -1781,7 +1781,7 @@ function useSocialState() {
       if (chat.id !== conversationId) return chat;
       let changed = false;
       const nextMessages = chat.messages.map(item => {
-        if (idSet && item.id && !idSet.has(item.id)) return item;
+        if (idSet && (!item.id || !idSet.has(item.id))) return item;
         if (item.readBy?.includes(readerId)) return item;
         changed = true;
         return { ...item, readBy: [...(item.readBy ?? []), readerId] };

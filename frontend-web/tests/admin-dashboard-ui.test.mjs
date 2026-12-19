@@ -832,3 +832,163 @@ test('PR #248 Blockers #3 & #4: AdminPlacesLifecyclePanel omits RELOCATED option
     assert.equal(nodes.find(n => n.props?.['data-testid'] === testId)?.props?.disabled, true, `${testId} locked for RELOCATED place`);
   }
 });
+
+test('C-14 AdminDashboardContent report-target-preview handles public image-only post (no /api/media leak), hidden FRIENDS post, and FANPAGE', async () => {
+  const mountSingleReport = async (report, apiResponses) => {
+    const apiCalls = [];
+    const harness = makeHarness();
+    let locale = 'vi';
+    const mod = loadTsx('../src/components/admin-dashboard.tsx', {
+      react: harness.react,
+      'next/link': { __esModule: true, default: 'a' },
+      'lucide-react': new Proxy({}, { get: (_, k) => String(k) }),
+      '@/lib/api-client': {
+        api: {
+          getVersion: () => 1,
+          request: async path => {
+            apiCalls.push(path);
+            return apiResponses[path] ?? {};
+          },
+        },
+        ApiError: class ApiError extends Error {},
+      },
+      '@/lib/i18n': i18n,
+      '@/lib/admin-dashboard-contract': contract,
+      '@/lib/admin-dashboard-api': {
+        listModerationReports: async () => ({ content: [report], page: 0, size: 20, totalElements: 1, totalPages: 1, last: true }),
+        getModerationReport: async () => report,
+        resolveModerationReport: async () => report,
+        listAdminAuditLogs: async () => ({ content: [], page: 0, size: 20, totalElements: 0, totalPages: 0, last: true }),
+        banAccount: async () => ({}),
+        unbanAccount: async () => ({}),
+        fetchAdminQueueOverview: async () => ({
+          pendingProposals: { ok: true, count: 0 },
+          pendingVerifications: { ok: true, count: 0 },
+        }),
+      },
+      '@/lib/place-contract': {
+        parsePlacePage: () => ({ content: [], page: 0, size: 20, totalElements: 0, totalPages: 0, last: true }),
+      },
+      '@/lib/place-admin-api': {
+        patchAdminPlace: async () => ({}),
+        putAdminPlaceOutingFacts: async () => ({}),
+        relocateAdminPlace: async () => ({}),
+        mergeAdminPlace: async () => ({}),
+      },
+      './social-provider': {
+        useSocial: () => ({
+          locale,
+          t: key => i18n.translate(locale, key),
+          session: { accountId: 'admin-1', accessToken: 'tok' },
+          setToast() {},
+        }),
+      },
+      './ui/button': { Button: 'button' },
+      './ui/card': { Card: 'div', CardContent: 'div', CardHeader: 'div', CardTitle: 'h3' },
+      './ui/input': { Input: 'input' },
+      './ui/skeleton': { Skeleton: 'div' },
+      './ui/dialog': { Dialog: 'div', DialogContent: 'div', DialogHeader: 'div', DialogTitle: 'h3', DialogDescription: 'p', DialogFooter: 'div' },
+    });
+    const renderNodes = () => {
+      harness.reset();
+      return flatten(mod.AdminDashboardContent({ version: 1 }));
+    };
+    renderNodes();
+    await harness.flushEffects();
+    renderNodes();
+    await harness.flushEffects();
+    return {
+      apiCalls,
+      setLocale: next => { locale = next; },
+      nodes: renderNodes,
+    };
+  };
+
+  // 1) Public image-only post shows media attachment notice without leaking /api/media/ URLs or refetching on locale toggle
+  const pubImg = await mountSingleReport(
+    {
+      id: 'rep-pub-img',
+      reporterId: 'u-1',
+      targetType: 'POST',
+      targetId: 'post-img-only',
+      reason: 'SPAM',
+      description: 'image spam',
+      status: 'PENDING',
+      reviewedBy: null,
+      reviewedAt: null,
+      resolutionNote: null,
+      createdAt: '2026-12-18T10:00:00Z',
+    },
+    {
+      '/api/posts/post-img-only': {
+        id: 'post-img-only',
+        visibility: 'PUBLIC',
+        content: '',
+        mediaUrls: ['/api/media/secret-1.jpg', '/api/media/secret-2.jpg'],
+      },
+    },
+  );
+  const imgPreviewText = textOf(pubImg.nodes().find(n => n.props?.['data-testid'] === 'report-target-preview'));
+  assert.ok(imgPreviewText.includes('2 tệp đính kèm'), 'image-only public post renders non-empty attachment summary');
+  assert.equal(imgPreviewText.includes('/api/media/'), false, 'AC2: never exposes /api/media URL');
+  const callsBeforeLocale = pubImg.apiCalls.filter(p => p === '/api/posts/post-img-only').length;
+  assert.equal(callsBeforeLocale, 1);
+  pubImg.setLocale('en');
+  assert.ok(textOf(pubImg.nodes().find(n => n.props?.['data-testid'] === 'report-target-preview')).includes('2 media attachment'));
+  assert.equal(pubImg.apiCalls.filter(p => p === '/api/posts/post-img-only').length, callsBeforeLocale, 'locale toggle does not refetch post preview');
+
+  // 2) FRIENDS post must never display body text or email PII (AC2)
+  const friendsPost = await mountSingleReport(
+    {
+      id: 'rep-friends',
+      reporterId: 'u-1',
+      targetType: 'POST',
+      targetId: 'post-friends-secret',
+      reason: 'HARASSMENT',
+      description: 'private',
+      status: 'PENDING',
+      reviewedBy: null,
+      reviewedAt: null,
+      resolutionNote: null,
+      createdAt: '2026-12-18T10:01:00Z',
+    },
+    {
+      '/api/posts/post-friends-secret': {
+        id: 'post-friends-secret',
+        visibility: 'FRIENDS',
+        content: 'Private friends text secret@example.test',
+      },
+    },
+  );
+  const friendsPreviewText = textOf(friendsPost.nodes().find(n => n.props?.['data-testid'] === 'report-target-preview'));
+  assert.equal(friendsPreviewText.includes('Private friends text'), false, 'AC2: FRIENDS post text stays hidden');
+  assert.equal(friendsPreviewText.includes('secret@example.test'), false, 'AC2: email stays hidden');
+  assert.ok(friendsPreviewText.includes('Không tải được xem nhanh'));
+
+  // 3) FANPAGE report previews public Fanpage title + description
+  const fanpageRep = await mountSingleReport(
+    {
+      id: 'rep-fanpage',
+      reporterId: 'u-1',
+      targetType: 'FANPAGE',
+      targetId: 'fp-1',
+      reason: 'OTHER',
+      description: 'fake page',
+      status: 'PENDING',
+      reviewedBy: null,
+      reviewedAt: null,
+      resolutionNote: null,
+      createdAt: '2026-12-18T10:02:00Z',
+    },
+    {
+      '/api/pages/fp-1': {
+        id: 'fp-1',
+        name: 'Cà phê Chính Chủ',
+        description: 'Mô tả quán công khai',
+      },
+    },
+  );
+  const fpPreviewText = textOf(fanpageRep.nodes().find(n => n.props?.['data-testid'] === 'report-target-preview'));
+  assert.ok(fpPreviewText.includes('Cà phê Chính Chủ'));
+  assert.ok(fpPreviewText.includes('Mô tả quán công khai'));
+});
