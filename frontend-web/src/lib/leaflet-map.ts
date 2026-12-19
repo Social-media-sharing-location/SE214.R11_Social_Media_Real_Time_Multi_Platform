@@ -839,6 +839,8 @@ export function createLeafletLocationPicker({
   value,
   onChange,
   onStatus,
+  onReverseGeocode,
+  reverseGeocode,
   disabled = false,
   locale = "en",
   loadLeaflet = loadLeafletClient,
@@ -847,6 +849,8 @@ export function createLeafletLocationPicker({
   value: GeoPoint | null;
   onChange: (point: GeoPoint) => void;
   onStatus: (status: MapStatus) => void;
+  onReverseGeocode?: (address: string, point: GeoPoint) => void;
+  reverseGeocode?: (point: GeoPoint) => Promise<string | null>;
   disabled?: boolean;
   locale?: MapLocale;
   loadLeaflet?: LeafletLoader;
@@ -855,6 +859,7 @@ export function createLeafletLocationPicker({
   let active = true;
   let failed = false;
   let isDisabled = disabled;
+  let reverseSeq = 0;
   let selected: GeoPoint | null =
     value && isValidGeoPoint(value)
       ? {
@@ -868,6 +873,25 @@ export function createLeafletLocationPicker({
   let marker: LeafletMarkerLike | null = null;
   let cancelResize: (() => void) | null = null;
   let unwatchTiles: (() => void) | null = null;
+
+  const syncMarkerAttributes = () => {
+    if (!selected || !marker) {
+      element.removeAttribute?.("data-marker-lat");
+      element.removeAttribute?.("data-marker-lng");
+      return;
+    }
+    element.setAttribute?.("data-marker-lat", String(selected.latitude));
+    element.setAttribute?.("data-marker-lng", String(selected.longitude));
+  };
+
+  const triggerReverseGeocode = (point: GeoPoint) => {
+    if (!onReverseGeocode || !reverseGeocode || !active || failed || isDisabled) return;
+    const seq = ++reverseSeq;
+    void reverseGeocode(point).then(formatted => {
+      if (!active || failed || isDisabled || seq !== reverseSeq || !formatted) return;
+      onReverseGeocode(formatted, point);
+    });
+  };
 
   const syncDraggableState = () => {
     if (!marker?.dragging) return;
@@ -887,7 +911,7 @@ export function createLeafletLocationPicker({
     choose(geoPointFromLatLng(event?.latlng));
   };
 
-  const syncMarker = (panIfExternal: boolean) => {
+  const syncMarker = (panIfExternal: boolean, forcePan = false) => {
     if (!map || !leafletRef || !active || failed) return;
     if (!selected) {
       if (marker) {
@@ -895,6 +919,7 @@ export function createLeafletLocationPicker({
         marker.remove();
         marker = null;
       }
+      syncMarkerAttributes();
       return;
     }
 
@@ -915,9 +940,14 @@ export function createLeafletLocationPicker({
       marker.setLatLng(latlng);
     }
     syncDraggableState();
+    syncMarkerAttributes();
 
     const nextKey = `${selected.latitude},${selected.longitude}`;
-    if (panIfExternal && nextKey !== lastEmittedKey) {
+    if (forcePan) {
+      const currentZoom = map.getZoom?.();
+      const targetZoom = currentZoom === undefined || currentZoom < 16 ? 16 : currentZoom;
+      moveMapView(map, selected, targetZoom);
+    } else if (panIfExternal && nextKey !== lastEmittedKey) {
       moveMapView(map, selected);
     }
     lastEmittedKey = null;
@@ -931,11 +961,15 @@ export function createLeafletLocationPicker({
     }
     try {
       if (point) {
+        selected = point;
         lastEmittedKey = `${point.latitude},${point.longitude}`;
         onChange(point);
       }
     } finally {
       syncMarker(false);
+    }
+    if (point) {
+      triggerReverseGeocode(point);
     }
   };
 
@@ -1014,7 +1048,7 @@ export function createLeafletLocationPicker({
 
   return {
     ready,
-    setValue(point: GeoPoint | null) {
+    setValue(point: GeoPoint | null, options?: { pan?: boolean }) {
       const normalized =
         point && isValidGeoPoint(point)
           ? {
@@ -1031,7 +1065,7 @@ export function createLeafletLocationPicker({
             selected.longitude === normalized.longitude;
       selected = normalized;
       if (!active || failed) return;
-      syncMarker(!unchanged);
+      syncMarker(!unchanged, Boolean(options?.pan));
     },
     setDisabled(nextDisabled: boolean) {
       isDisabled = nextDisabled;
@@ -1044,6 +1078,7 @@ export function createLeafletLocationPicker({
     },
     dispose() {
       active = false;
+      reverseSeq++;
       cleanup();
     },
   };

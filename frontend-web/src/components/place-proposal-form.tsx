@@ -420,6 +420,17 @@ export function PlaceProposalForm() {
     }
   }
 
+  function handleAddressBlur() {
+    setSuggestionsOpen(false);
+    if (submitting.current || pendingRequest.current || geocoding) return;
+    if (!pickerOpen || pickerStatus !== "ready") return;
+    if (addressSourceRef.current !== "user" || latestCoordinates.current) return;
+    const query = addressRef.current.normalize("NFC").trim();
+    if (!query || verifiedAddressRef.current === query) return;
+    if (validateProposalAddress(query, locale)) return;
+    void geocodeCurrentAddress();
+  }
+
   function handleAddressKeyDown(event: KeyboardEvent<HTMLInputElement>) {
     if (event.key === "Escape") {
       setSuggestionsOpen(false);
@@ -938,6 +949,7 @@ export function PlaceProposalForm() {
                       }
                     }}
                     onKeyDown={handleAddressKeyDown}
+                    onBlur={handleAddressBlur}
                     disabled={busy || uncertain}
                   />
                   {pickerOpen && pickerStatus === "ready" && (
@@ -946,6 +958,7 @@ export function PlaceProposalForm() {
                       variant="outline"
                       data-action="geocode-address"
                       disabled={busy || uncertain || geocoding || !address.trim()}
+                      onMouseDown={event => event.preventDefault()}
                       onClick={() => void geocodeCurrentAddress()}
                       className="rounded-xl px-3.5 min-h-[42px] text-xs font-semibold shrink-0 gap-1.5"
                     >
@@ -981,6 +994,7 @@ export function PlaceProposalForm() {
                           role="option"
                           aria-selected={false}
                           data-place-id={item.placeId}
+                          onMouseDown={event => event.preventDefault()}
                           onClick={() => void pickSuggestion(item)}
                           className="w-full rounded-lg px-3 py-2 text-left text-sm transition-colors hover:bg-[var(--surface-subtle)] flex items-start gap-2 cursor-pointer border-0 bg-transparent"
                           style={{ color: "var(--text-main)" }}

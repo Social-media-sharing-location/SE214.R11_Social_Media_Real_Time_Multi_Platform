@@ -853,3 +853,38 @@ test('#228: /proposals fetches GET /api/place-proposals/me, renders My Proposals
   assert.equal(h.openedComposerDrafts.at(-1)?.target?.kind, 'proposal');
   assert.equal(h.openedComposerDrafts.at(-1)?.target?.proposal?.id, 'prop-pending-uuid-1234');
 });
+
+test('#265: blurring address input auto-geocodes and pins real address without clicking Find on map, and surfaces error on gibberish', async () => {
+  let mode = 'ok';
+  const calls = [];
+  const controls = {
+    async geocodeAddress(query) {
+      calls.push(query);
+      if (mode === 'zero_results') return { ok: false, reason: 'zero_results' };
+      return { ok: true, point: B, formattedAddress: '227 Nguyễn Văn Cừ, Quận 5, TP.HCM' };
+    },
+    async selectPrediction() { return { ok: false, reason: 'unavailable' }; },
+    async getSuggestions() { return []; },
+    panTo() {},
+  };
+  const h = formHarness(undefined, undefined, { locale: 'vi', pickerControls: controls });
+  h.setPickerReady();
+  h.set('address', '227 Nguyễn Văn Cừ, Quận 5');
+  h.node(n => n.props?.name === 'address').props.onBlur();
+  await tick();
+  h.render();
+  assert.deepEqual(calls, ['227 Nguyễn Văn Cừ, Quận 5']);
+  assert.deepEqual(copy(h.node(n => n.type === 'picker').props.value), B);
+  assert.equal(h.node(n => n.props?.name === 'address').props.value, '227 Nguyễn Văn Cừ, Quận 5, TP.HCM');
+
+  // Remove pin, type non-existent address and blur -> surfaces geocode-error and does not drop pin
+  mode = 'zero_results';
+  h.node(n => n.props?.['data-action'] === 'remove-proposal-pin').props.onClick();
+  h.render();
+  h.set('address', '99999 Đường Không Có Thật');
+  h.node(n => n.props?.name === 'address').props.onBlur();
+  await tick();
+  h.render();
+  assert.equal(h.node(n => n.type === 'picker').props.value, null);
+  assert.ok(h.node(n => n.props?.['data-testid'] === 'geocode-error'), 'blur on fake address shows geocode-error');
+});
