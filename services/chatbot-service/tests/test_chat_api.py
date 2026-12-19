@@ -39,7 +39,7 @@ def test_quota_rejects_before_any_llm_call(app_client, redis):
     redis.seed = 100
     model = FakeChat([])
     with app_client(model, chatbot_daily_token_budget=100) as client:
-        assert turn(client, "Có quán nào gần đây?") == [("error", {"code": "QUOTA_EXCEEDED"})]
+        assert turn(client, "Có quán nào yên tĩnh không?") == [("error", {"code": "QUOTA_EXCEEDED"})]
     assert not model.requests
     assert not redis.values and not redis.active
 
@@ -54,7 +54,7 @@ def test_daily_token_budget_defaults_to_150000_and_reads_env_override(monkeypatc
 def test_usage_is_charged_on_failure_and_expires_at_utc_midnight(app_client, redis):
     model = FakeChat([tool("search_places", {}), ProviderError()])
     with app_client(model) as client:
-        assert turn(client, "Có quán nào gần đây?")[-1] == ("error", {"code": "AI_PROVIDER_ERROR"})
+        assert turn(client, "Có quán nào yên tĩnh không?")[-1] == ("error", {"code": "AI_PROVIDER_ERROR"})
     caller = sha256(b"viewer").hexdigest()
     now = datetime.now(UTC)
     key = f"chatbot:tokens:{caller}:{now.date()}"
@@ -96,15 +96,3 @@ def test_history_hides_review_author_name_from_the_model(app_client):
     texts = [message.text for message in model.requests[0][0][1:]]
     assert texts[0] == "Minh An là bạn mình"
     assert "Minh An" not in texts[1] and "Bạn muốn xem thêm không?" in texts[1]
-
-
-def test_personal_recommendations_forward_intent_without_review_preview(app_client, services):
-    prose = "Thử [Lá](/places/cafe-b)."
-    model = FakeChat([tool("my_recommendations", {"intent": "study"}), answer(prose)])
-    with app_client(model) as client:
-        events = turn(client, "Gợi ý quán cho mình học", caller="friend")
-    request = services.calls[0]
-    assert request.url.path == "/api/recommendations" and request.url.params["intent"] == "study"
-    assert request.headers["X-User-Id"] == "friend"
-    assert final_text(events) == prose
-    assert "Excluded private preview" not in model.requests[1][0][-1].text

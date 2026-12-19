@@ -1,8 +1,9 @@
 """Clients · downstream data models · validate place and post responses before tools consume them."""
 
+from datetime import datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, field_validator
 from pydantic.alias_generators import to_camel
 
 from app.errors import DataUnavailableError
@@ -107,11 +108,43 @@ class PlacePosts(BaseModel):
     content: list[PlacePost]
 
 
+class AuthorReviewAttribute(ServiceData):
+    attribute_id: Identifier
+    score: int = Field(ge=1, le=5)
+
+
+class AuthorReview(ServiceData):
+    author_score: int | None = Field(default=None, ge=1, le=5)
+    attributes: list[AuthorReviewAttribute] = Field(default_factory=list)
+
+
+class AuthorPost(ServiceData):
+    author_id: Identifier | None = None
+    post_type: str | None = None
+    content: str | None = None
+    place_id: Identifier | None = None
+    created_at: AwareDatetime
+    publish_status: str | None = None
+    review: AuthorReview | None = None
+
+    @property
+    def score(self) -> int | None:
+        return self.review.author_score if self.review is not None else None
+
+    @field_validator("created_at", mode="before")
+    @classmethod
+    def parse_created_at(cls, value: Any) -> Any:
+        return datetime.fromisoformat(value) if isinstance(value, str) else value
+
+
+class AuthorPosts(BaseModel):
+    content: list[AuthorPost]
+
+
 class Review(ServiceData):
     review_id: Identifier
     text: str
     author_name: str | None = None
-    place_id: Identifier | None = None
 
 
 def parse[T](schema: type[T], data: Any) -> T:

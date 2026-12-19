@@ -689,10 +689,9 @@ test('C-02 / C-14 / C-07: USER report jumps to prefilled Accounts tab, POST repo
   assert.ok(nodes.some(n => n.props?.['data-testid'] === 'admin-panel-places'), 'Places lifecycle panel mounts');
 });
 
-test('PR #248 Blockers #3 & #4: AdminPlacesLifecyclePanel omits RELOCATED option, sends businessStatus only when changed, locks RELOCATED places, hydrates & validates outingFacts, and confirms null overwrites', async () => {
+test('PR #248 Blockers #3 & #4: AdminPlacesLifecyclePanel omits RELOCATED option, sends businessStatus only when changed, and locks RELOCATED places', async () => {
   const harness = makeHarness();
   const patchCalls = [];
-  const factsCalls = [];
   const activePlace = {
     id: 'pl-active',
     name: 'Cafe Sáng',
@@ -703,7 +702,6 @@ test('PR #248 Blockers #3 & #4: AdminPlacesLifecyclePanel omits RELOCATED option
     location: { address: '12 Lê Lợi', latitude: 10.77, longitude: 106.7 },
     priceLevel: 'MODERATE',
     area: { id: 'q1', name: 'Quận 1', city: 'TP.HCM' },
-    outingFacts: { capacity: 30, wheelchairAccessible: true, maxSpendPerPerson: 70000 },
   };
   const relocatedPlace = {
     id: 'pl-relocated',
@@ -714,7 +712,6 @@ test('PR #248 Blockers #3 & #4: AdminPlacesLifecyclePanel omits RELOCATED option
     recordStatus: 'ACTIVE',
     relocatedToPlaceId: 'pl-active',
     location: { address: '10 Lê Lợi', latitude: 10.77, longitude: 106.7 },
-    outingFacts: { capacity: 15, wheelchairAccessible: false, maxSpendPerPerson: 50000 },
   };
 
   const { mod } = createAdminMocks(harness, {
@@ -732,10 +729,6 @@ test('PR #248 Blockers #3 & #4: AdminPlacesLifecyclePanel omits RELOCATED option
       patchAdminPlace: async (id, patch) => {
         patchCalls.push({ id, patch });
         return { ...activePlace, ...patch };
-      },
-      updateAdminPlaceOutingFacts: async (id, facts) => {
-        factsCalls.push({ id, facts });
-        return facts;
       },
     },
   });
@@ -782,41 +775,7 @@ test('PR #248 Blockers #3 & #4: AdminPlacesLifecyclePanel omits RELOCATED option
   assert.equal(patchCalls.length, 2);
   assert.equal(patchCalls[1].patch.businessStatus, 'TEMPORARILY_CLOSED');
 
-  // Blocker #4: Outing facts hydrated from selected.outingFacts
-  harness.reset();
-  nodes = flatten(mod.AdminDashboardContent({ version: 1 }));
-  assert.equal(nodes.find(n => n.props?.['data-testid'] === 'admin-place-fact-capacity').props.value, '30');
-  assert.equal(nodes.find(n => n.props?.['data-testid'] === 'admin-place-fact-wheelchair').props.value, 'true');
-  assert.equal(nodes.find(n => n.props?.['data-testid'] === 'admin-place-fact-maxspend').props.value, '70000');
-
-  // Invalid decimal capacity rejected before PUT
-  nodes.find(n => n.props?.['data-testid'] === 'admin-place-fact-capacity').props.onChange({ target: { value: '12.5' } });
-  harness.reset();
-  nodes = flatten(mod.AdminDashboardContent({ version: 1 }));
-  nodes.find(n => n.props?.['data-form'] === 'admin-place-facts').props.onSubmit({ preventDefault() {} });
-  await flushAsync();
-  assert.equal(factsCalls.length, 0, 'decimal capacity blocked before PUT');
-  harness.reset();
-  nodes = flatten(mod.AdminDashboardContent({ version: 1 }));
-  assert.ok(nodes.some(n => n.props?.['data-testid'] === 'admin-place-error'), 'validation error shown');
-
-  // Clearing a previously saved field requires explicit confirmation before PUT
-  nodes.find(n => n.props?.['data-testid'] === 'admin-place-fact-capacity').props.onChange({ target: { value: '' } });
-  harness.reset();
-  nodes = flatten(mod.AdminDashboardContent({ version: 1 }));
-  nodes.find(n => n.props?.['data-form'] === 'admin-place-facts').props.onSubmit({ preventDefault() {} });
-  await flushAsync();
-  assert.equal(factsCalls.length, 0, 'clearing saved fact waits for explicit confirmation');
-  harness.reset();
-  nodes = flatten(mod.AdminDashboardContent({ version: 1 }));
-  const confirmBtn = nodes.find(n => n.props?.['data-testid'] === 'admin-place-facts-confirm-btn');
-  assert.ok(confirmBtn, 'confirmation prompt shown before clearing saved fact');
-  confirmBtn.props.onClick();
-  await flushAsync();
-  assert.equal(factsCalls.length, 1);
-  assert.deepEqual(JSON.parse(JSON.stringify(factsCalls[0].facts)), { capacity: null, wheelchairAccessible: true, maxSpendPerPerson: 70000 });
-
-  // Blocker #3: Selecting RELOCATED place locks all 4 forms and renders read-only notice
+  // Blocker #3: Selecting RELOCATED place locks every form and renders read-only notice
   harness.reset();
   nodes = flatten(mod.AdminDashboardContent({ version: 1 }));
   nodes.find(n => n.props?.['data-testid'] === 'admin-place-row-pl-relocated').props.onClick();
@@ -825,7 +784,6 @@ test('PR #248 Blockers #3 & #4: AdminPlacesLifecyclePanel omits RELOCATED option
   assert.ok(nodes.find(n => n.props?.['data-testid'] === 'admin-place-relocated-notice'), 'RELOCATED notice rendered');
   for (const testId of [
     'admin-place-patch-submit',
-    'admin-place-facts-submit',
     'admin-place-relocate-submit',
     'admin-place-merge-submit',
   ]) {

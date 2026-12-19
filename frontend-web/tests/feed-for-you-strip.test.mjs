@@ -145,7 +145,7 @@ const sampleResult = {
   requestId: 'req-42',
 };
 
-test('C2: FeedForYouStrip renders loading skeleton, then horizontal place cards linking to /places/[id] and /for-you', async () => {
+test('C2: FeedForYouStrip renders loading skeleton, then horizontal place cards linking to /places/[id]', async () => {
   const h = makeHarness();
   const loggedEvents = [];
   const mod = loadComponent('../src/components/feed-for-you-strip.tsx', {
@@ -177,7 +177,7 @@ test('C2: FeedForYouStrip renders loading skeleton, then horizontal place cards 
 
   const nodes = flatten(loadedTree);
   assert.ok(nodes.some(n => n.props?.['data-testid'] === 'feed-for-you-strip'));
-  assert.ok(nodes.some(n => n.props?.['data-testid'] === 'feed-for-you-more-link' && n.props?.href === '/for-you'));
+  assert.ok(!nodes.some(n => n.props?.href === '/for-you'), 'the strip no longer links to a full page');
   const cards = nodes.filter(n => n.props?.['data-testid'] === 'feed-for-you-card');
   assert.equal(cards.length, 2);
   assert.ok(String(cards[0].props?.className ?? '').includes('min-h-[168px]'), 'real card shares min-h-[168px] geometry');

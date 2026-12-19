@@ -99,7 +99,7 @@ class PythonDeploymentTests(unittest.TestCase):
                 (release / 'units' / ('doan-' + name + '.service')).write_text('NEW PYTHON UNIT')
             topics = release / 'source/infra/no-docker/config/kafka/topics.txt'
             topics.parent.mkdir(parents=True)
-            topics.write_text('outing-events\n')
+            topics.write_text('post-created-events\n')
             (topics.parent / 'server.properties').write_text('log.dirs={{KAFKA_DATA_DIR}}\n')
             (root / 'config/kafka.properties').write_text('log.dirs=/opt/doan/data/kafka\n')
             services = [{'name': 'api-gateway', 'port': 18080},

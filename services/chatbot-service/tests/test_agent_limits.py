@@ -37,5 +37,5 @@ def test_tool_errors_and_call_limit_preserve_other_results(app_client, services)
     assert len(services.calls) == 3
     tool_messages = [message for message in model.requests[-1][0] if message.tool_call]
     assert [message.tool_call for message in tool_messages] == list(calls)
-    assert json.loads(tool_messages[0].text) == {"error": "INVALID_TOOL_ARGUMENTS"}
+    assert json.loads(tool_messages[0].text)["error"] == "INVALID_TOOL_ARGUMENTS"
     assert json.loads(tool_messages[-1].text) == {"error": "TOO_MANY_TOOL_CALLS"}

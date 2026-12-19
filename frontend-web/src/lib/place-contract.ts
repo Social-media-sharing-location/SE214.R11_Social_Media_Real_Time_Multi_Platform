@@ -29,12 +29,6 @@ export type PlaceCategorySummary = {
   name: string;
 };
 
-export type PlaceOutingFacts = {
-  capacity: number | null;
-  wheelchairAccessible: boolean | null;
-  maxSpendPerPerson: number | null;
-};
-
 export type PlaceDetail = {
   id: string;
   name: string;
@@ -52,7 +46,6 @@ export type PlaceDetail = {
   priceLevel?: PlacePriceLevel | null;
   area?: PlaceAreaSummary | null;
   coverImageUrl?: string | null;
-  outingFacts?: PlaceOutingFacts | null;
 };
 
 export type PlaceRating = {
@@ -432,7 +425,6 @@ export function parsePlaceDetail(value: unknown): PlaceDetail | null {
     priceLevel,
     area,
     coverImageUrl,
-    outingFacts,
   } = value;
   if (!isNonBlankString(id) || !isNonBlankString(name) || !isNonBlankString(primaryCategoryId)) {
     return null;
@@ -547,31 +539,6 @@ export function parsePlaceDetail(value: unknown): PlaceDetail | null {
       parsed.coverImageUrl = null;
     } else if (isSafePlaceCoverImageUrl(coverImageUrl)) {
       parsed.coverImageUrl = coverImageUrl.trim();
-    } else {
-      return null;
-    }
-  }
-  if (outingFacts !== undefined) {
-    if (outingFacts === null) {
-      parsed.outingFacts = null;
-    } else if (isPlainObject(outingFacts)) {
-      const cap = outingFacts.capacity;
-      const wheelchair = outingFacts.wheelchairAccessible;
-      const maxSpend = outingFacts.maxSpendPerPerson;
-      const validCap =
-        cap === undefined || cap === null || (typeof cap === "number" && Number.isSafeInteger(cap) && cap >= 1);
-      const validWheelchair =
-        wheelchair === undefined || wheelchair === null || typeof wheelchair === "boolean";
-      const validMaxSpend =
-        maxSpend === undefined || maxSpend === null || (typeof maxSpend === "number" && Number.isSafeInteger(maxSpend) && maxSpend >= 0);
-      if (!validCap || !validWheelchair || !validMaxSpend) {
-        return null;
-      }
-      parsed.outingFacts = {
-        capacity: cap ?? null,
-        wheelchairAccessible: wheelchair ?? null,
-        maxSpendPerPerson: maxSpend ?? null,
-      };
     } else {
       return null;
     }

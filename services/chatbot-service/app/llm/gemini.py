@@ -10,7 +10,7 @@ from uuid import uuid4
 
 import httpx
 
-from app.llm.base import Message, ProviderError, Reply, StreamEvent, StreamState, ToolCall, ToolSpec, Usage
+from app.llm.base import Message, ProviderError, Reply, StreamEvent, StreamState, ToolCall, ToolChoice, ToolSpec, Usage
 from app.llm.http import request_json, stream_json
 
 _PENDING_REASONS = (None, "", "FINISH_REASON_UNSPECIFIED")
@@ -54,7 +54,7 @@ class GeminiChat:
         return f"https://generativelanguage.googleapis.com/v1beta/models/{quote(self._model, safe='')}:{operation}"
 
     @staticmethod
-    def _body(messages: list[Message], tools: list[ToolSpec]) -> dict[str, Any]:
+    def _body(messages: list[Message], tools: list[ToolSpec], choice: ToolChoice = None) -> dict[str, Any]:
         body: dict[str, Any] = {
             "systemInstruction": {"parts": [{"text": messages[0].text}]},
             "contents": _contents(messages),
@@ -69,14 +69,16 @@ class GeminiChat:
                     ]
                 }
             ]
+        if tools and choice:
+            body["toolConfig"] = {"functionCallingConfig": {"mode": "ANY", "allowedFunctionNames": list(choice)}}
         return body
 
-    async def chat(self, messages: list[Message], tools: list[ToolSpec]) -> Reply:
+    async def chat(self, messages: list[Message], tools: list[ToolSpec], choice: ToolChoice = None) -> Reply:
         data = await request_json(
             self._http,
             self._url("generateContent"),
             {"x-goog-api-key": self._key},
-            self._body(messages, tools),
+            self._body(messages, tools, choice),
         )
         try:
             candidate = _candidate(data)
@@ -91,7 +93,7 @@ class GeminiChat:
             raise ProviderError() from None
 
     async def stream(
-        self, messages: list[Message], tools: list[ToolSpec], state: StreamState
+        self, messages: list[Message], tools: list[ToolSpec], state: StreamState, choice: ToolChoice = None
     ) -> AsyncIterator[StreamEvent]:
         parts: list[dict[str, Any]] = []
         finish_reason = None
@@ -102,7 +104,7 @@ class GeminiChat:
                     self._http,
                     self._url("streamGenerateContent?alt=sse"),
                     {"x-goog-api-key": self._key},
-                    self._body(messages, tools),
+                    self._body(messages, tools, choice),
                 )
             ) as chunks:
                 async for data in chunks:

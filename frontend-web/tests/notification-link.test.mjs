@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { notificationHref } from '../src/lib/notification-link.ts';
 
-test('outing notifications open the member view and respect an access restriction', () => {
+test('old outing notifications stay on the list instead of linking to a removed page', () => {
   const item = { type: 'OUTING', targetType: 'OUTING', targetId: 'group 1' };
-  assert.equal(notificationHref(item), '/outings/group%201');
+  assert.equal(notificationHref(item), '/notifications');
   assert.equal(notificationHref({ ...item, restricted: true }), '/notifications');
 });
 

@@ -12,7 +12,7 @@ import { useAssistant } from "./use-assistant";
 import styles from "./assistant.module.css";
 
 type LocaleTools = ReturnType<typeof resolveLocaleTools>;
-const suggestions = ["assistant.suggestStudy", "assistant.suggestCompare", "assistant.suggestDate", "assistant.suggestReview"] as const;
+const suggestions = ["assistant.suggestStudy", "assistant.suggestNearby"] as const;
 
 export function AssistantPage() {
   const social = useSocial();

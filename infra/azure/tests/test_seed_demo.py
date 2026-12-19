@@ -32,7 +32,6 @@ class FakeBackend:
         self.places = {}
         self.reviews = {}
         self.friendships = {}
-        self.outing_facts = {}
         self.fail_accepts = 0
         self.fail_proposals_for = None
         self.flaky_logins = 0
@@ -112,14 +111,6 @@ class FakeBackend:
         place_id = f"place-{len(self.places) + 1}"
         self.places[place_id] = {"id": place_id, "name": proposal["name"], "priceLevel": None, "area": None}
         return self._ok({"id": parts.path.split("/")[3], "status": "APPROVED", "placeId": place_id})
-
-    def _put_places_id_outingfacts(self, parts, headers, payload, body, actor):
-        assert actor["admin"]
-        assert set(payload) == {"capacity", "wheelchairAccessible", "maxSpendPerPerson"}
-        assert payload["capacity"] > 0 and payload["maxSpendPerPerson"] >= 0
-        assert isinstance(payload["wheelchairAccessible"], bool)
-        self.outing_facts[parts.path.split("/")[3]] = payload
-        return self._ok(payload)
 
     def _patch_places_id(self, parts, headers, payload, body, actor):
         assert actor["admin"]
@@ -253,15 +244,6 @@ class SeedDemoTests(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertFalse([r for r in backend.requests if r[1].endswith("/accept")])
         self.assertIn("[existed] friendships", out)
-
-    def test_existing_place_with_price_but_no_outing_facts_gets_facts_without_patch(self):
-        backend = FakeBackend()
-        backend.places["place-900"] = {"id": "place-900", "name": "Phở Gia Truyền (demo)",
-                                       "priceLevel": "BUDGET", "area": {"id": "hcm-quan-1"}}
-        code, _, _, _ = run_main(["--base-url", BASE], backend=backend)
-        self.assertEqual(code, 0)
-        self.assertEqual(backend.outing_facts["place-900"]["capacity"], 30)
-        self.assertFalse([r for r in backend.requests if r[0] == "PATCH" and r[1] == "/api/places/place-900"])
 
     def test_output_never_contains_passwords_or_tokens(self):
         _, out, err, backend = run_main(["--base-url", BASE])

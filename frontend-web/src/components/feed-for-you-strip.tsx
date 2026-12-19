@@ -3,7 +3,6 @@
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import {
-  ArrowRight,
   ArrowUpRight,
   Coffee,
   Compass,
@@ -221,7 +220,7 @@ export function FeedForYouStrip() {
     return null;
   }
 
-  const heading = t("nav.forYou");
+  const heading = t("feed.forYou");
   const isEn = locale === "en";
   const collapsing = state.status === "collapsing";
 
@@ -356,7 +355,7 @@ export function FeedForYouStrip() {
           data-testid="feed-for-you-strip"
           className="flex flex-col gap-2.5 min-w-0"
         >
-          <div className="flex items-center justify-between gap-3 min-w-0 min-h-[28px]">
+          <div className="flex items-center gap-2 min-w-0 min-h-[28px]">
             <div className="flex items-center gap-2 min-w-0">
               <span
                 className="w-6 h-6 rounded-lg inline-flex items-center justify-center shrink-0"
@@ -377,19 +376,6 @@ export function FeedForYouStrip() {
               </h2>
             </div>
 
-            <Link
-              href="/for-you"
-              data-testid="feed-for-you-more-link"
-              className="group inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-semibold no-underline shrink-0 transition-[color,background-color] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-[var(--surface-subtle)] focus-visible:outline-2 focus-visible:outline-[var(--accent)] focus-visible:outline-offset-2"
-              style={{ color: "var(--accent-ink)" }}
-            >
-              <span>{isEn ? "See all" : "Xem thêm"}</span>
-              <ArrowRight
-                size={13}
-                aria-hidden="true"
-                className="transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:translate-x-0.5"
-              />
-            </Link>
           </div>
 
           <div className="flex gap-3 overflow-x-auto no-scrollbar snap-x snap-mandatory pb-1">

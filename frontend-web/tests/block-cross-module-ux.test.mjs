@@ -458,3 +458,17 @@ test('SE214-51: 409 PLACE_CLOSED on comment renders localized VI/EN copy and kee
     assert.deepEqual(refreshed, ['place-closed']);
   }
 });
+
+test('the notification list still renders an old outing notification, without a dead link', () => {
+  const event = { type: 'OUTING', targetType: 'OUTING', targetId: 'group 1' };
+  const view = load('screens.tsx', {
+    locale: 'vi', people: [], notifications: [{
+      id: 'outing-1', type: event.type, name: 'Thông báo', text: 'Bạn được mời chọn quán',
+      href: notificationHref(event), unread: true, detail: '12:00',
+    }],
+  });
+  view.render(exports => exports.NotificationsScreen());
+  const row = view.find(node => node.props?.['data-notification']);
+  assert.equal(row.props.href, '/notifications');
+  assert.match(textOf(row), /Bạn được mời chọn quán/);
+});

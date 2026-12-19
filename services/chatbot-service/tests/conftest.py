@@ -89,7 +89,6 @@ class AppServices:
         self.review_text = "Một nơi yên tĩnh."
         self.reviewer_name = "Nguyễn An"
         self.extra_reviews: list[dict[str, Any]] = []
-        self.recommendations: list[dict[str, Any]] | None = None
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         self.calls.append(request)
@@ -99,26 +98,8 @@ class AppServices:
             return self.reply([{"id": "hcm-thu-duc", "name": "TP. Thủ Đức", "city": "TP.HCM"}])
         if path == "/api/places":
             return self.reply({"content": [PLACE, CLOSED]})
-        if path == "/api/recommendations":
-            if self.recommendations is not None:
-                return self.reply({"items": self.recommendations})
-            return self.reply(
-                {
-                    "items": [
-                        {
-                            "placeId": "cafe-b",
-                            "name": "Lá",
-                            "rating": 4.6,
-                            "reviewCount": 24,
-                            "reviewPreview": [{"text": "Excluded private preview"}],
-                        }
-                    ]
-                }
-            )
         if path == "/api/users/reviewer":
             return self.reply({"id": "reviewer", "fullName": self.reviewer_name})
-        if path.startswith("/internal/recommendations"):
-            return self.reply({"aspects": [{"label": "Không gian", "praiseCount": 3, "complaintCount": 1}]})
         parts = path.split("/")
         place = {row["id"]: row for row in (PLACE, OTHER, CLOSED)}[parts[3]]
         if len(parts) == 4:
@@ -174,7 +155,6 @@ def app_client(redis: FakeRedis, services: AppServices):
             "gemini_api_key": "",
             "openai_api_key": "",
             "post_service_url": "http://post.invalid",
-            "recommendation_service_url": "http://recommendations.invalid",
             "user_service_url": "http://users.invalid",
         }
         return TestClient(

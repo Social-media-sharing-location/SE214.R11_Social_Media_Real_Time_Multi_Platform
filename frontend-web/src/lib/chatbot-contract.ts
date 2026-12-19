@@ -2,11 +2,12 @@
 
 export type ChatbotHistoryEntry = { role: "user" | "assistant"; text: string };
 export type ChatbotLocation = { latitude: number; longitude: number };
-export type ChatbotRequest = { message: string; history: ChatbotHistoryEntry[]; location?: ChatbotLocation };
+export type ChatbotRequest = {
+  message: string; history: ChatbotHistoryEntry[]; location?: ChatbotLocation; locationDenied?: boolean;
+};
 
 type Area = { id: string; name: string };
 type Attribute = { attributeId: string; name: string; averageScore: number };
-type Aspect = { label: string; praiseCount: number; complaintCount: number };
 type Usage = { promptTokens: number; completionTokens: number; totalTokens: number };
 
 export type ChatbotPlace = {
@@ -20,19 +21,17 @@ export type ChatbotPlace = {
   area: Area | null;
   priceLevel: string | null;
   attributes: Attribute[];
-  aspects: Aspect[];
   distanceMeters?: number;
 };
 
-type ItineraryCategory = "cafe" | "restaurant-food" | "fashion-store";
-type ItineraryStop = { activity: string; categoryId: ItineraryCategory; place: ChatbotPlace | null };
-type ItineraryOrder = { stops: ItineraryStop[]; legKm: number[]; totalKm: number; mapsUrl: string | null };
-export type ChatbotItinerary = ItineraryOrder & { alternative?: ItineraryOrder };
+// Why the browser gave no position. Raised by the client, never sent by the server.
+export type LocationIssue = "denied" | "timeout" | "unsupported";
 
 export type ChatbotEvent =
   | { type: "status"; message: string }
+  | { type: "location_required" }
+  | { type: "location_failed"; issue: LocationIssue }
   | { type: "places" | "comparison"; places: ChatbotPlace[] }
-  | { type: "itinerary"; itinerary: ChatbotItinerary }
   | { type: "delta"; text: string }
   | { type: "done"; usage: Usage }
   | { type: "error"; code: string };
@@ -79,24 +78,20 @@ function isAttribute(value: unknown): value is Attribute {
     isRating(value.averageScore);
 }
 
-function isAspect(value: unknown): value is Aspect {
-  return isRecord(value) && typeof value.label === "string" && isCount(value.praiseCount) && isCount(value.complaintCount);
-}
-
 function parsePlace(value: unknown): ChatbotPlace | null {
   if (!isRecord(value)) return null;
   const { placeId, name, link, rating, reviewCount, categoryId = null, address = null, area = null,
-    priceLevel = null, attributes, aspects, distanceMeters } = value;
+    priceLevel = null, attributes, distanceMeters } = value;
   if (typeof placeId !== "string" || typeof name !== "string" || typeof link !== "string" ||
       link !== `/places/${placeId}` || !isPlaceHref(link) || (rating !== null && !isRating(rating)) ||
       !isCount(reviewCount) || !isNullableString(categoryId) || !isNullableString(address) ||
       (area !== null && !isArea(area)) || !isNullableString(priceLevel) ||
       (distanceMeters !== undefined && !isCount(distanceMeters)) ||
-      !Array.isArray(attributes) || !attributes.every(isAttribute) || !Array.isArray(aspects) || !aspects.every(isAspect)) {
+      !Array.isArray(attributes) || !attributes.every(isAttribute)) {
     return null;
   }
   return {
-    placeId, name, link, rating, reviewCount, categoryId, address, area, priceLevel, attributes, aspects,
+    placeId, name, link, rating, reviewCount, categoryId, address, area, priceLevel, attributes,
     ...(distanceMeters === undefined ? {} : { distanceMeters }),
   };
 }
@@ -112,67 +107,21 @@ export function parseChatbotPlaces(value: unknown): ChatbotPlace[] | null {
   return places;
 }
 
-function isDistance(value: unknown): value is number {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0;
-}
-
-// Matches the encoded "10.77%2C106.7". Skips addresses and unencoded separators.
-const MAP_POINT = "-?\\d+(?:\\.\\d+)?(?:e[+-]\\d+)?";
-const MAP_COORDINATES = `${MAP_POINT}%2C${MAP_POINT}`;
-
-function isMapsUrl(value: unknown, found: number): value is string | null {
-  if (found < 2) return value === null;
-  if (typeof value !== "string") return false;
-  const stops = `origin=${MAP_COORDINATES}&destination=${MAP_COORDINATES}`;
-  const waypoints = found > 2 ? `&waypoints=${Array(found - 2).fill(MAP_COORDINATES).join("%7C")}` : "";
-  const url = new RegExp(`^https://www\\.google\\.com/maps/dir/\\?api=1&${stops}${waypoints}$`);
-  return url.exec(value)?.[0] === value;
-}
-
-function parseItineraryOrder(value: unknown): ItineraryOrder | null {
-  if (!isRecord(value)) return null;
-  const { stops, legKm, totalKm, mapsUrl } = value;
-  if (!Array.isArray(stops) || stops.length < 2 || stops.length > 4 ||
-      !Array.isArray(legKm) || !legKm.every(isDistance) || !isDistance(totalKm)) return null;
-
-  const parsed: ItineraryStop[] = [];
-  let found = 0;
-  for (const stop of stops) {
-    if (!isRecord(stop)) return null;
-    const { activity, categoryId } = stop;
-    if (typeof activity !== "string" || !activity.trim() || activity.length > 120 ||
-        (categoryId !== "cafe" && categoryId !== "restaurant-food" && categoryId !== "fashion-store")) return null;
-    const place = parsePlace(stop.place);
-    if (!place && stop.place !== null) return null;
-    if (place) found++;
-    parsed.push({ activity, categoryId, place });
-  }
-  if (legKm.length !== Math.max(0, found - 1) || !isMapsUrl(mapsUrl, found)) return null;
-  return { stops: parsed, legKm, totalKm, mapsUrl };
-}
-
-export function parseChatbotItinerary(value: unknown): ChatbotItinerary | null {
-  if (!isRecord(value)) return null;
-  const original = parseItineraryOrder(value);
-  if (!original || value.alternative === undefined) return original;
-  const alternative = parseItineraryOrder(value.alternative);
-  return alternative ? { ...original, alternative } : null;
+export function isCoordinate(value: unknown, limit: number): value is number {
+  return typeof value === "number" && Math.abs(value) <= limit;
 }
 
 export function parseChatbotEvent(type: string, value: unknown): ChatbotEvent | null {
   if (!isRecord(value)) return null;
   switch (type) {
     case "status": return typeof value.message === "string" ? { type, message: value.message } : null;
+    case "location_required": return Object.keys(value).length === 0 ? { type } : null;
     case "delta": return typeof value.text === "string" ? { type, text: value.text } : null;
     case "error": return typeof value.code === "string" && value.code ? { type, code: value.code } : null;
     case "places":
     case "comparison": {
       const places = parseChatbotPlaces(value.places);
       return places ? { type, places } : null;
-    }
-    case "itinerary": {
-      const itinerary = parseChatbotItinerary(value);
-      return itinerary ? { type, itinerary } : null;
     }
     case "done": {
       if (!isRecord(value.usage)) return null;

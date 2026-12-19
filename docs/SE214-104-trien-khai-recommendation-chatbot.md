@@ -5,11 +5,10 @@ Tài liệu dành cho DevOps (Minh, Tiến Sơn). Mục tiêu: đưa hai service
 ## 1. Thứ tự thực hiện
 
 1. **Merge trước.** Workflow `Publish backend release` đóng gói từ `main`, nên mọi thay đổi phải nằm trên `main` trước khi deploy.
-   - PR SE214-105: route gateway `PUT /api/places/{id}/outing-facts`.
    - PR SE214-104: script seed và tài liệu này.
-   - Hai PR không đổi hành vi runtime hiện có, merge trước không ảnh hưởng production.
+   - PR này không đổi hành vi runtime hiện có, merge trước không ảnh hưởng production.
 2. **Nâng agent trên VM để nhận runtime Python** theo mục 3, trước khi publisher tạo gói mixed-runtime. Bộ đóng gói nhận hai service Python cùng các module Spring Boot.
-3. **Deploy** bản `main` mới: các service Java (gồm `api-gateway`, `post-service` migration `V10`, `notification-service` listener `OutingNotificationListener`) và hai service Python.
+3. **Deploy** bản `main` mới: các service Java (gồm `api-gateway`, `post-service` migration `V10`) và hai service Python.
    - Nếu VM còn bản cũ dùng cổng `8096` cho `search-service`, cần phát hành đồng bộ backend mới để giải phóng cổng trước khi khởi động recommendation-service.
 4. **Smoke** theo mục 5.
 5. **Seed** theo mục 6. Seed cần backend đã chạy đủ, vì AI phân tích review trong lúc service hoạt động.
@@ -19,7 +18,7 @@ Tài liệu dành cho DevOps (Minh, Tiến Sơn). Mục tiêu: đưa hai service
 | Service | Cổng | Health | Phụ thuộc |
 |---|---|---|---|
 | `recommendation-service` | 8096 | `GET /actuator/health` | Postgres schema `sma_recommendation`, Kafka, Eureka, post-service, user-service, Gemini |
-| `chatbot-service` | 8097 | `GET /actuator/health` | Redis/Valkey, Eureka, post-service, recommendation-service, user-service, Gemini |
+| `chatbot-service` | 8097 | `GET /actuator/health` | Redis/Valkey, Eureka, post-service, user-service, Gemini |
 
 - Python 3.12 (`requires-python >= 3.12`), mỗi service một venv: `python3.12 -m venv .venv && .venv/bin/pip install -r requirements.txt`.
 - Lệnh chạy (thư mục làm việc là thư mục service): `.venv/bin/python -m uvicorn app.asgi:app --host 127.0.0.1 --port <cổng> --timeout-keep-alive 75`.
@@ -34,7 +33,7 @@ Tài liệu dành cho DevOps (Minh, Tiến Sơn). Mục tiêu: đưa hai service
 - Manifest `prebuilt-services-v2` khai báo runtime Python, cổng, môi trường và checksum `requirements.txt`; mã nguồn nằm trong `source.tar` từ Git. Python không cần JAR. Agent mới vẫn đọc được gói Java `prebuilt-jars-v1`.
 - Venv Python 3.12 được tạo tại `/opt/doan/python-venvs/<service>/<checksum>`; chỉ tái sử dụng sau khi cài dependency thành công. Đổi requirements tạo môi trường mới, giữ môi trường cũ cho rollback.
 - Unit dùng thư mục mã của chính bản phát hành, nghe `127.0.0.1`, nạp `native-redis.env`, chờ health `UP`. Hai service được ghi vào inventory khởi động và kiểm tra health/rollback cùng các service Java.
-- Kafka trên VM: đảm bảo có topic `place-recommendation-events` và `outing-events` (danh sách đầy đủ ở `infra/no-docker/config/kafka/topics.txt`).
+- Kafka trên VM: đảm bảo có topic `place-recommendation-events` (danh sách đầy đủ ở `infra/no-docker/config/kafka/topics.txt`).
 
 **Nâng agent trên VM trước khi phát hành gói v2.** Với repo private, xuất bốn file `infra/azure/install-auto-update.sh`, `infra/azure/deploy_agent.py`, `infra/no-docker/linux/start.sh`, `infra/no-docker/linux/wait-health.sh` từ đúng SHA đã review bằng `git archive`. Chuyển gói qua Azure RunShellScript/SSH quản trị, đối chiếu SHA-256 rồi giải nén giữ nguyên cấu trúc thư mục và chạy `bash infra/azure/install-auto-update.sh <storage-account-hiện-có>`. Script cài `python3.12-venv` và cập nhật agent; không cần chuyển token GitHub vào VM. Helper `apply-startup-fix.sh` tải URL raw chỉ dùng được khi VM truy cập được nguồn mã. Agent cũ sẽ từ chối gói v2 trước khi dừng các service đang chạy.
 
@@ -72,8 +71,7 @@ Tên biến là tên field viết hoa, không có prefix. Bí mật cấp qua `B
 ## 5. Smoke sau deploy
 
 1. `curl http://127.0.0.1:8096/actuator/health` và `:8097` trả `200`. Eureka liệt kê hai service ở trạng thái `UP`.
-2. Qua domain production, đăng nhập rồi mở `/for-you` (Khám phá cho bạn), `/assistant` (Trợ lý AI), `/outings` (Chọn quán cùng bạn). Không trang nào báo "AI chưa được cấu hình".
-3. Bằng token Admin, `PUT /api/places/{id}/outing-facts` trả `200` (xác nhận route SE214-105).
+2. Qua domain production, đăng nhập rồi mở `/assistant` (Trợ lý AI). Không trang nào báo "AI chưa được cấu hình".
 
 ## 6. Seed dữ liệu demo
 
@@ -87,10 +85,10 @@ python infra/azure/seed_demo.py --base-url https://<backend-host> --dry-run
 python infra/azure/seed_demo.py --base-url https://<backend-host>
 ```
 
-- Kết quả mong đợi ở lần đầu: 6 user, 14 quán (đề xuất → Admin duyệt → giá, khu vực, outing-facts), 25 review, 5 cặp bạn. Exit code `0`.
+- Kết quả mong đợi ở lần đầu: 6 user, 14 quán (đề xuất → Admin duyệt → giá, khu vực), 25 review, 5 cặp bạn. Exit code `0`.
 - Tài khoản Admin phải có sẵn, script không tạo Admin.
 - Chỉ dùng tài khoản demo `@example.test`, không đưa dữ liệu người dùng thật.
-- AI phân tích review khi từng user demo mở "Gu của bạn"/"Khám phá cho bạn" lần đầu (hoặc khi có sự kiện Kafka). Mở trang của 6 user một lượt trước buổi demo.
+- AI phân tích review khi từng user demo mở bảng tin lần đầu (hoặc khi có sự kiện Kafka). Mở bảng tin của 6 user một lượt trước buổi demo.
 
 ## 7. Gemini API key
 

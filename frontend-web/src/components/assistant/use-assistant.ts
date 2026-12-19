@@ -1,10 +1,10 @@
-/* Conversation state · turn lifecycle · connect the transcript, storage and stream. */
+/* Restore the transcript, stream updates into each turn, then persist completed turns. */
 
 import { useEffect, useRef, useState } from "react";
 import { chatbotError, chatbotFailure, streamChatbot, type ChatbotFailure } from "@/lib/chatbot-api";
 import {
-  mergePlaces, parseChatbotItinerary, parseChatbotPlaces,
-  type ChatbotEvent, type ChatbotHistoryEntry, type ChatbotItinerary, type ChatbotPlace,
+  mergePlaces, parseChatbotPlaces,
+  type ChatbotEvent, type ChatbotHistoryEntry, type ChatbotPlace, type LocationIssue,
 } from "@/lib/chatbot-contract";
 
 export type AssistantTurn = {
@@ -12,14 +12,16 @@ export type AssistantTurn = {
   question: string;
   text: string;
   status: string;
+  locating?: boolean;
   places: ChatbotPlace[];
   comparison: ChatbotPlace[];
-  itinerary?: ChatbotItinerary;
+  locationIssue?: LocationIssue;
   phase: "streaming" | "complete" | "stopped" | "failed";
   failure?: ChatbotFailure;
 };
 
 const HISTORY_LIMIT = 8;
+const LOCATION_ISSUES: readonly LocationIssue[] = ["denied", "timeout", "unsupported"];
 
 function readTurns(key: string): AssistantTurn[] {
   try {
@@ -34,7 +36,7 @@ function readTurns(key: string): AssistantTurn[] {
       if (!places || !comparison) continue;
       turns.push({
         id: row.id, question: row.question, text: row.text, phase: row.phase, status: "", places, comparison,
-        itinerary: parseChatbotItinerary(row.itinerary) ?? undefined,
+        locationIssue: LOCATION_ISSUES.find(issue => issue === row.locationIssue),
         failure: row.phase === "failed" ? {
           status: typeof row.failure?.status === "number" ? row.failure.status : undefined,
           code: typeof row.failure?.code === "string" ? row.failure.code : undefined,
@@ -56,10 +58,12 @@ function recentHistory(turns: AssistantTurn[]): ChatbotHistoryEntry[] {
 
 function applyEvent(turn: AssistantTurn, event: ChatbotEvent): AssistantTurn {
   switch (event.type) {
-    case "status": return { ...turn, status: event.message };
+    case "status": return { ...turn, status: event.message, locating: false };
+    case "location_required":
+      return { ...turn, locating: true, locationIssue: undefined, text: "", places: [], comparison: [] };
+    case "location_failed": return { ...turn, locating: false, locationIssue: event.issue };
     case "places": return { ...turn, places: mergePlaces(turn.places, event.places) };
     case "comparison": return { ...turn, comparison: mergePlaces([], event.places) };
-    case "itinerary": return { ...turn, itinerary: event.itinerary };
     case "delta": return { ...turn, text: turn.text + event.text };
     default: return turn;
   }
@@ -75,12 +79,12 @@ export function useAssistant(accountId: string) {
 
   useEffect(() => {
     // Persist terminal turns only so a reload never restores a request with no live stream.
-    if (streaming) return;
+    const terminal = turns.filter(turn => turn.phase !== "streaming");
     try {
-      if (turns.length) sessionStorage.setItem(storageKey, JSON.stringify(turns));
+      if (terminal.length) sessionStorage.setItem(storageKey, JSON.stringify(terminal));
       else sessionStorage.removeItem(storageKey);
     } catch { /* Keep the conversation usable when browser storage is unavailable or full. */ }
-  }, [storageKey, streaming, turns]);
+  }, [storageKey, turns]);
 
   function start(question: string, previous: AssistantTurn[], retryId?: string) {
     const message = question.trim();
@@ -97,10 +101,10 @@ export function useAssistant(accountId: string) {
     }
 
     // Events update one assistant turn. Stop, clear and unmount prevent late chunks from changing it.
-    // On failure, preserve already-received places/comparison/itinerary cards so the user keeps useful results.
+    // On failure, preserve already-received places/comparison cards so the user keeps useful results.
     void streamChatbot({ message, history: recentHistory(previous) }, event => update(turn => applyEvent(turn, event)), controller.signal)
-      .then(() => update(turn => ({ ...turn, status: "", phase: "complete" })))
-      .catch(error => update(turn => ({ ...turn, status: "", phase: "failed", failure: chatbotFailure(error) })))
+      .then(() => update(turn => ({ ...turn, status: "", locating: false, phase: "complete" })))
+      .catch(error => update(turn => ({ ...turn, status: "", locating: false, phase: "failed", failure: chatbotFailure(error) })))
       .finally(() => { if (active.current === request) active.current = null; });
     return true;
   }
@@ -110,7 +114,8 @@ export function useAssistant(accountId: string) {
     if (!request) return;
     active.current = null;
     request.controller.abort();
-    setTurns(current => current.map(turn => turn.id === request.id ? { ...turn, status: "", phase: "stopped" } : turn));
+    setTurns(current => current.map(turn => turn.id === request.id
+      ? { ...turn, status: "", locating: false, phase: "stopped" } : turn));
   }
 
   function clear() {
@@ -119,10 +124,14 @@ export function useAssistant(accountId: string) {
     setTurns([]);
   }
 
+  // Asks the last question again: after a transient failure, or to request the position once more.
   function retry() {
     const turn = turns.at(-1);
-    if (!turn || turn.phase !== "failed" || !chatbotError(turn.failure?.status, turn.failure?.code).retryable) return;
-    start(turn.question, turns.slice(0, -1), turn.id);
+    if (!turn || turn.phase === "streaming") return;
+    const retryable = turn.phase === "failed"
+      ? chatbotError(turn.failure?.status, turn.failure?.code).retryable
+      : turn.locationIssue !== undefined;
+    if (retryable) start(turn.question, turns.slice(0, -1), turn.id);
   }
 
   return { turns, streaming, send: (question: string) => start(question, turns), retry, stop, clear };

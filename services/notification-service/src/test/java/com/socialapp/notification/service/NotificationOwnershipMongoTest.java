@@ -52,6 +52,19 @@ class NotificationOwnershipMongoTest {
     }
 
     @Test
+    void storedOutingNotificationsStayReadableAfterTheFeatureWasRemoved() {
+        mongo.getCollection("notifications").insertOne(new org.bson.Document("_id", "outing:bob:1")
+                .append("recipientId", "bob").append("actorId", "alice").append("type", "OUTING")
+                .append("targetType", "OUTING").append("targetId", "outing-1").append("message", "Lời mời cũ")
+                .append("read", false).append("createdAt", java.util.Date.from(now)));
+
+        var rows = service.getMyNotifications("bob", PageRequest.of(0, 20)).getContent();
+
+        assertThat(rows).extracting(NotificationResponse::id).containsExactly("outing:bob:1");
+        assertThat(service.unreadCount("bob")).isEqualTo(1);
+    }
+
+    @Test
     void redeliveredSocialEventsAreStoredOnce() {
         for (int attempt = 0; attempt < 3; attempt++) {
             listener.onCommentCreated(new CommentCreatedEvent("c1", "POST", "post-1", "alice", "bob", null, now));

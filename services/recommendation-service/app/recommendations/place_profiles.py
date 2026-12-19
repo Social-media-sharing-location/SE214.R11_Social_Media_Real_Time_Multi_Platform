@@ -1,7 +1,6 @@
 """Refresh shared place profiles and reconstruct caller-visible profiles when blocks apply."""
 
 import json
-from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
@@ -65,13 +64,6 @@ class PublicPlaceEvidence:
     has_pending_analysis: bool
 
 
-@dataclass(frozen=True)
-class PublicAspectSummary:
-    label: str
-    praise_count: int
-    complaint_count: int
-
-
 class PlaceProfiles:
     def __init__(self, analysis: ReviewAnalysisService, store: RecommendationStore) -> None:
         self._analysis = analysis
@@ -92,23 +84,9 @@ class PlaceProfiles:
             any((review.content or "").strip() and review.review_id not in analyses for review in reviews),
         )
 
-    def public_aspects(self, place: PlaceInput) -> list[PublicAspectSummary]:
-        # Reuse the current PUBLIC evidence read. Official attribute votes and private reviews
-        # cannot contribute to these AI praise/complaint counts.
-        reviews, analyses = self._public_analyses(place)
-        praise: Counter[str] = Counter()
-        complaints: Counter[str] = Counter()
-        for review in reviews:
-            if analyzed := analyses.get(review.review_id):
-                praise.update(aspect.aspect_key for aspect in analyzed.aspects if aspect.sentiment >= 0.3)
-                complaints.update(aspect.aspect_key for aspect in analyzed.aspects if aspect.sentiment <= -0.3)
-        keys = sorted(praise.keys() | complaints.keys(), key=lambda key: (-(praise[key] + complaints[key]), key))[:8]
-        labels = self._store.canonical_labels(set(keys))
-        return [PublicAspectSummary(labels[key], praise[key], complaints[key]) for key in keys if key in labels]
-
-    def group_profiles(self, places: list[PlaceInput], blocked_ids: set[str]) -> dict[str, PlaceProfile]:
-        # A shared outing can only use attributable public reviews visible to everyone in the group.
-        # Reuse current analysis and structured answers so opening a round cannot start a catalog-wide AI refresh.
+    def public_profiles(self, places: list[PlaceInput], blocked_ids: set[str]) -> dict[str, PlaceProfile]:
+        # BR-09: a viewer with blocked accounts gets profiles from identified, unblocked PUBLIC reviews only.
+        # Reuse current analysis and structured answers so a read cannot start a catalog-wide AI refresh.
         reviews = {place.place_id: public_reviews(place, blocked_ids) for place in places}
         analyses = self._analysis.stored_analyses(
             [place.taste_review(review) for place in places for review in reviews[place.place_id]]
@@ -125,7 +103,7 @@ class PlaceProfiles:
         ]
         if blocked_ids:
             # BR-09: the shared profile can include blocked or anonymous authors.
-            return self.group_profiles(current, blocked_ids)
+            return self.public_profiles(current, blocked_ids)
         return {place.place_id: cached[place.place_id].profile for place in current}
 
     def card_reviews(

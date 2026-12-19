@@ -141,7 +141,7 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
     state = {
       requests: [], wsEvents: [], profiles: [profile(own, 'Thiên Sơn'), profile('user-2', 'Bạn Kiểm Thử'), profile('user-3', 'Người gửi lời mời'), profile('user-4', 'Người Lạ Kiểm Thử'), profile('admin-1', 'Fixture Admin')],
       posts: [post('post-1', 'user-2', 'Bài viết từ backend'), post('post-2', own, 'Bài viết của Thiên Sơn')],
-      comments: [], reactions: [], saved: [], reports: [], auditLogs: [], accountStatuses: Object.fromEntries(accounts.map(account => [account.id, 'ACTIVE'])), uploads: [], placeProposals: [], places: [], placePosts: [], pendingPlacePosts: [], placeRatings: Object.create(null), placeAttributes: Object.create(null), placeAmenities: Object.create(null), reviewRatings: [], reviewRatingVersions: Object.create(null), placeRatingVersions: Object.create(null), proposalIdempotency: Object.create(null), postIdempotency: Object.create(null), placeChangeIdempotency: Object.create(null), outings: [],
+      comments: [], reactions: [], saved: [], reports: [], auditLogs: [], accountStatuses: Object.fromEntries(accounts.map(account => [account.id, 'ACTIVE'])), uploads: [], placeProposals: [], places: [], placePosts: [], pendingPlacePosts: [], placeRatings: Object.create(null), placeAttributes: Object.create(null), placeAmenities: Object.create(null), reviewRatings: [], reviewRatingVersions: Object.create(null), placeRatingVersions: Object.create(null), proposalIdempotency: Object.create(null), postIdempotency: Object.create(null), placeChangeIdempotency: Object.create(null),
       fanpages: [], pageAdmins: [], pageFollowers: [], fanpageVerifications: [],
       fanpagePlaceProfiles: Object.create(null), fanpageReviewReplies: [], fanpageReplyIdempotency: Object.create(null),
       fanpagePromotions: [], fanpagePromotionIdempotency: Object.create(null),
@@ -313,13 +313,6 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
       priceLevel: p.priceLevel ?? null,
       area: p.area ? { ...p.area } : (p.areaId ? FIXTURE_AREA_BY_ID.get(p.areaId) ?? null : null),
       ...(p.coverImageUrl ? { coverImageUrl: p.coverImageUrl } : {}),
-      outingFacts: p.outingFacts
-        ? {
-            capacity: p.outingFacts.capacity ?? null,
-            wheelchairAccessible: p.outingFacts.wheelchairAccessible ?? null,
-            maxSpendPerPerson: p.outingFacts.maxSpendPerPerson ?? null,
-          }
-        : { capacity: null, wheelchairAccessible: null, maxSpendPerPerson: null },
     };
   };
   const repliesForReview = reviewId =>
@@ -2505,20 +2498,6 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
       }
       return placeView(place);
     }
-    if ((match = path.match(/^\/api\/places\/([^/]+)\/outing-facts$/)) && method === 'PUT') {
-      valid(isAdmin(actor), 'Admin role required', 403, 'PERMISSION_DENIED');
-      const placeId = decodeURIComponent(match[1]);
-      const place = state.places.find(item => item.id === placeId && (item.recordStatus || 'ACTIVE') === 'ACTIVE' && !item.mergedIntoPlaceId);
-      valid(place, 'Place not found', 404, 'RESOURCE_NOT_FOUND');
-      const cap = body?.capacity ?? null;
-      const wheelchair = body?.wheelchairAccessible ?? null;
-      const maxSpend = body?.maxSpendPerPerson ?? null;
-      valid(cap === null || (typeof cap === 'number' && Number.isSafeInteger(cap) && cap >= 1), 'Invalid capacity', 400, 'INVALID_REQUEST');
-      valid(wheelchair === null || typeof wheelchair === 'boolean', 'Invalid wheelchairAccessible', 400, 'INVALID_REQUEST');
-      valid(maxSpend === null || (typeof maxSpend === 'number' && Number.isSafeInteger(maxSpend) && maxSpend >= 0), 'Invalid maxSpendPerPerson', 400, 'INVALID_REQUEST');
-      place.outingFacts = { capacity: cap, wheelchairAccessible: wheelchair, maxSpendPerPerson: maxSpend };
-      return { ...place.outingFacts };
-    }
     if ((match = path.match(/^\/api\/places\/([^/]+)\/(relocate|merge)$/)) && method === 'POST') {
       valid(isAdmin(actor), 'Admin role required', 403, 'PERMISSION_DENIED');
       const key = requireIdempotencyKey(headers?.idempotencyKey);
@@ -2562,91 +2541,6 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
       const result = { sourcePlaceId: place.id, targetPlaceId: targetPlace.id, status: 'MERGED' };
       state.placeChangeIdempotency[cacheKey] = result;
       return result;
-    }
-    const outingView = (outing, viewerId) => {
-      const me = outing.participants.find(p => p.userId === viewerId);
-      const joinedCount = outing.participants.filter(p => p.status === 'joined').length;
-      const invitedCount = outing.participants.filter(p => p.status === 'invited').length;
-      return {
-        id: outing.id,
-        creatorId: outing.creatorId,
-        criteria: { ...outing.criteria },
-        createdAt: outing.createdAt,
-        memberStatus: me ? me.status : 'invited',
-        useTasteProfile: false,
-        preferences: [],
-        invitedCount,
-        joinedCount,
-        consentedCount: 0,
-        participants: outing.participants.map(p => ({ ...p })),
-        cancelled: Boolean(outing.cancelled),
-        cancelledAt: outing.cancelledAt ?? null,
-        round: outing.round ?? null,
-        shortage: outing.shortage ?? null,
-      };
-    };
-    if (path === '/api/recommendations/outings' && method === 'GET') {
-      return state.outings
-        .filter(o => o.creatorId === actor || o.participants.some(p => p.userId === actor))
-        .map(o => outingView(o, actor));
-    }
-    if (path === '/api/recommendations/outings' && method === 'POST') {
-      const inviteeIds = Array.isArray(body?.inviteeIds) ? [...new Set(body.inviteeIds.filter(x => typeof x === 'string' && x.trim() && x !== actor))] : [];
-      valid(body?.criteria && typeof body.criteria.purpose === 'string' && body.criteria.purpose.trim().length > 0, 'Criteria purpose required', 400, 'INVALID_REQUEST');
-      const outing = {
-        id: id('outing'),
-        creatorId: actor,
-        criteria: {
-          purpose: body.criteria.purpose.trim(),
-          area: typeof body.criteria.area === 'string' ? body.criteria.area : '',
-          scheduledAt: typeof body.criteria.scheduledAt === 'string' ? body.criteria.scheduledAt : stamp(),
-          budgetPerPerson: body.criteria.budgetPerPerson ?? null,
-          expectedSize: typeof body.criteria.expectedSize === 'number' && body.criteria.expectedSize >= 2 ? body.criteria.expectedSize : Math.max(2, inviteeIds.length + 1),
-          requireCapacity: Boolean(body.criteria.requireCapacity),
-          requireWheelchair: Boolean(body.criteria.requireWheelchair),
-        },
-        createdAt: stamp(),
-        participants: [
-          { userId: actor, status: 'joined' },
-          ...inviteeIds.map(uid => ({ userId: uid, status: 'invited' })),
-        ],
-        cancelled: false,
-        cancelledAt: null,
-        round: null,
-        shortage: null,
-      };
-      state.outings.unshift(outing);
-      const view = outingView(outing, actor);
-      createdResponses.add(view);
-      return view;
-    }
-    if ((match = path.match(/^\/api\/recommendations\/outings\/([^/]+)$/)) && method === 'GET') {
-      const outing = find('outings', decodeURIComponent(match[1]));
-      valid(outing.creatorId === actor || outing.participants.some(p => p.userId === actor), 'Forbidden', 403, 'PERMISSION_DENIED');
-      return outingView(outing, actor);
-    }
-    if ((match = path.match(/^\/api\/recommendations\/outings\/([^/]+)\/cancel$/)) && method === 'POST') {
-      const outing = find('outings', decodeURIComponent(match[1]));
-      valid(outing.creatorId === actor, 'Only organizer can cancel outing', 403, 'PERMISSION_DENIED');
-      valid(!outing.cancelled, 'Outing already cancelled', 409, 'OUTING_ALREADY_CANCELLED');
-      outing.cancelled = true;
-      outing.cancelledAt = stamp();
-      return outingView(outing, actor);
-    }
-    if ((match = path.match(/^\/api\/recommendations\/outings\/([^/]+)\/invitees$/)) && method === 'POST') {
-      const outing = find('outings', decodeURIComponent(match[1]));
-      valid(outing.creatorId === actor, 'Only organizer can invite friends', 403, 'PERMISSION_DENIED');
-      valid(!outing.cancelled, 'Cannot invite friends to a cancelled outing', 409, 'OUTING_CANCELLED');
-      const incomingIds = Array.isArray(body?.inviteeIds) ? body.inviteeIds.filter(x => typeof x === 'string' && x.trim()) : [];
-      valid(incomingIds.length > 0, 'inviteeIds required', 400, 'INVALID_REQUEST');
-      const existing = new Set(outing.participants.map(p => p.userId));
-      for (const uid of incomingIds) {
-        if (!existing.has(uid)) {
-          existing.add(uid);
-          outing.participants.push({ userId: uid, status: 'invited' });
-        }
-      }
-      return outingView(outing, actor);
     }
     throw Object.assign(new Error(`Unexpected fixture endpoint: ${method} ${path}`), { status: 404 });
   }
@@ -2808,10 +2702,9 @@ export function createFixture({ port = Number(process.env.FIXTURE_PORT || 3399),
         const places = [
           { placeId: 'assistant-cafe-a', name: 'Cà phê Thư Viện', link: '/places/assistant-cafe-a', rating: 4.7,
             reviewCount: 12, categoryId: 'cafe', area: { id: 'thu-duc', name: 'Thủ Đức' },
-            attributes: [{ attributeId: 'quiet-space', name: 'Không gian yên tĩnh', averageScore: 4.5 }],
-            aspects: [{ label: 'Yên tĩnh', praiseCount: 4, complaintCount: 0 }] },
+            attributes: [{ attributeId: 'quiet-space', name: 'Không gian yên tĩnh', averageScore: 4.5 }] },
           { placeId: 'assistant-cafe-b', name: 'Góc Sách', link: '/places/assistant-cafe-b', rating: 4.5,
-            reviewCount: 8, categoryId: 'cafe', attributes: [], aspects: [] },
+            reviewCount: 8, categoryId: 'cafe', attributes: [] },
         ];
         entry.status = 200;
         res.writeHead(200, {

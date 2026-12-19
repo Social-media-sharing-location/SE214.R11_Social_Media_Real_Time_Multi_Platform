@@ -1,4 +1,9 @@
-"""Application wiring: settings -> database -> AI providers -> services -> HTTP routes."""
+"""Application wiring.
+
+Bước 1: Prepare the database and HTTP clients.
+Bước 2: Compose the services and routes.
+Bước 3: Run discovery and workers for the app lifespan.
+"""
 
 import asyncio
 import logging
@@ -30,13 +35,8 @@ from app.client.recommendation_inputs import (
 from app.config import Settings, get_settings
 from app.db import SessionFactory, make_engine, make_session_factory
 from app.errors import install_error_handlers
-from app.outings.notifications import OutingNotificationWorker, OutingOutbox
-from app.outings.ranking import OutingRanker
-from app.outings.router import router as outing_router
-from app.outings.service import OutingService
 from app.recommendations.candidates import Composite, Friends, Nearby, NewPlaces, Quality, TasteMatch
 from app.recommendations.feed_posts import FeedPosts
-from app.recommendations.friends_reviews import FriendsReviews
 from app.recommendations.internal_router import router as recommendation_internal_router
 from app.recommendations.place_profiles import PlaceProfiles
 from app.recommendations.proactive import PLACE_MODERATION, POST_CREATED, ProactiveRecommendations, TopicDispatcher
@@ -114,8 +114,6 @@ def create_app(
         app.state.taste_service = taste
         store = RecommendationStore(sessions)
         profiles = PlaceProfiles(analysis, store)
-        app.state.place_catalog = catalog
-        app.state.friends_reviews = FriendsReviews(catalog, relationship_input)
         app.state.feed_posts = FeedPosts(catalog, relationship_input, taste, profiles, store)
         app.state.place_profiles = profiles
         app.state.training_service, active_model = compose_training(sessions)
@@ -129,9 +127,6 @@ def create_app(
             store,
             active_model.get,
             ai_budget_seconds=settings.ai_request_budget_seconds,
-        )
-        app.state.outing_service = OutingService(
-            sessions, relationship_input, OutingRanker(catalog, taste, profiles, store, active_model.get)
         )
         proactive_store = ProactiveStore(sessions)
         proactive = ProactiveRecommendations(
@@ -147,6 +142,7 @@ def create_app(
         app.state.proactive_service = proactive
         # Bước 3: Đăng ký dịch vụ, chạy worker và đóng client khi ứng dụng dừng.
         registration = await eureka.register(settings) if settings.eureka_enabled else None
+        directory.start(needs_user_service=relationships is None)
         stop = Event()
         workers = []
         if settings.kafka_enabled:
@@ -160,11 +156,10 @@ def create_app(
                 workers.append(asyncio.create_task(asyncio.to_thread(kafka.run, stop)))
             else:
                 log.info("Proactive recommendation Kafka worker disabled (PROACTIVE_RECOMMENDATIONS_ENABLED=false)")
-            outing_worker = OutingNotificationWorker(settings.kafka_bootstrap_servers, OutingOutbox(sessions))
-            workers.append(asyncio.create_task(asyncio.to_thread(outing_worker.run, stop)))
         try:
             yield
         finally:
+            await asyncio.to_thread(directory.stop)
             if workers:
                 stop.set()
                 await asyncio.gather(*workers)
@@ -177,7 +172,6 @@ def create_app(
     app = FastAPI(title="recommendation-service", lifespan=lifespan)
     install_error_handlers(app)
     app.include_router(taste_router)
-    app.include_router(outing_router)
     app.include_router(recommendation_router)
     app.include_router(recommendation_internal_router)
     app.include_router(review_assist_router)

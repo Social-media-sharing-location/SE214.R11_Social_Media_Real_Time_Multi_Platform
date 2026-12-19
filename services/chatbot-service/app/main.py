@@ -1,4 +1,9 @@
-"""Composition · app wiring · connect adapters, policies, agent and routes at startup."""
+"""Composition · app wiring.
+
+Bước 1: Open the HTTP and Redis clients and wire the agent.
+Bước 2: Register and warm downstream discovery.
+Bước 3: Stop discovery and release clients at shutdown.
+"""
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -14,7 +19,6 @@ from app.agent.loop import Agent
 from app.chat.router import chat_validation_error, router
 from app.clients.http import ServiceReader
 from app.clients.post_service import PostService
-from app.clients.recommendation_service import RecommendationService
 from app.config import Settings
 from app.llm.base import ChatModel
 from app.llm.decorators import CostTracking, Fallback, Retry
@@ -26,10 +30,9 @@ from app.safety.input_filters import DailyBudget, HistorySanitizer, MessageLengt
 from app.safety.output_filters import GroundedNumbers, PlaceLinks, PlaceMentions, ReviewAttribution, ScopeAndLeakGuard
 from app.tools.base import ToolRegistry
 from app.tools.compare_places import ComparePlaces
-from app.tools.friends_reviews import FriendsReviews
-from app.tools.my_recommendations import MyRecommendations
+from app.tools.my_location import MyLocation
+from app.tools.my_reviews import MyReviews
 from app.tools.place_details import PlaceDetails
-from app.tools.plan_itinerary import PlanItinerary
 from app.tools.search_places import SearchPlaces
 
 
@@ -37,9 +40,18 @@ def _model(settings: Settings, http: httpx.AsyncClient) -> ChatModel | None:
     gemini_key = settings.gemini_api_key.get_secret_value().strip()
     if not gemini_key:
         return None
-    model: ChatModel = Retry(GeminiChat(http, gemini_key, settings.gemini_chat_model))
+    primary = GeminiChat(http, gemini_key, settings.gemini_chat_model)
+    alternatives: list[ChatModel] = []
+    fallback = settings.gemini_fallback_model.strip()
+    if fallback and fallback != settings.gemini_chat_model:
+        alternatives.append(GeminiChat(http, gemini_key, fallback))
     if key := settings.openai_api_key.get_secret_value().strip():
-        model = Fallback(model, Retry(OpenAIChat(http, key, settings.openai_chat_model)))
+        alternatives.append(OpenAIChat(http, key, settings.openai_chat_model))
+    model: ChatModel = Retry(primary, retry_timeouts=not alternatives)
+    if alternatives:
+        # NFR-06: fail over on timeout within the turn deadline, without logging request content.
+        backups = [Retry(item, retry_timeouts=False) for item in alternatives]
+        model = Fallback(model, backups[0], *backups[1:], cooldown=300)
     return CostTracking(model, settings.chatbot_model_prices)
 
 
@@ -70,22 +82,14 @@ def create_app(
                 ServiceReader(downstream, partial(directory.resolve, "POST-SERVICE", settings.post_service_url)),
                 ServiceReader(downstream, partial(directory.resolve, "USER-SERVICE", settings.user_service_url)),
             )
-            recommendations = RecommendationService(
-                ServiceReader(
-                    downstream,
-                    partial(directory.resolve, "RECOMMENDATION-SERVICE", settings.recommendation_service_url),
-                    httpx.Timeout(settings.recommendation_read_timeout, connect=3),
-                )
-            )
             model = chat_model or _model(settings, providers)
-            details = PlaceDetails(post, recommendations)
+            details = PlaceDetails(post)
             tools = ToolRegistry(
                 SearchPlaces(post),
                 details,
-                MyRecommendations(recommendations),
-                FriendsReviews(recommendations),
+                MyReviews(post),
+                MyLocation(post),
                 ComparePlaces(details),
-                PlanItinerary(post, recommendations),
             )
             app.state.chat_inputs = Chain(
                 MessageLength(settings.chatbot_message_limit),
@@ -106,9 +110,16 @@ def create_app(
                 else None
             )
             registration = await eureka.register(settings) if settings.eureka_enabled else None
+            directory.start(
+                {
+                    "POST-SERVICE": settings.post_service_url,
+                    "USER-SERVICE": settings.user_service_url,
+                }
+            )
             try:
                 yield
             finally:
+                await directory.stop()
                 if registration is not None:
                     await registration.stop()
 

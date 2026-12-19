@@ -22,7 +22,8 @@ public enum NotificationType {
     CHAT_REQUEST_ACCEPTED,
     /** An Official Fanpage took over a Place where the recipient had published a REVIEW. */
     FANPAGE_TAKEOVER,
-    /** A new Place matches the recipient's taste based on public reviews (SE214-85). */
+    /** Group outings were removed. MongoDB still holds notifications with this value, so reading them needs it. */
     OUTING,
+    /** A new Place matches the recipient's taste based on public reviews (SE214-85). */
     PLACE_RECOMMENDATION
 }

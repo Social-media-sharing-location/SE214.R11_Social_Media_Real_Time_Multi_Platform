@@ -3,7 +3,7 @@
 import pytest
 
 from app.llm.fake import FakeChat
-from app.safety.guardrails import is_vietnamese
+from app.safety.language import is_vietnamese
 from app.tools.search_places import _area_key
 from tests.helpers import answer, final_text, tool, turn
 
@@ -11,19 +11,19 @@ from tests.helpers import answer, final_text, tool, turn
 @pytest.mark.parametrize(
     ("question", "label", "rating", "status"),
     [
-        ("Find me a quiet cafe in District 3 to study", "Places:", "4.6 stars, 24 reviews", "Finding recommendations"),
-        ("Gợi ý quán cà phê", "Địa điểm:", "4,6 sao, 24 lượt đánh giá", "Đang tìm gợi ý"),
-        ("Goi y quan ca phe", "Địa điểm:", "4,6 sao, 24 lượt đánh giá", "Đang tìm gợi ý"),
+        ("Find me a quiet cafe in District 3 to study", "Places:", "4.3 stars, 12 reviews", "Finding places"),
+        ("Gợi ý quán cà phê", "Địa điểm:", "4,3 sao, 12 lượt đánh giá", "Đang tìm quán"),
+        ("Goi y quan ca phe", "Địa điểm:", "4,3 sao, 12 lượt đánh giá", "Đang tìm quán"),
     ],
 )
 def test_server_text_follows_latest_question(app_client, question, label, rating, status):
-    recommendation = tool("my_recommendations", {})
-    model = FakeChat([recommendation, answer("OK."), recommendation, answer("99 sao.")])
+    search = tool("search_places", {})
+    model = FakeChat([search, answer("OK."), search, answer("99 sao.")])
     with app_client(model) as client:
         first = turn(client, question)
         second = turn(client, question)
     assert any(kind == "status" and payload["message"].startswith(status) for kind, payload in first)
-    assert f"{label} [Lá](/places/cafe-b)" in final_text(first)
+    assert f"{label} [Mây](/places/cafe-a)" in final_text(first)
     assert rating in final_text(second)
     assert "language of the latest user message" in model.requests[0][0][0].text
 
@@ -31,7 +31,7 @@ def test_server_text_follows_latest_question(app_client, question, label, rating
 @pytest.mark.parametrize(
     ("question", "expected"),
     [
-        ("Which places do my friends like?", "I don't have enough place data to confirm."),
+        ("Which places are open late?", "I don't have enough place data to confirm."),
         ("Gợi ý quán cà phê", "Mình chưa có dữ liệu địa điểm"),
         ("Goi y quan ca phe", "Mình chưa có dữ liệu địa điểm"),
     ],
@@ -64,11 +64,11 @@ def test_attribution_follows_question(app_client, question, expected):
 )
 def test_a_calculation_next_to_a_place_question_is_dropped(app_client, question, calculation):
     # The prompt already forbids it; the number filter is the second line when the model answers anyway.
-    model = FakeChat([tool("my_recommendations", {}), answer(f"{calculation}\n[Lá](/places/cafe-b) yên tĩnh.")])
+    model = FakeChat([tool("search_places", {}), answer(f"{calculation}\n[Mây](/places/cafe-a) yên tĩnh.")])
     with app_client(model) as client:
         text = final_text(turn(client, question))
     assert calculation not in text
-    assert "[Lá](/places/cafe-b)" in text
+    assert "[Mây](/places/cafe-a)" in text
 
 
 @pytest.mark.parametrize(
@@ -79,13 +79,13 @@ def test_a_calculation_next_to_a_place_question_is_dropped(app_client, question,
     ],
 )
 def test_no_match_does_not_append_unrelated_places(app_client, prose):
-    model = FakeChat([tool("my_recommendations", {}), answer(prose)])
+    model = FakeChat([tool("search_places", {}), answer(prose)])
     with app_client(model) as client:
         assert final_text(turn(client, "quán cà phê nào dưới 10k một ly")) == prose
 
 
 def test_numeric_fallback_does_not_turn_a_no_match_into_recommendations(app_client):
-    model = FakeChat([tool("my_recommendations", {}), answer("Mình chưa có thông tin về quán dưới 10.000 đồng.")])
+    model = FakeChat([tool("search_places", {}), answer("Mình chưa có thông tin về quán dưới 10.000 đồng.")])
     with app_client(model) as client:
         text = final_text(turn(client, "quán cà phê nào dưới 10k một ly"))
     assert text.startswith("Mình chưa có dữ liệu")

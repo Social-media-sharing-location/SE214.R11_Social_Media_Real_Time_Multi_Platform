@@ -16,7 +16,7 @@ async def run(browser):
     await poll(browser, 'location.pathname === "/" && document.querySelector(".nav-item") !== null', "signed in", timeout=30)
     await check(browser, 'document.querySelector(\'#navMenu a[href="/assistant"]\') !== null', "assistant link visible in primary nav (#231)")
     await navigate(browser, "/assistant", "#assistant-title")
-    await check(browser, f'document.querySelectorAll(\'{PAGE} ul button\').length === 4', "four starter prompts")
+    await check(browser, f'document.querySelectorAll(\'{PAGE} ul button\').length === 2', "two starter prompts")
 
     endpoint = "/api/chatbot/messages"
     control("/__test/fail-next", {"path": endpoint, "method": "POST", "status": 429})
@@ -57,4 +57,4 @@ async def run(browser):
     await navigate(browser, "/assistant", f"{PAGE} table")
     await check(browser, f'document.querySelector(\'{PAGE} table\').textContent.includes("Góc Sách")', "comparison restored from session history")
     await click(browser, f"{PAGE} header button")
-    await poll(browser, f'document.querySelectorAll(\'{PAGE} ul button\').length === 4 && !document.querySelector(\'{PAGE} ol\')', "new conversation clears history")
+    await poll(browser, f'document.querySelectorAll(\'{PAGE} ul button\').length === 2 && !document.querySelector(\'{PAGE} ol\')', "new conversation clears history")

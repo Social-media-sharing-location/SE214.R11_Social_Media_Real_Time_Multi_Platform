@@ -1,22 +1,22 @@
-"""Tools · search Command · resolve catalog areas before looking up matching places."""
+"""Tools · search Command · find catalog places by filters, optionally around the user.
+
+Bước 1: Ask for the position when the search needs it.
+Bước 2: Turn the arguments into catalog filters, resolving a named area.
+Bước 3: Search by distance or in catalog order.
+"""
 
 import re
-import unicodedata
 from typing import Any
 
 from pydantic import Field
 
-from app.clients.models import CategoryId, Identifier, Place, Rating
+from app.clients.models import Area, CategoryId, Identifier, Rating
 from app.clients.post_service import PostService
-from app.tools.base import Arguments, Command, PlaceFacts, ToolContext, ToolResult
-from app.tools.itinerary_route import Coordinates, haversine_km
-
-# Each nearby lookup ranks up to 300 filtered catalog rows with at most three catalog reads.
-_NEARBY_PAGES = 3
-_NEARBY_PAGE_SIZE = 100
-_DISTANCE_STEP_METERS = 50
-# Keep outside-radius suggestions local even when the catalog has no closer matches.
-_MAX_FALLBACK_DISTANCE_METERS = 30_000
+from app.facts import PlaceFacts
+from app.intents import mentions_surroundings, nearby_search_intent
+from app.safety.text import fold
+from app.tools.base import Arguments, Command, ToolContext, ToolResult
+from app.tools.nearby import nearby_places
 
 # Matches the separator in "quan-1". Skips the letters in "quan".
 _AREA_SEPARATOR = re.compile(r"[^a-z0-9]+")
@@ -27,17 +27,16 @@ _DISTRICT_SHORT = re.compile(r"^q ?([0-9]+)$")
 
 
 def _area_key(value: str) -> str:
-    folded = unicodedata.normalize("NFD", value.casefold().replace("đ", "d"))
-    words = _AREA_SEPARATOR.sub(" ", "".join(char for char in folded if not unicodedata.combining(char))).strip()
+    words = _AREA_SEPARATOR.sub(" ", fold(value)).strip()
     if match := _DISTRICT_SHORT.fullmatch(words):
         return match[1]
     return _AREA_PREFIX.sub("", words)
 
 
-async def resolve_area(post: PostService, caller: str, value: str) -> str | None:
+async def resolve_area(post: PostService, caller: str, value: str) -> Area | None:
     wanted = _area_key(value)
     matches = [
-        area.id for area in await post.areas(caller) if value.casefold() == area.id or wanted == _area_key(area.name)
+        area for area in await post.areas(caller) if value.casefold() == area.id or wanted == _area_key(area.name)
     ]
     return matches[0] if len(matches) == 1 else None
 
@@ -60,58 +59,60 @@ class SearchPlaces(Command[SearchArguments]):
         "For a quiet café or group study use categoryId=cafe and attributeIds=['quiet-space']; "
         "put the district in areaId and omit q unless searching for a name or address."
     )
-    status = "Đang tìm quán..."
+    status = ("Đang tìm quán...", "Finding places...")
+    guidance = (
+        "Tìm quán hoặc gợi ý chung thì gọi ngay, KHÔNG hỏi lại khu vực trước. Chỉ hỏi khu vực nếu không có kết quả. "
+        "Dùng nearMe=true khi tìm quanh người dùng, kể cả khi lịch sử nói chưa có quyền. Dùng areaId nếu có khu vực. "
+        'q chỉ là tên hoặc địa chỉ. Với quán yên tĩnh để học, dùng cafe và attributeIds=["quiet-space"]. '
+        "Với trung tâm mua sắm, dùng fashion-store, bỏ q nếu không có tên riêng, nói ứng dụng có cửa hàng thời trang "
+        "và chưa có trung tâm mua sắm. outsideRadius=true: nói kết quả ngoài bán kính. NO_PLACES_NEARBY: nói "
+        "chưa có dữ liệu quanh đây và hỏi khu vực. Dùng distanceMeters hoặc đổi sang km. "
+        "Ví dụ: Tìm quán gần vị trí của mình; Find a quiet café in Thủ Đức; Gợi ý chỗ nào chill chill."
+    )
+    intent = nearby_search_intent()
     arguments = SearchArguments
 
     def __init__(self, post: PostService) -> None:
         self._post = post
 
+    def prepare_arguments(self, raw: Any, question: str) -> Any:
+        # "tìm chỗ ăn gần mình" always searches around the user. A named area or venue keeps its own search.
+        unfiltered = isinstance(raw, dict) and not raw.get("areaId") and not raw.get("q")
+        if unfiltered and mentions_surroundings(fold(question)):
+            return {**raw, "nearMe": True}
+        return raw
+
     async def run(self, context: ToolContext, arguments: SearchArguments) -> ToolResult:
+        # Bước 1: a search around the user needs their position first.
         if arguments.near_me and context.location is None:
-            return ToolResult(error="LOCATION_UNAVAILABLE")
-        caller = context.caller
+            return ToolResult(error=context.missing_location_error)
+        # Bước 2: turn the arguments into catalog filters.
+        params = await self._filters(context.caller, arguments)
+        if params is None:
+            return ToolResult(error="UNKNOWN_OR_AMBIGUOUS_AREA")
+        # Bước 3: search by distance around the user, or in catalog order.
+        if arguments.near_me and context.location is not None:
+            rows, outside_radius = await nearby_places(
+                self._post, context.caller, params, context.location, radius_meters=arguments.radius_meters, limit=6
+            )
+            return ToolResult(
+                places=[PlaceFacts(**row.place.model_dump(), distance_meters=row.rounded_meters) for row in rows],
+                empty_reason=None if rows else "NO_PLACES_NEARBY",
+                outside_radius=outside_radius,
+            )
+        places = await self._post.search(context.caller, params)
+        return ToolResult(places=[PlaceFacts(**place.model_dump()) for place in places])
+
+    async def _filters(self, caller: str, arguments: SearchArguments) -> dict[str, Any] | None:
+        """The catalog query, or None when the named area matches no single catalog area."""
         params = arguments.model_dump(
             by_alias=True, exclude={"area_id", "attribute_ids", "near_me", "radius_meters"}, exclude_none=True
         )
         if arguments.area_id:
-            area_id = await resolve_area(self._post, caller, arguments.area_id)
-            if area_id is None:
-                return ToolResult(error="UNKNOWN_OR_AMBIGUOUS_AREA")
-            params["areaIds"] = area_id
+            area = await resolve_area(self._post, caller, arguments.area_id)
+            if area is None:
+                return None
+            params["areaIds"] = area.id
         if arguments.attribute_ids:
             params["attributeIds"] = ",".join(arguments.attribute_ids)
-        if arguments.near_me and context.location is not None:
-            return await self._nearby(caller, params, context.location, arguments.radius_meters)
-        return ToolResult(
-            places=[PlaceFacts(**place.model_dump()) for place in await self._post.search(caller, params)]
-        )
-
-    async def _nearby(self, caller: str, params: dict[str, Any], origin: Coordinates, radius_meters: int) -> ToolResult:
-        candidates: list[tuple[float, Place]] = []
-        for page in range(_NEARBY_PAGES):
-            rows = await self._post.catalog_search(caller, {**params, "page": page}, size=_NEARBY_PAGE_SIZE)
-            for row in rows:
-                point = row.location
-                if point is None or point.latitude is None or point.longitude is None:
-                    continue
-                if (place := row.visible_place()) is not None:
-                    distance = haversine_km(origin, (point.latitude, point.longitude)) * 1000
-                    candidates.append((distance, place))
-            if len(rows) < _NEARBY_PAGE_SIZE:
-                break
-
-        candidates.sort(key=lambda row: row[0])
-        inside = [row for row in candidates if row[0] <= radius_meters]
-        selected = inside or [row for row in candidates if row[0] <= _MAX_FALLBACK_DISTANCE_METERS]
-        if not selected:
-            return ToolResult(empty_reason="NO_PLACES_NEARBY")
-        return ToolResult(
-            places=[
-                PlaceFacts(
-                    **place.model_dump(),
-                    distance_meters=round(distance / _DISTANCE_STEP_METERS) * _DISTANCE_STEP_METERS,
-                )
-                for distance, place in selected[:6]
-            ],
-            outside_radius=not inside,
-        )
+        return params

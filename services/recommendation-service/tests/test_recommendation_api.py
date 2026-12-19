@@ -162,40 +162,6 @@ def _script(harness, review, attribute, vector):
     )
 
 
-def test_internal_aspect_summary_counts_only_current_public_analysis(harness):
-    praise = _review("public-praise", "Rất yên tĩnh")
-    complaint = _review("public-complaint", "Không yên tĩnh")
-    private = _review("friends-review", "Yên tĩnh lắm", visibility="FRIENDS")
-    for review in (praise, complaint, private):
-        _script(harness, review, "quiet", (1, 0))
-    harness.extractor.script(
-        complaint.content,
-        json.dumps(
-            {
-                "aspects": [
-                    {
-                        "aspect": "yên tĩnh",
-                        "attributeId": "quiet",
-                        "sentiment": -0.9,
-                        "evidence": complaint.content,
-                    }
-                ]
-            }
-        ),
-    )
-    harness.places.rows = [_place("study-spot", praise, complaint, private)]
-    _get(harness.client)
-    assert set(harness.extractor.received_contents) == {praise.content, complaint.content, private.content}
-    calls = harness.extractor.calls
-
-    url = "/internal/recommendations/places/study-spot/aspects"
-    assert harness.client.get(url).status_code == 401
-    reply = harness.client.get(url, headers={"X-User-Id": "cold"})
-    assert reply.status_code == 200
-    assert reply.json()["data"] == {"aspects": [{"label": "yên tĩnh", "praiseCount": 1, "complaintCount": 1}]}
-    assert harness.extractor.calls == calls
-
-
 @pytest.fixture
 def proactive(harness, monkeypatch):
     app = harness.client.app

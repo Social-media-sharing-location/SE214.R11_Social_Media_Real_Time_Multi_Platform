@@ -3,10 +3,11 @@
 import pytest
 
 from app.clients.models import Review
+from app.facts import PlaceFacts
 from app.safety.attribution import redact_attribution, review_attribution
 from app.safety.links import clean_label, clean_links
 from app.safety.numbers import verify_numbers
-from app.tools.base import PlaceFacts, ToolResult
+from app.tools.base import ToolResult
 
 
 def test_clean_links_finishes_unwrapping_nested_markdown_and_keeps_allowed_links():
