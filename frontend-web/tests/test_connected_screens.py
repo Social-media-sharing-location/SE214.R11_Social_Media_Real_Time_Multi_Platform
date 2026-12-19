@@ -116,6 +116,7 @@ async def user_safe_errors(browser):
         await submit(browser, '[data-form="profile-edit"]')
         await expect_single_safe_error(browser, f"profile save 500 ({lang})", service)
     await switch_locale(browser, "vi")
+    await navigate(browser, "/", '[data-testid="spatial-map-rail"]')
 
 
 async def run(browser):
@@ -172,7 +173,7 @@ async def run(browser):
     await input_text(browser, '[name="name"]', "Thiên Sơn đã cập nhật")
     control("/__test/fail-next", {"path": "/api/users/me", "method": "PUT", "message": "Profile save failed"})
     await submit(browser, '[data-form="profile-edit"]')
-    await check(browser, "document.querySelector('[data-form=\"profile-edit\"] [role=\"alert\"]')?.textContent.includes('Profile save failed')", "profile API failure is visible")
+    await check(browser, "document.querySelector('[data-form=\"profile-edit\"] [role=\"alert\"]')?.textContent.includes('tạm gián đoạn') && !document.body.textContent.includes('Profile save failed')", "profile API failure is visible without the raw server text")
     await check(browser, "document.querySelector('[name=\"name\"]').value === 'Thiên Sơn đã cập nhật'", "profile draft survives failed save")
     assert next(p for p in control("/__test/state")["profiles"] if p["id"] == "user-1")["fullName"] == "Thiên Sơn"
     await submit(browser, '[data-form="profile-edit"]')

@@ -5,7 +5,7 @@ import os
 import urllib.request
 
 from test_next import BASE_URL, click, input_text, poll, escape
-from connected_ui_helpers import expect_single_safe_error, offline, switch_locale
+from connected_ui_helpers import expect_single_safe_error, offline, settle_toasts, switch_locale
 
 FIXTURE = os.environ.get("FIXTURE_URL", "http://127.0.0.1:3399")
 
@@ -215,6 +215,7 @@ async def run(browser):
     await poll(browser, "document.querySelector('.comment-input').value === ''", "retry sends the second English comment")
     await escape(browser)
     await switch_locale(browser, "vi")
+    await poll(browser, "document.documentElement.lang === 'vi' && document.querySelector('#postpost-1 [data-testid=post-react]')", "feed is back in Vietnamese", 30)
 
     before = int(await browser.evaluate("document.querySelector('#postpost-1 [data-testid=post-react]').dataset.likes"))
     await click(browser, "#postpost-1 [data-testid=post-react]")
@@ -248,6 +249,7 @@ async def run(browser):
     await menu(browser, "post-2", "Edit Post")
     edit_selector = '[data-testid="edit-post-textarea"], [aria-label="Chỉnh sửa nội dung bài viết"], [aria-label="Edit post text"]'
     await input_text(browser, edit_selector, "Fixture edited post")
+    await settle_toasts(browser)
     fail("/api/posts/post-2", "PUT")
     await click(browser, '[data-testid="save-post-edit"]')
     await poll(browser, "document.querySelector('[role=dialog] [role=alert]')", "edit error is visible")
@@ -256,6 +258,7 @@ async def run(browser):
     await click(browser, '[data-testid="save-post-edit"]')
     await poll(browser, "!document.querySelector('[role=dialog]') && document.querySelector('#postpost-2 [data-post-text]').textContent === 'Fixture edited post'", "edit succeeds after retry")
     await menu(browser, "post-2", "Delete Post")
+    await settle_toasts(browser)
     fail("/api/posts/post-2", "DELETE")
     await click(browser, '[data-testid="delete-post-confirm"]')
     await expect_single_safe_error(browser, "delete post 500 (vi)", "tạm gián đoạn")

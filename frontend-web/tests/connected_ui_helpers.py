@@ -107,6 +107,11 @@ async def visible_errors(browser):
         .map(el => el.textContent.trim())""")
 
 
+async def settle_toasts(browser):
+    """Let an earlier success toast expire so it is not counted as part of the next error."""
+    await poll(browser, "!document.querySelector('.toast')", "earlier toast has expired", timeout=15)
+
+
 async def expect_single_safe_error(browser, label, pattern, timeout=8):
     """Wait for one error to show, then assert it is the only one, in the right language, with no forbidden words."""
     await poll(browser, f"""[...document.querySelectorAll('[role=alert], .toast')].some(el =>
