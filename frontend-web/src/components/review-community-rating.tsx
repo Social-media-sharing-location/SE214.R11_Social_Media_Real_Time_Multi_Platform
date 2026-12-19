@@ -75,7 +75,12 @@ export function ReviewCommunityRating({
   const normalizedFanpageId = actingFanpageId?.trim() || null;
   const summaryKey = `${reviewId}:${normalizedFanpageId ?? ""}`;
 
-  const [summaryState, setSummaryState] = useState<{ key: string; summary: ReviewRatingSummary } | null>(null);
+  const [summaryState, setSummaryState] = useState<{
+    key: string;
+    status: "loading" | "ready" | "error";
+    summary: ReviewRatingSummary | null;
+  } | null>(null);
+  const [summaryRetrySeq, setSummaryRetrySeq] = useState(0);
   const [uiState, setUiState] = useState<{
     key: string;
     submitting: boolean;
@@ -86,7 +91,15 @@ export function ReviewCommunityRating({
   // Draft score chosen in the confirm dialog; nothing is sent until the user confirms.
   const [dialog, setDialog] = useState<{ key: string; score: number } | null>(null);
 
-  const summary = summaryState?.key === summaryKey ? summaryState.summary : null;
+  const needsSummaryFetch = Boolean(reviewId && typeof api?.request === "function");
+  const currentSummaryState = summaryState?.key === summaryKey ? summaryState : null;
+  const summary = currentSummaryState?.summary ?? null;
+  const summaryStatus: "loading" | "ready" | "error" = !needsSummaryFetch
+    ? "ready"
+    : currentSummaryState?.status ?? "loading";
+  const summaryLoading = summaryStatus === "loading";
+  const summaryFailed = summaryStatus === "error";
+  const canConfirm = summaryStatus === "ready";
   const submitting = uiState.key === summaryKey ? uiState.submitting : false;
   const error = uiState.key === summaryKey ? uiState.error : "";
   const savedNotice = uiState.key === summaryKey ? uiState.savedNotice : "";
@@ -113,6 +126,11 @@ export function ReviewCommunityRating({
     const query = normalizedFanpageId
       ? `?actingFanpageId=${encodeURIComponent(normalizedFanpageId)}`
       : "";
+    setSummaryState(prev => ({
+      key: targetKey,
+      status: "loading",
+      summary: prev?.key === targetKey ? prev.summary : null,
+    }));
     void api
       .request<unknown>(`/api/reviews/${encodeURIComponent(reviewId)}/rating-summary${query}`, {
         anonymous: !authenticated && !normalizedFanpageId,
@@ -121,8 +139,14 @@ export function ReviewCommunityRating({
         if (!active || seq !== fetchSeqRef.current) return;
         const parsed = parseReviewRatingSummary(raw);
         if (parsed) {
-          setSummaryState({ key: targetKey, summary: parsed });
+          setSummaryState({ key: targetKey, status: "ready", summary: parsed });
           onSummaryChangeRef.current?.(parsed);
+        } else {
+          setSummaryState(prev => ({
+            key: targetKey,
+            status: "error",
+            summary: prev?.key === targetKey ? prev.summary : null,
+          }));
         }
       })
       .catch(cause => {
@@ -130,12 +154,20 @@ export function ReviewCommunityRating({
         if (cause instanceof SessionChangedError) return;
         const status = cause instanceof ApiError ? cause.status : 0;
         // Degrade silently when endpoint is unmounted, unauthenticated, or unreadable.
-        if (status === 404 || status === 401 || status === 501) return;
+        if (status === 404 || status === 401 || status === 501) {
+          setSummaryState({ key: targetKey, status: "ready", summary: null });
+          return;
+        }
+        setSummaryState(prev => ({
+          key: targetKey,
+          status: "error",
+          summary: prev?.key === targetKey ? prev.summary : null,
+        }));
       });
     return () => {
       active = false;
     };
-  }, [reviewId, authenticated, normalizedFanpageId, summaryKey, refreshRevision]);
+  }, [reviewId, authenticated, normalizedFanpageId, summaryKey, refreshRevision, summaryRetrySeq]);
 
   const effectiveAuthorScore = summary?.authorScore ?? (typeof authorScore === "number" ? authorScore : null);
   const effectiveReviewScore = summary?.reviewScore ?? effectiveAuthorScore;
@@ -166,8 +198,18 @@ export function ReviewCommunityRating({
     setUiState(prev => (prev.key === summaryKey ? { ...prev, error: "" } : prev));
   }
 
+  function retrySummary() {
+    if (!needsSummaryFetch || summaryLoading || submitting) return;
+    setSummaryState(prev => ({
+      key: summaryKey,
+      status: "loading",
+      summary: prev?.key === summaryKey ? prev.summary : null,
+    }));
+    setSummaryRetrySeq(prev => prev + 1);
+  }
+
   function confirmRate() {
-    if (draftScore === null || submitting || submitLockRef.current === summaryKey) return;
+    if (draftScore === null || submitting || !canConfirm || submitLockRef.current === summaryKey) return;
     if (draftScore === myScore) {
       setDialog(null);
       return;
@@ -176,7 +218,7 @@ export function ReviewCommunityRating({
   }
 
   async function handleRate(score: number) {
-    if (!interactive || submitting || submitLockRef.current === summaryKey) return;
+    if (!interactive || submitting || !canConfirm || submitLockRef.current === summaryKey) return;
     const targetReviewId = reviewId;
     const targetKey = summaryKey;
     submitLockRef.current = targetKey;
@@ -201,7 +243,7 @@ export function ReviewCommunityRating({
         pendingKeyRef.current = null;
       }
       if (latestKeyRef.current !== targetKey) return;
-      setSummaryState({ key: targetKey, summary: next });
+      setSummaryState({ key: targetKey, status: "ready", summary: next });
       setUiState({ key: targetKey, submitting: false, error: "", savedNotice: t("rating.savedToast") });
       setDialog(prev => (prev?.key === targetKey ? null : prev));
       onSummaryChangeRef.current?.(next);
@@ -418,12 +460,34 @@ export function ReviewCommunityRating({
             <p className="m-0 text-sm font-semibold" data-testid="rating-confirm-selected">
               {draftScore !== null ? t("rating.confirmSelected", { score: draftScore }) : ""}
             </p>
-            {myScore !== null && (
+            {dialogOpen && summaryLoading && (
+              <p className="m-0 text-xs text-[var(--text-sub)]" role="status" data-testid="rating-confirm-loading">
+                {t("rating.confirmChecking")}
+              </p>
+            )}
+            {dialogOpen && summaryFailed && (
+              <div className="flex flex-wrap items-center justify-between gap-2" data-testid="rating-confirm-summary-error">
+                <p className="m-0 text-xs font-medium text-[var(--danger)]" role="alert">
+                  {t("rating.summaryLoadError")}
+                </p>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={submitting}
+                  onClick={retrySummary}
+                  data-testid="rating-confirm-retry-summary"
+                >
+                  {t("rating.summaryRetry")}
+                </Button>
+              </div>
+            )}
+            {canConfirm && myScore !== null && (
               <p className="m-0 text-xs text-[var(--text-sub)]" data-testid="rating-confirm-previous">
                 {t("rating.confirmPrevious", { score: myScore })}
               </p>
             )}
-            {draftScore !== null && draftScore === myScore && (
+            {canConfirm && draftScore !== null && draftScore === myScore && (
               <p className="m-0 text-xs text-[var(--text-sub)]">{t("rating.confirmUnchanged")}</p>
             )}
             {error && (
@@ -436,7 +500,7 @@ export function ReviewCommunityRating({
             <Button type="button" variant="outline" disabled={submitting} onClick={closeConfirm} data-testid="rating-confirm-cancel">
               {t("rating.confirmCancel")}
             </Button>
-            <Button type="button" disabled={submitting} onClick={confirmRate} data-testid="rating-confirm-submit">
+            <Button type="button" disabled={submitting || !canConfirm} onClick={confirmRate} data-testid="rating-confirm-submit">
               {submitting ? t("rating.confirmSubmitting") : t("rating.confirmSubmit")}
             </Button>
           </DialogFooter>
