@@ -611,7 +611,31 @@ function PostCardImpl({
   const commentInputRef = useRef<HTMLInputElement>(null);
   const commentDeleteTrigger = useRef<HTMLButtonElement>(null);
   const replyTarget = post.comments.find((item) => item.id === replyTo);
-  const [commentSort, setCommentSort] = useState<"relevant" | "newest" | "all">("relevant");
+  const [commentSort, setCommentSort] = useState<"newest" | "oldest">("newest");
+  // Per-branch paging state. "root" is the top-level list; other keys are comment ids (replies are loaded only when opened).
+  type CommentBranch = { open: boolean; loading: boolean; error: boolean; loaded: boolean; next: number; last: boolean };
+  const [branches, setBranches] = useState<Record<string, CommentBranch>>({});
+  const branchesRef = useRef<Record<string, CommentBranch>>({});
+  const sendingRef = useRef(false);
+  const [failedSend, setFailedSend] = useState<{ text: string; editId: string | null; parentId?: string } | null>(null);
+  function updateBranch(key: string, patch: Partial<CommentBranch>) {
+    const base: CommentBranch = { open: false, loading: false, error: false, loaded: false, next: 0, last: false };
+    const next = { ...branchesRef.current, [key]: { ...base, ...branchesRef.current[key], ...patch } };
+    branchesRef.current = next;
+    setBranches(next);
+  }
+  async function loadBranch(key: string, parentId?: string) {
+    const current = branchesRef.current[key];
+    if (current?.loading) return;
+    const page = current?.next ?? 0;
+    updateBranch(key, { open: true, loading: true, error: false });
+    try {
+      const result = await loadComments(post.id, { parentId, page });
+      updateBranch(key, { loading: false, loaded: true, next: (result?.page ?? page) + 1, last: result?.last ?? true });
+    } catch (cause) {
+      updateBranch(key, { loading: false, error: (cause as Error)?.name !== "SessionChangedError" });
+    }
+  }
   const [shareOpen, setShareOpen] = useState(false);
   const [shareRecipients, setShareRecipients] = useState<string[]>([]);
   const [picker, setPicker] = useState(false),
@@ -670,22 +694,44 @@ function PostCardImpl({
     }
   }
 
+  async function sendComment(submission: { text: string; editId: string | null; parentId?: string }) {
+    // The ref blocks a second submission in the same tick, before React re-renders the disabled state.
+    if (sendingRef.current) return;
+    sendingRef.current = true;
+    try {
+      const { text, editId, parentId } = submission;
+      const ok = await runAction(
+        "comment",
+        () => (editId ? editComment(post.id, editId, text) : addComment(post.id, text, parentId)),
+        "interact",
+      );
+      if (!ok) {
+        setFailedSend(submission);
+        return;
+      }
+      setFailedSend(null);
+      setComment("");
+      if (editId) {
+        setEditingComment(null);
+      } else {
+        setReplyTo(null);
+        if (parentId) {
+          updateBranch(parentId, { open: true });
+          if (!branchesRef.current[parentId]?.loaded) void loadBranch(parentId, parentId);
+        }
+      }
+      commentInputRef.current?.focus();
+    } finally {
+      sendingRef.current = false;
+    }
+  }
+
   async function submitComment(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!canComment) return;
     const text = comment.trim();
     if (!text || (replyTo && !replyTarget)) return;
-    if (editingComment) {
-      if (!(await runAction("comment", () => editComment(post.id, editingComment, text), "interact"))) return;
-      setEditingComment(null);
-      setComment("");
-      commentInputRef.current?.focus();
-      return;
-    }
-    if (!(await runAction("comment", () => addComment(post.id, text, replyTarget?.id), "interact"))) return;
-    setComment("");
-    setReplyTo(null);
-    commentInputRef.current?.focus();
+    await sendComment({ text, editId: editingComment, parentId: editingComment ? undefined : replyTarget?.id });
   }
 
   async function submitShare(event: FormEvent<HTMLFormElement>) {
@@ -723,15 +769,67 @@ function PostCardImpl({
       .map((commentItem, index) => ({ comment: commentItem, index }))
       .filter(({ comment: item }) => !item.parentId)
       .sort(({ comment: a, index: aIndex }, { comment: b, index: bIndex }) => {
-        if (commentSort === "all") return aIndex - bIndex;
         const newestFirst = Date.parse(b.createdAt) - Date.parse(a.createdAt);
-        if (commentSort === "newest") return newestFirst || aIndex - bIndex;
-        return (nextReplies.get(b.id)?.length || 0) - (nextReplies.get(a.id)?.length || 0) || newestFirst || aIndex - bIndex;
+        return (commentSort === "oldest" ? -newestFirst : newestFirst) || aIndex - bIndex;
       });
     return { replies: nextReplies, orderedComments: ordered };
   }, [dialogOpen, dialogKind, post.comments, commentSort]);
 
   const commentActionBusy = isBusy("comment") || isBusy("delete-comment");
+
+  function renderReplies(item: PostComment, children: PostComment[] | undefined, depth: number) {
+    const branch = branches[item.id];
+    if (!branch?.open) {
+      return (
+        <Button
+          type="button"
+          variant="ghost"
+          className="comment-reply-btn"
+          data-testid="comment-show-replies"
+          aria-expanded={false}
+          onClick={() => {
+            if (branch?.loaded) updateBranch(item.id, { open: true });
+            else void loadBranch(item.id, item.id);
+          }}
+        >
+          {t("comments.showReplies")}
+        </Button>
+      );
+    }
+    return (
+      <div className={`comment-replies${depth >= 2 ? " comment-replies-flat" : ""}`} data-testid="comment-replies">
+        {children?.map((child) => renderComment(child, depth + 1))}
+        {branch.loading && (
+          <p className="m-0 text-xs" role="status" style={{ color: "var(--text-sub)" }}>{t("comments.repliesLoading")}</p>
+        )}
+        {branch.error && !branch.loading && (
+          <div role="alert" className="flex flex-wrap items-center gap-1 text-xs" data-testid="comment-replies-error">
+            <span>{t("comments.repliesFailed")}</span>
+            <Button type="button" variant="ghost" className="comment-reply-btn" onClick={() => void loadBranch(item.id, item.id)}>
+              {t("shell.retry")}
+            </Button>
+          </div>
+        )}
+        {branch.loaded && !branch.loading && !branch.error && !children?.length && (
+          <p className="m-0 text-xs" style={{ color: "var(--text-sub)" }}>{t("comments.noReplies")}</p>
+        )}
+        {branch.loaded && !branch.last && !branch.loading && !branch.error && (
+          <Button type="button" variant="ghost" className="comment-reply-btn" data-testid="comment-more-replies" onClick={() => void loadBranch(item.id, item.id)}>
+            {t("comments.moreReplies")}
+          </Button>
+        )}
+        <Button
+          type="button"
+          variant="ghost"
+          className="comment-reply-btn"
+          aria-expanded={true}
+          onClick={() => updateBranch(item.id, { open: false })}
+        >
+          {t("comments.hideReplies")}
+        </Button>
+      </div>
+    );
+  }
 
   function renderComment(item: PostComment, depth = 0) {
     const children = replies.get(item.id);
@@ -888,11 +986,7 @@ function PostCardImpl({
             </div>
           )}
         </div>
-        {children && (
-          <div className={`comment-replies${depth >= 2 ? " comment-replies-flat" : ""}`}>
-            {children.map((child) => renderComment(child, depth + 1))}
-          </div>
-        )}
+        {renderReplies(item, children, depth)}
       </article>
     );
   }
@@ -1440,7 +1534,9 @@ function PostCardImpl({
             aria-label={t("post.comment")}
             onClick={() => {
               openDialog("comments");
-              void runAction("load-comments", () => loadComments(post.id));
+              // Reopening restarts paging from page 0; comments already loaded stay in the list (merged by id).
+              updateBranch("root", { loaded: false, error: false, next: 0, last: false });
+              void loadBranch("root");
             }}
           >
             <MessageCircle className="action-svg shrink-0" size={15} />
@@ -1650,8 +1746,8 @@ function PostCardImpl({
           {actionError && (
             <div role="alert">
               <p>{actionError}</p>
-              {dialogKind === "comments" && (
-                <Button disabled={isBusy("load-comments")} onClick={() => void runAction("load-comments", () => loadComments(post.id))}>
+              {dialogKind === "comments" && failedSend && failedSend.editId === editingComment && failedSend.parentId === (editingComment ? undefined : replyTarget?.id) && (
+                <Button disabled={commentActionBusy} onClick={() => void sendComment(failedSend)}>
                   {t("shell.retry")}
                 </Button>
               )}
@@ -1660,7 +1756,7 @@ function PostCardImpl({
 
           {dialogKind === "comments" ? (
             <>
-              {isBusy("load-comments") && (
+              {branches.root?.loading && (
                 <div role="status" className="space-y-2 py-2" aria-busy="true">
                   <p className="m-0 text-xs" style={{ color: "var(--text-sub)" }}>
                     {t("comments.loading")}
@@ -1680,25 +1776,38 @@ function PostCardImpl({
                   aria-label={t("comments.sortLabel")}
                   value={commentSort}
                   onChange={(event) =>
-                    setCommentSort(event.target.value as "relevant" | "newest" | "all")
+                    setCommentSort(event.target.value as "newest" | "oldest")
                   }
                 >
-                  <option value="relevant">{locale === "en" ? "Most relevant" : "Liên quan nhất"}</option>
                   <option value="newest">{t("comments.sortNewest")}</option>
-                  <option value="all">{locale === "en" ? "All comments" : "Tất cả bình luận"}</option>
+                  <option value="oldest">{t("comments.sortOldest")}</option>
                 </select>
               </label>
+              {branches.root && !branches.root.last && (
+                <p className="m-0 text-xs" style={{ color: "var(--text-sub)" }}>{t("comments.sortPartial")}</p>
+              )}
               <div
                 className="comments-list flex flex-col gap-2.5"
                 data-testid="comment-list"
                 style={{ overflowY: "auto", flex: "1 1 auto", minHeight: 0 }}
               >
-                {!isBusy("load-comments") && orderedComments.length === 0 && (
+                {branches.root?.loaded && !branches.root.error && !branches.root.loading && orderedComments.length === 0 && (
                   <p className="comment-empty text-sm" style={{ color: "var(--text-sub)" }}>
                     {t("comments.empty")}
                   </p>
                 )}
                 {orderedComments.map(({ comment: item }) => renderComment(item))}
+                {branches.root?.error && !branches.root.loading && (
+                  <div role="alert" className="flex flex-wrap items-center gap-2 text-sm" data-testid="comment-list-error">
+                    <span>{t("comments.loadFailed")}</span>
+                    <Button type="button" onClick={() => void loadBranch("root")}>{t("shell.retry")}</Button>
+                  </div>
+                )}
+                {branches.root?.loaded && !branches.root.last && !branches.root.loading && !branches.root.error && (
+                  <Button type="button" variant="ghost" data-testid="comment-load-more" onClick={() => void loadBranch("root")}>
+                    {t("comments.loadMore")}
+                  </Button>
+                )}
               </div>
               {canComment ? (
                 <>
@@ -1758,7 +1867,10 @@ function PostCardImpl({
                       maxLength={2000}
                       value={comment}
                       disabled={commentActionBusy}
-                      onChange={(event) => setComment(event.target.value)}
+                      onChange={(event) => {
+                        setComment(event.target.value);
+                        setFailedSend(null);
+                      }}
                     />
                     <Button
                       className="comment-send-btn"

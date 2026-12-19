@@ -1993,6 +1993,9 @@ test('PR #248 Blocker #5: addComment and deleteComment track top-level commentCo
   await tick();
   assert.equal(h.render().posts.find(p => p.id === 'post-top')?.commentCount, 3, 'top-level comment increments commentCount by 1');
 
+  // Replies load on demand (#269); the reply must be loaded before the user can delete it
+  await h.render().loadComments('post-top', { parentId: 'top-1' });
+  await tick();
   // Deleting a reply must NOT decrement commentCount
   await h.render().deleteComment('post-top', 'rep-2');
   await tick();
@@ -2089,4 +2092,42 @@ test('C-12 / C-13 / C-15: receiveReadReceipt ignores id-less messages, updatePro
   const postsAfter = h.render().posts;
   assert.equal(postsAfter.find(p => p.id === 'post-fp-1')?.author, 'Fanpage', 'BR-17: Fanpage post keeps Fanpage author after manager rename');
   assert.equal(postsAfter.find(p => p.id === 'post-own-1')?.author, 'Renamed Self', 'personal post reflects renamed author');
+});
+
+test('#269 loadComments loads one page, merges by id, keeps the server commentCount and survives a failed branch', async () => {
+  const h = harness();
+  const requests = [];
+  let failReplies = false;
+  const top = n => ({ id: `t-${n}`, authorId: 'self', content: `Top ${n}`, createdAt: `2026-12-18T01:0${n}:00Z` });
+  h.setRequest((path, options, previous) => {
+    if (path === '/api/posts/post-pg') return { id: 'post-pg', authorId: 'self', content: 'x', privacy: 'PUBLIC', commentCount: 30, reactionCount: 0, createdAt: '2026-12-18T00:00:00Z' };
+    if (path.startsWith('/api/reactions/me')) return undefined;
+    if (path.startsWith('/api/comments')) {
+      requests.push(path);
+      if (path.includes('/replies')) {
+        if (failReplies) throw new Error('replies down');
+        return { content: [{ id: 'r-1', authorId: 'self', content: 'R', parentCommentId: 't-1', createdAt: '2026-12-18T02:00:00Z' }], last: true };
+      }
+      return path.includes('page=0') ? { content: [top(1), top(2)], last: false } : { content: [top(2), top(3)], last: true };
+    }
+    return previous(path, options);
+  });
+  await h.render().loadPost('post-pg');
+  await tick();
+  const first = await h.render().loadComments('post-pg');
+  await tick();
+  assert.equal(first.last, false);
+  assert.equal(requests.length, 1, 'one request per page, no reply fan-out');
+  assert.equal(h.render().posts.find(p => p.id === 'post-pg').commentCount, 30, 'partial list does not overwrite the server count');
+  await h.render().loadComments('post-pg', { page: 1 });
+  await tick();
+  assert.equal(h.render().posts.find(p => p.id === 'post-pg').comments.map(c => c.id).join(), 't-1,t-2,t-3', 'deduplicated by id');
+  failReplies = true;
+  await assert.rejects(h.render().loadComments('post-pg', { parentId: 't-1' }));
+  assert.equal(h.render().posts.find(p => p.id === 'post-pg').comments.length, 3, 'failed branch keeps loaded comments');
+  failReplies = false;
+  await h.render().loadComments('post-pg', { parentId: 't-1' });
+  await tick();
+  assert.equal(h.render().posts.find(p => p.id === 'post-pg').comments.length, 4);
+  assert.equal(h.render().posts.find(p => p.id === 'post-pg').commentCount, 30);
 });

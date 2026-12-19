@@ -108,6 +108,7 @@ function mergeHydratedPost(existing: Post | undefined, incoming: Post, fromFeed:
 // A permission-filtered page can be empty while later pages still have items, so an empty page only
 // ends the walk when the server sends no paging metadata. The cap guards against a server that never says last.
 const MAX_PAGES = 200;
+const COMMENT_PAGE_SIZE = 20;
 async function pages<T extends { id: string }>(path: string): Promise<T[]> {
   const result: T[] = [];
   for (let page = 0; page < MAX_PAGES; page++) {
@@ -331,16 +332,19 @@ function useSocialState() {
     }
     return reconciled;
   }, [hydrateSavedIds, updateSaved]);
-  const loadComments = useCallback((postId: string) => perform(async () => {
-    const all = await pages<CommentDto>(`/api/comments?${query({ targetType: "POST", targetId: postId })}`);
-    let level = [...all];
-    while (level.length) {
-      const replies = (await Promise.all(level.map(comment => pages<CommentDto>(`/api/comments/${encodeURIComponent(comment.id)}/replies`)))).flat(), seen = new Set(all.map(comment => comment.id));
-      level = replies.filter(comment => !seen.has(comment.id)); all.push(...level);
-    }
-    const profiles = await ensureProfiles(all.map(comment => comment.authorId)), comments = all.map(comment => toComment(comment, profiles));
-    const topLevelCount = comments.filter(comment => !comment.parentId).length;
-    setPosts(current => current.map(post => post.id === postId ? { ...post, comments, commentCount: topLevelCount } : post));
+  // Loads ONE page: top-level comments (newest first) or the replies of `parentId` (oldest first).
+  // Merges by id into post.comments and never touches post.commentCount (the server owns it, a partial list must not overwrite it).
+  const loadComments = useCallback((postId: string, options?: { parentId?: string; page?: number }) => perform(async () => {
+    const version = api.getVersion(), page = options?.page ?? 0, parentId = options?.parentId;
+    const path = parentId ? `/api/comments/${encodeURIComponent(parentId)}/replies?` : `/api/comments?${query({ targetType: "POST", targetId: postId })}&`;
+    const data = await api.request<PageDto<CommentDto>>(`${path}page=${page}&size=${COMMENT_PAGE_SIZE}`);
+    const items = Array.isArray(data?.content) ? data.content : [];
+    const profiles = await ensureProfiles(items.map(comment => comment.authorId));
+    if (version !== api.getVersion()) throw new SessionChangedError();
+    const incoming = items.map(comment => toComment(comment, profiles));
+    setPosts(current => current.map(post => post.id === postId ? { ...post, comments: unique([...post.comments, ...incoming]) } : post));
+    const last = data?.last ?? (data?.totalPages !== undefined ? page + 1 >= data.totalPages : items.length < COMMENT_PAGE_SIZE);
+    return { page, last };
   }), [perform, ensureProfiles]);
   const loadPost = useCallback(async (id: string): Promise<Post | null> => {
     try {

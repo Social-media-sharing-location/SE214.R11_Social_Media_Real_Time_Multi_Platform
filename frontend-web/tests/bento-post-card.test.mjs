@@ -10,7 +10,7 @@ import * as placeContract from '../src/lib/place-contract.ts';
 import * as postContract from '../src/lib/place-post-contract.ts';
 import * as savedContract from '../src/lib/saved-contract.ts';
 
-function renderPostCard({ post, locale = 'vi', openComments = false, placesById = {}, inFeed = false, people }) {
+function renderPostCard({ post, locale = 'vi', openComments = false, placesById = {}, inFeed = false, people, socialOverrides = {} }) {
   const slots = [], effects = [];
   let cursor = 0, nodes = [];
   let focusedPlace = null;
@@ -36,6 +36,7 @@ function renderPostCard({ post, locale = 'vi', openComments = false, placesById 
     reportPost: async () => {}, addComment: async () => {}, loadComments: async () => {},
     upgradePostVisibility: async () => {},
   };
+  Object.assign(social, socialOverrides);
   const exports = {}, jsx = (type, props) => ({ type, props });
   const fallback = new Proxy({}, { get: (_target, name) => String(name) });
   runInNewContext(ts.transpileModule(readFileSync(new URL('../src/components/post-card.tsx', import.meta.url), 'utf8'),
@@ -75,6 +76,7 @@ function renderPostCard({ post, locale = 'vi', openComments = false, placesById 
       : name.includes('place-contract') ? placeContract
       : name.includes('place-post-contract') ? postContract
       : name.includes('saved-contract') ? savedContract
+      : name.includes('social-relationship-contract') ? { mapRelationshipError: () => 'Gửi thất bại' }
       : fallback,
   });
   function flatten(tree) { return Array.isArray(tree) ? tree.flatMap(flatten) : tree && typeof tree === 'object' ? [tree, ...flatten(tree.props?.children)] : []; }
@@ -90,7 +92,7 @@ function renderPostCard({ post, locale = 'vi', openComments = false, placesById 
     btn?.props?.onClick?.();
     render();
   }
-  return { nodes, getFocusedPlace: () => focusedPlace };
+  return { nodes, render, getFocusedPlace: () => focusedPlace };
 }
 
 const sampleReview = {
@@ -273,4 +275,105 @@ test('A-11 / C-13 / B-02: PostCard caps gallery at 4 tiles with +N badge, render
   // B-02: before opening any dialog, Report title must not render
   const titleNode = galleryCard.nodes.find(n => n.type === 'dialog-title');
   assert.notEqual(titleNode?.props?.children, 'Báo cáo bài viết');
+});
+
+// Issue #269: comments load on demand and Retry resends a failed submission.
+const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+const byId = (nodes, id) => nodes.filter(n => n.props?.['data-testid'] === id);
+const button = (nodes, label) => nodes.find(n => n.type === 'ui:Button' && n.props?.children === label);
+const sampleComments = { ...sampleShare, own: false, comments: [{ id: 'c1', author: 'An', text: 'Top', createdAt: '2026-12-01T00:00:00Z' }] };
+
+test('#269 a failed first page shows an error with Retry, never "no comments", and Retry reloads page 0', async () => {
+  const calls = [];
+  let fail = true;
+  const view = renderPostCard({ post: { ...sampleShare, own: false, comments: [] }, openComments: true, socialOverrides: {
+    loadComments: async (...args) => { calls.push(args); if (fail) throw new Error('boom'); return { page: 0, last: true }; },
+  } });
+  await tick();
+  let nodes = view.render();
+  assert.equal(byId(nodes, 'comment-list-error').length, 1);
+  assert.equal(nodes.some(n => n.props?.className?.includes?.('comment-empty')), false);
+  fail = false;
+  button(nodes, 'Thử lại').props.onClick();
+  await tick();
+  nodes = view.render();
+  assert.equal(byId(nodes, 'comment-list-error').length, 0);
+  assert.equal(nodes.some(n => n.props?.className?.includes?.('comment-empty')), true);
+  assert.deepEqual(calls.map(c => c[1].page), [0, 0]);
+});
+
+test('#269 load more asks for the next page; replies load only when a branch is opened and an empty branch says so', async () => {
+  const calls = [];
+  const view = renderPostCard({ post: sampleComments, openComments: true, socialOverrides: {
+    loadComments: async (...args) => { calls.push(args); return { page: args[1].page ?? 0, last: !!args[1].parentId }; },
+  } });
+  await tick();
+  let nodes = view.render();
+  assert.equal(calls.length, 1, 'opening the dialog loads only the top-level page');
+  button(nodes, 'Xem thêm bình luận').props.onClick();
+  await tick();
+  assert.deepEqual(calls.map(c => [c[1].parentId, c[1].page]), [[undefined, 0], [undefined, 1]]);
+  nodes = view.render();
+  byId(nodes, 'comment-show-replies')[0].props.onClick();
+  await tick();
+  nodes = view.render();
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1)[1])), { parentId: 'c1', page: 0 });
+  assert.ok(nodes.some(n => n.props?.children === 'Chưa có phản hồi nào.'));
+});
+
+test('#269 a failing branch keeps loaded comments and retries only that branch', async () => {
+  const calls = [];
+  let failReplies = true;
+  const view = renderPostCard({ post: sampleComments, openComments: true, socialOverrides: {
+    loadComments: async (...args) => {
+      calls.push(args);
+      if (args[1].parentId && failReplies) throw new Error('boom');
+      return { page: 0, last: true };
+    },
+  } });
+  await tick();
+  let nodes = view.render();
+  byId(nodes, 'comment-show-replies')[0].props.onClick();
+  await tick();
+  nodes = view.render();
+  assert.equal(byId(nodes, 'comment-replies-error').length, 1);
+  assert.equal(byId(nodes, 'comment-item').length, 1, 'loaded comment stays visible');
+  assert.equal(byId(nodes, 'comment-list-error').length, 0);
+  failReplies = false;
+  button(nodes, 'Thử lại').props.onClick();
+  await tick();
+  nodes = view.render();
+  assert.equal(byId(nodes, 'comment-replies-error').length, 0);
+  assert.deepEqual(calls.map(c => c[1].parentId), [undefined, 'c1', 'c1']);
+});
+
+test('#269 a failed send keeps the draft and reply target; Retry resends the same submission once, even on double submit', async () => {
+  const sent = [];
+  let fail = true;
+  const view = renderPostCard({ post: sampleComments, openComments: true, socialOverrides: {
+    loadComments: async () => ({ page: 0, last: true }),
+    addComment: async (...args) => { sent.push(args); await tick(); if (fail) throw new Error('boom'); },
+  } });
+  await tick();
+  let nodes = view.render();
+  const reply = nodes.find(n => n.type === 'ui:Button' && n.props?.['aria-label'] === 'Trả lời An');
+  reply.props.onClick();
+  nodes = view.render();
+  nodes.find(n => n.type === 'ui:Input').props.onChange({ target: { value: ' xin chào ' } });
+  nodes = view.render();
+  const submit = () => nodes.find(n => n.props?.className === 'comment-input-wrap').props.onSubmit({ preventDefault() {} });
+  const first = submit(); submit();
+  await first;
+  assert.equal(sent.length, 1, 'second submit in the same tick is ignored');
+  nodes = view.render();
+  assert.equal(nodes.find(n => n.type === 'ui:Input').props.value, ' xin chào ', 'draft kept');
+  assert.ok(nodes.some(n => n.props?.children === 'Đang trả lời An'), 'reply target kept');
+  fail = false;
+  button(nodes, 'Thử lại').props.onClick();
+  await tick(); await tick();
+  assert.equal(sent.length, 2);
+  assert.deepEqual(sent[1], [sampleComments.id, 'xin chào', 'c1']);
+  nodes = view.render();
+  assert.equal(nodes.find(n => n.type === 'ui:Input').props.value, '');
+  assert.equal(button(nodes, 'Thử lại'), undefined, 'no Retry once the send succeeded');
 });

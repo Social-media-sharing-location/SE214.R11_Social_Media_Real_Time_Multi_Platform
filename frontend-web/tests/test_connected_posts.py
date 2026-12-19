@@ -62,6 +62,40 @@ async def run(browser):
     assert await browser.evaluate("!document.querySelector('[data-comment-author=\"Bạn Kiểm Thử\"] [data-action=delete-comment]')"), "post owner cannot delete another author's comment"
     await escape(browser)
 
+    # #269: comments load page by page and replies only when a branch is opened.
+    token = other_session["accessToken"]
+    first = control("/api/comments", {"targetType": "POST", "targetId": "post-2", "content": "Seeded parent"}, token)
+    parent_id = (first.get("data") or first)["id"]
+    control("/api/comments", {"targetType": "POST", "targetId": "post-2", "content": "Seeded reply", "parentCommentId": parent_id}, token)
+    for index in range(24):
+        control("/api/comments", {"targetType": "POST", "targetId": "post-2", "content": f"Seeded bulk {index}"}, token)
+    await click(browser, '#postpost-2 [data-testid="post-comment-trigger"]')
+    await poll(browser, "document.querySelectorAll('[data-testid=comment-list] > [data-testid=comment-item]').length >= 20 && !!document.querySelector('[data-testid=comment-load-more]')", "first page of top-level comments with a load-more control")
+    state = control("/__test/state")
+    assert not any("/replies" in item["path"] for item in state["requests"][-60:]), "opening the dialog must not fetch replies"
+    await click(browser, '[data-testid=comment-load-more]')
+    await poll(browser, "document.querySelectorAll('[data-testid=comment-list] > [data-testid=comment-item]').length === 26", "load more shows the remaining comments")
+    control("/__test/fail-next", {"path": f"/api/comments/{parent_id}/replies", "method": "GET", "status": 500, "message": "Fixture: replies failed"})
+    await click(browser, f'[data-comment-id="{parent_id}"] [data-testid=comment-show-replies]')
+    await poll(browser, f"document.querySelector('[data-comment-id=\"{parent_id}\"] [data-testid=comment-replies-error]')", "branch error is shown")
+    assert await browser.evaluate("document.querySelectorAll('[data-testid=comment-list] > [data-testid=comment-item]').length === 26 && !document.querySelector('[data-testid=comment-list-error]') && !document.querySelector('.comment-empty')"), "a failed branch keeps loaded comments"
+    await click(browser, f'[data-comment-id="{parent_id}"] [data-testid=comment-replies-error] button')
+    await poll(browser, f"[...document.querySelectorAll('[data-comment-id=\"{parent_id}\"] .comment-text')].some(el => el.textContent === 'Seeded reply')", "branch retry loads the reply")
+    shots = os.environ.get("COMMENT_SCREENSHOT_DIR")
+    if shots:
+        from pathlib import Path
+        from connected_ui_helpers import set_theme
+        Path(shots).mkdir(parents=True, exist_ok=True)
+        for width, height, mobile in ((1440, 900, False), (390, 844, True)):
+            await browser.send("Emulation.setDeviceMetricsOverride", {"width": width, "height": height, "deviceScaleFactor": 1, "mobile": mobile})
+            for theme in ("light", "dark"):
+                await set_theme(browser, theme)
+                await browser.capture(Path(shots) / f"comments-{theme}-{width}.png")
+        await set_theme(browser, "light")
+        await browser.send("Emulation.setDeviceMetricsOverride", {"width": 1440, "height": 900, "deviceScaleFactor": 1, "mobile": False})
+    await escape(browser)
+    print("PASS comments paged, replies on demand, branch retry", flush=True)
+
     control("/__test/seed-place", {"place": {
         "id": "place-1", "name": "Cà phê Góc Sân", "primaryCategoryId": "cafe", "secondaryCategoryIds": [],
         "businessStatus": "ACTIVE", "recordStatus": "ACTIVE",
@@ -115,8 +149,10 @@ async def run(browser):
     await click(browser, ".comment-send-btn")
     await poll(browser, "document.querySelector('[role=dialog] [role=alert]')", "comment error is visible")
     assert await browser.evaluate("document.querySelector('.comment-input').value === 'Fixture comment draft'")
-    await click(browser, ".comment-send-btn")
-    await poll(browser, "document.querySelector('.comment-input').value === '' && [...document.querySelectorAll('.comment-text')].some(el => el.textContent === 'Fixture comment draft')", "retry posts comment")
+    await click(browser, "[role=dialog] [role=alert] button")
+    await poll(browser, "document.querySelector('.comment-input').value === '' && [...document.querySelectorAll('.comment-text')].some(el => el.textContent === 'Fixture comment draft')", "Retry button resends the failed comment")
+    state = control("/__test/state")
+    assert len([i for i in state["requests"] if i["method"] == "POST" and i["path"] == "/api/comments" and i["body"]["content"] == "Fixture comment draft" and i["status"] == 201]) == 1, "retry commits exactly once"
     await input_text(browser, ".comment-input", "Committed comment despite refresh failure")
     fail("/api/comments", "GET")
     await click(browser, ".comment-send-btn")
