@@ -112,51 +112,78 @@ const COMMENT_PAGE_SIZE = 20;
 function reconcileCommentPage(
   existing: Post["comments"],
   incoming: Post["comments"],
-  options: { parentId?: string; page: number; last: boolean },
+  options: { parentId?: string; page: number; last: boolean; total?: number; preserveId?: string },
 ): Post["comments"] {
-  const { parentId, page, last } = options;
+  const { parentId, page, last, total, preserveId } = options;
   if (page > 0) return unique([...existing, ...incoming]);
   const incomingIds = new Set(incoming.map(comment => comment.id));
-  if (!parentId) {
-    const removedTopIds = new Set(
-      existing.filter(comment => !comment.parentId && !incomingIds.has(comment.id)).map(comment => comment.id),
-    );
-    let keptReplies = existing.filter(comment => Boolean(comment.parentId));
-    if (last && removedTopIds.size > 0) {
-      const removedIds = new Set(removedTopIds);
-      let expanded = true;
-      while (expanded) {
-        expanded = false;
-        for (const comment of keptReplies) {
-          if (comment.parentId && removedIds.has(comment.parentId) && !removedIds.has(comment.id)) {
-            removedIds.add(comment.id);
-            expanded = true;
-          }
-        }
-      }
-      keptReplies = keptReplies.filter(comment => !removedIds.has(comment.id));
-    }
-    return unique([...incoming, ...keptReplies]);
-  }
-  const removedDirectIds = new Set(
-    existing
-      .filter(comment => comment.parentId === parentId && !incomingIds.has(comment.id))
-      .map(comment => comment.id),
-  );
-  const removedIds = new Set(last ? removedDirectIds : []);
-  if (removedIds.size > 0) {
+  const fullScope = last || (!parentId && total === 0);
+
+  const pruneDescendants = (source: Post["comments"], seedIds: Set<string>): Set<string> => {
+    const removedIds = new Set(seedIds);
     let expanded = true;
     while (expanded) {
       expanded = false;
-      for (const comment of existing) {
+      for (const comment of source) {
         if (comment.parentId && removedIds.has(comment.parentId) && !removedIds.has(comment.id)) {
           removedIds.add(comment.id);
           expanded = true;
         }
       }
     }
+    return removedIds;
+  };
+
+  if (!parentId) {
+    // Top-level comments are newest-first (DESC).
+    if (fullScope) {
+      const removedTopIds = new Set(
+        existing
+          .filter(comment => !comment.parentId && !incomingIds.has(comment.id) && comment.id !== preserveId)
+          .map(comment => comment.id),
+      );
+      const removedIds = removedTopIds.size > 0 ? pruneDescendants(existing, removedTopIds) : removedTopIds;
+      const kept = existing.filter(
+        comment => (Boolean(comment.parentId) || comment.id === preserveId) && !removedIds.has(comment.id),
+      );
+      return unique([...kept, ...incoming]);
+    }
+    const incomingTimes = incoming.map(comment => Date.parse(comment.createdAt)).filter(Number.isFinite);
+    const oldestIncoming = incomingTimes.length ? Math.min(...incomingTimes) : null;
+    const kept = existing.filter(comment => {
+      if (comment.parentId) return true;
+      if (incomingIds.has(comment.id) || comment.id === preserveId) return true;
+      if (oldestIncoming === null) return true;
+      const t = Date.parse(comment.createdAt);
+      // Keep items from later pages (older than or equal to page 0's oldest item); drop newer items missing from page 0.
+      return !Number.isFinite(t) || t <= oldestIncoming;
+    });
+    return unique([...kept, ...incoming]);
   }
-  const kept = existing.filter(comment => comment.parentId !== parentId && !removedIds.has(comment.id));
+
+  // Replies are oldest-first (ASC).
+  if (last) {
+    const removedDirectIds = new Set(
+      existing
+        .filter(comment => comment.parentId === parentId && !incomingIds.has(comment.id) && comment.id !== preserveId)
+        .map(comment => comment.id),
+    );
+    const removedIds = removedDirectIds.size > 0 ? pruneDescendants(existing, removedDirectIds) : removedDirectIds;
+    const kept = existing.filter(
+      comment => (comment.parentId !== parentId || comment.id === preserveId) && !removedIds.has(comment.id),
+    );
+    return unique([...kept, ...incoming]);
+  }
+  const incomingTimes = incoming.map(comment => Date.parse(comment.createdAt)).filter(Number.isFinite);
+  const newestIncoming = incomingTimes.length ? Math.max(...incomingTimes) : null;
+  const kept = existing.filter(comment => {
+    if (comment.parentId !== parentId) return true;
+    if (incomingIds.has(comment.id) || comment.id === preserveId) return true;
+    if (newestIncoming === null) return true;
+    const t = Date.parse(comment.createdAt);
+    // Keep replies from later pages (newer than or equal to page 0's newest item), e.g. reply #21 just posted.
+    return !Number.isFinite(t) || t >= newestIncoming;
+  });
   return unique([...kept, ...incoming]);
 }
 async function pages<T extends { id: string }>(path: string): Promise<T[]> {
@@ -385,7 +412,7 @@ function useSocialState() {
   // Loads ONE page: top-level comments (newest first) or the replies of `parentId` (oldest first).
   // Reconciles the loaded scope on page 0 (including empty responses) while keeping other branches and partial pages intact.
   // `silent` (feed preview) skips the failure toast and `size` shrinks the page; the caller owns error handling.
-  const loadComments = useCallback((postId: string, options?: { parentId?: string; page?: number; silent?: boolean; size?: number }) => {
+  const loadComments = useCallback((postId: string, options?: { parentId?: string; page?: number; silent?: boolean; size?: number; preserveId?: string }) => {
     const run = async () => {
     const version = api.getVersion(), page = options?.page ?? 0, parentId = options?.parentId, size = options?.size ?? COMMENT_PAGE_SIZE;
     const path = parentId ? `/api/comments/${encodeURIComponent(parentId)}/replies?` : `/api/comments?${query({ targetType: "POST", targetId: postId })}&`;
@@ -399,7 +426,7 @@ function useSocialState() {
     const total = !parentId && typeof data?.totalElements === "number" ? data.totalElements : undefined;
     setPosts(current => current.map(post => post.id === postId ? {
       ...post,
-      comments: reconcileCommentPage(post.comments, incoming, { parentId, page, last }),
+      comments: reconcileCommentPage(post.comments, incoming, { parentId, page, last, total, preserveId: options?.preserveId }),
       ...(total !== undefined ? { commentCount: total } : {}),
     } : post));
     return { page, last };
@@ -1294,7 +1321,7 @@ function useSocialState() {
       };
     }));
     // The POST is confirmed. A failed synchronization must not invite a duplicate POST.
-    void loadComments(postId, parentId ? { parentId } : undefined).catch(failure => {
+    void loadComments(postId, parentId ? { parentId, preserveId: comment.id } : { preserveId: comment.id }).catch(failure => {
       if (!(failure instanceof SessionChangedError)) {
         writeToast(localeRef.current === "en" ? "Comment saved. Could not refresh the list right now." : "Đã lưu bình luận. Chưa tải lại được danh sách ngay lúc này.");
       }
