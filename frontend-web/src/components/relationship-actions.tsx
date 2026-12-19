@@ -1,6 +1,7 @@
 "use client";
 import Link from "next/link";
 import { useRef, useState } from "react";
+import { SessionChangedError } from "@/lib/api-client";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -37,6 +38,85 @@ function safeLocaleOf(social: unknown): Locale {
     return resolveLocaleTools(social as { locale?: unknown; setLocale?: (next: Locale) => void }).locale;
   }
   return DEFAULT_LOCALE;
+}
+
+/** Unfriend confirmation for the friends list; same copy and data-action as the profile dialog. */
+export function UnfriendConfirmDialog({ person, open, trigger, onClose }: {
+  person: Person;
+  open: boolean;
+  trigger: HTMLElement | null;
+  onClose: () => void;
+}) {
+  const social = useSocial();
+  const locale = safeLocaleOf(social);
+  const isEn = locale === "en";
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState("");
+  const busy = useRef(false);
+
+  function close() {
+    setError("");
+    onClose();
+  }
+
+  async function confirm() {
+    if (busy.current) return;
+    busy.current = true;
+    setPending(true);
+    setError("");
+    try {
+      await social.removeFriend(person.id, true);
+      onClose();
+    } catch (cause) {
+      if (cause instanceof SessionChangedError) onClose();
+      else setError(mapRelationshipError(cause, "friend", locale));
+    } finally {
+      busy.current = false;
+      setPending(false);
+    }
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={(next) => { if (!next && !busy.current) close(); }}>
+      <DialogContent
+        className="platform-dialog"
+        data-testid="friends-unfriend-dialog"
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          const target = trigger?.isConnected
+            ? trigger
+            : document.querySelector<HTMLElement>("[data-search]");
+          target?.focus();
+        }}
+      >
+        <DialogHeader className="dialog-heading">
+          <DialogTitle>
+            {isEn ? `Unfriend ${person.name}?` : `Hủy kết bạn với ${person.name}?`}
+          </DialogTitle>
+        </DialogHeader>
+        <DialogDescription>
+          {isEn
+            ? "Friends-only posts from this person will no longer appear on their profile once confirmed. You can still send a friend request again later."
+            : "Bài viết ở chế độ Bạn bè của người này sẽ không còn hiển thị trên trang cá nhân sau khi xác nhận. Bạn vẫn gửi lại lời mời kết bạn được sau đó."}
+        </DialogDescription>
+        {error && <p className="relationship-error" role="alert">{error}</p>}
+        <div className="dialog-actions">
+          <Button type="button" className="secondary-btn h-auto" disabled={pending} onClick={close}>
+            {isEn ? "Cancel" : "Giữ nguyên"}
+          </Button>
+          <Button
+            type="button"
+            className="danger-btn h-auto"
+            data-action="confirm-unfriend"
+            disabled={pending}
+            onClick={() => void confirm()}
+          >
+            {isEn ? "Unfriend" : "Hủy kết bạn"}
+          </Button>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
 }
 
 export function RelationshipActions({ person }: { person: Person }) {
