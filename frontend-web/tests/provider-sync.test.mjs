@@ -16,6 +16,7 @@ import * as savedContract from '../src/lib/saved-contract.ts';
 import * as socialContract from '../src/lib/social-relationship-contract.ts';
 import * as notificationLink from '../src/lib/notification-link.ts';
 import * as uiError from '../src/lib/ui-error.ts';
+import * as loadState from '../src/lib/load-state.ts';
 import { ApiError, SessionChangedError } from '../src/lib/api-client.ts';
 
 // Execute the actual hook with controlled HTTP/socket scheduling. Only expose
@@ -62,7 +63,7 @@ function harness(options = {}) {
     + '\nexport { useSocialState };';
   const exports = {};
   runInNewContext(ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText, {
-    exports, require: name => name === 'react' ? hooks : name.includes('api-client') ? { api, ApiError, SessionChangedError } : name.includes('adapters') ? adapters : name.includes('chat-request-contract') ? chatRequestContract : name.includes('chat-request-api') ? chatRequestApi : name.includes('fanpage-contract') ? fanpageContract : name.includes('i18n') ? i18n : name.includes('route') ? route : name.includes('place-contract') ? placeContract : name.includes('place-post-contract') ? postContract : name.includes('profile-contract') ? profileContract : name.includes('saved-contract') ? savedContract : name.includes('social-relationship-contract') ? socialContract : name.includes('realtime') ? { StompConnection: Socket } : name.includes('notification-link') ? notificationLink : name.includes('ui-error') ? uiError : {},
+    exports, require: name => name === 'react' ? hooks : name.includes('api-client') ? { api, ApiError, SessionChangedError } : name.includes('adapters') ? adapters : name.includes('chat-request-contract') ? chatRequestContract : name.includes('chat-request-api') ? chatRequestApi : name.includes('fanpage-contract') ? fanpageContract : name.includes('i18n') ? i18n : name.includes('route') ? route : name.includes('place-contract') ? placeContract : name.includes('place-post-contract') ? postContract : name.includes('profile-contract') ? profileContract : name.includes('saved-contract') ? savedContract : name.includes('social-relationship-contract') ? socialContract : name.includes('realtime') ? { StompConnection: Socket } : name.includes('notification-link') ? notificationLink : name.includes('ui-error') ? uiError : name.includes('load-state') ? loadState : {},
     window: { location: { pathname: options.pathname ?? '/messages/friend', origin: 'http://localhost' } }, process: { env: {} }, URL, URLSearchParams,
     setTimeout: (...args) => { const timer = setTimeout(...args); timer.unref(); return timer; }, clearTimeout,
     setInterval: (fn, ms) => { intervals.push({ fn, ms }); return intervals.length; }, clearInterval, FormData, Blob, File,
@@ -2390,4 +2391,247 @@ test('#274 a delayed preview cannot roll back a confirmed comment and its refres
   await preview;
   assert.equal(post().commentCount, 2);
   assert.deepEqual(Array.from(post().comments, c => c.id).sort(), ['new', 'old']);
+});
+
+test('#270: loadConversations keeps conversations ready when active thread history GET fails 500', async () => {
+  const h = harness({ pathname: '/messages/friend' });
+  h.setRequest((path, options, previous) => {
+    if (path === '/api/chat/conversations') {
+      return [{ id: 'chat', type: 'PRIVATE', participantIds: ['self', 'friend'], lastMessagePreview: 'Chào bạn' }];
+    }
+    if (path.includes('/chat/messages')) {
+      throw new ApiError('history down', 500);
+    }
+    return previous(path, options);
+  });
+  await h.render().__test.loadConversations();
+  await tick();
+  const state = h.render();
+  assert.equal(state.regionStatus('conversations'), 'ready', 'conversation list stays ready when GET /conversations returned 200');
+  assert.equal(state.regionStatus('chat:friend'), 'error', 'active thread history is marked failed independently');
+  assert.ok(state.conversations.friend, 'conversation metadata is still populated in the list');
+});
+
+test('#270: retryRegion("requests") reloads only friend requests and never touches friends load state or endpoint', async () => {
+  const h = harness();
+  let failFriends = false;
+  let failRequests = true;
+  const calledPaths = [];
+  h.setRequest((path, options, previous) => {
+    calledPaths.push(path);
+    if (path.startsWith('/api/users/me/friends')) {
+      if (failFriends) throw new ApiError('friends down', 500);
+      return { content: [{ id: 'friend-1', fullName: 'Bạn Một' }], totalElements: 1, totalPages: 1, last: true };
+    }
+    if (path.startsWith('/api/users/me/friend-requests')) {
+      if (failRequests) throw new ApiError('requests down', 500);
+      return { content: [], totalElements: 0, totalPages: 0, last: true };
+    }
+    const stub = collectionStub(path);
+    if (stub !== undefined) return stub;
+    if (path.startsWith('/api/feed/me')) return [];
+    if (path.startsWith('/api/notifications/me')) return { content: [], totalElements: 0, totalPages: 0, last: true };
+    return previous(path, options);
+  });
+
+  await h.render().__test.refreshData();
+  await tick();
+  assert.equal(h.render().regionStatus('friends'), 'ready');
+  assert.equal(h.render().regionStatus('requests'), 'error');
+
+  // Now friends endpoint starts failing while requests recovers; retrying requests must NOT call /friends or flip friends to error
+  failFriends = true;
+  failRequests = false;
+  calledPaths.length = 0;
+  await h.render().retryRegion('requests');
+  await tick();
+  const after = h.render();
+  assert.equal(calledPaths.some(p => p.startsWith('/api/users/me/friends')), false, 'retrying requests must not call friends API');
+  assert.equal(calledPaths.some(p => p.startsWith('/api/users/me/friend-requests')), true, 'retrying requests calls friend-requests API');
+  assert.equal(after.regionStatus('requests'), 'ready', 'requests recovers cleanly to empty ready state');
+  assert.equal(after.regionStatus('friends'), 'ready', 'friends stays ready and untouched');
+});
+
+test('#270: background loadConversations does not clear a failed openConversation history error before Retry', async () => {
+  const h = harness({ pathname: '/messages/friend' });
+  let failOpen = true;
+  h.setRequest((path, options, previous) => {
+    if (path === '/api/chat/conversations' && options?.method === 'POST') {
+      if (failOpen) throw new ApiError('open failed', 500);
+      return { id: 'chat', type: 'PRIVATE', participantIds: ['self', 'friend'] };
+    }
+    if (path === '/api/chat/conversations') {
+      return [{ id: 'chat', type: 'PRIVATE', participantIds: ['self', 'friend'], lastMessagePreview: 'Hi' }];
+    }
+    if (path.includes('/chat/messages')) {
+      return { content: [message('m-1', { content: 'Hi' })], last: true };
+    }
+    if (path.endsWith('/read')) return null;
+    return previous(path, options);
+  });
+
+  await assert.rejects(h.render().openConversation('friend'));
+  await tick();
+  assert.equal(h.render().regionStatus('chat:friend'), 'error');
+
+  // Background conversation-list refresh succeeds, but openConversation's error remains retryable until Retry runs
+  await h.render().__test.loadConversations();
+  await tick();
+  assert.equal(h.render().regionStatus('conversations'), 'ready');
+  assert.equal(h.render().regionStatus('chat:friend'), 'error');
+
+  failOpen = false;
+  await h.render().openConversation('friend');
+  await tick();
+  assert.equal(h.render().regionStatus('chat:friend'), 'ready');
+});
+
+test('#270: retrying conversations reconciles an empty server list while preserving threads updated in-flight, and POST /read failure preserves unread count', async () => {
+  const h = harness({ pathname: '/messages/friend' });
+  let mode = 'loaded';
+  let failRead = true;
+  h.setRequest((path, options, previous) => {
+    if (path === '/api/chat/conversations') {
+      if (mode === 'fail') throw new ApiError('conversations down', 500);
+      if (mode === 'empty') return [];
+      return [{ id: 'chat', type: 'PRIVATE', participantIds: ['self', 'friend'], unreadCount: 2, lastMessagePreview: 'Hi' }];
+    }
+    if (path.includes('/chat/messages')) {
+      return { content: [message('m-1', { senderId: 'friend', content: 'Hi' })], last: true };
+    }
+    if (path.endsWith('/read')) {
+      if (failRead) throw new ApiError('read ack failed', 500);
+      return null;
+    }
+    return previous(path, options);
+  });
+
+  // 1. Initial load: GET /messages succeeds while POST /read fails -> history renders and unread stays 2
+  await h.render().__test.loadConversations();
+  await tick();
+  assert.equal(h.render().regionStatus('conversations'), 'ready');
+  assert.equal(h.render().conversations.friend.messages.length, 1);
+  assert.equal(h.render().conversations.friend.unread, 2, 'unread stays 2 when POST /read fails');
+
+  // 2. Next refresh fails 500 -> keeps previously loaded conversation
+  mode = 'fail';
+  await assert.rejects(h.render().__test.loadConversations());
+  await tick();
+  assert.equal(h.render().regionStatus('conversations'), 'error');
+  assert.ok(h.render().conversations.friend, 'failed refresh preserves prior conversation');
+
+  // 3. Retry succeeds with empty list [] -> ready AND old conversation is cleared
+  mode = 'empty';
+  await h.render().retryRegion('conversations');
+  await tick();
+  assert.equal(h.render().regionStatus('conversations'), 'ready');
+  assert.deepEqual(Object.keys(h.render().conversations), [], 'empty recovery clears stale conversations');
+
+  // 4. When POST /read succeeds, unread becomes 0
+  mode = 'loaded';
+  failRead = false;
+  await h.render().retryRegion('conversations');
+  await tick();
+  assert.equal(h.render().conversations.friend.unread, 0, 'confirmed POST /read clears unread');
+});
+
+test('#270: stale conversation list response cannot wipe or fail a newer retry result', async () => {
+  const h = harness({ pathname: '/messages' });
+  let releaseFirst;
+  let callIndex = 0;
+  h.setRequest((path, options, previous) => {
+    if (path === '/api/chat/conversations' && !options?.method) {
+      callIndex += 1;
+      if (callIndex === 1) {
+        return new Promise(resolve => { releaseFirst = resolve; });
+      }
+      return [{ id: 'chat', type: 'PRIVATE', participantIds: ['self', 'friend'], lastMessagePreview: 'Recovered' }];
+    }
+    return previous(path, options);
+  });
+
+  const staleLoad = h.render().__test.loadConversations();
+  await tick();
+  await h.render().retryRegion('conversations');
+  await tick();
+  assert.ok(h.render().conversations.friend, 'newer retry populated the conversation');
+  assert.equal(h.render().regionStatus('conversations'), 'ready');
+
+  // Stale request A resolves late with [] -> must be ignored
+  releaseFirst([]);
+  await staleLoad;
+  await tick();
+  assert.ok(h.render().conversations.friend, 'stale empty response must not wipe newer recovered conversation');
+  assert.equal(h.render().regionStatus('conversations'), 'ready');
+});
+
+test('#270: background history GET recovery (500 -> 200) clears background chat error while keeping openConversation errors separate', async () => {
+  const h = harness({ pathname: '/messages/friend' });
+  let failHistory = true;
+  h.setRequest((path, options, previous) => {
+    if (path === '/api/chat/conversations' && !options?.method) {
+      return [{ id: 'chat', type: 'PRIVATE', participantIds: ['self', 'friend'], lastMessagePreview: 'Hi' }];
+    }
+    if (path.includes('/conversations/chat/messages')) {
+      if (failHistory) throw new ApiError('history down', 500);
+      return { content: [message('m-1', { senderId: 'friend', content: 'Recovered msg' })], last: true };
+    }
+    if (path.endsWith('/read')) return null;
+    return previous(path, options);
+  });
+
+  await h.render().__test.loadConversations();
+  await tick();
+  assert.equal(h.render().regionStatus('conversations'), 'ready');
+  assert.equal(h.render().regionStatus('chat:friend'), 'error');
+
+  failHistory = false;
+  await h.render().__test.loadConversations();
+  await tick();
+  assert.equal(h.render().regionStatus('conversations'), 'ready');
+  assert.equal(h.render().regionStatus('chat:friend'), 'ready', 'background GET 200 clears prior background GET 500 error');
+  assert.equal(h.render().conversations.friend.messages.length, 1);
+  assert.equal(h.render().conversations.friend.messages[0].text, 'Recovered msg');
+});
+
+test('#270: loadFanpageInbox isolates single-thread history 500 without failing the whole Fanpage list', async () => {
+  const h = harness({ pathname: '/messages?fanpage=fp-1' });
+  const convOk = 'dm-page:fp-1:cust-1';
+  const convBad = 'dm-page:fp-1:cust-2';
+  let failBadHistory = true;
+  h.setRequest((path, options, previous) => {
+    if (path === '/api/chat/requests?box=outgoing&fanpageId=fp-1') return [];
+    if (path === '/api/chat/conversations?fanpageId=fp-1') {
+      return [
+        { id: convOk, type: 'PRIVATE', fanpageId: 'fp-1', participantIds: ['fp-1', 'cust-1'], lastMessagePreview: 'OK preview' },
+        { id: convBad, type: 'PRIVATE', fanpageId: 'fp-1', participantIds: ['fp-1', 'cust-2'], lastMessagePreview: 'Bad preview' },
+      ];
+    }
+    if (path.includes(encodeURIComponent(convOk)) && path.includes('/messages')) {
+      return { content: [message('m-ok', { conversationId: convOk, senderId: 'cust-1', content: 'Hello from cust 1' })], last: true };
+    }
+    if (path.includes(encodeURIComponent(convBad)) && path.includes('/messages')) {
+      if (failBadHistory) throw new ApiError('thread history down', 500);
+      return { content: [message('m-bad', { conversationId: convBad, senderId: 'cust-2', content: 'Recovered from cust 2' })], last: true };
+    }
+    if (path.endsWith('/read')) return null;
+    return previous(path, options);
+  });
+
+  await h.render().loadFanpageInbox('fp-1');
+  await tick();
+  const state = h.render();
+  assert.equal(state.regionStatus('fanpage-inbox:fp-1'), 'ready', 'Fanpage list stays ready when only one thread history fails');
+  assert.equal(state.regionStatus(`chat:${convBad}`), 'error', 'failed thread is marked errored independently');
+  assert.equal(state.regionStatus(`chat:${convOk}`), 'ready', 'healthy thread is unaffected');
+  assert.equal(state.fanpageConversations['fp-1'][convOk].messages.length, 1);
+  assert.ok(state.fanpageConversations['fp-1'][convBad], 'failed thread metadata is preserved in the list');
+
+  failBadHistory = false;
+  await h.render().loadFanpageInbox('fp-1');
+  await tick();
+  const recovered = h.render();
+  assert.equal(recovered.regionStatus('fanpage-inbox:fp-1'), 'ready');
+  assert.equal(recovered.regionStatus(`chat:${convBad}`), 'ready', 'recovered thread clears its error');
+  assert.equal(recovered.fanpageConversations['fp-1'][convBad].messages.length, 1);
 });

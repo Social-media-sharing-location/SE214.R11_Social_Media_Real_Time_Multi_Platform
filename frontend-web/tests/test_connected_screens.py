@@ -37,6 +37,20 @@ async def server_check(predicate, label, timeout=8):
         await asyncio.sleep(.1)
 
 
+def arm_failures(path, times=2, method="GET"):
+    """The first load fails and so does the one automatic background retry, so the error state is stable."""
+    for _ in range(times):
+        control("/__test/fail-next", {"path": path, "method": method, "status": 500, "message": "Fixture load failure"})
+
+
+def failed_count(path):
+    return sum(r["path"] == path and r["status"] >= 500 for r in control("/__test/state")["requests"])
+
+
+async def wait_failed(path, before, times=2):
+    await server_check(lambda state: sum(r["path"] == path and r["status"] >= 500 for r in state["requests"]) >= before + times, f"{path} failed {times} times")
+
+
 async def navigate(browser, route, selector):
     previous_document = await browser.evaluate("performance.timeOrigin")
     await browser.send("Page.navigate", {"url": BASE_URL + route})
@@ -207,6 +221,49 @@ async def run(browser):
     await navigate(browser, "/notifications", '[data-notification="notification-1"]')
     await click(browser, "[data-notifications-read-all]")
     await server_check(lambda state: any(r["method"] == "PUT" and r["path"] in ("/api/notifications/read-all", "/api/notifications/notification-1/read") and 200 <= r["status"] < 300 for r in state["requests"]), "notification read persists server ID")
+
+    # #270: a failed load is not an empty list. Each region reports its own failure and can be retried alone.
+    empty_copy = "(document.querySelector('.person-list')?.textContent || '')"
+    before = failed_count("/api/users/me/friends")
+    arm_failures("/api/users/me/friends")
+    await navigate(browser, "/friends", '[data-testid="friends-load-error"]')
+    await wait_failed("/api/users/me/friends", before)
+    await check(browser, f"!{empty_copy}.includes('Danh sách hiện đang trống') && document.querySelector('[data-testid=\"friends-load-error\"]').textContent.includes('Chưa tải được danh sách bạn bè')", "failed friends load shows an error, not the empty list")
+    await set_theme(browser, "dark")
+    await set_theme(browser, "light")
+    await click(browser, 'a[href="/friends/requests"]')
+    await check(browser, "location.pathname === '/friends/requests' && !document.querySelector('[data-testid=\"friends-load-error\"]') && document.querySelector('.person-list').textContent.includes('Không có lời mời mới')", "friends failure leaves the loaded requests region intact")
+    await click(browser, 'a[href="/friends"]')
+    await click(browser, '[data-testid="friends-load-error-retry"]')
+    await check(browser, "!document.querySelector('[data-testid=\"friends-load-error\"]') && document.querySelector('.person-list').textContent.includes('Bạn Kiểm Thử')", "retry reloads the friends region only")
+
+    before = failed_count("/api/users/me/friend-requests")
+    arm_failures("/api/users/me/friend-requests")
+    await navigate(browser, "/friends/requests", '[data-testid="friends-load-error"]')
+    await wait_failed("/api/users/me/friend-requests", before)
+    await check(browser, f"!{empty_copy}.includes('Không có lời mời mới')", "failed requests load does not claim there are no requests")
+    await click(browser, '[data-testid="friends-load-error-retry"]')
+    await check(browser, f"!document.querySelector('[data-testid=\"friends-load-error\"]') && {empty_copy}.includes('Không có lời mời mới')", "retry that returns an empty list shows the real empty state")
+
+    await navigate(browser, "/friends/suggestions", '[data-search]')
+    arm_failures("/api/users/search", 1)
+    await input_text(browser, "[data-search]", "Bạn")
+    await check(browser, "document.querySelector('[data-testid=\"friends-search-error\"]') !== null && !document.body.textContent.includes('Không tìm thấy kết quả')", "failed people search is not reported as no results")
+    searches = sum(r["path"] == "/api/users/search" for r in control("/__test/state")["requests"])
+    await click(browser, '[data-testid="friends-search-error-retry"]')
+    await server_check(lambda state: [r["query"].get("q") for r in state["requests"] if r["path"] == "/api/users/search"][-2:] == ["Bạn", "Bạn"] and sum(r["path"] == "/api/users/search" for r in state["requests"]) == searches + 1, "search retry repeats the same keyword")
+    await check(browser, "!document.querySelector('[data-testid=\"friends-search-error\"]') && document.querySelector('[data-search]').value === 'Bạn'", "search retry clears the error and keeps the keyword")
+
+    before = failed_count("/api/notifications/me")
+    arm_failures("/api/notifications/me")
+    await navigate(browser, "/notifications", '[data-testid="notifications-load-error"]')
+    await wait_failed("/api/notifications/me", before)
+    await check(browser, "!document.body.textContent.includes('Bạn đã xem hết thông báo') && !document.body.textContent.includes('Bạn chưa có thông báo nào')", "failed notifications load never says everything is read")
+    await click(browser, '[data-notification-filter="unread"]')
+    await click(browser, '[data-testid="notifications-load-error-retry"]')
+    await check(browser, "!document.querySelector('[data-testid=\"notifications-load-error\"]') && document.querySelector('[data-notification-filter=\"unread\"]').getAttribute('aria-pressed') === 'true'", "notifications retry keeps the selected filter")
+    for theme_name in ("light", "dark"):
+        await set_theme(browser, theme_name)
 
     # Composer modal outside feed: PlaceTargetPicker must stack above AntModal and receive real pointer events.
     control("/__test/seed-place", {

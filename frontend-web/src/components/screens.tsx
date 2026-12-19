@@ -63,6 +63,8 @@ import {
 import { assetUrl } from "@/lib/adapters";
 import { orderSavedPosts } from "@/lib/saved-contract";
 import { getSavedPlaces, removeSavedPlace } from "@/lib/recommendation-api";
+import type { LoadRegion } from "@/lib/load-state";
+import { LoadError } from "./load-error";
 import type { PlaceSummary } from "@/lib/recommendation-contract";
 import { DEFAULT_LOCALE, normalizeLocale, resolveLocaleTools, translate, type CopyKey, type Locale } from "@/lib/i18n";
 import { sanitizeUiError } from "@/lib/ui-error";
@@ -332,6 +334,14 @@ const CHAT_REQUEST_CODES = new Set([
   "CHAT_REQUEST_ACCEPTED",
 ]);
 
+// A history that could not load is shown inside the thread (loadStates), so only real access errors surface here.
+async function openThreadQuietly(open: (key: string) => Promise<unknown>, key: string) {
+  try { await open(key); }
+  catch (failure) {
+    if ((failure as { code?: unknown } | null)?.code === "BLOCKED") throw failure;
+  }
+}
+
 export function MessagesScreen({
   name = "",
   initialTab = "chats",
@@ -354,7 +364,7 @@ export function MessagesScreen({
     sendMessage,
     messageDrafts,
     setMessageDrafts,
-    loadProfile,
+    ensureProfiles,
     searchPeople,
     blocked,
     unblockUser,
@@ -373,6 +383,8 @@ export function MessagesScreen({
     loadFanpageInbox,
     reconnectChat,
     ensureFanpageProfile,
+    loadStates,
+    retryRegion,
   } = social;
 
   const formatChatError = (cause: unknown, override?: RelationshipActionContext) => {
@@ -534,28 +546,24 @@ export function MessagesScreen({
     if (!effectiveFanpageId) return;
     void ensureFanpageProfile?.(effectiveFanpageId).catch(() => {});
     if (loadFanpageInbox) {
-      void run("fanpage", () => loadFanpageInbox(effectiveFanpageId));
+      void loadFanpageInbox(effectiveFanpageId).catch(() => {});
     }
-  }, [effectiveFanpageId, ensureFanpageProfile, loadFanpageInbox, run]);
+  }, [effectiveFanpageId, ensureFanpageProfile, loadFanpageInbox]);
 
   useEffect(() => {
     if (!name || name === self.id) return;
     const targetFanpage = parseFanpageConversationId(name);
     if (targetFanpage) {
-      void run("conversation", async () => {
-        await ensureFanpageProfile?.(targetFanpage.fanpageId);
-        await openConversation(name);
-      });
+      void ensureFanpageProfile?.(targetFanpage.fanpageId).catch(() => {});
+      void run("conversation", () => openThreadQuietly(openConversation, name));
       return;
     }
-    void run("conversation", async () => {
-      await loadProfile(name);
-      await openConversation(name);
-    });
+    void ensureProfiles?.([name]).catch(() => {});
+    void run("conversation", () => openThreadQuietly(openConversation, name));
   }, [
     name,
     self.id,
-    loadProfile,
+    ensureProfiles,
     openConversation,
     ensureFanpageProfile,
     run,
@@ -581,8 +589,11 @@ export function MessagesScreen({
     ? (viewerRole === "customer"
         ? conversations[name]
         : fanpageConversations[fanpageTarget.fanpageId]?.[name])
-    : (person ? conversations[person.id] : undefined);
+    : (name && name !== self.id ? conversations[name] : undefined);
 
+  const historyStatus = name ? (social.regionStatus?.(`chat:${name}`) ?? "ready") : "ready";
+  const inboxRegionKey = effectiveFanpageId ? `fanpage-inbox:${effectiveFanpageId}` : "conversations";
+  const conversationsStatus = social.regionStatus?.(inboxRegionKey) ?? "ready";
   const nearBottomRef = useRef(true);
   const prevThreadRef = useRef(name);
   const prevMsgCountRef = useRef(0);
@@ -649,7 +660,7 @@ export function MessagesScreen({
         : ({ kind: "active" } as const));
 
   const hasPanelTarget = Boolean(
-    fanpageTarget || person || (name && name !== self.id && threadState.kind !== "active"),
+    fanpageTarget || person || (name && name !== self.id && (Boolean(chat) || historyStatus === "error" || threadState.kind !== "active")),
   );
   const showBlockedBar = threadState.kind === "blocked";
   const isComposerActive = threadState.kind === "active" || threadState.kind === "blocked";
@@ -1033,7 +1044,27 @@ export function MessagesScreen({
                     </Link>
                   );
                 })}
-                {!visible.length &&
+                {conversationsStatus === "error" && (
+                  <LoadError
+                    testId="conversations-load-error"
+                    message={t("load.failed.conversations")}
+                    hint={visible.length ? t("load.keptOld") : undefined}
+                    retryLabel={t("shell.retry")}
+                    retryingLabel={t("load.retrying")}
+                    retrying={Boolean(loadStates?.[inboxRegionKey]?.retrying)}
+                    onRetry={() => {
+                      if (effectiveFanpageId) {
+                        if (loadFanpageInbox) void loadFanpageInbox(effectiveFanpageId).catch(() => {});
+                      } else {
+                        void retryRegion?.("conversations");
+                      }
+                    }}
+                  />
+                )}
+                {!visible.length && conversationsStatus === "loading" && (
+                  <p className="muted" role="status">{t("load.loading")}</p>
+                )}
+                {!visible.length && conversationsStatus === "ready" &&
                   (query.trim() ? (
                     <NoMatches isEn={isEn} />
                   ) : (
@@ -1137,7 +1168,8 @@ export function MessagesScreen({
                 </header>
                 {(isComposerActive ||
                   threadState.kind === "fanpage_revoked" ||
-                  Boolean(chat?.messages.length)) && (
+                  Boolean(chat?.messages.length) ||
+                  historyStatus === "error") && (
                   <div
                     ref={history}
                     className="chat-history"
@@ -1150,6 +1182,17 @@ export function MessagesScreen({
                       nearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
                     }}
                   >
+                    {historyStatus === "error" && (
+                      <LoadError
+                        testId="chat-history-error"
+                        message={t("load.failed.history")}
+                        hint={chat?.messages.length ? t("load.keptOld") : undefined}
+                        retryLabel={t("shell.retry")}
+                        retryingLabel={t("load.retrying")}
+                        retrying={Boolean(loadStates?.[`chat:${name}`]?.retrying)}
+                        onRetry={() => void openThreadQuietly(openConversation, name)}
+                      />
+                    )}
                     {chat?.messages.length ? (
                       chat.messages.map((messageItem, index) => {
                         const ownIdentityId = fanpageTarget && viewerRole !== "customer"
@@ -1242,6 +1285,8 @@ export function MessagesScreen({
                           </div>
                         );
                       })
+                    ) : historyStatus === "error" ? null : historyStatus === "loading" ? (
+                      <p className="muted" role="status">{t("load.loading")}</p>
                     ) : (
                       <Empty title={isEn ? "Say hello" : "Gửi lời chào"}>
                         {isEn ? "Your first message starts here." : "Tin nhắn đầu tiên bắt đầu tại đây."}
@@ -1486,6 +1531,8 @@ export function FriendsScreen({ filter = "all" }: { filter?: string }) {
     searchPeople,
     ensureProfiles,
     toggleFollow,
+    loadStates,
+    retryRegion,
   } = social;
   const action = useAsyncAction("friend", undefined, locale);
   const { run } = action;
@@ -1519,11 +1566,34 @@ export function FriendsScreen({ filter = "all" }: { filter?: string }) {
   const visible = list.filter((person) =>
     matches(`${person.name} ${person.location}`, query),
   );
+  // The keyword whose last search failed; a failed search must not read as "no results".
+  const [searchFailure, setSearchFailure] = useState("");
+  // The keyword whose search last succeeded: "no matches" is only true for it, not while a search is pending.
+  const [searchedOk, setSearchedOk] = useState("");
+  const [searchRetrying, setSearchRetrying] = useState(false);
+  const searchSeq = useRef(0);
+  const runSearch = useCallback(async (keyword: string) => {
+    const seq = ++searchSeq.current;
+    try {
+      await searchPeople(keyword, { quiet: true });
+      if (seq === searchSeq.current) { setSearchFailure(""); setSearchedOk(keyword.trim()); }
+    } catch {
+      if (seq === searchSeq.current) setSearchFailure(keyword.trim());
+    }
+  }, [searchPeople]);
   useEffect(() => {
     if (!query.trim()) return;
-    const timer = setTimeout(() => { void searchPeople(query).catch(() => {}); }, 300);
+    const timer = setTimeout(() => { void runSearch(query); }, 300);
     return () => clearTimeout(timer);
-  }, [query, searchPeople]);
+  }, [query, runSearch]);
+  const regionKey = selected === "all" ? "friends" : selected === "requests" ? "requests" : selected === "suggestions" ? "suggestions" : null;
+  // A people search has its own status, so the suggestions region only matters without a keyword.
+  const searching = selected === "suggestions" && !!query.trim();
+  const regionState = regionKey && !searching ? (social.regionStatus?.(regionKey) ?? "ready") : "ready";
+  const searchFailed = searching && searchFailure === query.trim();
+  const regionFailed = regionState === "error";
+  const searchPending = searching && !searchFailed && searchedOk !== query.trim();
+  const listReady = regionState === "ready" && !searchFailed && !searchPending;
 
   return (
     <Screen>
@@ -1642,7 +1712,34 @@ export function FriendsScreen({ filter = "all" }: { filter?: string }) {
                 </article>
               </div>
             ))}
-            {!visible.length &&
+            {regionFailed && regionKey && (
+              <LoadError
+                testId="friends-load-error"
+                message={t(`load.failed.${regionKey}` as CopyKey)}
+                hint={visible.length ? t("load.keptOld") : undefined}
+                retryLabel={t("shell.retry")}
+                retryingLabel={t("load.retrying")}
+                retrying={Boolean(loadStates?.[regionKey]?.retrying)}
+                onRetry={() => void retryRegion?.(regionKey as LoadRegion)}
+              />
+            )}
+            {searchFailed && (
+              <LoadError
+                testId="friends-search-error"
+                message={t("load.failed.search")}
+                retryLabel={t("shell.retry")}
+                retryingLabel={t("load.retrying")}
+                retrying={searchRetrying}
+                onRetry={() => {
+                  setSearchRetrying(true);
+                  void runSearch(query).finally(() => setSearchRetrying(false));
+                }}
+              />
+            )}
+            {!visible.length && (regionState === "loading" || (regionState === "ready" && searchPending)) && (
+              <p className="muted" role="status">{t("load.loading")}</p>
+            )}
+            {!visible.length && listReady &&
               (list.length || query.trim() ? (
                 <NoMatches isEn={isEn} />
               ) : (
@@ -1684,12 +1781,13 @@ export function NotificationsScreen() {
   const social = useSocial();
   const { locale, t } = safeLocale(social);
   const isEn = locale === "en";
-  const { notifications, readNotifications, people } = social;
+  const { notifications, readNotifications, people, loadStates, retryRegion } = social;
   const action = useAsyncAction(undefined, undefined, locale);
   const { run } = action;
   const [unreadOnly, setUnreadOnly] = useState(false);
   const unread = notifications.filter((item) => item.unread);
   const visible = unreadOnly ? unread : notifications;
+  const notificationsStatus = social.regionStatus?.("notifications") ?? "ready";
   return (
     <Screen>
       <div className="bento-shell">
@@ -1698,7 +1796,11 @@ export function NotificationsScreen() {
             <p className="page-intro" role="status">
               {unread.length
                 ? (isEn ? `${unread.length} unread notifications` : `${unread.length} thông báo chưa đọc`)
-                : (isEn ? "You're all caught up." : "Bạn đã xem hết thông báo.")}
+                : notificationsStatus === "ready"
+                  ? (isEn ? "You're all caught up." : "Bạn đã xem hết thông báo.")
+                  : notificationsStatus === "error"
+                    ? ""
+                    : t("load.loading")}
             </p>
             <Button
               type="button"
@@ -1756,7 +1858,21 @@ export function NotificationsScreen() {
                 </Link>
               );
             })}
-            {!visible.length && (
+            {notificationsStatus === "error" && (
+              <LoadError
+                testId="notifications-load-error"
+                message={t("load.failed.notifications")}
+                hint={notifications.length ? t("load.keptOld") : undefined}
+                retryLabel={t("shell.retry")}
+                retryingLabel={t("load.retrying")}
+                retrying={Boolean(loadStates?.notifications?.retrying)}
+                onRetry={() => void retryRegion?.("notifications")}
+              />
+            )}
+            {!visible.length && notificationsStatus === "loading" && (
+              <p className="muted" role="status">{t("load.loading")}</p>
+            )}
+            {!visible.length && notificationsStatus === "ready" && (
               <Empty title={unreadOnly ? (isEn ? "All caught up" : "Đã đọc hết") : t("notifications.empty")}>
                 {unreadOnly
                   ? (isEn ? "You've read all your notifications." : "Bạn đã đọc toàn bộ thông báo.")

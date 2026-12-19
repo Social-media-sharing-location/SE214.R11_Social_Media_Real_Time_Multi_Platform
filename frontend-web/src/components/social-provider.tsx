@@ -7,6 +7,7 @@ import { normalizePostDto, privacyToApi, toComment, toMessage, toPerson, toPost 
 import { buildProfileUpdatePayload, validateProfileImageFile, type ProfileUpdateInput } from "@/lib/profile-contract";
 import { StompConnection, type StompConnectionState } from "@/lib/realtime";
 import { notificationHref } from "@/lib/notification-link";
+import { regionStatus as loadStatusOf, type LoadRegion, type LoadStates } from "@/lib/load-state";
 import { decodeRoute } from "@/lib/route";
 import { createChatRequestApi } from "@/lib/chat-request-api";
 import type { FanpageDto } from "@/lib/fanpage-contract";
@@ -215,6 +216,23 @@ async function pages<T extends { id: string }>(path: string): Promise<T[]> {
 function useSocialState() {
   const session = useSyncExternalStore(subscribeSession, sessionSnapshot, serverSessionSnapshot);
   const [ready, setReady] = useState(false), [loading, setLoading] = useState(false), [error, setError] = useState("");
+  const [loadStates, setLoadStates] = useState<LoadStates>({});
+  // Records one load outcome per region; a failure keeps `loaded` (and the data) from an earlier success.
+  // Signed-out visitors never load these regions, so they read as "ready" (nothing to wait for).
+  const regionStatus = useCallback((key: string) => session ? loadStatusOf(loadStates, key) : "ready", [loadStates, session]);
+  const markLoad = useCallback((version: number, updates: Record<string, "ok" | "fail" | "retrying">) => {
+    if (version !== api.getVersion()) return;
+    setLoadStates(current => {
+      const next = { ...current };
+      for (const [key, outcome] of Object.entries(updates)) {
+        const before = current[key];
+        next[key] = outcome === "retrying"
+          ? { loaded: before?.loaded ?? false, failed: before?.failed ?? false, retrying: true }
+          : { loaded: outcome === "ok" || !!before?.loaded, failed: outcome === "fail", retrying: false };
+      }
+      return next;
+    });
+  }, []);
   const [people, setPeople] = useState<Person[]>([emptySelf]), [posts, setPosts] = useState<Post[]>([]);
   const [feedIds, setFeedIds] = useState<string[]>([]), [hasMoreFeed, setHasMoreFeed] = useState(false);
   const feedPage = useRef(0), feedPending = useRef(false);
@@ -311,6 +329,14 @@ function useSocialState() {
   const requestCache = useRef(new Map<string, FriendshipDto>());
   const conversationIndex = useRef(new Map<string, string>());
   const peerConversationIds = useRef(new Map<string, string>());
+  const convOpSeqRef = useRef(0);
+  const convListSeqRef = useRef(0);
+  const fanpageInboxSeqRef = useRef(new Map<string, number>());
+  const openConvSeqRef = useRef(new Map<string, number>());
+  const openConvAtRef = useRef(new Map<string, number>());
+  const failedOpenKeys = useRef(new Set<string>());
+  const convTouchedAtRef = useRef(new Map<string, number>());
+  const listedConversationKeysRef = useRef(new Set<string>());
   const seenPostIdsRef = useRef(new Set<string>());
   const seenQueueRef = useRef(new Set<string>());
   const seenFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -621,11 +647,15 @@ function useSocialState() {
       } catch (failure) { if (failure instanceof SessionChangedError) throw failure; }
     });
   }, [perform, syncPeople, hydratePosts, setRelation]);
-  const searchPeople = useCallback((text: string) => perform(async () => {
-    if (!text.trim()) return;
-    const result = await api.request<PageDto<ProfileDto>>(`/api/users/search?${query({ q: text.trim(), page: 0, size: 50 })}`);
-    result.content.forEach(profile => profileCache.current.set(profile.id, toPerson(profile))); syncPeople();
-  }), [perform, syncPeople]);
+  // quiet: the caller shows the failure inline, so no toast (otherwise it would be announced twice).
+  const searchPeople = useCallback((text: string, options?: { quiet?: boolean }) => {
+    const search = async () => {
+      if (!text.trim()) return;
+      const result = await api.request<PageDto<ProfileDto>>(`/api/users/search?${query({ q: text.trim(), page: 0, size: 50 })}`);
+      result.content.forEach(profile => profileCache.current.set(profile.id, toPerson(profile))); syncPeople();
+    };
+    return options?.quiet ? search() : perform(search);
+  }, [perform, syncPeople]);
   const isReadingThread = useCallback((threadKey: string) => {
     if (typeof window === "undefined") return false;
     const path = window.location.pathname;
@@ -713,9 +743,21 @@ function useSocialState() {
       };
     }));
   }, [ensureProfiles, ensureFanpageProfile]);
-  const refreshNotifications = useCallback(async () => { await renderNotifications(await pages<NotificationDto>("/api/notifications/me")); }, [renderNotifications]);
-  const loadConversations = useCallback(async () => {
+  const refreshNotifications = useCallback(async () => {
+    const version = api.getVersion();
+    try {
+      await renderNotifications(await pages<NotificationDto>("/api/notifications/me"));
+      markLoad(version, { notifications: "ok" });
+    } catch (failure) {
+      if (!(failure instanceof SessionChangedError)) markLoad(version, { notifications: "fail" });
+      throw failure;
+    }
+  }, [renderNotifications, markLoad]);
+  const loadConversationsBody = useCallback(async (listSeq: number): Promise<{ stale: boolean; historyStates: Record<string, "ok" | "fail"> }> => {
+    const startSeq = ++convOpSeqRef.current;
+    const isStale = () => listSeq !== convListSeqRef.current;
     const selfId = api.getSession()?.accountId || "", data = await api.request<ConversationDto[]>("/api/chat/conversations"), chats = data.filter(item => item.type === "PRIVATE");
+    if (isStale()) return { stale: true, historyStates: {} };
     const userIds: string[] = [];
     const fanpageIds = new Set<string>();
     for (const item of chats) {
@@ -732,50 +774,77 @@ function useSocialState() {
       ensureProfiles(userIds),
       ...[...fanpageIds].map(fpId => ensureFanpageProfile(fpId).catch(() => null)),
     ]);
+    if (isStale()) return { stale: true, historyStates: {} };
+    const version = api.getVersion();
     const entries = await Promise.all(chats.map(async item => {
       const fpTarget = parseFanpageConversationId(item.id);
       const fpId = item.fanpageId || fpTarget?.fanpageId || undefined;
       const threadKey = fpId ? item.id : item.participantIds.find(id => id !== selfId)!;
       const participantId = fpId ? (fpTarget?.recipientId || item.participantIds.find(id => id !== fpId) || selfId) : threadKey;
       const reading = isReadingThread(threadKey);
-      conversationIndex.current.set(item.id, threadKey);
-      if (!fpId) peerConversationIds.current.set(threadKey, item.id);
       const previewText = typeof item.lastMessagePreview === "string" ? item.lastMessagePreview : undefined;
       const lastAt = typeof item.lastMessageAt === "string" ? item.lastMessageAt : undefined;
+      const metadataEntry = {
+        id: item.id,
+        participantId,
+        ...(fpId ? { fanpageId: fpId } : {}),
+        ...(item.chatRequestId ? { chatRequestId: item.chatRequestId } : {}),
+        ...(previewText !== undefined ? { lastMessagePreview: previewText } : {}),
+        ...(lastAt !== undefined ? { lastMessageAt: lastAt } : {}),
+        unread: typeof item.unreadCount === "number" ? item.unreadCount : undefined,
+        readConfirmed: false,
+        messages: null as Message[] | null,
+        historyStatus: "skipped" as "skipped" | "ok" | "fail",
+      };
       if (!reading) {
+        return [threadKey, metadataEntry] as const;
+      }
+      try {
+        const msgs = await pages<MessageDto>(`/api/chat/conversations/${encodeURIComponent(item.id)}/messages`);
+        let readConfirmed = false;
+        try {
+          await api.request(`/api/chat/conversations/${encodeURIComponent(item.id)}/read`, { method: "POST" });
+          readConfirmed = true;
+        } catch (cause) {
+          if (cause instanceof SessionChangedError) throw cause;
+        }
+        const mapped = msgs.slice().reverse().map(message => toMessage(message, selfId));
+        const lastMapped = mapped[mapped.length - 1];
         return [threadKey, {
           id: item.id,
           participantId,
           ...(fpId ? { fanpageId: fpId } : {}),
           ...(item.chatRequestId ? { chatRequestId: item.chatRequestId } : {}),
-          ...(previewText !== undefined ? { lastMessagePreview: previewText } : {}),
-          ...(lastAt !== undefined ? { lastMessageAt: lastAt } : {}),
-          unread: typeof item.unreadCount === "number" ? item.unreadCount : undefined,
-          messages: null as Message[] | null,
+          ...(previewText !== undefined || lastMapped?.text ? { lastMessagePreview: previewText ?? lastMapped?.text } : {}),
+          ...(lastAt !== undefined || lastMapped?.sentAt ? { lastMessageAt: lastAt ?? lastMapped?.sentAt } : {}),
+          unread: readConfirmed ? 0 : (typeof item.unreadCount === "number" ? item.unreadCount : undefined),
+          readConfirmed,
+          messages: mapped,
+          historyStatus: "ok" as const,
         }] as const;
+      } catch (cause) {
+        if (cause instanceof SessionChangedError) throw cause;
+        return [threadKey, { ...metadataEntry, historyStatus: "fail" as const }] as const;
       }
-      const msgs = await pages<MessageDto>(`/api/chat/conversations/${encodeURIComponent(item.id)}/messages`);
-      await api.request(`/api/chat/conversations/${encodeURIComponent(item.id)}/read`, { method: "POST" });
-      msgs.forEach(message => knownMessageIds.current.add(message.id));
-      const mapped = msgs.slice().reverse().map(message => toMessage(message, selfId));
-      const lastMapped = mapped[mapped.length - 1];
-      return [threadKey, {
-        id: item.id,
-        participantId,
-        ...(fpId ? { fanpageId: fpId } : {}),
-        ...(item.chatRequestId ? { chatRequestId: item.chatRequestId } : {}),
-        ...(previewText !== undefined || lastMapped?.text ? { lastMessagePreview: previewText ?? lastMapped?.text } : {}),
-        ...(lastAt !== undefined || lastMapped?.sentAt ? { lastMessageAt: lastAt ?? lastMapped?.sentAt } : {}),
-        unread: 0,
-        messages: mapped,
-      }] as const;
     }));
+    if (version !== api.getVersion()) throw new SessionChangedError();
+    if (isStale()) return { stale: true, historyStates: {} };
+    const historyStates: Record<string, "ok" | "fail"> = {};
+    for (const [threadKey, snapshot] of entries) {
+      conversationIndex.current.set(snapshot.id, threadKey);
+      if (!snapshot.fanpageId) peerConversationIds.current.set(threadKey, snapshot.id);
+      for (const message of snapshot.messages ?? []) if (message.id) knownMessageIds.current.add(message.id);
+      if (snapshot.historyStatus === "skipped") continue;
+      if ((openConvAtRef.current.get(threadKey) ?? 0) > startSeq) continue;
+      if (!failedOpenKeys.current.has(threadKey)) {
+        historyStates[`chat:${threadKey}`] = snapshot.historyStatus;
+      }
+    }
     setConversations(current => {
-      const next = { ...current };
+      const next: Record<string, Conversation> = {};
       for (const [key, snapshot] of entries) {
         const existing = current[key];
         const live = existing?.messages || [];
-        const reading = isReadingThread(key);
         const lastMessagePreview = snapshot.lastMessagePreview ?? existing?.lastMessagePreview;
         const lastMessageAt = snapshot.lastMessageAt ?? existing?.lastMessageAt;
         if (snapshot.messages === null) {
@@ -787,7 +856,7 @@ function useSocialState() {
             ...(lastMessagePreview !== undefined ? { lastMessagePreview } : {}),
             ...(lastMessageAt !== undefined ? { lastMessageAt } : {}),
             messages: live,
-            unread: reading ? 0 : (snapshot.unread ?? existing?.unread ?? 0),
+            unread: snapshot.unread ?? existing?.unread ?? 0,
           };
           continue;
         }
@@ -802,12 +871,40 @@ function useSocialState() {
           ...(latest?.text || lastMessagePreview !== undefined ? { lastMessagePreview: latest?.text ?? lastMessagePreview } : {}),
           ...(latest?.sentAt || lastMessageAt !== undefined ? { lastMessageAt: latest?.sentAt ?? lastMessageAt } : {}),
           messages: merged,
-          unread: reading ? 0 : (snapshot.unread ?? 0) + live.filter(message => !message.own && !ids.has(message.id)).length,
+          unread: snapshot.readConfirmed
+            ? 0
+            : (snapshot.unread ?? existing?.unread ?? 0) + live.filter(message => !message.own && !ids.has(message.id)).length,
         };
       }
+      // Reconcile previously listed server conversations against the fresh list while preserving
+      // threads opened directly (e.g. AT-37 history) or updated during flight.
+      const prevListed = listedConversationKeysRef.current;
+      const nextListed = new Set<string>(Object.keys(next));
+      for (const [key, existing] of Object.entries(current)) {
+        if (key in next) continue;
+        if (!prevListed.has(key) || (convTouchedAtRef.current.get(key) ?? 0) > startSeq) {
+          next[key] = existing;
+        }
+      }
+      listedConversationKeysRef.current = nextListed;
       return next;
     });
+    return { stale: false, historyStates };
   }, [ensureProfiles, ensureFanpageProfile, isReadingThread]);
+  const loadConversations = useCallback(async () => {
+    const version = api.getVersion();
+    const listSeq = ++convListSeqRef.current;
+    try {
+      const { stale, historyStates } = await loadConversationsBody(listSeq);
+      if (stale) return;
+      markLoad(version, { conversations: "ok", ...historyStates });
+    } catch (failure) {
+      if (failure instanceof SessionChangedError) throw failure;
+      if (listSeq !== convListSeqRef.current) return;
+      markLoad(version, { conversations: "fail" });
+      throw failure;
+    }
+  }, [loadConversationsBody, markLoad]);
   const refreshChatRequests = useCallback(async () => {
     if (!api.getSession()) return;
     const [incoming, outgoing] = await Promise.all([
@@ -833,64 +930,148 @@ function useSocialState() {
   }, [chatRequestApi, ensureProfiles, ensureFanpageProfile]);
   const loadFanpageInbox = useCallback(async (fanpageId: string) => {
     if (!fanpageId) return;
+    const version = api.getVersion();
+    const inboxSeq = (fanpageInboxSeqRef.current.get(fanpageId) ?? 0) + 1;
+    fanpageInboxSeqRef.current.set(fanpageId, inboxSeq);
+    const startSeq = ++convOpSeqRef.current;
+    const isStale = () => fanpageInboxSeqRef.current.get(fanpageId) !== inboxSeq;
+    const regionKey = `fanpage-inbox:${fanpageId}`;
     loadedFanpageIdsRef.current.add(fanpageId);
+    markLoad(version, { [regionKey]: "retrying" });
     try {
       await ensureFanpageProfile(fanpageId).catch(() => null);
       const [rawConvs, rawOutgoing] = await Promise.all([
         chatRequestApi.listFanpageConversations(fanpageId),
         chatRequestApi.listOutgoingChatRequests(fanpageId),
       ]);
+      if (isStale()) return;
       const chats = rawConvs.filter(item => item.type === "PRIVATE");
       const customerIds = [
         ...chats.flatMap(item => item.participantIds.filter(id => id !== fanpageId)),
         ...rawOutgoing.map(req => req.recipientId),
       ];
       await ensureProfiles(customerIds);
+      if (isStale()) return;
+      const revokedIds: string[] = [];
       const entries = await Promise.all(chats.map(async item => {
         const fpTarget = parseFanpageConversationId(item.id);
         const recipientId = fpTarget?.recipientId || item.participantIds.find(id => id !== fanpageId) || "";
-        const msgs = await pages<MessageDto>(`/api/chat/conversations/${encodeURIComponent(item.id)}/messages`);
-        const reading = isReadingThread(item.id);
-        if (reading) await api.request(`/api/chat/conversations/${encodeURIComponent(item.id)}/read`, { method: "POST" });
-        msgs.forEach(message => knownMessageIds.current.add(message.id));
-        conversationIndex.current.set(item.id, item.id);
-        const mapped = msgs.slice().reverse().map(message => toMessage(message, fanpageId));
-        const latest = mapped[mapped.length - 1];
-        const previewText = typeof item.lastMessagePreview === "string" ? item.lastMessagePreview : latest?.text;
-        const lastAt = typeof item.lastMessageAt === "string" ? item.lastMessageAt : latest?.sentAt;
-        return [item.id, {
+        const previewText = typeof item.lastMessagePreview === "string" ? item.lastMessagePreview : undefined;
+        const lastAt = typeof item.lastMessageAt === "string" ? item.lastMessageAt : undefined;
+        const metadataEntry = {
           id: item.id,
           participantId: recipientId,
           fanpageId,
           ...(item.chatRequestId ? { chatRequestId: item.chatRequestId } : {}),
           ...(previewText !== undefined ? { lastMessagePreview: previewText } : {}),
           ...(lastAt !== undefined ? { lastMessageAt: lastAt } : {}),
-          unread: reading
-            ? 0
-            : typeof item.unreadCount === "number"
-              ? item.unreadCount
-              : msgs.filter(message => message.senderId !== fanpageId && !message.readBy?.includes(fanpageId)).length,
-          messages: mapped,
-        }] as const;
+          unread: typeof item.unreadCount === "number" ? item.unreadCount : undefined,
+          readConfirmed: false,
+          messages: null as Message[] | null,
+          historyStatus: "fail" as "ok" | "fail",
+        };
+        try {
+          const msgs = await pages<MessageDto>(`/api/chat/conversations/${encodeURIComponent(item.id)}/messages`);
+          const reading = isReadingThread(item.id);
+          let readConfirmed = false;
+          if (reading) {
+            try {
+              await api.request(`/api/chat/conversations/${encodeURIComponent(item.id)}/read`, { method: "POST" });
+              readConfirmed = true;
+            } catch (cause) {
+              if (cause instanceof SessionChangedError) throw cause;
+            }
+          }
+          const mapped = msgs.slice().reverse().map(message => toMessage(message, fanpageId));
+          const latest = mapped[mapped.length - 1];
+          return [item.id, {
+            id: item.id,
+            participantId: recipientId,
+            fanpageId,
+            ...(item.chatRequestId ? { chatRequestId: item.chatRequestId } : {}),
+            ...(previewText !== undefined || latest?.text ? { lastMessagePreview: previewText ?? latest?.text } : {}),
+            ...(lastAt !== undefined || latest?.sentAt ? { lastMessageAt: lastAt ?? latest?.sentAt } : {}),
+            unread: readConfirmed
+              ? 0
+              : typeof item.unreadCount === "number"
+                ? item.unreadCount
+                : msgs.filter(message => message.senderId !== fanpageId && !message.readBy?.includes(fanpageId)).length,
+            readConfirmed,
+            messages: mapped,
+            historyStatus: "ok" as const,
+          }] as const;
+        } catch (cause) {
+          if (cause instanceof SessionChangedError) throw cause;
+          if (isFanpageRevokedError(cause, item.id)) revokedIds.push(item.id);
+          return [item.id, metadataEntry] as const;
+        }
       }));
+      if (version !== api.getVersion()) throw new SessionChangedError();
+      if (isStale()) return;
+      if (revokedIds.length) {
+        setThreadLocks(current => {
+          const next = { ...current };
+          for (const id of revokedIds) next[id] = "FANPAGE_CHAT_NOT_ALLOWED";
+          return next;
+        });
+      }
+      const historyStates: Record<string, "ok" | "fail"> = {};
+      for (const [convId, snapshot] of entries) {
+        conversationIndex.current.set(convId, convId);
+        for (const message of snapshot.messages ?? []) if (message.id) knownMessageIds.current.add(message.id);
+        if ((openConvAtRef.current.get(convId) ?? 0) > startSeq) continue;
+        if (!failedOpenKeys.current.has(convId)) {
+          historyStates[`chat:${convId}`] = snapshot.historyStatus;
+        }
+      }
       setFanpageConversations(current => {
         const existingMap = current[fanpageId] || {};
-        const nextMap: Record<string, Conversation> = { ...existingMap };
+        const nextMap: Record<string, Conversation> = {};
         for (const [convId, snapshot] of entries) {
-          const live = existingMap[convId]?.messages || [];
+          const existing = existingMap[convId];
+          const live = existing?.messages || [];
+          const lastMessagePreview = snapshot.lastMessagePreview ?? existing?.lastMessagePreview;
+          const lastMessageAt = snapshot.lastMessageAt ?? existing?.lastMessageAt;
+          if (snapshot.messages === null) {
+            nextMap[convId] = {
+              id: snapshot.id,
+              participantId: snapshot.participantId,
+              fanpageId: snapshot.fanpageId,
+              ...(snapshot.chatRequestId ? { chatRequestId: snapshot.chatRequestId } : {}),
+              ...(lastMessagePreview !== undefined ? { lastMessagePreview } : {}),
+              ...(lastMessageAt !== undefined ? { lastMessageAt } : {}),
+              messages: live,
+              unread: snapshot.unread ?? existing?.unread ?? 0,
+            };
+            continue;
+          }
           const ids = new Set(snapshot.messages.map(m => m.id));
-          const reading = isReadingThread(convId);
           nextMap[convId] = {
-            ...snapshot,
+            id: snapshot.id,
+            participantId: snapshot.participantId,
+            fanpageId: snapshot.fanpageId,
+            ...(snapshot.chatRequestId ? { chatRequestId: snapshot.chatRequestId } : {}),
+            ...(lastMessagePreview !== undefined ? { lastMessagePreview } : {}),
+            ...(lastMessageAt !== undefined ? { lastMessageAt } : {}),
             messages: mergeMessages(live, snapshot.messages),
-            unread: reading ? 0 : snapshot.unread + live.filter(m => !m.own && !ids.has(m.id)).length,
+            unread: snapshot.readConfirmed
+              ? 0
+              : (snapshot.unread ?? existing?.unread ?? 0) + live.filter(m => !m.own && !ids.has(m.id)).length,
           };
+        }
+        for (const [convId, existing] of Object.entries(existingMap)) {
+          if (!(convId in nextMap) && (convTouchedAtRef.current.get(convId) ?? 0) > startSeq) {
+            nextMap[convId] = existing;
+          }
         }
         return { ...current, [fanpageId]: nextMap };
       });
       setFanpageOutgoingChatRequests(current => ({ ...current, [fanpageId]: rawOutgoing }));
+      markLoad(version, { [regionKey]: "ok", ...historyStates });
     } catch (failure) {
       if (failure instanceof SessionChangedError) throw failure;
+      if (isStale()) return;
+      markLoad(version, { [regionKey]: "fail" });
       if (isFanpageRevokedError(failure)) {
         setThreadLocks(current => {
           const next = { ...current };
@@ -906,7 +1087,7 @@ function useSocialState() {
       const code = failure instanceof ApiError ? failure.code : undefined;
       throw new ApiError(translated, status, code);
     }
-  }, [chatRequestApi, ensureFanpageProfile, ensureProfiles, isReadingThread, writeToast]);
+  }, [chatRequestApi, ensureFanpageProfile, ensureProfiles, isReadingThread, markLoad, writeToast]);
   const refreshData = useCallback(async () => {
     if (!api.getSession()) return;
     const version = api.getVersion(); if (refreshPending.current?.version === version) return refreshPending.current.promise;
@@ -930,20 +1111,29 @@ function useSocialState() {
         const value = <T,>(entry: PromiseSettledResult<T>, fallback: T): T => entry.status === "fulfilled" ? entry.value : fallback;
         const self = toPerson(result[0].value); profileCache.current.set(self.id, self);
         const friendProfiles = value(result[2], []), incoming = value(result[3], []), blockedProfiles = value(result[6], []);
+        const friendsLoaded = result[2].status === "fulfilled", incomingLoaded = result[3].status === "fulfilled", blockedLoaded = result[6].status === "fulfilled";
+        // A failed region keeps what the account already had instead of showing it as empty.
+        markLoad(version, {
+          friends: friendsLoaded ? "ok" : "fail",
+          requests: incomingLoaded ? "ok" : "fail",
+          suggestions: result[4].status === "fulfilled" ? "ok" : "fail",
+        });
         const followingLoaded = result[7].status === "fulfilled";
         const followingProfiles = value(result[7], []);
         const sentLoaded = result[8].status === "fulfilled";
         const outgoingRequests = value(result[8], []);
         // AT-37: a block outranks every other relation, so nothing derived may keep the blocked ids.
-        const blockedSet = new Set(blockedProfiles.map(profile => profile.id));
+        const blockedSet = new Set(blockedLoaded ? blockedProfiles.map(profile => profile.id) : blockedRef.current);
         [...friendProfiles, ...blockedProfiles, ...followingProfiles, ...value(result[4], []).map(item => item.profile)].forEach(profile => profileCache.current.set(profile.id, toPerson(profile)));
         const activeFriends = friendProfiles.filter(profile => !blockedSet.has(profile.id));
         const activeIncoming = incoming.filter(item => !blockedSet.has(item.requesterId));
         const activeFollowing = followingProfiles.filter(profile => profile.id !== self.id && !blockedSet.has(profile.id));
         const activeOutgoing = outgoingRequests.filter(item => !blockedSet.has(item.addresseeId));
-        requestCache.current = new Map(activeIncoming.map(item => [item.requesterId, item]));
-        setFriends(activeFriends.map(profile => profile.id));
-        setRequests(activeIncoming.map(item => item.requesterId));
+        if (incomingLoaded) requestCache.current = new Map(activeIncoming.map(item => [item.requesterId, item]));
+        if (friendsLoaded) setFriends(activeFriends.map(profile => profile.id));
+        else setFriends(current => current.filter(id => !blockedSet.has(id)));
+        if (incomingLoaded) setRequests(activeIncoming.map(item => item.requesterId));
+        else setRequests(current => current.filter(id => !blockedSet.has(id)));
         await ensureProfiles([...activeIncoming.map(item => item.requesterId), ...activeOutgoing.map(item => item.addresseeId)]);
         blockedRef.current = blockedSet;
         setBlocked([...blockedSet]);
@@ -958,7 +1148,7 @@ function useSocialState() {
           const next: Record<string, FriendshipRelation> = {};
           for (const [id, relation] of Object.entries(current)) {
             if (blockedSet.has(id)) continue;
-            if ((!sentLoaded && relation.status === "PENDING_SENT") || relation.status === "NONE") next[id] = relation;
+            if ((!sentLoaded && relation.status === "PENDING_SENT") || (!friendsLoaded && relation.status === "FRIENDS") || (!incomingLoaded && relation.status === "PENDING_RECEIVED") || relation.status === "NONE") next[id] = relation;
           }
           for (const id of blockedSet) next[id] = NO_RELATION;
           // A block outranks the friendship it removed, even if a stale list still carries the id.
@@ -967,7 +1157,10 @@ function useSocialState() {
           for (const request of activeOutgoing) next[request.addresseeId] = { status: "PENDING_SENT", friendshipId: request.id };
           return next;
         });
-        const feed = value(result[1], []); const hydrated = await hydratePosts(feed, true); setFeedIds(hydrated.map(post => post.id)); feedPage.current = 0; setHasMoreFeed(feed.length === 20);
+        if (result[1].status === "fulfilled") {
+          try { const feed = result[1].value; const hydrated = await hydratePosts(feed, true); setFeedIds(hydrated.map(post => post.id)); feedPage.current = 0; setHasMoreFeed(feed.length === 20); markLoad(version, { feed: "ok" }); }
+          catch (failure) { if (failure instanceof SessionChangedError) throw failure; markLoad(version, { feed: "fail" }); }
+        } else markLoad(version, { feed: "fail" });
         if (result[5].status === "fulfilled") {
           const seq = ++savedLoadSeqRef.current;
           const reconciledSaved = await hydrateSavedIds(result[5].value, version);
@@ -1018,13 +1211,7 @@ function useSocialState() {
         setFollowing(current => { const kept = current.filter(id => !blockedSet.has(id)); return kept.length === current.length ? current : kept; });
         if (version !== api.getVersion()) throw new SessionChangedError();
         const failures = [...result.slice(1, 7), ...extra].filter(entry => entry.status === "rejected");
-        if (result[1].status === "rejected" && mountedRef.current) {
-          setError(
-            localeRef.current === "en"
-              ? "Could not load the feed right now. Please try again."
-              : "Không thể tải bảng tin lúc này. Vui lòng thử lại.",
-          );
-        }
+        // The feed failure is shown by the feed itself (loadStates.feed), not as a second global error.
         if (failures.length || followFailed) {
           // Schedule at most one short background retry for transient boot blips without hiding feed errors.
           const retryDelaysMs = [2_500];
@@ -1051,18 +1238,15 @@ function useSocialState() {
       }
       finally { if (version === api.getVersion()) setLoading(false); if (refreshPending.current?.version === version) refreshPending.current = null; }
     })(); refreshPending.current = { version, promise }; return promise;
-  }, [ensureProfiles, hydratePosts, hydrateSavedIds, updateSaved, refreshNotifications, loadConversations, refreshChatRequests]);
-  const refreshSocialConnections = useCallback(async () => {
+  }, [ensureProfiles, hydratePosts, hydrateSavedIds, updateSaved, refreshNotifications, loadConversations, refreshChatRequests, markLoad]);
+  const refreshFriends = useCallback(async () => {
     if (!api.getSession()) return;
     const version = api.getVersion();
-    const [friendsRes, reqsRes] = await Promise.allSettled([
-      pages<ProfileDto>("/api/users/me/friends"),
-      pages<FriendshipDto>("/api/users/me/friend-requests"),
-    ]);
-    if (version !== api.getVersion()) return;
-    const blockedSet = blockedRef.current;
-    if (friendsRes.status === "fulfilled") {
-      const activeFriends = friendsRes.value.filter(profile => !blockedSet.has(profile.id));
+    try {
+      const friendsList = await pages<ProfileDto>("/api/users/me/friends");
+      if (version !== api.getVersion()) return;
+      const blockedSet = blockedRef.current;
+      const activeFriends = friendsList.filter(profile => !blockedSet.has(profile.id));
       activeFriends.forEach(profile => profileCache.current.set(profile.id, toPerson(profile)));
       syncPeople();
       setFriends(activeFriends.map(profile => profile.id));
@@ -1073,9 +1257,20 @@ function useSocialState() {
         }
         return next;
       });
+      markLoad(version, { friends: "ok" });
+    } catch (failure) {
+      if (!(failure instanceof SessionChangedError)) markLoad(version, { friends: "fail" });
+      throw failure;
     }
-    if (reqsRes.status === "fulfilled") {
-      const activeIncoming = reqsRes.value.filter(item => !blockedSet.has(item.requesterId));
+  }, [syncPeople, markLoad]);
+  const refreshFriendRequests = useCallback(async () => {
+    if (!api.getSession()) return;
+    const version = api.getVersion();
+    try {
+      const reqsList = await pages<FriendshipDto>("/api/users/me/friend-requests");
+      if (version !== api.getVersion()) return;
+      const blockedSet = blockedRef.current;
+      const activeIncoming = reqsList.filter(item => !blockedSet.has(item.requesterId));
       requestCache.current = new Map(activeIncoming.map(item => [item.requesterId, item]));
       setRequests(activeIncoming.map(item => item.requesterId));
       await ensureProfiles(activeIncoming.map(item => item.requesterId)).catch(() => {});
@@ -1087,8 +1282,16 @@ function useSocialState() {
         }
         return next;
       });
+      markLoad(version, { requests: "ok" });
+    } catch (failure) {
+      if (!(failure instanceof SessionChangedError)) markLoad(version, { requests: "fail" });
+      throw failure;
     }
-  }, [ensureProfiles, syncPeople]);
+  }, [ensureProfiles, markLoad]);
+  const refreshSocialConnections = useCallback(async () => {
+    if (!api.getSession()) return;
+    await Promise.allSettled([refreshFriends(), refreshFriendRequests()]);
+  }, [refreshFriends, refreshFriendRequests]);
   const markFeedSeen = useCallback((postIds: readonly string[]) => {
     if (!api.getSession() || !postIds.length) return;
     let added = false;
@@ -1122,6 +1325,33 @@ function useSocialState() {
       const hydrated = await hydratePosts(data, true); setFeedIds(current => [...new Set([...current, ...hydrated.map(post => post.id)])]); feedPage.current = next; setHasMoreFeed(data.length === 20);
     } finally { feedPending.current = false; }
   }), [perform, hydratePosts]);
+  const retryingRegions = useRef(new Set<string>());
+  // Reloads one region only; filters, keywords and the selected conversation live in the screens and stay untouched.
+  const retryRegion = useCallback(async (region: LoadRegion) => {
+    if (!api.getSession() || retryingRegions.current.has(region)) return;
+    const version = api.getVersion();
+    retryingRegions.current.add(region);
+    markLoad(version, { [region]: "retrying" });
+    try {
+      if (region === "feed") {
+        const feed = await api.request<PostDto[]>("/api/feed/me?page=0&size=20");
+        const hydrated = await hydratePosts(feed, true);
+        if (version !== api.getVersion()) return;
+        setFeedIds(hydrated.map(post => post.id)); feedPage.current = 0; setHasMoreFeed(feed.length === 20);
+        markLoad(version, { feed: "ok" });
+      } else if (region === "notifications") await refreshNotifications();
+      else if (region === "conversations") await loadConversations();
+      else if (region === "suggestions") {
+        const items = await api.request<{ profile: ProfileDto }[]>("/api/users/me/suggestions?limit=20");
+        if (version !== api.getVersion()) return;
+        items.forEach(item => profileCache.current.set(item.profile.id, toPerson(item.profile))); syncPeople();
+        markLoad(version, { suggestions: "ok" });
+      } else if (region === "friends") await refreshFriends();
+      else if (region === "requests") await refreshFriendRequests();
+    } catch (failure) {
+      if (!(failure instanceof SessionChangedError)) markLoad(version, { [region]: "fail" });
+    } finally { retryingRegions.current.delete(region); }
+  }, [markLoad, hydratePosts, refreshNotifications, loadConversations, refreshFriends, refreshFriendRequests, syncPeople]);
   const uploadMedia = useCallback((file: File, purpose: string) => perform(async (): Promise<Attachment> => {
     const previous = uploadedFiles.current.get(file)?.get(purpose);
     if (previous) return previous;
@@ -1629,8 +1859,8 @@ function useSocialState() {
     });
     void refreshData().catch(() => { /* the blocked list already dropped the row */ });
     writeToast(localeRef.current === "en" ? "User unblocked." : "Đã bỏ chặn người dùng.");
-  }), [perform, refreshData, writeToast]);
-  const openConversation = useCallback((targetKey: string) => perform(async () => {
+  }, true), [perform, refreshData, writeToast]);
+  const openConversationBody = useCallback(async (targetKey: string) => {
     const selfId = api.getSession()?.accountId || "";
     const fpTarget = parseFanpageConversationId(targetKey);
     if (fpTarget) {
@@ -1641,11 +1871,18 @@ function useSocialState() {
       if (!isCustomer) await ensureProfiles([recipientId]);
       try {
         const data = await pages<MessageDto>(`/api/chat/conversations/${encodeURIComponent(targetKey)}/messages`);
-        await api.request(`/api/chat/conversations/${encodeURIComponent(targetKey)}/read`, { method: "POST" });
+        let readConfirmed = false;
+        try {
+          await api.request(`/api/chat/conversations/${encodeURIComponent(targetKey)}/read`, { method: "POST" });
+          readConfirmed = true;
+        } catch (cause) {
+          if (cause instanceof SessionChangedError) throw cause;
+        }
         conversationIndex.current.set(targetKey, targetKey);
         data.forEach(message => knownMessageIds.current.add(message.id));
         clearChatLock([targetKey], "FANPAGE_CHAT_NOT_ALLOWED");
         const mapped = data.slice().reverse().map(message => toMessage(message, ownIdentityId));
+        convTouchedAtRef.current.set(targetKey, ++convOpSeqRef.current);
         if (isCustomer) {
           setConversations(current => ({
             ...current,
@@ -1653,7 +1890,7 @@ function useSocialState() {
               id: targetKey,
               participantId: recipientId,
               fanpageId,
-              unread: 0,
+              unread: readConfirmed ? 0 : (current[targetKey]?.unread ?? 0),
               messages: mergeMessages(current[targetKey]?.messages || [], mapped),
             },
           }));
@@ -1668,7 +1905,7 @@ function useSocialState() {
                   id: targetKey,
                   participantId: recipientId,
                   fanpageId,
-                  unread: 0,
+                  unread: readConfirmed ? 0 : (fpMap[targetKey]?.unread ?? 0),
                   messages: mergeMessages(fpMap[targetKey]?.messages || [], mapped),
                 },
               },
@@ -1695,12 +1932,19 @@ function useSocialState() {
     try {
       const dto = await api.request<ConversationDto>("/api/chat/conversations", { method: "POST", body: { participantIds: [targetKey] } });
       const data = await pages<MessageDto>(`/api/chat/conversations/${encodeURIComponent(dto.id)}/messages`);
-      await api.request(`/api/chat/conversations/${encodeURIComponent(dto.id)}/read`, { method: "POST" });
+      let readConfirmed = false;
+      try {
+        await api.request(`/api/chat/conversations/${encodeURIComponent(dto.id)}/read`, { method: "POST" });
+        readConfirmed = true;
+      } catch (cause) {
+        if (cause instanceof SessionChangedError) throw cause;
+      }
       conversationIndex.current.set(dto.id, targetKey);
       peerConversationIds.current.set(targetKey, dto.id);
       data.forEach(message => knownMessageIds.current.add(message.id));
       clearChatLock([targetKey, dto.id], "CHAT_REQUEST_REQUIRED");
       const mapped = data.slice().reverse().map(message => toMessage(message, selfId));
+      convTouchedAtRef.current.set(targetKey, ++convOpSeqRef.current);
       // ponytail: existing UI renders full history; add windowed pagination when conversations grow.
       setConversations(current => {
         const merged = mergeMessages(current[targetKey]?.messages || [], mapped);
@@ -1710,7 +1954,7 @@ function useSocialState() {
           [targetKey]: {
             id: dto.id,
             participantId: targetKey,
-            unread: 0,
+            unread: readConfirmed ? 0 : (current[targetKey]?.unread ?? (typeof dto.unreadCount === "number" ? dto.unreadCount : 0)),
             ...(latest?.text || dto.lastMessagePreview ? { lastMessagePreview: latest?.text ?? dto.lastMessagePreview } : {}),
             ...(latest?.sentAt || dto.lastMessageAt ? { lastMessageAt: latest?.sentAt ?? dto.lastMessageAt } : {}),
             messages: merged,
@@ -1731,7 +1975,27 @@ function useSocialState() {
       }
       throw failure;
     }
-  }), [perform, ensureProfiles, ensureFanpageProfile, clearChatLock, refreshChatRequests, writeToast]);
+  }, [ensureProfiles, ensureFanpageProfile, clearChatLock, refreshChatRequests, writeToast]);
+  // The history failure is shown inside that conversation (loadStates["chat:<key>"]), so no toast here.
+  const openConversation = useCallback(async (targetKey: string) => {
+    const version = api.getVersion(), key = `chat:${targetKey}`;
+    const openSeq = (openConvSeqRef.current.get(targetKey) ?? 0) + 1;
+    openConvSeqRef.current.set(targetKey, openSeq);
+    openConvAtRef.current.set(targetKey, ++convOpSeqRef.current);
+    markLoad(version, { [key]: "retrying" });
+    try {
+      await openConversationBody(targetKey);
+      if (openConvSeqRef.current.get(targetKey) !== openSeq) return;
+      failedOpenKeys.current.delete(targetKey);
+      markLoad(version, { [key]: "ok" });
+    } catch (failure) {
+      if (failure instanceof SessionChangedError) throw failure;
+      if (openConvSeqRef.current.get(targetKey) !== openSeq) return;
+      failedOpenKeys.current.add(targetKey);
+      markLoad(version, { [key]: "fail" });
+      throw failure;
+    }
+  }, [openConversationBody, markLoad]);
   const removeOptimisticMessage = useCallback((targetKey: string, clientMessageId: string, fanpageId?: string, isCustomer = true) => {
     if (fanpageId && !isCustomer) {
       setFanpageConversations(current => {
@@ -1779,6 +2043,7 @@ function useSocialState() {
       const matchedPending = Boolean(
         pending && !pending.knownIds.has(dto.id) && dto.senderId === pending.ownIdentityId && (dto.content || "") === pending.text && (dto.mediaUrl || undefined) === pending.mediaUrl,
       );
+      convTouchedAtRef.current.set(dto.conversationId, ++convOpSeqRef.current);
       if (isCustomer) {
         setConversations(current => {
           const chat = current[dto.conversationId] || { id: dto.conversationId, participantId: recipientId, fanpageId, unread: 0, messages: [] };
@@ -1838,6 +2103,7 @@ function useSocialState() {
     const matchedPending = Boolean(
       pending && !pending.knownIds.has(dto.id) && dto.senderId === pending.ownIdentityId && (dto.content || "") === pending.text && (dto.mediaUrl || undefined) === pending.mediaUrl,
     );
+    convTouchedAtRef.current.set(key, ++convOpSeqRef.current);
     setConversations(current => {
       const chat = current[key] || { id: dto.conversationId, participantId: key, unread: 0, messages: [] };
       if (chat.messages.some(item => item.id === dto.id)) return current;
@@ -2126,6 +2392,7 @@ function useSocialState() {
       sentAt: new Date().toISOString(),
       ...(metadata.mediaUrl ? { mediaUrl: metadata.mediaUrl } : {}),
     };
+    convTouchedAtRef.current.set(targetKey, ++convOpSeqRef.current);
     if (fpTarget && !isCustomer) {
       const fpId = fpTarget.fanpageId;
       setFanpageConversations(current => {
@@ -2196,7 +2463,7 @@ function useSocialState() {
     const urls = objectURLs.current;
     void Promise.resolve().then(async () => {
       if (!active) return;
-      profileCache.current.clear(); profilePending.current.clear(); profileLoadSeqRef.current.clear(); blockedRef.current.clear(); conversationIndex.current.clear(); peerConversationIds.current.clear(); requestCache.current.clear();
+      profileCache.current.clear(); profilePending.current.clear(); profileLoadSeqRef.current.clear(); blockedRef.current.clear(); conversationIndex.current.clear(); peerConversationIds.current.clear(); convListSeqRef.current += 1; fanpageInboxSeqRef.current.clear(); openConvSeqRef.current.clear(); openConvAtRef.current.clear(); failedOpenKeys.current.clear(); convTouchedAtRef.current.clear(); listedConversationKeysRef.current.clear(); requestCache.current.clear();
       seenPostIdsRef.current.clear(); seenQueueRef.current.clear();
       if (seenFlushTimerRef.current) {
         clearTimeout(seenFlushTimerRef.current);
@@ -2214,7 +2481,7 @@ function useSocialState() {
       knownMessageIds.current.clear();
       uploadedFiles.current = new WeakMap();
       setPeople([emptySelf]); setPosts([]); setFeedIds([]); setConversations({}); setPlacesById({}); setPlaceRevisions({}); setReviewRatingRevisions({});
-      setFriends([]); setRequests([]); setFollowing([]); updateSaved([]); setSavedSynced(false); setNotifications([]); setError(""); setLoading(false);
+      setFriends([]); setRequests([]); setFollowing([]); updateSaved([]); setSavedSynced(false); setNotifications([]); setError(""); setLoading(false); setLoadStates({}); retryingRegions.current.clear();
       setIncomingChatRequests([]); setOutgoingChatRequests([]); setFanpageOutgoingChatRequests({}); setThreadLocks({}); setFanpageProfiles({}); setFanpageConversations({}); setChatConnectionState("disconnected");
       // Review Focus #5: Account A's blocks and relations must never survive into Account B.
       setBlocked([]); setFriendshipStatuses({}); setProfilePostIds({});
@@ -2469,7 +2736,7 @@ function useSocialState() {
       ? "Drafts & preferences stay in this browser; account and social data stay synced automatically."
       : "Bản nháp và tùy chọn được lưu trên trình duyệt; dữ liệu tài khoản được đồng bộ tự động.";
   return useMemo(() => ({
-    session, ready, loading: resolvedLoading, error, refreshData, login, register, logout,
+    session, ready, loading: resolvedLoading, error, loadStates, regionStatus, retryRegion, refreshData, login, register, logout,
     people, self: selfPerson,
     posts: enrichedPosts, feedPosts, placesById, placeRevisions, reviewRatingRevisions, hasMoreFeed, loadMoreFeed, conversations, friends, requests, following, saved, savedSynced, refreshSaved,
     blocked, friendshipStatuses, profilePostIds,
@@ -2485,7 +2752,7 @@ function useSocialState() {
     openConversation, sendMessage, sharePost, readNotifications,
     uploadMedia, trackObjectURL, releaseObjectURL,
   }), [
-    session, ready, resolvedLoading, error, refreshData, login, register, logout,
+    session, ready, resolvedLoading, error, loadStates, regionStatus, retryRegion, refreshData, login, register, logout,
     people, selfPerson,
     enrichedPosts, feedPosts, placesById, placeRevisions, reviewRatingRevisions, hasMoreFeed, loadMoreFeed, conversations, friends, requests, following, saved, savedSynced, refreshSaved,
     blocked, friendshipStatuses, profilePostIds,
