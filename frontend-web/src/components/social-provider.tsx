@@ -110,6 +110,56 @@ function mergeHydratedPost(existing: Post | undefined, incoming: Post, fromFeed:
 // ends the walk when the server sends no paging metadata. The cap guards against a server that never says last.
 const MAX_PAGES = 200;
 const COMMENT_PAGE_SIZE = 20;
+function reconcileCommentPage(
+  existing: Post["comments"],
+  incoming: Post["comments"],
+  options: { parentId?: string; page: number; last: boolean },
+): Post["comments"] {
+  const { parentId, page, last } = options;
+  if (page > 0) return unique([...existing, ...incoming]);
+  const incomingIds = new Set(incoming.map(comment => comment.id));
+  if (!parentId) {
+    const removedTopIds = new Set(
+      existing.filter(comment => !comment.parentId && !incomingIds.has(comment.id)).map(comment => comment.id),
+    );
+    let keptReplies = existing.filter(comment => Boolean(comment.parentId));
+    if (last && removedTopIds.size > 0) {
+      const removedIds = new Set(removedTopIds);
+      let expanded = true;
+      while (expanded) {
+        expanded = false;
+        for (const comment of keptReplies) {
+          if (comment.parentId && removedIds.has(comment.parentId) && !removedIds.has(comment.id)) {
+            removedIds.add(comment.id);
+            expanded = true;
+          }
+        }
+      }
+      keptReplies = keptReplies.filter(comment => !removedIds.has(comment.id));
+    }
+    return unique([...incoming, ...keptReplies]);
+  }
+  const removedDirectIds = new Set(
+    existing
+      .filter(comment => comment.parentId === parentId && !incomingIds.has(comment.id))
+      .map(comment => comment.id),
+  );
+  const removedIds = new Set(last ? removedDirectIds : []);
+  if (removedIds.size > 0) {
+    let expanded = true;
+    while (expanded) {
+      expanded = false;
+      for (const comment of existing) {
+        if (comment.parentId && removedIds.has(comment.parentId) && !removedIds.has(comment.id)) {
+          removedIds.add(comment.id);
+          expanded = true;
+        }
+      }
+    }
+  }
+  const kept = existing.filter(comment => comment.parentId !== parentId && !removedIds.has(comment.id));
+  return unique([...kept, ...incoming]);
+}
 async function pages<T extends { id: string }>(path: string): Promise<T[]> {
   const result: T[] = [];
   for (let page = 0; page < MAX_PAGES; page++) {
@@ -352,7 +402,7 @@ function useSocialState() {
     return reconciled;
   }, [hydrateSavedIds, updateSaved]);
   // Loads ONE page: top-level comments (newest first) or the replies of `parentId` (oldest first).
-  // Merges by id into post.comments and never touches post.commentCount (the server owns it, a partial list must not overwrite it).
+  // Reconciles the loaded scope on page 0 (including empty responses) while keeping other branches and partial pages intact.
   const loadComments = useCallback((postId: string, options?: { parentId?: string; page?: number }) => perform(async () => {
     const version = api.getVersion(), page = options?.page ?? 0, parentId = options?.parentId;
     const path = parentId ? `/api/comments/${encodeURIComponent(parentId)}/replies?` : `/api/comments?${query({ targetType: "POST", targetId: postId })}&`;
@@ -361,10 +411,14 @@ function useSocialState() {
     const profiles = await ensureProfiles(items.map(comment => comment.authorId));
     if (version !== api.getVersion()) throw new SessionChangedError();
     const incoming = items.map(comment => toComment(comment, profiles));
+    const last = data?.last ?? (data?.totalPages !== undefined ? page + 1 >= data.totalPages : items.length < COMMENT_PAGE_SIZE);
     // A top-level page carries the authoritative total (top-level comments only). Reply pages and partial lists never touch it.
     const total = !parentId && typeof data?.totalElements === "number" ? data.totalElements : undefined;
-    setPosts(current => current.map(post => post.id === postId ? { ...post, comments: unique([...post.comments, ...incoming]), ...(total !== undefined ? { commentCount: total } : {}) } : post));
-    const last = data?.last ?? (data?.totalPages !== undefined ? page + 1 >= data.totalPages : items.length < COMMENT_PAGE_SIZE);
+    setPosts(current => current.map(post => post.id === postId ? {
+      ...post,
+      comments: reconcileCommentPage(post.comments, incoming, { parentId, page, last }),
+      ...(total !== undefined ? { commentCount: total } : {}),
+    } : post));
     return { page, last };
   }, true), [perform, ensureProfiles]);
   const loadPost = useCallback(async (id: string): Promise<Post | null> => {
@@ -1311,7 +1365,7 @@ function useSocialState() {
       };
     }));
     // The POST is confirmed. A failed synchronization must not invite a duplicate POST.
-    void loadComments(postId).catch(failure => {
+    void loadComments(postId, parentId ? { parentId } : undefined).catch(failure => {
       if (!(failure instanceof SessionChangedError)) {
         writeToast(localeRef.current === "en" ? "Comment saved. Could not refresh the list right now." : "Đã lưu bình luận. Chưa tải lại được danh sách ngay lúc này.");
       }
