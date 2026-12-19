@@ -546,9 +546,9 @@ export function MessagesScreen({
     if (!effectiveFanpageId) return;
     void ensureFanpageProfile?.(effectiveFanpageId).catch(() => {});
     if (loadFanpageInbox) {
-      void run("fanpage", () => loadFanpageInbox(effectiveFanpageId));
+      void loadFanpageInbox(effectiveFanpageId).catch(() => {});
     }
-  }, [effectiveFanpageId, ensureFanpageProfile, loadFanpageInbox, run]);
+  }, [effectiveFanpageId, ensureFanpageProfile, loadFanpageInbox]);
 
   useEffect(() => {
     if (!name || name === self.id) return;
@@ -592,7 +592,8 @@ export function MessagesScreen({
     : (name && name !== self.id ? conversations[name] : undefined);
 
   const historyStatus = name ? (social.regionStatus?.(`chat:${name}`) ?? "ready") : "ready";
-  const conversationsStatus = social.regionStatus?.("conversations") ?? "ready";
+  const inboxRegionKey = effectiveFanpageId ? `fanpage-inbox:${effectiveFanpageId}` : "conversations";
+  const conversationsStatus = social.regionStatus?.(inboxRegionKey) ?? "ready";
   const nearBottomRef = useRef(true);
   const prevThreadRef = useRef(name);
   const prevMsgCountRef = useRef(0);
@@ -1050,8 +1051,14 @@ export function MessagesScreen({
                     hint={visible.length ? t("load.keptOld") : undefined}
                     retryLabel={t("shell.retry")}
                     retryingLabel={t("load.retrying")}
-                    retrying={Boolean(loadStates?.conversations?.retrying)}
-                    onRetry={() => void retryRegion?.("conversations")}
+                    retrying={Boolean(loadStates?.[inboxRegionKey]?.retrying)}
+                    onRetry={() => {
+                      if (effectiveFanpageId) {
+                        if (loadFanpageInbox) void loadFanpageInbox(effectiveFanpageId).catch(() => {});
+                      } else {
+                        void retryRegion?.("conversations");
+                      }
+                    }}
                   />
                 )}
                 {!visible.length && conversationsStatus === "loading" && (
