@@ -383,8 +383,14 @@ export function PlaceProposalForm() {
         setSuggestionsOpen(outcome.suggestions.length > 0);
         setGeocodeHint(
           isEn
-            ? "Exact house number did not match. Pick a nearby suggestion below or drop a pin directly on the map."
-            : "Không khớp chính xác số nhà. Chọn gợi ý gần nhất bên dưới hoặc đặt ghim trực tiếp trên bản đồ.",
+            ? "Could not match the exact house number or area. Pick a nearby suggestion below or drop a pin directly on the map."
+            : "Chưa khớp chính xác số nhà hoặc khu vực. Chọn gợi ý gần nhất bên dưới hoặc đặt ghim trực tiếp trên bản đồ.",
+        );
+      } else if (outcome.reason === "rate_limited") {
+        setGeocodeError(
+          isEn
+            ? "Too many address lookups. Please wait a few seconds and try again, or drop a pin directly on the map."
+            : "Bạn đang tra cứu địa chỉ quá nhanh. Vui lòng thử lại sau vài giây hoặc đặt ghim trực tiếp trên bản đồ.",
         );
       } else if (outcome.reason === "zero_results") {
         const isLeaflet = pickerControls.current?.provider === "leaflet";
@@ -698,8 +704,16 @@ export function PlaceProposalForm() {
               setSuggestionsOpen(outcome.suggestions.length > 0);
               setError(
                 isEn
-                  ? "Exact house number did not match. Pick a suggestion below or drop a pin directly on the map before submitting."
-                  : "Không khớp chính xác số nhà. Vui lòng chọn một gợi ý bên dưới hoặc đặt ghim trực tiếp trên bản đồ trước khi gửi.",
+                  ? "Could not match the exact house number or area. Pick a suggestion below or drop a pin directly on the map before submitting."
+                  : "Chưa khớp chính xác số nhà hoặc khu vực. Vui lòng chọn một gợi ý bên dưới hoặc đặt ghim trực tiếp trên bản đồ trước khi gửi.",
+              );
+              return;
+            }
+            if (outcome.reason === "rate_limited") {
+              setError(
+                isEn
+                  ? "Address lookup is temporarily rate-limited. Wait a few seconds and retry, or drop a pin directly on the map."
+                  : "Tra cứu địa chỉ tạm thời vượt giới hạn lượt gọi. Vui lòng thử lại sau vài giây hoặc đặt ghim trực tiếp trên bản đồ.",
               );
               return;
             }

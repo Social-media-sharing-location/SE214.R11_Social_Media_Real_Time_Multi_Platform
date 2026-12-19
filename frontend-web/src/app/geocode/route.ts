@@ -3,6 +3,7 @@ import { createGeocodeRateLimiter, resolveClientIp } from "@/lib/geocode-rate-li
 import {
   HCMC_GEOCODE_BIAS,
   VIETNAM_BBOX,
+  detectVietnamProvince,
   parsePhotonFeatures,
   type GeocodedCandidate,
   type GeocodeProxyResponse,
@@ -19,8 +20,8 @@ const PHOTON_BBOX = `${VIETNAM_BBOX.minLon},${VIETNAM_BBOX.minLat},${VIETNAM_BBO
 const cache = new Map<string, { expiresAt: number; payload: GeocodeProxyResponse }>();
 const upstreamLimiter = createGeocodeRateLimiter({
   windowMs: 60_000,
-  perClientLimit: 20,
-  globalLimit: 30,
+  perClientLimit: 30,
+  globalLimit: 120,
   maxTrackedClients: 500,
 });
 
@@ -67,6 +68,10 @@ async function fetchJsonWithTimeout(url: string): Promise<unknown | null> {
   }
 }
 
+function cleanString(value: unknown): string {
+  return typeof value === "string" ? value.normalize("NFC").trim() : "";
+}
+
 function parseNominatimList(payload: unknown): GeocodedCandidate[] {
   if (!Array.isArray(payload)) return [];
   const items: GeocodedCandidate[] = [];
@@ -80,12 +85,19 @@ function parseNominatimList(payload: unknown): GeocodedCandidate[] {
       address?: {
         house_number?: unknown;
         road?: unknown;
+        suburb?: unknown;
+        city_district?: unknown;
+        county?: unknown;
+        city?: unknown;
+        town?: unknown;
+        state?: unknown;
+        province?: unknown;
       };
     } | null;
     if (!row || typeof row !== "object") continue;
     const latitude = Number(row.lat);
     const longitude = Number(row.lon);
-    const displayName = typeof row.display_name === "string" ? row.display_name.normalize("NFC").trim() : "";
+    const displayName = cleanString(row.display_name);
     if (!Number.isFinite(latitude) || !Number.isFinite(longitude) || !displayName) continue;
     if (
       latitude < VIETNAM_BBOX.minLat ||
@@ -96,14 +108,16 @@ function parseNominatimList(payload: unknown): GeocodedCandidate[] {
       continue;
     }
     const parts = displayName.split(",").map(part => part.trim()).filter(Boolean);
-    const mainText =
-      (typeof row.name === "string" && row.name.normalize("NFC").trim()) ||
-      parts[0] ||
-      displayName;
+    const mainText = cleanString(row.name) || parts[0] || displayName;
     const secondaryText = parts.slice(1).join(", ");
-    const street = typeof row.address?.road === "string" ? row.address.road.normalize("NFC").trim() : "";
-    const houseNumber =
-      typeof row.address?.house_number === "string" ? row.address.house_number.normalize("NFC").trim() : "";
+    const street = cleanString(row.address?.road);
+    const houseNumber = cleanString(row.address?.house_number);
+    const district =
+      cleanString(row.address?.city_district) ||
+      cleanString(row.address?.suburb) ||
+      cleanString(row.address?.county);
+    const city = cleanString(row.address?.city) || cleanString(row.address?.town);
+    const state = cleanString(row.address?.state) || cleanString(row.address?.province);
     items.push({
       placeId: `nom:${String(row.place_id ?? i)}:${latitude.toFixed(6)},${longitude.toFixed(6)}`,
       description: displayName,
@@ -111,6 +125,9 @@ function parseNominatimList(payload: unknown): GeocodedCandidate[] {
       secondaryText,
       ...(street ? { street } : {}),
       ...(houseNumber ? { houseNumber } : {}),
+      ...(district ? { district } : {}),
+      ...(city ? { city } : {}),
+      ...(state ? { state } : {}),
       point: { latitude, longitude },
     });
   }
@@ -118,10 +135,13 @@ function parseNominatimList(payload: unknown): GeocodedCandidate[] {
 }
 
 async function querySearch(query: string, limit: number): Promise<GeocodeProxyResponse | null> {
+  const requestedProvince = detectVietnamProvince(query);
+  const useHcmcBias = !requestedProvince || requestedProvince === "ho-chi-minh";
   const photonParams = new URLSearchParams({
     q: query,
-    lat: String(HCMC_GEOCODE_BIAS.lat),
-    lon: String(HCMC_GEOCODE_BIAS.lon),
+    ...(useHcmcBias
+      ? { lat: String(HCMC_GEOCODE_BIAS.lat), lon: String(HCMC_GEOCODE_BIAS.lon) }
+      : {}),
     bbox: PHOTON_BBOX,
     limit: String(limit),
   });

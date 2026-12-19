@@ -24,6 +24,9 @@ export type GeocodedCandidate = {
   secondaryText: string;
   street?: string;
   houseNumber?: string;
+  district?: string;
+  city?: string;
+  state?: string;
   point: GeoPoint;
 };
 
@@ -63,14 +66,91 @@ export type ParsedQueryAddress = {
   streetPhrase: string;
   streetTokens: string[];
   areaTokens: string[];
+  requestedProvince: string | null;
 };
 
-export type CandidateMatchKind = "exact" | "street_only" | "mismatch";
+export type CandidateMatchKind = "exact" | "street_only" | "partial_token" | "mismatch";
 
-const ROAD_PREFIX_RE = /^(?:duong|pho|hem|ngo|kiet|so|street|st|road|rd|avenue|ave|lane|ln)\s+/;
+const ROAD_PREFIX_RE = /^(?:duong|d|pho|hem|ngo|kiet|so|cong\s+truong|street|st|road|rd|avenue|ave|lane|ln)\s+/;
+const TRAILING_ADMIN_SPLIT_RE =
+  /\s+(?:(?:quan|q|phuong|p|xa|thi\s+tran|huyen|thi\s+xa|tx|thanh\s+pho|tp|tinh)\s+.+|(?:tphcm|hcm|ho\s+chi\s+minh|sai\s+gon|ha\s+noi|hanoi|da\s+nang|can\s+tho|hai\s+phong|thu\s+duc|hue))$/;
+
 const GENERIC_AREA_TOKENS = new Set([
-  "quan", "q", "phuong", "p", "thanh", "tp", "tphcm", "hcm", "viet", "nam", "vn", "district", "ward", "city",
+  "quan", "q", "phuong", "p", "thanh", "tp", "tphcm", "hcm", "viet", "nam", "vn", "district", "ward", "city", "tinh",
 ]);
+
+const DISTINCTIVE_TOKEN_STOPWORDS = new Set([
+  "duong", "pho", "hem", "ngo", "kiet", "so", "cong", "xa", "phuong", "quan", "huyen", "tinh",
+  "thanh", "viet", "nam", "khong", "co", "that", "gia", "moi", "truong", "nha", "khu", "cho",
+  "street", "road", "avenue", "lane", "ward", "district", "city",
+]);
+
+// Canonical Vietnam province/city aliases (sorted longest-first at lookup time).
+const PROVINCE_ALIASES: ReadonlyArray<readonly [string, readonly string[]]> = [
+  ["ho-chi-minh", ["thanh pho ho chi minh", "ho chi minh city", "tp ho chi minh", "ho chi minh", "tphcm", "tp hcm", "hcm", "sai gon", "saigon"]],
+  ["ha-noi", ["thanh pho ha noi", "tp ha noi", "ha noi", "hanoi"]],
+  ["hue", ["thanh pho hue", "thua thien hue", "tp hue", "hue"]],
+  ["da-nang", ["thanh pho da nang", "tp da nang", "da nang", "danang"]],
+  ["can-tho", ["thanh pho can tho", "tp can tho", "can tho"]],
+  ["hai-phong", ["thanh pho hai phong", "tp hai phong", "hai phong", "haiphong"]],
+  ["dong-nai", ["thanh pho dong nai", "tinh dong nai", "dong nai", "bien hoa"]],
+  ["binh-duong", ["tinh binh duong", "binh duong", "thu dau mot", "di an", "thuan an"]],
+  ["lam-dong", ["tinh lam dong", "lam dong", "da lat", "dalat", "bao loc"]],
+  ["khanh-hoa", ["tinh khanh hoa", "khanh hoa", "nha trang", "cam ranh"]],
+  ["ba-ria-vung-tau", ["ba ria vung tau", "vung tau", "ba ria"]],
+  ["quang-nam", ["quang nam", "hoi an", "tam ky"]],
+  ["quang-ninh", ["quang ninh", "ha long", "halong"]],
+  ["kien-giang", ["kien giang", "phu quoc", "rach gia"]],
+  ["an-giang", ["an giang", "long xuyen", "chau doc"]],
+  ["bac-giang", ["bac giang"]],
+  ["bac-kan", ["bac kan"]],
+  ["bac-lieu", ["bac lieu"]],
+  ["bac-ninh", ["bac ninh"]],
+  ["ben-tre", ["ben tre"]],
+  ["binh-dinh", ["binh dinh", "quy nhon"]],
+  ["binh-phuoc", ["binh phuoc"]],
+  ["binh-thuan", ["binh thuan", "phan thiet", "mui ne"]],
+  ["ca-mau", ["ca mau"]],
+  ["cao-bang", ["cao bang"]],
+  ["dak-lak", ["dak lak", "buon ma thuot"]],
+  ["dak-nong", ["dak nong"]],
+  ["dien-bien", ["dien bien"]],
+  ["dong-thap", ["dong thap", "cao lanh"]],
+  ["gia-lai", ["gia lai", "pleiku"]],
+  ["ha-giang", ["ha giang"]],
+  ["ha-nam", ["ha nam"]],
+  ["ha-tinh", ["ha tinh"]],
+  ["hai-duong", ["hai duong"]],
+  ["hau-giang", ["hau giang"]],
+  ["hoa-binh", ["hoa binh"]],
+  ["hung-yen", ["hung yen"]],
+  ["kon-tum", ["kon tum"]],
+  ["lai-chau", ["lai chau"]],
+  ["lang-son", ["lang son"]],
+  ["lao-cai", ["lao cai", "sa pa", "sapa"]],
+  ["long-an", ["long an", "tan an"]],
+  ["nam-dinh", ["nam dinh"]],
+  ["nghe-an", ["nghe an", "tp vinh"]],
+  ["ninh-binh", ["ninh binh"]],
+  ["ninh-thuan", ["ninh thuan", "phan rang"]],
+  ["phu-tho", ["phu tho", "viet tri"]],
+  ["phu-yen", ["phu yen", "tuy hoa"]],
+  ["quang-binh", ["quang binh", "dong hoi"]],
+  ["quang-ngai", ["quang ngai"]],
+  ["quang-tri", ["quang tri", "dong ha"]],
+  ["soc-trang", ["soc trang"]],
+  ["son-la", ["son la"]],
+  ["tay-ninh", ["tay ninh"]],
+  ["thai-binh", ["thai binh"]],
+  ["thai-nguyen", ["thai nguyen"]],
+  ["thanh-hoa", ["thanh hoa"]],
+  ["tien-giang", ["tien giang", "my tho"]],
+  ["tra-vinh", ["tra vinh"]],
+  ["tuyen-quang", ["tuyen quang"]],
+  ["vinh-long", ["vinh long"]],
+  ["vinh-phuc", ["vinh phuc"]],
+  ["yen-bai", ["yen bai"]],
+];
 
 function cleanText(value: unknown): string {
   return typeof value === "string" ? value.normalize("NFC").trim() : "";
@@ -96,14 +176,53 @@ function containsWholePhrase(haystack: string, needle: string): boolean {
   return new RegExp(`(?:^|\\s)${escapeRegExp(needle)}(?:$|\\s)`).test(haystack);
 }
 
+export function detectVietnamProvince(text: string): string | null {
+  const folded = foldForCompare(text);
+  if (!folded) return null;
+  for (const [canonical, aliases] of PROVINCE_ALIASES) {
+    for (const alias of aliases) {
+      if (containsWholePhrase(folded, alias)) {
+        return canonical;
+      }
+    }
+  }
+  return null;
+}
+
+export function detectCandidateProvince(candidate: GeocodedCandidate): string | null {
+  // Check structured city/state fields ONLY (never shop/POI name like "Bánh mì Hà Nội").
+  const fromCity = detectVietnamProvince(candidate.city ?? "");
+  if (fromCity) return fromCity;
+  const fromState = detectVietnamProvince(candidate.state ?? "");
+  if (fromState) return fromState;
+  if (!candidate.city && !candidate.state) {
+    return detectVietnamProvince(candidate.district ?? "");
+  }
+  return null;
+}
+
 export function extractAddressParts(query: string): ParsedQueryAddress {
   const normalized = cleanText(query);
   const segments = normalized
     .split(",")
     .map(part => part.trim())
     .filter(Boolean);
-  const primaryRaw = segments[0] ?? normalized;
-  const primaryFolded = foldForCompare(primaryRaw);
+  let primaryFolded = foldForCompare(segments[0] ?? normalized);
+  let trailingAreaFolded = segments.slice(1).map(foldForCompare).filter(Boolean);
+
+  // Handle comma-less addresses like "227 Nguyễn Văn Cừ Quận 5" or "Lê Lợi Huế".
+  if (segments.length === 1) {
+    const adminMatch = primaryFolded.match(TRAILING_ADMIN_SPLIT_RE);
+    if (adminMatch && adminMatch.index !== undefined && adminMatch.index > 0) {
+      const splitIndex = adminMatch.index;
+      const suffix = primaryFolded.slice(splitIndex).trim();
+      const head = primaryFolded.slice(0, splitIndex).trim();
+      if (head) {
+        primaryFolded = head;
+        trailingAreaFolded = [suffix];
+      }
+    }
+  }
 
   let houseNumber: string | null = null;
   let streetWork = primaryFolded;
@@ -116,7 +235,7 @@ export function extractAddressParts(query: string): ParsedQueryAddress {
     streetWork = (leadingNum[2] ?? "").trim();
   }
 
-  // Strip generic road prefixes like "duong", "pho", "hem" repeatedly from the street portion.
+  // Strip generic road prefixes like "duong", "d" (from "Đ."), "pho", "hem", "cong truong".
   let previous = "";
   while (streetWork && streetWork !== previous) {
     previous = streetWork;
@@ -127,9 +246,10 @@ export function extractAddressParts(query: string): ParsedQueryAddress {
     .split(" ")
     .filter(token => token.length > 0);
 
-  const areaTokens = segments
-    .slice(1)
-    .flatMap(seg => foldForCompare(seg).split(" "))
+  const areaText = trailingAreaFolded.join(" ");
+  const requestedProvince = detectVietnamProvince(areaText);
+  const areaTokens = trailingAreaFolded
+    .flatMap(seg => seg.split(" "))
     .filter(token => token.length >= 2 && !GENERIC_AREA_TOKENS.has(token));
 
   return {
@@ -137,6 +257,7 @@ export function extractAddressParts(query: string): ParsedQueryAddress {
     streetPhrase: streetWork,
     streetTokens,
     areaTokens,
+    requestedProvince,
   };
 }
 
@@ -165,6 +286,7 @@ export function matchGeocodeCandidate(
     return "mismatch";
   }
 
+  const streetAndMainText = foldForCompare([candidate.street ?? "", candidate.mainText].join(" "));
   const candidateText = foldForCompare(
     [candidate.street ?? "", candidate.mainText, candidate.description].join(" "),
   );
@@ -173,23 +295,57 @@ export function matchGeocodeCandidate(
   }
 
   const streetMatched = containsWholePhrase(candidateText, parsed.streetPhrase);
-  if (!streetMatched) {
-    return "mismatch";
+  const candidateProvince = detectCandidateProvince(candidate);
+  const provinceMismatched = Boolean(
+    parsed.requestedProvince &&
+      (!candidateProvince || candidateProvince !== parsed.requestedProvince),
+  );
+
+  if (streetMatched) {
+    if (provinceMismatched) {
+      return "street_only";
+    }
+    if (!parsed.houseNumber) {
+      return "exact";
+    }
+    return candidateHasHouseNumber(candidate, parsed.houseNumber) ? "exact" : "street_only";
   }
 
-  if (!parsed.houseNumber) {
-    return "exact";
+  // Partial distinctive token fallback (e.g. "1 Công xã Paris, Quận 1" vs English "1 Paris Commune Square").
+  // Requires matching house number (if present) + at least one distinctive non-stopword token (>=4 chars) in street/mainText,
+  // and no province conflict — so nonsense like "99999 Đường Không Có Thật" still returns mismatch.
+  if (!provinceMismatched) {
+    const distinctiveTokens = parsed.streetTokens.filter(
+      token => token.length >= 4 && !DISTINCTIVE_TOKEN_STOPWORDS.has(token),
+    );
+    if (distinctiveTokens.length > 0) {
+      const matchedTokens = distinctiveTokens.filter(token =>
+        containsWholePhrase(streetAndMainText, token),
+      );
+      const houseOk = !parsed.houseNumber || candidateHasHouseNumber(candidate, parsed.houseNumber);
+      if (houseOk && matchedTokens.length > 0 && matchedTokens.length / distinctiveTokens.length >= 0.5) {
+        return "partial_token";
+      }
+    }
   }
 
-  return candidateHasHouseNumber(candidate, parsed.houseNumber) ? "exact" : "street_only";
+  return "mismatch";
 }
 
-function areaOverlapScore(areaTokens: string[], candidate: GeocodedCandidate): number {
-  if (areaTokens.length === 0) return 0;
-  const desc = foldForCompare(candidate.description);
+function areaOverlapScore(
+  parsed: ParsedQueryAddress,
+  candidate: GeocodedCandidate,
+): number {
   let score = 0;
-  for (const token of areaTokens) {
-    if (containsWholePhrase(desc, token)) score += 1;
+  const candidateProvince = detectCandidateProvince(candidate);
+  if (parsed.requestedProvince && candidateProvince === parsed.requestedProvince) {
+    score += 10;
+  }
+  const areaFields = foldForCompare(
+    [candidate.district ?? "", candidate.city ?? "", candidate.state ?? ""].join(" "),
+  );
+  for (const token of parsed.areaTokens) {
+    if (containsWholePhrase(areaFields, token)) score += 2;
   }
   return score;
 }
@@ -228,6 +384,9 @@ export function formatPhotonAddress(props: PhotonFeatureProperties | undefined):
   secondaryText: string;
   street?: string;
   houseNumber?: string;
+  district?: string;
+  city?: string;
+  state?: string;
 } {
   if (!props) {
     return { description: "", mainText: "", secondaryText: "" };
@@ -235,6 +394,10 @@ export function formatPhotonAddress(props: PhotonFeatureProperties | undefined):
   const name = cleanText(props.name);
   const housenumber = cleanText(props.housenumber);
   const street = cleanText(props.street);
+  const district = cleanText(props.district) || cleanText(props.suburb) || cleanText(props.county);
+  const city = cleanText(props.city);
+  const state = cleanText(props.state);
+
   const streetLine =
     housenumber && street
       ? `${housenumber} ${street}`
@@ -270,6 +433,9 @@ export function formatPhotonAddress(props: PhotonFeatureProperties | undefined):
     secondaryText,
     ...(street ? { street } : {}),
     ...(housenumber ? { houseNumber: housenumber } : {}),
+    ...(district ? { district } : {}),
+    ...(city ? { city } : {}),
+    ...(state ? { state } : {}),
   };
 }
 
@@ -298,7 +464,8 @@ export function parsePhotonFeatures(payload: unknown): GeocodedCandidate[] {
     const countryCode = cleanText(props?.countrycode).toUpperCase();
     if (countryCode && countryCode !== "VN") continue;
 
-    const { description, mainText, secondaryText, street, houseNumber } = formatPhotonAddress(props);
+    const { description, mainText, secondaryText, street, houseNumber, district, city, state } =
+      formatPhotonAddress(props);
     if (!description) continue;
 
     const dedupeKey = `${foldForCompare(description)}:${point.latitude.toFixed(4)},${point.longitude.toFixed(4)}`;
@@ -319,6 +486,9 @@ export function parsePhotonFeatures(payload: unknown): GeocodedCandidate[] {
       secondaryText,
       ...(street ? { street } : {}),
       ...(houseNumber ? { houseNumber } : {}),
+      ...(district ? { district } : {}),
+      ...(city ? { city } : {}),
+      ...(state ? { state } : {}),
       point,
     });
   }
@@ -342,6 +512,9 @@ export function parseGeocodeProxyResponse(payload: unknown): GeocodeProxyRespons
     const secondaryText = cleanText(item.secondaryText);
     const street = cleanText(item.street);
     const houseNumber = cleanText(item.houseNumber);
+    const district = cleanText(item.district);
+    const city = cleanText(item.city);
+    const state = cleanText(item.state);
     const point = item.point;
     if (!placeId || !description || !point || !isValidGeoPoint(point)) continue;
     items.push({
@@ -351,6 +524,9 @@ export function parseGeocodeProxyResponse(payload: unknown): GeocodeProxyRespons
       secondaryText,
       ...(street ? { street } : {}),
       ...(houseNumber ? { houseNumber } : {}),
+      ...(district ? { district } : {}),
+      ...(city ? { city } : {}),
+      ...(state ? { state } : {}),
       point: {
         latitude: normalizeCoordinate(point.latitude),
         longitude: normalizeCoordinate(point.longitude),
@@ -381,6 +557,11 @@ function toSuggestion(item: GeocodedCandidate): PlaceSuggestion {
   };
 }
 
+type ProxyQueryResult =
+  | { kind: "ok"; data: GeocodeProxyResponse }
+  | { kind: "rate_limited"; retryAfterSeconds?: number }
+  | { kind: "unavailable" };
+
 export function createLeafletGeocoderClient({
   endpoint = "/geocode",
   fetchImpl = typeof fetch === "function" ? fetch.bind(globalThis) : undefined,
@@ -402,19 +583,30 @@ export function createLeafletGeocoderClient({
     }
   };
 
-  const queryProxy = async (params: Record<string, string>): Promise<GeocodeProxyResponse | null> => {
-    if (!fetchImpl) return null;
+  const queryProxy = async (params: Record<string, string>): Promise<ProxyQueryResult> => {
+    if (!fetchImpl) return { kind: "unavailable" };
     const search = new URLSearchParams(params);
     try {
       const response = await fetchImpl(`${endpoint}?${search.toString()}`, {
         method: "GET",
         headers: { Accept: "application/json" },
       });
-      if (!response.ok) return null;
+      if (response.status === 429) {
+        const retryHeader = response.headers?.get?.("retry-after");
+        const parsedRetry = retryHeader ? Number(retryHeader) : NaN;
+        return {
+          kind: "rate_limited",
+          ...(Number.isFinite(parsedRetry) && parsedRetry > 0
+            ? { retryAfterSeconds: Math.ceil(parsedRetry) }
+            : {}),
+        };
+      }
+      if (!response.ok) return { kind: "unavailable" };
       const body = await response.json();
-      return parseGeocodeProxyResponse(body);
+      const parsed = parseGeocodeProxyResponse(body);
+      return parsed ? { kind: "ok", data: parsed } : { kind: "unavailable" };
     } catch {
-      return null;
+      return { kind: "unavailable" };
     }
   };
 
@@ -422,36 +614,45 @@ export function createLeafletGeocoderClient({
     async getSuggestions(input: string): Promise<PlaceSuggestion[]> {
       const trimmed = input.normalize("NFC").trim();
       if (trimmed.length < 3) return [];
-      const data = await queryProxy({ mode: "suggest", q: trimmed });
-      if (!data || data.status !== "OK") return [];
-      for (const item of data.items) {
+      const result = await queryProxy({ mode: "suggest", q: trimmed });
+      if (result.kind !== "ok" || result.data.status !== "OK") return [];
+      for (const item of result.data.items) {
         rememberCandidate(item);
       }
-      return data.items.map(toSuggestion);
+      return result.data.items.map(toSuggestion);
     },
 
     async geocodeAddress(address: string): Promise<GeocodeOutcome> {
       const trimmed = address.normalize("NFC").trim();
       if (!trimmed) return { ok: false, reason: "zero_results" };
-      const data = await queryProxy({ mode: "search", q: trimmed });
-      if (!data) return { ok: false, reason: "unavailable" };
-      if (data.status !== "OK" || data.items.length === 0) {
+      const result = await queryProxy({ mode: "search", q: trimmed });
+      if (result.kind === "rate_limited") {
+        return {
+          ok: false,
+          reason: "rate_limited",
+          ...(result.retryAfterSeconds !== undefined
+            ? { retryAfterSeconds: result.retryAfterSeconds }
+            : {}),
+        };
+      }
+      if (result.kind !== "ok") return { ok: false, reason: "unavailable" };
+      if (result.data.status !== "OK" || result.data.items.length === 0) {
         return { ok: false, reason: "zero_results" };
       }
 
       const parsed = extractAddressParts(trimmed);
       const exactMatches: GeocodedCandidate[] = [];
-      const streetOnlyMatches: GeocodedCandidate[] = [];
+      const ambiguousMatches: GeocodedCandidate[] = [];
 
-      for (const item of data.items) {
+      for (const item of result.data.items) {
         const match = matchGeocodeCandidate(trimmed, item);
         if (match === "exact") exactMatches.push(item);
-        else if (match === "street_only") streetOnlyMatches.push(item);
+        else if (match === "street_only" || match === "partial_token") ambiguousMatches.push(item);
       }
 
       if (exactMatches.length > 0) {
         exactMatches.sort(
-          (a, b) => areaOverlapScore(parsed.areaTokens, b) - areaOverlapScore(parsed.areaTokens, a),
+          (a, b) => areaOverlapScore(parsed, b) - areaOverlapScore(parsed, a),
         );
         const best = exactMatches[0];
         rememberCandidate(best);
@@ -462,17 +663,17 @@ export function createLeafletGeocoderClient({
         };
       }
 
-      if (streetOnlyMatches.length > 0) {
-        streetOnlyMatches.sort(
-          (a, b) => areaOverlapScore(parsed.areaTokens, b) - areaOverlapScore(parsed.areaTokens, a),
+      if (ambiguousMatches.length > 0) {
+        ambiguousMatches.sort(
+          (a, b) => areaOverlapScore(parsed, b) - areaOverlapScore(parsed, a),
         );
-        for (const item of streetOnlyMatches) {
+        for (const item of ambiguousMatches) {
           rememberCandidate(item);
         }
         return {
           ok: false,
           reason: "ambiguous",
-          suggestions: streetOnlyMatches.map(toSuggestion),
+          suggestions: ambiguousMatches.map(toSuggestion),
         };
       }
 
@@ -493,15 +694,15 @@ export function createLeafletGeocoderClient({
 
     async reverseGeocode(point: GeoPoint): Promise<string | null> {
       if (!isValidGeoPoint(point)) return null;
-      const data = await queryProxy({
+      const result = await queryProxy({
         mode: "reverse",
         lat: String(normalizeCoordinate(point.latitude)),
         lng: String(normalizeCoordinate(point.longitude)),
       });
-      if (!data || data.status !== "OK" || data.items.length === 0) {
+      if (result.kind !== "ok" || result.data.status !== "OK" || result.data.items.length === 0) {
         return null;
       }
-      return data.items[0].description;
+      return result.data.items[0].description;
     },
   };
 }

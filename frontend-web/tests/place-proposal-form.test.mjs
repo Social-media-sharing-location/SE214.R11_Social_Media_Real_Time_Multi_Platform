@@ -895,6 +895,7 @@ test('#266 review: ambiguous house-number mismatch on Leaflet keeps typed addres
     provider: 'leaflet',
     async geocodeAddress() {
       if (mode === 'zero_results') return { ok: false, reason: 'zero_results' };
+      if (mode === 'rate_limited') return { ok: false, reason: 'rate_limited', retryAfterSeconds: 10 };
       return {
         ok: false,
         reason: 'ambiguous',
@@ -929,7 +930,15 @@ test('#266 review: ambiguous house-number mismatch on Leaflet keeps typed addres
   await h.submit();
   h.render();
   assert.equal(h.writeCalls().length, 0);
-  assert.match(h.text('alert'), /Không khớp chính xác số nhà/);
+  assert.match(h.text('alert'), /Chưa khớp chính xác số nhà hoặc khu vực/);
+  assert.doesNotMatch(h.text('alert'), /Google Maps/);
+
+  // Rate-limited (429) must block submit instead of falling through like unavailable
+  mode = 'rate_limited';
+  await h.submit();
+  h.render();
+  assert.equal(h.writeCalls().length, 0);
+  assert.match(h.text('alert'), /vượt giới hạn lượt gọi/);
   assert.doesNotMatch(h.text('alert'), /Google Maps/);
 
   // Zero results in Leaflet mode also avoids "Google Maps" copy

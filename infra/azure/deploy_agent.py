@@ -386,7 +386,15 @@ def prepare(release, manifest, log):
 def caddy_config(manifest):
     gateway = next(s['port'] for s in manifest['services'] if s['name'] == 'api-gateway')
     upstream = parse_nextjs_upstream()
-    frontend = ('reverse_proxy ' + upstream[0]) if upstream else 'respond 404'
+    frontend = (
+        f'''reverse_proxy {upstream[0]} {{
+      header_up X-Forwarded-For {{http.request.remote.host}}
+      header_up X-Real-IP {{http.request.remote.host}}
+      header_up -Forwarded
+    }}'''
+        if upstream
+        else 'respond 404'
+    )
     media_blocks = ''
     s3_flag = ROOT / 'config/local-s3-root'
     if s3_flag.exists():

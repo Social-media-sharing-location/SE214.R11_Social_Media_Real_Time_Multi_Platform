@@ -3,6 +3,8 @@ import { test } from 'node:test';
 import { createGeocodeRateLimiter, resolveClientIp } from '../src/lib/geocode-rate-limit.ts';
 import {
   createLeafletGeocoderClient,
+  detectCandidateProvince,
+  detectVietnamProvince,
   extractAddressParts,
   formatPhotonAddress,
   isPointInVietnam,
@@ -88,12 +90,14 @@ test('PR #266 review: rejects unrelated Photon fuzzy hit for fake address and re
     streetPhrase: 'khong co that',
     streetTokens: ['khong', 'co', 'that'],
     areaTokens: [],
+    requestedProvince: null,
   });
   assert.deepEqual(extractAddressParts('123 Nguyễn Văn Cừ, Quận 5'), {
     houseNumber: '123',
     streetPhrase: 'nguyen van cu',
     streetTokens: ['nguyen', 'van', 'cu'],
     areaTokens: [],
+    requestedProvince: null,
   });
 
   // Case 1: Real Photon response for "99999 Đường Không Có Thật" -> Tan Son Nhat police station must be rejected as zero_results
@@ -291,4 +295,102 @@ test('createGeocodeRateLimiter enforces per-IP and global sliding-window limits 
   assert.equal(resolveClientIp(new Headers({ 'x-real-ip': '203.0.113.5' })), '203.0.113.5');
   assert.equal(resolveClientIp(new Headers({ 'x-forwarded-for': '198.51.100.7, 10.0.0.1' })), '198.51.100.7');
   assert.equal(resolveClientIp(new Headers()), 'unknown');
+});
+
+test('PR #266 round-2 review: enforces structured city/state province match (Huế vs Đồng Nai, Hà Nội vs Bánh mì Hà Nội in HCMC)', async () => {
+  assert.equal(detectVietnamProvince('Huế'), 'hue');
+  assert.equal(detectVietnamProvince('Hà Nội'), 'ha-noi');
+  assert.equal(detectVietnamProvince('Thành phố Hồ Chí Minh'), 'ho-chi-minh');
+
+  // Case 1: "Lê Lợi, Huế" must NOT auto-pin to "Nguyễn Huệ 1, Xã Gia Kiệm, Lê Lợi, Đồng Nai"
+  const dongNaiCandidate = {
+    placeId: 'osm:N:dongnai',
+    description: 'Nguyễn Huệ 1, Xã Gia Kiệm, Lê Lợi, Thành phố Đồng Nai',
+    mainText: 'Nguyễn Huệ 1',
+    secondaryText: 'Xã Gia Kiệm, Lê Lợi, Thành phố Đồng Nai',
+    city: 'Lê Lợi',
+    state: 'Thành phố Đồng Nai',
+    point: { latitude: 11.012, longitude: 107.123 },
+  };
+  assert.equal(detectCandidateProvince(dongNaiCandidate), 'dong-nai');
+  assert.equal(matchGeocodeCandidate('Lê Lợi, Huế', dongNaiCandidate), 'street_only');
+
+  // Case 2: "Nguyễn Trãi, Hà Nội" must NOT auto-pin to "Bánh mì Hà Nội, 563A Nguyen Trai Street" in HCMC
+  // even though "Hà Nội" appears inside the shop name!
+  const banhMiHaNoiInHcmc = {
+    placeId: 'osm:N:bmhn',
+    description: 'Bánh mì Hà Nội, 563A Đường Nguyễn Trãi, An Đông, Thành phố Hồ Chí Minh',
+    mainText: 'Bánh mì Hà Nội',
+    secondaryText: '563A Đường Nguyễn Trãi, An Đông, Thành phố Hồ Chí Minh',
+    street: 'Đường Nguyễn Trãi',
+    houseNumber: '563A',
+    district: 'An Đông',
+    city: 'Thành phố Hồ Chí Minh',
+    point: { latitude: 10.754, longitude: 106.669 },
+  };
+  assert.equal(detectCandidateProvince(banhMiHaNoiInHcmc), 'ho-chi-minh');
+  assert.equal(matchGeocodeCandidate('Nguyễn Trãi, Hà Nội', banhMiHaNoiInHcmc), 'street_only');
+
+  const clientWrongProvince = createLeafletGeocoderClient({
+    fetchImpl: async url => {
+      const q = new URL(String(url), 'http://localhost').searchParams.get('q') || '';
+      if (q.includes('Huế')) {
+        return { ok: true, status: 200, async json() { return { status: 'OK', items: [dongNaiCandidate] }; } };
+      }
+      return { ok: true, status: 200, async json() { return { status: 'OK', items: [banhMiHaNoiInHcmc] }; } };
+    },
+  });
+
+  const hueOutcome = await clientWrongProvince.geocodeAddress('Lê Lợi, Huế');
+  assert.equal(hueOutcome.ok, false);
+  assert.equal(hueOutcome.reason, 'ambiguous');
+
+  const hnOutcome = await clientWrongProvince.geocodeAddress('Nguyễn Trãi, Hà Nội');
+  assert.equal(hnOutcome.ok, false);
+  assert.equal(hnOutcome.reason, 'ambiguous');
+});
+
+test('PR #266 round-2 review: supports comma-less address, Đ. prefix, English OSM name suggestions, and HTTP 429 rate_limited', async () => {
+  const exact227 = {
+    placeId: 'osm:W:227',
+    description: 'ĐH KHTN, 227 Nguyễn Văn Cừ, Chợ Quán, Ho Chi Minh City',
+    mainText: 'ĐH KHTN',
+    secondaryText: '227 Nguyễn Văn Cừ, Chợ Quán, Ho Chi Minh City',
+    street: 'Nguyễn Văn Cừ',
+    houseNumber: '227',
+    district: 'Chợ Quán',
+    city: 'Ho Chi Minh City',
+    point: { latitude: 10.76262, longitude: 106.682015 },
+  };
+  assert.equal(matchGeocodeCandidate('227 Nguyễn Văn Cừ Quận 5', exact227), 'exact');
+  assert.equal(matchGeocodeCandidate('227 Đ. Nguyễn Văn Cừ, Quận 5', exact227), 'exact');
+
+  // "1 Công xã Paris, Quận 1" when Photon returns English "Paris Commune Square" -> partial_token (ambiguous suggestions, NOT zero_results)
+  const englishParisSquare = {
+    placeId: 'osm:W:paris',
+    description: 'Saigon Notre-Dame Basilica, 1 Paris Commune Square, District 1, Ho Chi Minh City',
+    mainText: 'Saigon Notre-Dame Basilica',
+    secondaryText: '1 Paris Commune Square, District 1, Ho Chi Minh City',
+    street: 'Paris Commune Square',
+    houseNumber: '1',
+    district: 'District 1',
+    city: 'Ho Chi Minh City',
+    point: { latitude: 10.7798, longitude: 106.699 },
+  };
+  assert.equal(matchGeocodeCandidate('1 Công xã Paris, Quận 1', englishParisSquare), 'partial_token');
+
+  // HTTP 429 from /geocode must map to rate_limited (NOT unavailable)
+  const limitedClient = createLeafletGeocoderClient({
+    fetchImpl: async () => ({
+      ok: false,
+      status: 429,
+      headers: new Headers({ 'Retry-After': '12' }),
+      async json() { return { error: 'Too many geocoding requests' }; },
+    }),
+  });
+  assert.deepEqual(await limitedClient.geocodeAddress('227 Nguyễn Văn Cừ, Quận 5'), {
+    ok: false,
+    reason: 'rate_limited',
+    retryAfterSeconds: 12,
+  });
 });

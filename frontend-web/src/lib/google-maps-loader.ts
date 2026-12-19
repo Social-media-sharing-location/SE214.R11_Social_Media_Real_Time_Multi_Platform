@@ -114,6 +114,7 @@ export type PlaceSuggestion = {
 export type GeocodeOutcome =
   | { ok: true; point: GeoPoint; formattedAddress: string; partialMatch?: boolean }
   | { ok: false; reason: "zero_results" | "unavailable" }
+  | { ok: false; reason: "rate_limited"; retryAfterSeconds?: number }
   | { ok: false; reason: "ambiguous"; suggestions: PlaceSuggestion[] };
 
 export const MAPS_AUTH_MESSAGE =
