@@ -62,3 +62,15 @@ test('AC3 / AT-37: mapRelationshipError translates block rejections cleanly acro
   const nestedCodedBlock = Object.assign(new Error('Denied'), { status: 409, cause: { code: 'RELATIONSHIP_BLOCKED' } });
   assert.match(mapRelationshipError(nestedCodedBlock, 'follow'), /đang có chặn giữa hai bên/i);
 });
+
+test('an already handled friend request reads as handled, not as the raw server status', async () => {
+  const { isRequestAlreadyHandled, mapRelationshipError } = await import('../src/lib/social-relationship-contract.ts');
+  const cause = Object.assign(new Error('Friend request is not pending: ACCEPTED'), { status: 409 });
+  assert.equal(isRequestAlreadyHandled(cause), true);
+  assert.equal(isRequestAlreadyHandled(Object.assign(new Error('Conflict'), { status: 409 })), false);
+  const vi = mapRelationshipError(cause, 'friend', 'vi');
+  const en = mapRelationshipError(cause, 'friend', 'en');
+  assert.match(vi, /đã được xử lý/);
+  assert.match(en, /already been handled/);
+  assert.doesNotMatch(vi + en, /ACCEPTED|pending/i);
+});

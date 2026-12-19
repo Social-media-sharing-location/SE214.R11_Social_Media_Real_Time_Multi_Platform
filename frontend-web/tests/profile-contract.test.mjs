@@ -104,7 +104,7 @@ test('mapProfileError separates permanent post denial from a transient failure',
   assert.equal(mapProfileError(Object.assign(new Error('Forbidden'), { status: 403 }), 'post-access'), denied);
   const transient = mapProfileError(Object.assign(new Error('gateway exploded'), { status: 500 }), 'post-access');
   assert.doesNotMatch(transient, /gateway exploded|Post not found|Forbidden|undefined/);
-  assert.match(mapProfileError(new TypeError('Failed to fetch'), 'post-access'), /Không thể tải bài viết/);
+  assert.match(mapProfileError(new TypeError('Failed to fetch'), 'post-access'), /kết nối mạng/);
 });
 
 test('mapProfileError names the media limit and the unsupported format', () => {

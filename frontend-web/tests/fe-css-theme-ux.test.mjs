@@ -89,7 +89,7 @@ test("#239 & #231 Assistant, Layout FOUC script, and Route localization", () => 
   assert.match(postPageTsx, /Bài viết · VibeSocial/);
   assert.match(registerPageTsx, /Đăng ký · VibeSocial/);
   assert.match(loginTsx, /document\.title\s*=/);
-  assert.match(loginTsx, /sanitizeUiError\(/);
+  assert.match(loginTsx, /userSafeError\(/);
   assert.match(loginTsx, /isEn \? "you@example\.com" : "ban@vidu\.com"/);
   assert.match(resetTsx, /sanitizeUiError\(/);
 

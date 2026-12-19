@@ -3,7 +3,9 @@
 Language, theme, and sign-out controls now live in /settings (instead of duplicating them
 on the left navigation dock), and the 't' keyboard shortcut toggles theme on any route.
 """
+import asyncio
 import json
+import re
 from test_next import BASE_URL, click, poll
 
 
@@ -92,3 +94,37 @@ async def sign_out_via_settings(browser):
         "signed out to /login",
         timeout=20,
     )
+
+
+# Service names, internal status names and raw server text must never reach a user.
+FORBIDDEN_ERROR_TEXT = r"backend|[a-z]+-service|http|accepted|pending|exception|sql|gateway|fixture|internal"
+
+
+async def visible_errors(browser):
+    """Every visible error surface: inline alerts and toasts, each with its text."""
+    return await browser.evaluate("""[...document.querySelectorAll('[role=alert], .toast')]
+        .filter(el => el.getClientRects().length && el.textContent.trim())
+        .map(el => el.textContent.trim())""")
+
+
+async def expect_single_safe_error(browser, label, pattern, timeout=8):
+    """Wait for one error to show, then assert it is the only one, in the right language, with no forbidden words."""
+    await poll(browser, f"""[...document.querySelectorAll('[role=alert], .toast')].some(el =>
+        el.getClientRects().length && new RegExp({json.dumps(pattern)}, 'i').test(el.textContent))""", label + " is shown", timeout=timeout)
+    await asyncio.sleep(.8)  # a duplicate toast would arrive right after the first message
+    errors = await visible_errors(browser)
+    assert len(errors) == 1, f"{label}: expected exactly one visible error, got {errors}"
+    assert not re.search(FORBIDDEN_ERROR_TEXT, errors[0], re.I), f"{label}: forbidden text in {errors[0]!r}"
+    print(f"  PASS {label}: one error, safe text", flush=True)
+
+
+class offline:
+    """Emulate no network in the page; always restores it."""
+    def __init__(self, browser):
+        self.browser = browser
+
+    async def __aenter__(self):
+        await self.browser.send("Network.emulateNetworkConditions", {"offline": True, "latency": 0, "downloadThroughput": -1, "uploadThroughput": -1})
+
+    async def __aexit__(self, *exc):
+        await self.browser.send("Network.emulateNetworkConditions", {"offline": False, "latency": 0, "downloadThroughput": -1, "uploadThroughput": -1})

@@ -270,7 +270,8 @@ test('AC1: an upload failure surfaces the mapped message, never the raw Backend 
 test('AC1 / Review Focus #3: a failed save shows role="alert" and leaves the draft untouched', async () => {
   const h = settingsHarness({ screen: 'EditProfileScreen', updateProfile: () => { throw new Error('Profile save failed'); } });
   await h.submit({ name: 'Thiên Sơn đã cập nhật' });
-  assert.ok(h.alerts().some(text => text.includes('Profile save failed')), 'the failure is announced');
+  assert.ok(h.alerts().some(text => /Không thể lưu hồ sơ/.test(text)), 'the failure is announced');
+  assert.ok(!h.alerts().some(text => text.includes('Profile save failed')), 'raw text stays hidden');
   assert.equal(h.byName('name').props.defaultValue, 'Thiên Sơn', 'the uncontrolled field keeps its DOM value, so the draft survives');
   assert.equal(h.self.name, 'Thiên Sơn', 'nothing was persisted optimistically');
 });

@@ -62,12 +62,88 @@ function looksTechnicalOrUnsafe(message: string): boolean {
   return TECHNICAL_LEAK_PATTERNS.some((pattern) => pattern.test(message));
 }
 
+const OFFLINE_COPY = {
+  vi: "Không có kết nối mạng. Hãy kiểm tra kết nối rồi thử lại.",
+  en: "No connection. Check your network and try again.",
+} as const;
+const SERVICE_COPY = {
+  vi: "Hệ thống đang bận hoặc tạm gián đoạn. Vui lòng thử lại sau ít phút.",
+  en: "The system is busy or temporarily unavailable. Please try again in a few minutes.",
+} as const;
+
+/** Stable code the API client puts on a request that never reached the server. */
+export const NETWORK_OFFLINE_CODE = "NETWORK_OFFLINE";
+
+const FETCH_FAILURE = /failed\s+to\s+fetch|fetch\s+failed|network\s*error|load\s+failed|networkerror/i;
+
+const localeKey = (locale?: Locale) => (locale === "en" ? "en" : "vi");
+
+/**
+ * Offline or temporarily failing service, in the chosen language. Returns null for any other
+ * failure so callers can fall through to their own business-error mapping.
+ */
+export function transportErrorMessage(cause: unknown, locale?: Locale): string | null {
+  const lang = localeKey(locale);
+  const status = readErrorStatus(cause);
+  const code = cause && typeof cause === "object" ? (cause as { code?: unknown }).code : undefined;
+  if (code === NETWORK_OFFLINE_CODE) return OFFLINE_COPY[lang];
+  if (status === null && cause instanceof Error && FETCH_FAILURE.test(cause.message)) return OFFLINE_COPY[lang];
+  if (status !== null && status >= 500) return SERVICE_COPY[lang];
+  return null;
+}
+
+/** Known server messages worth keeping as guidance, rewritten in the chosen language. */
+const KNOWN_MESSAGES: readonly { test: RegExp; vi: (m: RegExpMatchArray) => string; en: (m: RegExpMatchArray) => string }[] = [
+  {
+    test: /not pending/i,
+    vi: () => "Lời mời này đã được xử lý trước đó.",
+    en: () => "This request has already been handled.",
+  },
+  {
+    test: /exceeds the (\d+) character limit|at most (\d+) characters/i,
+    vi: (m) => `Nội dung quá dài. Tối đa ${m[1] ?? m[2]} ký tự.`,
+    en: (m) => `Too long. Maximum ${m[1] ?? m[2]} characters.`,
+  },
+  {
+    test: /violates community guidelines/i,
+    vi: () => "Nội dung này vi phạm tiêu chuẩn cộng đồng.",
+    en: () => "This content violates the community guidelines.",
+  },
+  {
+    test: /\bcannot (follow|block|send a friend request to) yourself/i,
+    vi: () => "Bạn không thể thực hiện thao tác này với chính mình.",
+    en: () => "You cannot do this to yourself.",
+  },
+];
+
+const VIETNAMESE_LETTER = /[ăâđêôơưàáạảãằắặẳẵầấậẩẫèéẹẻẽềếệểễìíịỉĩòóọỏõồốộổỗờớợởỡùúụủũừứựửữỳýỵỷỹ]/i;
+// English server text is kept only when it reads as input guidance and exposes no field, header or id name.
+const EN_GUIDANCE = /\b(must|at least|required|maximum|too (long|short|large|many)|not allowed|unsupported file)\b/i;
+const EN_INTERNAL = /[a-z][A-Z]|[A-Za-z]+-[A-Z][a-z]+|\b(header|parameter|query|payload|token|id)\b/;
+
+/** A message the server (4xx) wrote: keep only text that is meant for this user, in this language. */
+function serverMessageForUser(message: string, locale: Locale | undefined): string | null {
+  const lang = localeKey(locale);
+  for (const known of KNOWN_MESSAGES) {
+    const match = message.match(known.test);
+    if (match) return known[lang](match);
+  }
+  if (lang === "vi") return VIETNAMESE_LETTER.test(message) ? message : null;
+  if (VIETNAMESE_LETTER.test(message)) return null;
+  return EN_GUIDANCE.test(message) && !EN_INTERNAL.test(message) ? message : null;
+}
+
+function offlineMessage(cause: unknown, locale?: Locale): string | null {
+  const transport = transportErrorMessage(cause, locale);
+  return transport === SERVICE_COPY[localeKey(locale)] ? null : transport;
+}
+
 /**
  * Normalizes an API or runtime error into user-safe UI copy.
  *
  * Strips HTTP >= 500 details, Resilience4j/Feign/Spring/SQL/Python traces,
  * network errors, and raw HTTP status phrases while preserving legitimate
- * user-facing 4xx / client validation messages.
+ * user-facing 4xx / client validation messages. Use `userSafeError` for user actions.
  */
 export function sanitizeUiError(
   cause: unknown,
@@ -75,6 +151,8 @@ export function sanitizeUiError(
   locale?: Locale,
 ): string {
   const safeFallback = resolveFallback(fallback, locale);
+  const offline = offlineMessage(cause, locale);
+  if (offline) return offline;
   const status = readErrorStatus(cause);
   if (status !== null && status >= 500) {
     return safeFallback;
@@ -85,5 +163,32 @@ export function sanitizeUiError(
     return safeFallback;
   }
 
+  return raw;
+}
+
+/**
+ * Stricter variant for the user's own actions (login, comment, post, friends, chat, profile).
+ * Offline and failing service get their own copy in the chosen language; a server 4xx message
+ * is shown only when it is guidance for this user in this language, otherwise `fallback`.
+ */
+export function userSafeError(
+  cause: unknown,
+  fallback: string,
+  locale?: Locale,
+): string {
+  const safeFallback = resolveFallback(fallback, locale);
+  const transport = transportErrorMessage(cause, locale);
+  if (transport) return transport;
+
+  const raw = readErrorMessage(cause);
+  if (!raw) return safeFallback;
+  const known = KNOWN_MESSAGES.find((entry) => entry.test.test(raw));
+  if (known) return known[localeKey(locale)](raw.match(known.test)!);
+  if (looksTechnicalOrUnsafe(raw)) return safeFallback;
+
+  const status = readErrorStatus(cause);
+  if (status !== null && status >= 400) {
+    return serverMessageForUser(raw, locale) ?? safeFallback;
+  }
   return raw;
 }

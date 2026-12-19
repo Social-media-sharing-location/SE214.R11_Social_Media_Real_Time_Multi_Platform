@@ -198,7 +198,9 @@ test('maps PB-02 server error codes to clear Vietnamese feedback', () => {
   assert.match(message('INVALID_REVIEW_SCORE'), /sao/i);
   assert.match(message('VISIBILITY_DOWNGRADE_NOT_ALLOWED'), /công khai/i);
   assert.match(message('IDEMPOTENCY_KEY_REUSED'), /gửi lại/i);
-  assert.match(mapTypedPostError(new ApiError('Không kết nối được backend.', 0)), /backend/i);
+  const offline = mapTypedPostError(new ApiError('Không có kết nối mạng.', 0, 'NETWORK_OFFLINE'));
+  assert.match(offline, /kết nối mạng/i);
+  assert.doesNotMatch(offline, /backend/i);
   assert.match(mapTypedPostError(new Error('raw failure')), /raw failure/);
   assert.ok(mapTypedPostError(null).length > 0);
 });

@@ -9,7 +9,7 @@ import os
 import urllib.request
 
 from test_next import BASE_URL, check, click, escape, input_text, poll, submit, viewport
-from connected_ui_helpers import set_theme, switch_locale
+from connected_ui_helpers import expect_single_safe_error, set_theme, switch_locale
 
 FIXTURE_URL = os.environ.get("FIXTURE_URL", "http://127.0.0.1:3399").rstrip("/")
 
@@ -98,6 +98,26 @@ async def friends_layout(browser, route):
     await viewport(browser, 1440, 900)
 
 
+async def user_safe_errors(browser):
+    """#271: an already handled friend request and a failed profile save, once each, in vi and en."""
+    for lang, handled, service in (("vi", "đã được xử lý", "tạm gián đoạn"), ("en", "already been handled", "temporarily unavailable")):
+        await switch_locale(browser, lang)
+        await navigate(browser, "/friends/requests", '[data-action="accept"]')
+        control("/__test/fail-next", {"path": "/api/users/friend-requests/friendship-1/accept", "method": "PUT",
+                                      "status": 409, "message": "Friend request is not pending: ACCEPTED"})
+        await click(browser, '[data-action="accept"]')
+        await expect_single_safe_error(browser, f"handled friend request ({lang})", handled)
+        await check(browser, 'document.querySelector(\'[role=alert] [data-action="refresh-requests"]\')', f"refresh control is offered ({lang})")
+        await click(browser, '[data-action="refresh-requests"]')
+        await poll(browser, "!document.querySelector('[role=alert]')", f"refreshing clears the message ({lang})")
+
+        await navigate(browser, "/profile/edit", '[data-form="profile-edit"]')
+        control("/__test/fail-next", {"path": "/api/users/me", "method": "PUT", "status": 500, "message": "Fixture: profile save failed"})
+        await submit(browser, '[data-form="profile-edit"]')
+        await expect_single_safe_error(browser, f"profile save 500 ({lang})", service)
+    await switch_locale(browser, "vi")
+
+
 async def run(browser):
     await navigate(browser, "/login", "#login-email")
     await click(browser, '[aria-label="Hiện mật khẩu"]')
@@ -106,6 +126,7 @@ async def run(browser):
     await input_text(browser, "#login-password", "Passw0rd!test")
     await submit(browser, ".login-form")
     await poll(browser, "location.pathname === '/' && document.querySelector('.nav-item')", "real account login", timeout=30)
+    await user_safe_errors(browser)
 
     # Verify live VI <-> EN toggle, reload persistence, and zero horizontal overflow across 1440 / 390 / 320 in light & dark themes.
     await check(browser, 'document.documentElement.lang === "vi" && Boolean(document.querySelector(\'[data-testid="spatial-map-rail"]\'))', "default Vietnamese locale and Spatial Map Rail active on /")
