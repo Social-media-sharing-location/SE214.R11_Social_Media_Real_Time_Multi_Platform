@@ -17,7 +17,7 @@ public class FanpageClientFallbackFactory implements FallbackFactory<FanpageClie
 
     @Override
     public FanpageClient create(Throwable cause) {
-        return (id, size) -> {
+        return (id, page, size) -> {
             log.warn("fanpage-service unavailable while resolving followers for page {}: {}", id, cause.getMessage());
             return ApiResponse.success(new PageResponse<>(List.of(), 0, size, 0, 0, true));
         };

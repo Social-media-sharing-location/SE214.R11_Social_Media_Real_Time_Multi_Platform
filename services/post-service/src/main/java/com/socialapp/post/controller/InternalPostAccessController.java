@@ -54,6 +54,12 @@ public class InternalPostAccessController {
         return ApiResponse.success(postService.getRecentVisibleByAuthor(authorId, viewerId, limit));
     }
 
+    @GetMapping("/recent-public-reviews")
+    public List<String> recentPublicReviews(@RequestParam String viewerId,
+                                            @RequestParam(defaultValue = "30") int limit) {
+        return postService.getRecentPublicReviewIds(viewerId, limit);
+    }
+
     @GetMapping("/{id}/comment-read-access")
     public ContentAccessResponse commentReadAccess(@PathVariable String id, @RequestParam String viewerId) {
         return postService.commentReadAccess(id, viewerId);

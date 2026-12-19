@@ -4,6 +4,7 @@ post-created-events
 comment-created-events
 comment-deleted-events
 reaction-events
+reaction-changed-events
 page-events
 message-events
 content-removed-events

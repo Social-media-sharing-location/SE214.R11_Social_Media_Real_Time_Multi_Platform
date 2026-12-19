@@ -81,7 +81,7 @@ export type Post = {
   version?: number;
   editCount?: number;
   authorScore?: number;
-  recommendationReason?: string;
+  feedReason?: string;
   reviewAttributes?: { attributeId: string; score: number }[];
   fanpageReplies?: FanpageReviewReply[];
   accessMode?: string;

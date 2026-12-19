@@ -916,11 +916,12 @@ function PostCardImpl({
     : (authorName !== post.authorId && authorName)
       || (person?.name !== post.authorId && person?.name)
       || t("post.unknownAuthor");
-  const recommendationLabel = !inFeed ? null
-    : post.recommendationReason === "TASTE" ? t("feed.recommendationTaste")
-      : post.recommendationReason === "FRIEND_RATED" && (post.authorScore === 4 || post.authorScore === 5)
-        ? t("feed.recommendationFriend", { score: post.authorScore })
-        : null;
+  const feedReasonLabel = !inFeed ? null
+    : post.feedReason === "FRIEND_RATED" && typeof post.authorScore === "number"
+      ? t("feed.reasonFriendRated", { score: post.authorScore })
+      : post.feedReason === "FRIEND_LIKED" ? t("feed.reasonFriendLiked")
+        : post.feedReason === "DISCOVER" ? t("feed.reasonDiscover")
+          : null;
   const authorAvatarSrc = isFanpagePost
     ? resolveAvatarSrc(fanpageProfile?.avatarUrl, authorDisplayName)
     : resolveAvatarSrc(person?.avatar ?? (post as { avatar?: string }).avatar, authorDisplayName);
@@ -1025,9 +1026,9 @@ function PostCardImpl({
                 {post.time}
                 {audienceLabel ? ` · ${audienceLabel}` : ""}
               </Link>
-              {recommendationLabel && (
-                <span className="block text-xs font-medium" data-testid="feed-recommendation-reason">
-                  {recommendationLabel}
+              {feedReasonLabel && (
+                <span className="block text-xs font-medium" data-testid="feed-reason">
+                  {feedReasonLabel}
                 </span>
               )}
             </div>

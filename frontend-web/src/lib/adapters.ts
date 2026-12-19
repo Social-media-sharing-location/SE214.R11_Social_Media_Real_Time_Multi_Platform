@@ -72,7 +72,7 @@ export function toPost(dto: PostDto, people: Person[], currentUserId: string, lo
     ...(typeof dto.editCount === "number" ? { editCount: dto.editCount } : {}),
     ...(dto.review ? { authorScore: dto.review.authorScore }
       : typeof dto.authorScore === "number" ? { authorScore: dto.authorScore } : {}),
-    ...(dto.recommendationReason ? { recommendationReason: dto.recommendationReason } : {}),
+    ...(dto.feedReason ? { feedReason: dto.feedReason } : {}),
     ...(Array.isArray(dto.review?.attributes)
       ? { reviewAttributes: dto.review.attributes.map(item => ({ attributeId: item.attributeId, score: item.score })) }
       : {}),
