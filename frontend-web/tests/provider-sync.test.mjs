@@ -1993,6 +1993,9 @@ test('PR #248 Blocker #5: addComment and deleteComment track top-level commentCo
   await tick();
   assert.equal(h.render().posts.find(p => p.id === 'post-top')?.commentCount, 3, 'top-level comment increments commentCount by 1');
 
+  // Replies load on demand (#269); the reply must be loaded before the user can delete it
+  await h.render().loadComments('post-top', { parentId: 'top-1' });
+  await tick();
   // Deleting a reply must NOT decrement commentCount
   await h.render().deleteComment('post-top', 'rep-2');
   await tick();
@@ -2089,4 +2092,243 @@ test('C-12 / C-13 / C-15: receiveReadReceipt ignores id-less messages, updatePro
   const postsAfter = h.render().posts;
   assert.equal(postsAfter.find(p => p.id === 'post-fp-1')?.author, 'Fanpage', 'BR-17: Fanpage post keeps Fanpage author after manager rename');
   assert.equal(postsAfter.find(p => p.id === 'post-own-1')?.author, 'Renamed Self', 'personal post reflects renamed author');
+});
+
+test('#269 loadComments loads one page, merges by id, keeps the server commentCount and survives a failed branch', async () => {
+  const h = harness();
+  const requests = [];
+  let failReplies = false;
+  const top = n => ({ id: `t-${n}`, authorId: 'self', content: `Top ${n}`, createdAt: `2026-12-18T01:0${n}:00Z` });
+  h.setRequest((path, options, previous) => {
+    if (path === '/api/posts/post-pg') return { id: 'post-pg', authorId: 'self', content: 'x', privacy: 'PUBLIC', commentCount: 30, reactionCount: 0, createdAt: '2026-12-18T00:00:00Z' };
+    if (path.startsWith('/api/reactions/me')) return undefined;
+    if (path.startsWith('/api/comments')) {
+      requests.push(path);
+      if (path.includes('/replies')) {
+        if (failReplies) throw new Error('replies down');
+        return { content: [{ id: 'r-1', authorId: 'self', content: 'R', parentCommentId: 't-1', createdAt: '2026-12-18T02:00:00Z' }], last: true };
+      }
+      return path.includes('page=0') ? { content: [top(1), top(2)], last: false } : { content: [top(2), top(3)], last: true };
+    }
+    return previous(path, options);
+  });
+  await h.render().loadPost('post-pg');
+  await tick();
+  const first = await h.render().loadComments('post-pg');
+  await tick();
+  assert.equal(first.last, false);
+  assert.equal(requests.length, 1, 'one request per page, no reply fan-out');
+  assert.equal(h.render().posts.find(p => p.id === 'post-pg').commentCount, 30, 'partial list does not overwrite the server count');
+  await h.render().loadComments('post-pg', { page: 1 });
+  await tick();
+  assert.equal(h.render().posts.find(p => p.id === 'post-pg').comments.map(c => c.id).join(), 't-1,t-2,t-3', 'deduplicated by id');
+  failReplies = true;
+  await assert.rejects(h.render().loadComments('post-pg', { parentId: 't-1' }));
+  assert.equal(h.render().posts.find(p => p.id === 'post-pg').comments.length, 3, 'failed branch keeps loaded comments');
+  failReplies = false;
+  await h.render().loadComments('post-pg', { parentId: 't-1' });
+  await tick();
+  assert.equal(h.render().posts.find(p => p.id === 'post-pg').comments.length, 4);
+  assert.equal(h.render().posts.find(p => p.id === 'post-pg').commentCount, 30);
+});
+
+test('#269 top-level pages correct a stale commentCount from totalElements; add + refresh is not double counted; reply pages leave it alone', async () => {
+  const h = harness();
+  const stored = [{ id: 'c-1', authorId: 'self', content: 'One', createdAt: '2026-12-18T01:00:00Z' }];
+  h.setRequest((path, options, previous) => {
+    if (path === '/api/posts/post-cnt') return { id: 'post-cnt', authorId: 'self', content: 'x', privacy: 'PUBLIC', commentCount: 1, reactionCount: 0, createdAt: '2026-12-18T00:00:00Z' };
+    if (path.startsWith('/api/reactions/me')) return undefined;
+    if (path === '/api/comments' && options?.method === 'POST') {
+      const created = { id: `c-${stored.length + 1}`, authorId: 'self', content: options.body.content, createdAt: '2026-12-18T02:00:00Z' };
+      stored.push(created);
+      return created;
+    }
+    if (path.includes('/replies')) return { content: [], last: true, totalElements: 99 };
+    if (path.startsWith('/api/comments?')) {
+      // Page size 1 here: a partial page whose total is larger than what is loaded.
+      return { content: stored.slice(0, 1), totalElements: stored.length + 5, last: false };
+    }
+    return previous(path, options);
+  });
+  await h.render().loadPost('post-cnt');
+  await tick();
+  const count = () => h.render().posts.find(p => p.id === 'post-cnt').commentCount;
+  assert.equal(count(), 1);
+  await h.render().loadComments('post-cnt');
+  await tick();
+  assert.equal(count(), 6, 'stale count corrected by the server total even though only 1 comment is loaded');
+  await h.render().loadComments('post-cnt', { parentId: 'c-1' });
+  await tick();
+  assert.equal(count(), 6, 'reply pages do not change the count');
+  await h.render().addComment('post-cnt', 'Two');
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(count(), 7, 'optimistic +1 followed by the refresh ends at the server total');
+});
+
+test('#269 & #51 reloading a comment page or reply branch removes deleted comments (including empty page) while preserving other branches and keeping data on failure', async () => {
+  const h = harness();
+  let topLevel = [
+    { id: 'c-1', authorId: 'other', content: 'First', createdAt: '2026-12-18T01:00:00Z' },
+    { id: 'c-2', authorId: 'other', content: 'Second', createdAt: '2026-12-18T02:00:00Z' },
+  ];
+  let repliesByParent = {
+    'c-1': [{ id: 'r-1', authorId: 'other', content: 'Reply 1', parentCommentId: 'c-1', createdAt: '2026-12-18T03:00:00Z' }],
+    'c-2': [{ id: 'r-2', authorId: 'other', content: 'Reply 2', parentCommentId: 'c-2', createdAt: '2026-12-18T03:05:00Z' }],
+  };
+  let failTop = false;
+  let failReply = false;
+
+  h.setRequest((path, options, previous) => {
+    if (path === '/api/posts/post-del') {
+      return { id: 'post-del', authorId: 'other', content: 'x', privacy: 'PUBLIC', commentCount: 2, reactionCount: 0, createdAt: '2026-12-18T00:00:00Z' };
+    }
+    if (path.startsWith('/api/reactions/me')) return undefined;
+    if (path.includes('/replies')) {
+      if (failReply) throw new Error('replies unavailable');
+      const match = path.match(/\/api\/comments\/([^/]+)\/replies/);
+      const pid = match ? decodeURIComponent(match[1]) : '';
+      const list = repliesByParent[pid] ?? [];
+      return { content: list, totalElements: list.length, totalPages: list.length ? 1 : 0, last: true };
+    }
+    if (path.startsWith('/api/comments?')) {
+      if (failTop) throw new Error('top unavailable');
+      return { content: topLevel, totalElements: topLevel.length, totalPages: topLevel.length ? 1 : 0, last: true };
+    }
+    return previous(path, options);
+  });
+
+  await h.render().loadPost('post-del');
+  await tick();
+  await h.render().loadComments('post-del');
+  await h.render().loadComments('post-del', { parentId: 'c-1' });
+  await h.render().loadComments('post-del', { parentId: 'c-2' });
+  await tick();
+  const ids = () => Array.from(h.render().posts.find(p => p.id === 'post-del').comments, c => c.id).sort();
+  assert.deepEqual(ids(), ['c-1', 'c-2', 'r-1', 'r-2']);
+
+  // B deletes c-1: reloading top-level page removes c-1 and its reply r-1, while preserving c-2 and r-2
+  topLevel = [topLevel[1]];
+  await h.render().loadComments('post-del');
+  await tick();
+  assert.deepEqual(ids(), ['c-2', 'r-2'], 'deleted top-level comment and its replies are pruned while surviving branch stays');
+  assert.equal(h.render().posts.find(p => p.id === 'post-del').commentCount, 1);
+
+  // Failed reply reload keeps existing loaded reply r-2 intact
+  failReply = true;
+  await assert.rejects(h.render().loadComments('post-del', { parentId: 'c-2' }));
+  assert.deepEqual(ids(), ['c-2', 'r-2'], 'failed branch request preserves loaded replies');
+
+  // B deletes r-2: successful empty reply reload removes r-2 without touching c-2
+  failReply = false;
+  repliesByParent['c-2'] = [];
+  await h.render().loadComments('post-del', { parentId: 'c-2' });
+  await tick();
+  assert.deepEqual(ids(), ['c-2'], 'empty reply branch reconciles deleted reply while keeping top-level comment');
+
+  // Failed top-level reload keeps c-2 intact
+  failTop = true;
+  await assert.rejects(h.render().loadComments('post-del'));
+  assert.deepEqual(ids(), ['c-2'], 'failed top-level request preserves loaded comment');
+
+  // B deletes the last comment c-2: successful empty top-level page (totalElements=0) clears state completely
+  failTop = false;
+  topLevel = [];
+  await h.render().loadComments('post-del');
+  await tick();
+  const finalPost = h.render().posts.find(p => p.id === 'post-del');
+  assert.deepEqual(Array.from(finalPost.comments, c => c.id), [], 'empty top-level response removes the last deleted comment');
+  assert.equal(finalPost.commentCount, 0);
+});
+
+test('#269 posting reply #21 keeps the confirmed reply when ASC page-0 refresh returns last=false, and top-level refresh keeps loaded page-1 items', async () => {
+  const h = harness();
+  const replies = Array.from({ length: 20 }, (_, i) => ({
+    id: `r-${i + 1}`,
+    authorId: 'other',
+    content: `Reply ${i + 1}`,
+    parentCommentId: 't-1',
+    createdAt: new Date(Date.UTC(2026, 11, 18, 1, i, 0)).toISOString(),
+  }));
+  // 25 top-level comments ordered newest-first (t-25 newest -> t-1 oldest)
+  const topAll = Array.from({ length: 25 }, (_, i) => ({
+    id: `t-${25 - i}`,
+    authorId: 'other',
+    content: `Top ${25 - i}`,
+    createdAt: new Date(Date.UTC(2026, 11, 18, 0, 25 - i, 0)).toISOString(),
+  }));
+
+  h.setRequest((path, options, previous) => {
+    if (path === '/api/posts/post-21') {
+      return { id: 'post-21', authorId: 'other', content: 'x', privacy: 'PUBLIC', commentCount: topAll.length, reactionCount: 0, createdAt: '2026-12-18T00:00:00Z' };
+    }
+    if (path.startsWith('/api/reactions/me')) return undefined;
+    if (path === '/api/comments' && options?.method === 'POST') {
+      if (options.body.parentCommentId === 't-1') {
+        const created = {
+          id: 'r-21',
+          authorId: 'self',
+          content: options.body.content,
+          parentCommentId: 't-1',
+          createdAt: new Date(Date.UTC(2026, 11, 18, 1, 20, 0)).toISOString(),
+        };
+        replies.push(created);
+        return created;
+      }
+      const created = {
+        id: 't-26',
+        authorId: 'self',
+        content: options.body.content,
+        createdAt: new Date(Date.UTC(2026, 11, 18, 0, 26, 0)).toISOString(),
+      };
+      topAll.unshift(created);
+      return created;
+    }
+    if (path.startsWith('/api/comments/t-1/replies?')) {
+      const page = Number(new URLSearchParams(path.split('?')[1]).get('page') ?? 0);
+      const slice = replies.slice(page * 20, (page + 1) * 20);
+      return { content: slice, totalElements: replies.length, totalPages: Math.ceil(replies.length / 20), last: (page + 1) * 20 >= replies.length };
+    }
+    if (path.startsWith('/api/comments?')) {
+      const page = Number(new URLSearchParams(path.split('?')[1]).get('page') ?? 0);
+      const slice = topAll.slice(page * 20, (page + 1) * 20);
+      return { content: slice, totalElements: topAll.length, totalPages: Math.ceil(topAll.length / 20), last: (page + 1) * 20 >= topAll.length };
+    }
+    return previous(path, options);
+  });
+
+  await h.render().loadPost('post-21');
+  await tick();
+  // Load top-level page 0 (t-25..t-6) and page 1 via Load More (t-5..t-1), plus 20 replies on t-1
+  await h.render().loadComments('post-21', { page: 0 });
+  await h.render().loadComments('post-21', { page: 1 });
+  await h.render().loadComments('post-21', { parentId: 't-1', page: 0 });
+  await tick();
+
+  // Post reply #21: server ASC page 0 returns r-1..r-20 with last=false; r-21 MUST survive
+  await h.render().addComment('post-21', 'Reply 21', 't-1');
+  await new Promise(resolve => setTimeout(resolve, 20));
+  const afterReply = h.render().posts.find(p => p.id === 'post-21');
+  const replyIds = Array.from(afterReply.comments.filter(c => c.parentId === 't-1'), c => c.id);
+  assert.equal(replyIds.length, 21, 'all 20 page-0 replies plus confirmed reply #21 remain');
+  assert.ok(replyIds.includes('r-21'), 'confirmed reply #21 survives ASC page-0 refresh when last=false');
+
+  // Post top-level comment t-26: page 0 returns t-26..t-7 (last=false); previously loaded page-1 t-6..t-1 MUST survive
+  await h.render().addComment('post-21', 'Top 26');
+  await new Promise(resolve => setTimeout(resolve, 20));
+  const afterTop = h.render().posts.find(p => p.id === 'post-21');
+  const topIds = Array.from(afterTop.comments.filter(c => !c.parentId), c => c.id);
+  assert.ok(topIds.includes('t-26'), 'new top-level comment present');
+  assert.ok(topIds.includes('t-1') && topIds.includes('t-5'), 'previously loaded page-1 top-level comments remain visible');
+  assert.equal(afterTop.commentCount, 26);
+
+  // Page 0 cannot decide what disappeared on page 1.
+  topAll.pop();
+  await h.render().loadComments("post-21", { page: 0 });
+  const current = () => h.render().posts.find(p => p.id === "post-21");
+  assert.ok(current().comments.some(c => c.id === "t-1"));
+  await h.render().loadComments("post-21", { page: 1 });
+  assert.equal(current().commentCount, 25);
+  assert.equal(current().comments.filter(c => !c.parentId).length, 25);
+  assert.ok(!current().comments.some(c => c.id === "t-1" || c.parentId === "t-1"));
+  assert.ok(current().comments.some(c => c.id === "t-2"));
 });
