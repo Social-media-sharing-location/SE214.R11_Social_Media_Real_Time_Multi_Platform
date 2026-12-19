@@ -36,7 +36,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { RelationshipActions } from "@/components/relationship-actions";
+import { RelationshipActions, UnfriendConfirmDialog } from "@/components/relationship-actions";
 import {
   CHAT_REQUEST_NOTE_MAX_LENGTH,
   filterPersonalOutgoingRequests,
@@ -1524,7 +1524,6 @@ export function FriendsScreen({ filter = "all" }: { filter?: string }) {
     declineFriend,
     cancelFriendRequest,
     requestFriend,
-    removeFriend,
     unblockUser,
     searchPeople,
     ensureProfiles,
@@ -1535,6 +1534,7 @@ export function FriendsScreen({ filter = "all" }: { filter?: string }) {
   const action = useAsyncAction("friend", undefined, locale);
   const { run } = action;
   const [query, setQuery] = useState("");
+  const [unfriendTarget, setUnfriendTarget] = useState<{ person: Person; trigger: HTMLElement; open: boolean } | null>(null);
   const selected = ["all", "requests", "suggestions", "following", "blocked"].includes(
     filter,
   )
@@ -1616,7 +1616,7 @@ export function FriendsScreen({ filter = "all" }: { filter?: string }) {
           <div className="person-list">
             {visible.map((person) => (
               <div key={person.id} data-search-item>
-                <article className="person-row">
+                <article className="person-row friend-row">
                   <Link
                     href={path("profile", person.id)}
                     aria-label={isEn ? `View ${person.name} profile` : `Xem trang cá nhân ${person.name}`}
@@ -1669,8 +1669,8 @@ export function FriendsScreen({ filter = "all" }: { filter?: string }) {
                         <Button asChild className="secondary-btn h-auto rounded-full">
                           <Link href={path("messages", person.id)}>{t("friends.message")}</Link>
                         </Button>
-                        <Button className="secondary-btn h-auto rounded-full" disabled={!!action.pending}
-                          onClick={() => void run("remove", () => removeFriend(person.id))}>
+                        <Button type="button" data-action="unfriend" data-value={person.id} className="secondary-btn h-auto rounded-full" disabled={!!action.pending}
+                          onClick={(event) => setUnfriendTarget({ person, trigger: event.currentTarget, open: true })}>
                           {isEn ? "Unfriend" : "Hủy kết bạn"}
                         </Button>
                       </>
@@ -1755,6 +1755,14 @@ export function FriendsScreen({ filter = "all" }: { filter?: string }) {
           <Link className="text-link inline-block pt-2" href={path("friends", "suggestions")}>
             {isEn ? "Discover people →" : "Khám phá thêm mọi người →"}
           </Link>
+          {unfriendTarget && (
+            <UnfriendConfirmDialog
+              person={unfriendTarget.person}
+              open={unfriendTarget.open}
+              trigger={unfriendTarget.trigger}
+              onClose={() => setUnfriendTarget((current) => current && { ...current, open: false })}
+            />
+          )}
         </div>
       </div>
     </Screen>
