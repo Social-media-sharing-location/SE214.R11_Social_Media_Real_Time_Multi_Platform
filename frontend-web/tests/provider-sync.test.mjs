@@ -2150,3 +2150,37 @@ test('#270: retryRegion("requests") reloads only friend requests and never touch
   assert.equal(after.regionStatus('requests'), 'ready', 'requests recovers cleanly to empty ready state');
   assert.equal(after.regionStatus('friends'), 'ready', 'friends stays ready and untouched');
 });
+
+test('#270: background loadConversations does not clear a failed openConversation history error before Retry', async () => {
+  const h = harness({ pathname: '/messages/friend' });
+  let failOpen = true;
+  h.setRequest((path, options, previous) => {
+    if (path === '/api/chat/conversations' && options?.method === 'POST') {
+      if (failOpen) throw new ApiError('open failed', 500);
+      return { id: 'chat', type: 'PRIVATE', participantIds: ['self', 'friend'] };
+    }
+    if (path === '/api/chat/conversations') {
+      return [{ id: 'chat', type: 'PRIVATE', participantIds: ['self', 'friend'], lastMessagePreview: 'Hi' }];
+    }
+    if (path.includes('/chat/messages')) {
+      return { content: [message('m-1', { content: 'Hi' })], last: true };
+    }
+    if (path.endsWith('/read')) return null;
+    return previous(path, options);
+  });
+
+  await assert.rejects(h.render().openConversation('friend'));
+  await tick();
+  assert.equal(h.render().regionStatus('chat:friend'), 'error');
+
+  // Background conversation-list refresh succeeds, but openConversation's error remains retryable until Retry runs
+  await h.render().__test.loadConversations();
+  await tick();
+  assert.equal(h.render().regionStatus('conversations'), 'ready');
+  assert.equal(h.render().regionStatus('chat:friend'), 'error');
+
+  failOpen = false;
+  await h.render().openConversation('friend');
+  await tick();
+  assert.equal(h.render().regionStatus('chat:friend'), 'ready');
+});

@@ -647,7 +647,7 @@ function useSocialState() {
       ...[...fanpageIds].map(fpId => ensureFanpageProfile(fpId).catch(() => null)),
     ]);
     const version = api.getVersion();
-    const historyUpdates: Record<string, "ok" | "fail"> = {};
+    const historyFailures: Record<string, "fail"> = {};
     const entries = await Promise.all(chats.map(async item => {
       const fpTarget = parseFanpageConversationId(item.id);
       const fpId = item.fanpageId || fpTarget?.fanpageId || undefined;
@@ -679,7 +679,6 @@ function useSocialState() {
         msgs.forEach(message => knownMessageIds.current.add(message.id));
         const mapped = msgs.slice().reverse().map(message => toMessage(message, selfId));
         const lastMapped = mapped[mapped.length - 1];
-        historyUpdates[`chat:${threadKey}`] = "ok";
         return [threadKey, {
           id: item.id,
           participantId,
@@ -692,7 +691,7 @@ function useSocialState() {
         }] as const;
       } catch (cause) {
         if (cause instanceof SessionChangedError) throw cause;
-        historyUpdates[`chat:${threadKey}`] = "fail";
+        historyFailures[`chat:${threadKey}`] = "fail";
         return [threadKey, metadataEntry] as const;
       }
     }));
@@ -734,13 +733,13 @@ function useSocialState() {
       }
       return next;
     });
-    return historyUpdates;
+    return historyFailures;
   }, [ensureProfiles, ensureFanpageProfile, isReadingThread]);
   const loadConversations = useCallback(async () => {
     const version = api.getVersion();
     try {
-      const historyUpdates = await loadConversationsBody();
-      markLoad(version, { conversations: "ok", ...historyUpdates });
+      const historyFailures = await loadConversationsBody();
+      markLoad(version, { conversations: "ok", ...historyFailures });
     } catch (failure) {
       if (!(failure instanceof SessionChangedError)) markLoad(version, { conversations: "fail" });
       throw failure;
