@@ -273,3 +273,36 @@ test('Suggestions search: pending shows loading, success with nothing shows no-m
   assert.equal(view.find(node => node.props?.testId === 'friends-search-error'), undefined, 'a stale failure is ignored');
   assert.match(view.text(), /Không tìm thấy kết quả/);
 });
+
+test('#270 Messages: opening a thread calls openConversation without depending on loadProfile and stays retryable if profile lookup fails', async () => {
+  const opened = [];
+  let loadProfileCalled = false;
+  const s = social({
+    people: [person('user-1', 'Thiên Sơn')],
+    loadProfile: async () => {
+      loadProfileCalled = true;
+      throw new Error('author posts 500');
+    },
+    ensureProfiles: async () => {
+      throw new Error('profile lookup 500');
+    },
+    openConversation: async target => {
+      opened.push(target);
+      throw new Error('chat history 500');
+    },
+    regionStatus: key => (key === 'chat:user-2' ? 'error' : 'ready'),
+    loadStates: { 'chat:user-2': { loaded: false, failed: true, retrying: false } },
+  });
+  const view = load('screens.tsx', s);
+  view.render(exports => exports.MessagesScreen({ name: 'user-2' }));
+  view.runEffects();
+  await tick();
+  view.render(exports => exports.MessagesScreen({ name: 'user-2' }));
+  assert.equal(loadProfileCalled, false, 'MessagesScreen does not depend on loadProfile/author posts');
+  assert.deepEqual(opened, ['user-2'], 'openConversation still runs even when profile lookup fails');
+  const historyError = view.find(node => node.props?.testId === 'chat-history-error');
+  assert.ok(historyError, 'chat history error with Retry is rendered instead of stuck loading');
+  historyError.props.onRetry();
+  await tick();
+  assert.deepEqual(opened, ['user-2', 'user-2'], 'Retry calls openConversation again');
+});
