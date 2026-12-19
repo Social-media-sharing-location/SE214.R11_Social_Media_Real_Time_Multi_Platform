@@ -6,11 +6,20 @@ import { parseReviewRatingSummary, type ReviewRatingSummary } from "@/lib/place-
 import { createIdempotencyKey, mapTypedPostError } from "@/lib/place-post-contract";
 import { normalizeLocale, translate, type Locale } from "@/lib/i18n";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 
 export type ReviewCommunityRatingProps = {
   reviewId: string;
   authorScore?: number;
   placeId?: string;
+  placeName?: string;
   own?: boolean;
   authenticated: boolean;
   canRate: boolean;
@@ -33,10 +42,16 @@ function formatDecimal(value: number): string {
   return Number.isInteger(value) ? `${value}.0` : value.toFixed(2).replace(/0$/, "");
 }
 
+function stopPortalEvent(event: { currentTarget: EventTarget; target: EventTarget; stopPropagation: () => void }) {
+  // Only events from the portalled dialog (outside this section's DOM) are stopped.
+  if (!(event.currentTarget as Node).contains(event.target as Node)) event.stopPropagation();
+}
+
 export function ReviewCommunityRating({
   reviewId,
   authorScore,
   placeId,
+  placeName,
   own = false,
   authenticated,
   canRate,
@@ -64,6 +79,9 @@ export function ReviewCommunityRating({
     savedNotice: string;
   }>({ key: summaryKey, submitting: false, error: "", savedNotice: "" });
 
+  // Draft score chosen in the confirm dialog; nothing is sent until the user confirms.
+  const [dialog, setDialog] = useState<{ key: string; score: number } | null>(null);
+
   const summary = summaryState?.key === summaryKey ? summaryState.summary : null;
   const submitting = uiState.key === summaryKey ? uiState.submitting : false;
   const error = uiState.key === summaryKey ? uiState.error : "";
@@ -75,6 +93,7 @@ export function ReviewCommunityRating({
   const pendingKeyRef = useRef<{ reviewId: string; score: number; key: string } | null>(null);
   const submitLockRef = useRef<string | null>(null);
   const fetchSeqRef = useRef(0);
+  const triggerRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     onSummaryChangeRef.current = onSummaryChange;
@@ -119,7 +138,38 @@ export function ReviewCommunityRating({
   const myScore = summary?.myScore ?? null;
   const interactive = authenticated && !own && canRate && !placeClosed && !normalizedFanpageId;
 
+  // The dialog is inert as soon as the review, account or permission changes.
+  const dialogOpen = interactive && dialog?.key === summaryKey;
+  const draftScore = dialogOpen && dialog ? dialog.score : null;
+
+  useEffect(() => {
+    if (dialog && (!interactive || dialog.key !== summaryKey)) setDialog(null);
+  }, [dialog, interactive, summaryKey]);
+
   if (effectiveReviewScore === null && !summary) return null;
+
+  function openConfirm(score: number, trigger: HTMLElement | null) {
+    if (!interactive || submitting) return;
+    triggerRef.current = trigger;
+    setUiState({ key: summaryKey, submitting: false, error: "", savedNotice: "" });
+    setDialog({ key: summaryKey, score });
+  }
+
+  function closeConfirm() {
+    // Never close while the PUT is in flight, otherwise the result could be lost.
+    if (submitting || submitLockRef.current === summaryKey) return;
+    setDialog(null);
+    setUiState(prev => (prev.key === summaryKey ? { ...prev, error: "" } : prev));
+  }
+
+  function confirmRate() {
+    if (draftScore === null || submitting || submitLockRef.current === summaryKey) return;
+    if (draftScore === myScore) {
+      setDialog(null);
+      return;
+    }
+    void handleRate(draftScore);
+  }
 
   async function handleRate(score: number) {
     if (!interactive || submitting || submitLockRef.current === summaryKey) return;
@@ -149,10 +199,14 @@ export function ReviewCommunityRating({
       if (latestKeyRef.current !== targetKey) return;
       setSummaryState({ key: targetKey, summary: next });
       setUiState({ key: targetKey, submitting: false, error: "", savedNotice: t("rating.savedToast") });
+      setDialog(prev => (prev?.key === targetKey ? null : prev));
       onSummaryChangeRef.current?.(next);
       onRatedRef.current?.(next);
     } catch (cause) {
-      if (cause instanceof SessionChangedError) return;
+      if (cause instanceof SessionChangedError) {
+        setDialog(null);
+        return;
+      }
       if (
         (cause as ApiError)?.code === "IDEMPOTENCY_KEY_REUSED" &&
         pendingKeyRef.current?.reviewId === targetReviewId &&
@@ -189,6 +243,9 @@ export function ReviewCommunityRating({
       data-testid="review-community-rating"
       data-review-id={reviewId}
       data-community-count={summary?.communityCount ?? 0}
+      onClick={stopPortalEvent}
+      onKeyDown={stopPortalEvent}
+      onFocus={stopPortalEvent}
     >
       <div className="flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex flex-wrap items-center gap-2.5 tabular-nums">
@@ -227,7 +284,6 @@ export function ReviewCommunityRating({
                   type="button"
                   size="icon-xs"
                   variant="ghost"
-                  disabled={submitting}
                   data-community-rate-score={score}
                   aria-pressed={active ? "true" : "false"}
                   aria-label={t("composer.starAria", { score })}
@@ -236,7 +292,7 @@ export function ReviewCommunityRating({
                       ? "h-7 w-7 rounded-full border border-[rgba(240,194,116,0.34)] bg-[var(--score-amber-soft)] text-[var(--score-amber)] hover:scale-110"
                       : "h-7 w-7 rounded-full text-[var(--text-sub)] hover:bg-[var(--surface-tray)] hover:text-[var(--score-amber)] hover:scale-110"
                   }
-                  onClick={() => void handleRate(score)}
+                  onClick={event => openConfirm(score, event.currentTarget)}
                 >
                   <Star
                     className="size-3.5"
@@ -255,11 +311,90 @@ export function ReviewCommunityRating({
           {savedNotice}
         </p>
       )}
-      {error && (
+      {error && !dialogOpen && (
         <p className="mt-2 text-[11px] font-medium text-[var(--danger)]" role="alert">
           {error}
         </p>
       )}
+
+      <Dialog open={dialogOpen} onOpenChange={open => (open ? undefined : closeConfirm())}>
+        <DialogContent
+          showCloseButton={!submitting}
+          data-testid="rating-confirm-dialog"
+          onEscapeKeyDown={event => {
+            if (submitting) event.preventDefault();
+          }}
+          onInteractOutside={event => {
+            if (submitting) event.preventDefault();
+          }}
+          onCloseAutoFocus={event => {
+            event.preventDefault();
+            triggerRef.current?.focus();
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle>{t("rating.confirmTitle")}</DialogTitle>
+            <DialogDescription>
+              {t("rating.confirmDesc", { place: placeName?.trim() || t("rating.placeFallback") })}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="grid gap-3">
+            <div
+              className="inline-flex items-center gap-1"
+              role="group"
+              aria-label={t("rating.ratePrompt")}
+            >
+              {[1, 2, 3, 4, 5].map(score => {
+                const filled = draftScore !== null && score <= draftScore;
+                return (
+                  <Button
+                    key={score}
+                    type="button"
+                    size="icon-xs"
+                    variant="ghost"
+                    disabled={submitting}
+                    data-community-dialog-score={score}
+                    aria-pressed={draftScore === score ? "true" : "false"}
+                    aria-label={t("composer.starAria", { score })}
+                    className={
+                      filled
+                        ? "h-9 w-9 rounded-full border border-[rgba(240,194,116,0.34)] bg-[var(--score-amber-soft)] text-[var(--score-amber)] focus-visible:ring-2 focus-visible:ring-[var(--score-amber)]"
+                        : "h-9 w-9 rounded-full text-[var(--text-sub)] hover:text-[var(--score-amber)] focus-visible:ring-2 focus-visible:ring-[var(--score-amber)]"
+                    }
+                    onClick={() => setDialog({ key: summaryKey, score })}
+                  >
+                    <Star className="size-5" fill={filled ? "currentColor" : "none"} aria-hidden="true" />
+                  </Button>
+                );
+              })}
+            </div>
+            <p className="m-0 text-sm font-semibold" data-testid="rating-confirm-selected">
+              {draftScore !== null ? t("rating.confirmSelected", { score: draftScore }) : ""}
+            </p>
+            {myScore !== null && (
+              <p className="m-0 text-xs text-[var(--text-sub)]" data-testid="rating-confirm-previous">
+                {t("rating.confirmPrevious", { score: myScore })}
+              </p>
+            )}
+            {draftScore !== null && draftScore === myScore && (
+              <p className="m-0 text-xs text-[var(--text-sub)]">{t("rating.confirmUnchanged")}</p>
+            )}
+            {error && (
+              <p className="m-0 text-xs font-medium text-[var(--danger)]" role="alert">
+                {error}
+              </p>
+            )}
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="outline" disabled={submitting} onClick={closeConfirm} data-testid="rating-confirm-cancel">
+              {t("rating.confirmCancel")}
+            </Button>
+            <Button type="button" disabled={submitting} onClick={confirmRate} data-testid="rating-confirm-submit">
+              {submitting ? t("rating.confirmSubmitting") : t("rating.confirmSubmit")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </section>
   );
 }
