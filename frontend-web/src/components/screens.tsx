@@ -1565,13 +1565,15 @@ export function FriendsScreen({ filter = "all" }: { filter?: string }) {
   );
   // The keyword whose last search failed; a failed search must not read as "no results".
   const [searchFailure, setSearchFailure] = useState("");
+  // The keyword whose search last succeeded: "no matches" is only true for it, not while a search is pending.
+  const [searchedOk, setSearchedOk] = useState("");
   const [searchRetrying, setSearchRetrying] = useState(false);
   const searchSeq = useRef(0);
   const runSearch = useCallback(async (keyword: string) => {
     const seq = ++searchSeq.current;
     try {
       await searchPeople(keyword, { quiet: true });
-      if (seq === searchSeq.current) setSearchFailure("");
+      if (seq === searchSeq.current) { setSearchFailure(""); setSearchedOk(keyword.trim()); }
     } catch {
       if (seq === searchSeq.current) setSearchFailure(keyword.trim());
     }
@@ -1585,7 +1587,8 @@ export function FriendsScreen({ filter = "all" }: { filter?: string }) {
   const regionState = regionKey ? (social.regionStatus?.(regionKey) ?? "ready") : "ready";
   const searchFailed = selected === "suggestions" && !!query.trim() && searchFailure === query.trim();
   const regionFailed = regionState === "error" && !(selected === "suggestions" && query.trim());
-  const listReady = regionState === "ready" && !searchFailed;
+  const searchPending = selected === "suggestions" && !!query.trim() && !searchFailed && searchedOk !== query.trim();
+  const listReady = regionState === "ready" && !searchFailed && !searchPending;
 
   return (
     <Screen>
@@ -1728,7 +1731,7 @@ export function FriendsScreen({ filter = "all" }: { filter?: string }) {
                 }}
               />
             )}
-            {!visible.length && regionState === "loading" && (
+            {!visible.length && (regionState === "loading" || (regionState === "ready" && searchPending)) && (
               <p className="muted" role="status">{t("load.loading")}</p>
             )}
             {!visible.length && listReady &&
