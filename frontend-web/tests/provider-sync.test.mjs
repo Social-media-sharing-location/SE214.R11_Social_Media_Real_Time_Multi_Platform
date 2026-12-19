@@ -2131,3 +2131,36 @@ test('#269 loadComments loads one page, merges by id, keeps the server commentCo
   assert.equal(h.render().posts.find(p => p.id === 'post-pg').comments.length, 4);
   assert.equal(h.render().posts.find(p => p.id === 'post-pg').commentCount, 30);
 });
+
+test('#269 top-level pages correct a stale commentCount from totalElements; add + refresh is not double counted; reply pages leave it alone', async () => {
+  const h = harness();
+  const stored = [{ id: 'c-1', authorId: 'self', content: 'One', createdAt: '2026-12-18T01:00:00Z' }];
+  h.setRequest((path, options, previous) => {
+    if (path === '/api/posts/post-cnt') return { id: 'post-cnt', authorId: 'self', content: 'x', privacy: 'PUBLIC', commentCount: 1, reactionCount: 0, createdAt: '2026-12-18T00:00:00Z' };
+    if (path.startsWith('/api/reactions/me')) return undefined;
+    if (path === '/api/comments' && options?.method === 'POST') {
+      const created = { id: `c-${stored.length + 1}`, authorId: 'self', content: options.body.content, createdAt: '2026-12-18T02:00:00Z' };
+      stored.push(created);
+      return created;
+    }
+    if (path.includes('/replies')) return { content: [], last: true, totalElements: 99 };
+    if (path.startsWith('/api/comments?')) {
+      // Page size 1 here: a partial page whose total is larger than what is loaded.
+      return { content: stored.slice(0, 1), totalElements: stored.length + 5, last: false };
+    }
+    return previous(path, options);
+  });
+  await h.render().loadPost('post-cnt');
+  await tick();
+  const count = () => h.render().posts.find(p => p.id === 'post-cnt').commentCount;
+  assert.equal(count(), 1);
+  await h.render().loadComments('post-cnt');
+  await tick();
+  assert.equal(count(), 6, 'stale count corrected by the server total even though only 1 comment is loaded');
+  await h.render().loadComments('post-cnt', { parentId: 'c-1' });
+  await tick();
+  assert.equal(count(), 6, 'reply pages do not change the count');
+  await h.render().addComment('post-cnt', 'Two');
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(count(), 7, 'optimistic +1 followed by the refresh ends at the server total');
+});

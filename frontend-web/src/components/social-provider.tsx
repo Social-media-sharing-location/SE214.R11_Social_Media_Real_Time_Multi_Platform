@@ -342,7 +342,9 @@ function useSocialState() {
     const profiles = await ensureProfiles(items.map(comment => comment.authorId));
     if (version !== api.getVersion()) throw new SessionChangedError();
     const incoming = items.map(comment => toComment(comment, profiles));
-    setPosts(current => current.map(post => post.id === postId ? { ...post, comments: unique([...post.comments, ...incoming]) } : post));
+    // A top-level page carries the authoritative total (top-level comments only). Reply pages and partial lists never touch it.
+    const total = !parentId && typeof data?.totalElements === "number" ? data.totalElements : undefined;
+    setPosts(current => current.map(post => post.id === postId ? { ...post, comments: unique([...post.comments, ...incoming]), ...(total !== undefined ? { commentCount: total } : {}) } : post));
     const last = data?.last ?? (data?.totalPages !== undefined ? page + 1 >= data.totalPages : items.length < COMMENT_PAGE_SIZE);
     return { page, last };
   }), [perform, ensureProfiles]);
