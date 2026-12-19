@@ -8,7 +8,7 @@ from browser_checks import SCREENSHOTS
 
 from run_connected import chrome, control
 from test_connected_screens import navigate, server_check
-from test_next import check, click, input_text, poll, select_option, submit
+from test_next import check, click, input_text, poll, select_option, submit, viewport
 
 PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="
 LEGACY_KEYS = ("requestId", "category", "image", "coordinates")
@@ -364,6 +364,32 @@ async def approved(browser, original_view, expected_location):
     return state
 
 
+async def check_proposal_layout(browser):
+    """#272: photo requirement and 10 MB limit stay readable; no clipping or overflow at 1440/390, light/dark."""
+    from connected_ui_helpers import set_theme
+    import os
+    shots = os.environ.get("SHOT_DIR")
+    for width, height in ((390, 844), (1440, 900)):
+        for theme in ("light", "dark"):
+            await viewport(browser, width, height)
+            await set_theme(browser, theme)
+            await check(browser, '''(() => {
+              const box = document.querySelector('label[for="proposal-image"]').parentElement;
+              const hint = [...box.querySelectorAll('p')].find(p => p.textContent.includes('10 MB'));
+              return Boolean(hint) && hint.scrollWidth <= hint.clientWidth && hint.getBoundingClientRect().height > 0
+                && /JPEG/.test(hint.textContent) && document.documentElement.scrollWidth <= window.innerWidth;
+            })()''', f"photo requirement and 10 MB limit readable, no overflow at {width}x{height} {theme}")
+            await check(browser, '''(() => {
+              const t = document.querySelector('#proposal-location, [data-form="place-proposal"]').textContent;
+              return !t.includes('Search an address') || document.querySelector('[data-testid="proposal-map-canvas"]')?.dataset.mapProvider === 'google';
+            })()''', "pin guidance matches provider")
+            if shots:
+                os.makedirs(shots, exist_ok=True)
+                await browser.capture(__import__("pathlib").Path(shots) / f"proposal_{width}_{theme}.png")
+    await viewport(browser, 1440, 900)
+    await set_theme(browser, "light")
+
+
 async def run(browser):
     with tempfile.TemporaryDirectory(prefix="connected-proposal-") as folder:
         image = Path(folder) / "tiny.png"
@@ -384,6 +410,7 @@ async def run(browser):
         await check(browser, 'document.querySelector("[data-form=place-proposal]") !== null', "authenticated proposal form opens")
         await wait_picker_ready(browser, "Google Maps proposal picker is ready")
         await check(browser, 'document.querySelector("[data-selected-location]").dataset.selectedLocation === "false" && document.querySelector(\'[data-testid="proposal-map-canvas"]\')?.dataset.mapProvider === "google"', "opening Google Maps picker does not choose initial center")
+        await check_proposal_layout(browser)
         await set_image(browser, header_only, valid=False)
         assert not control("/__test/state")["uploads"], "invalid browser selection must not upload media"
 

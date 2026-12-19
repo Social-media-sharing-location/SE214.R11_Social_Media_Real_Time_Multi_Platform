@@ -36,7 +36,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { RelationshipActions } from "@/components/relationship-actions";
+import { RelationshipActions, UnfriendConfirmDialog } from "@/components/relationship-actions";
 import {
   CHAT_REQUEST_NOTE_MAX_LENGTH,
   filterPersonalOutgoingRequests,
@@ -1482,7 +1482,6 @@ export function FriendsScreen({ filter = "all" }: { filter?: string }) {
     declineFriend,
     cancelFriendRequest,
     requestFriend,
-    removeFriend,
     unblockUser,
     searchPeople,
     ensureProfiles,
@@ -1491,6 +1490,7 @@ export function FriendsScreen({ filter = "all" }: { filter?: string }) {
   const action = useAsyncAction("friend", undefined, locale);
   const { run } = action;
   const [query, setQuery] = useState("");
+  const [unfriendTarget, setUnfriendTarget] = useState<{ person: Person; trigger: HTMLElement; open: boolean } | null>(null);
   const selected = ["all", "requests", "suggestions", "following", "blocked"].includes(
     filter,
   )
@@ -1554,7 +1554,7 @@ export function FriendsScreen({ filter = "all" }: { filter?: string }) {
           <div className="person-list">
             {visible.map((person) => (
               <div key={person.id} data-search-item>
-                <article className="person-row">
+                <article className="person-row friend-row">
                   <Link
                     href={path("profile", person.id)}
                     aria-label={isEn ? `View ${person.name} profile` : `Xem trang cá nhân ${person.name}`}
@@ -1607,8 +1607,8 @@ export function FriendsScreen({ filter = "all" }: { filter?: string }) {
                         <Button asChild className="secondary-btn h-auto rounded-full">
                           <Link href={path("messages", person.id)}>{t("friends.message")}</Link>
                         </Button>
-                        <Button className="secondary-btn h-auto rounded-full" disabled={!!action.pending}
-                          onClick={() => void run("remove", () => removeFriend(person.id))}>
+                        <Button type="button" data-action="unfriend" data-value={person.id} className="secondary-btn h-auto rounded-full" disabled={!!action.pending}
+                          onClick={(event) => setUnfriendTarget({ person, trigger: event.currentTarget, open: true })}>
                           {isEn ? "Unfriend" : "Hủy kết bạn"}
                         </Button>
                       </>
@@ -1666,6 +1666,14 @@ export function FriendsScreen({ filter = "all" }: { filter?: string }) {
           <Link className="text-link inline-block pt-2" href={path("friends", "suggestions")}>
             {isEn ? "Discover people →" : "Khám phá thêm mọi người →"}
           </Link>
+          {unfriendTarget && (
+            <UnfriendConfirmDialog
+              person={unfriendTarget.person}
+              open={unfriendTarget.open}
+              trigger={unfriendTarget.trigger}
+              onClose={() => setUnfriendTarget((current) => current && { ...current, open: false })}
+            />
+          )}
         </div>
       </div>
     </Screen>
@@ -2715,14 +2723,9 @@ export function SettingsScreen() {
     <Screen>
       <div className="w-full flex flex-col gap-5 pb-8">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <p className="page-intro m-0 text-sm" style={{ color: "var(--text-sub)" }}>
-            {isEn
-              ? "Manage appearance, language, default privacy, notifications, and your session."
-              : "Quản lý giao diện, ngôn ngữ, quyền riêng tư mặc định, thông báo và phiên đăng nhập."}
-          </p>
           <Link
             href="/profile/edit"
-            className="text-xs font-semibold no-underline"
+            className="ml-auto text-xs font-semibold no-underline"
             style={{ color: "var(--accent-ink)" }}
           >
             {isEn ? "Edit profile →" : "Chỉnh sửa trang cá nhân →"}
@@ -2753,9 +2756,6 @@ export function SettingsScreen() {
                 <h2 className="m-0 text-[15.5px] font-semibold" style={{ color: "var(--text-main)" }}>
                   {t("settings.appearanceSection")}
                 </h2>
-                <p className="m-0 text-xs mt-0.5" style={{ color: "var(--text-sub)" }}>
-                  {isEn ? "Applies immediately on this browser." : "Áp dụng ngay trên trình duyệt này."}
-                </p>
               </div>
             </div>
 
@@ -2767,9 +2767,6 @@ export function SettingsScreen() {
                 <div>
                   <p id="settings-theme-label" className="m-0 text-sm font-medium" style={{ color: "var(--text-main)" }}>
                     {t("settings.themeLabel")}
-                  </p>
-                  <p className="m-0 text-xs mt-0.5" style={{ color: "var(--text-sub)" }}>
-                    {isEn ? "Switch between Noir dark and warm light surfaces." : "Chọn giao diện nền tối hoặc nền sáng."}
                   </p>
                 </div>
                 <AntSegmented
@@ -2810,9 +2807,6 @@ export function SettingsScreen() {
                   <div>
                     <p id="settings-language-label" className="m-0 text-sm font-medium" style={{ color: "var(--text-main)" }}>
                       {t("settings.languageLabel")}
-                    </p>
-                    <p className="m-0 text-xs mt-0.5" style={{ color: "var(--text-sub)" }}>
-                      {isEn ? "Interface language across all modules." : "Ngôn ngữ hiển thị trên toàn bộ ứng dụng."}
                     </p>
                   </div>
                 </div>
@@ -2870,11 +2864,6 @@ export function SettingsScreen() {
                 <h2 className="m-0 text-[15.5px] font-semibold" style={{ color: "var(--text-main)" }}>
                   {isEn ? "Privacy & Notifications" : "Quyền riêng tư & Thông báo"}
                 </h2>
-                <p className="m-0 text-xs mt-0.5" style={{ color: "var(--text-sub)" }}>
-                  {isEn
-                    ? "Control default audience, read receipts, and alerts."
-                    : "Quản lý phạm vi bài đăng mặc định, biên nhận đã đọc và thông báo."}
-                </p>
               </div>
             </div>
 
@@ -2885,7 +2874,7 @@ export function SettingsScreen() {
                     {t("settings.audienceLabel")}
                   </p>
                   <p className="m-0 text-xs mt-0.5" style={{ color: "var(--text-sub)" }}>
-                    {isEn ? "Default audience applied to new posts." : "Áp dụng mặc định khi bạn tạo bài viết mới."}
+                    {isEn ? "For new posts." : "Cho bài viết mới."}
                   </p>
                 </div>
                 <AntSegmented
@@ -2927,8 +2916,8 @@ export function SettingsScreen() {
                   </p>
                   <p className="m-0 text-xs mt-0.5" style={{ color: "var(--text-sub)" }}>
                     {isEn
-                      ? "Let conversation partners know when you have seen messages."
-                      : "Người trò chuyện thấy khi bạn đã xem tin nhắn."}
+                      ? "Others see when you have read their messages."
+                      : "Người khác thấy khi bạn đã đọc tin nhắn."}
                   </p>
                 </div>
                 <AntSwitch
@@ -2961,7 +2950,7 @@ export function SettingsScreen() {
                       {t("settings.notificationsLabel")}
                     </p>
                     <p className="m-0 text-xs mt-0.5" style={{ color: "var(--text-sub)" }}>
-                      {isEn ? "Show activity alerts on this browser." : "Nhận thông báo hoạt động mới trên trình duyệt."}
+                      {isEn ? "On this browser." : "Trên trình duyệt này."}
                     </p>
                   </div>
                 </div>

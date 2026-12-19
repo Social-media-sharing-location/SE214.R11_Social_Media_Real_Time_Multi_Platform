@@ -94,3 +94,16 @@ test('Spatial Bento cascade neutralizes legacy quick-nav, 200px thumbnail overri
   const tokensCss = read('../src/app/tokens.css');
   assert.doesNotMatch(tokensCss, /\.comment-side-sheet\[data-slot="dialog-content"\]/);
 });
+
+test('#267: desktop left rail nav is at least 44px tall with 15px text and an accent active indicator', () => {
+  const globals = read('../src/app/globals.css');
+  const item = block(globals, '.social-left-rail #navMenu .nav-item');
+  assert.match(item, /min-height:\s*46px/);
+  assert.match(item, /padding:\s*10px 14px/);
+  assert.match(item, /font-size:\s*15px/);
+  assert.match(item, /gap:\s*12px/);
+  const active = block(globals, '.social-left-rail #navMenu .nav-item.active');
+  assert.match(active, /background:\s*var\(--accent-soft\)/);
+  assert.match(active, /color:\s*var\(--accent-ink\)/);
+  assert.match(block(globals, '.social-left-rail #navMenu .nav-item.active::before'), /background:\s*var\(--accent\)/);
+});

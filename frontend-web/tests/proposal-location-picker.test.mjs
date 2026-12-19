@@ -488,7 +488,7 @@ for (const value of [A, null]) {
         assert.ok(
           nodes.some(node =>
             String(node.props?.children).includes(
-              value ? '10.75, 106.66' : 'No pin selected',
+              value ? '10.75, 106.66' : 'No pin yet',
             ),
           ),
         );
@@ -710,4 +710,13 @@ test('#265: Leaflet fallback geocodes Vietnamese addresses via /geocode, pans & 
   assert.deepEqual(reversed.at(-1), { addr: '15 Lý Tự Trọng, Quận 1, TP.HCM', pt: A });
 
   c.close();
+});
+
+test('#272: pin guidance mentions address search on both map providers', async () => {
+  for (const apiKey of ['test-key', '']) {
+    const c = componentHarness({ apiKey, loadLeaflet: async () => ({}) });
+    const nodes = c.render({ value: null, onChange() {}, locale: 'en' });
+    assert.ok(JSON.stringify(nodes).includes('Search an address above or click the map'), `apiKey=${apiKey || 'none'}`);
+    c.close();
+  }
 });

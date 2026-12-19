@@ -275,8 +275,8 @@ export function ProposalLocationPicker({
         {value
           ? `${isVi ? "Ghim đã chọn: " : "Selected pin: "}${value.latitude}, ${value.longitude}`
           : isVi
-            ? "Chưa chọn ghim. Bạn có thể tìm địa chỉ ở trên hoặc nhấp trực tiếp lên bản đồ."
-            : "No pin selected yet. Search an address above or click the map to drop a pin."}
+            ? "Chưa có ghim. Tìm địa chỉ ở trên hoặc nhấp lên bản đồ."
+            : "No pin yet. Search an address above or click the map."}
       </p>
     </section>
   );

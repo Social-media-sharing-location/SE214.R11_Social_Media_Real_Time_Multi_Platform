@@ -4,16 +4,12 @@ import { runInNewContext } from 'node:vm';
 import { test } from 'node:test';
 import ts from 'typescript';
 import * as i18n from '../src/lib/i18n.ts';
-import * as placeContract from '../src/lib/place-contract.ts';
-import * as placePostContract from '../src/lib/place-post-contract.ts';
 
 const jsx = (type, props) => ({ type, props });
-const flatten = tree => Array.isArray(tree) ? tree.flatMap(flatten) : tree && typeof tree === 'object' ? [tree, ...flatten(tree.props?.children)] : [];
+const flatten = tree => Array.isArray(tree) ? tree.flatMap(flatten) : tree && typeof tree === 'object' ? [tree, ...flatten(tree.props?.extra), ...flatten(tree.props?.children)] : [];
 
-function loadSpatialMapRail({ posts = [], placesById = {}, people = [], friends = [], following = [], blocked = [], locale = 'vi', activePlaceId = null } = {}) {
+function loadSpatialMapRail({ posts = [], placesById = {}, people = [], friends = [], following = [], blocked = [], locale = 'vi' } = {}) {
   let geoCalled = 0;
-  let openedPlace = null;
-  let selectedPlace = null;
   const social = {
     self: { id: 'u1', name: 'Nguyễn Minh Quân', avatar: 'share_avatar_circle.png' },
     feedPosts: posts,
@@ -24,7 +20,6 @@ function loadSpatialMapRail({ posts = [], placesById = {}, people = [], friends 
     blocked,
     locale,
     setLocale() {},
-    openComposerForPlace(place) { openedPlace = place; },
     toggleFollow: async () => {},
     setToast() {},
   };
@@ -47,8 +42,6 @@ function loadSpatialMapRail({ posts = [], placesById = {}, people = [], friends 
         if (name === 'next/link') return { default: 'a' };
         if (name === './social-provider') return { useSocial: () => social };
         if (name === '@/lib/i18n') return i18n;
-        if (name === '@/lib/place-contract') return placeContract;
-        if (name === '@/lib/place-post-contract') return placePostContract;
         if (name === '@/lib/adapters') return { assetUrl: v => v };
         if (name === '@/lib/social-relationship-contract') return { mapRelationshipError: () => 'err' };
         if (name === './ui/button') return { Button: 'button' };
@@ -56,12 +49,12 @@ function loadSpatialMapRail({ posts = [], placesById = {}, people = [], friends 
       },
     },
   );
-  const tree = exports.SpatialMapRail({
-    activePlaceId,
-    onSelectPlace: id => { selectedPlace = id; },
-  });
-  return { exports, nodes: flatten(tree), getGeoCalled: () => geoCalled, getOpenedPlace: () => openedPlace, getSelectedPlace: () => selectedPlace };
+  const tree = exports.SpatialMapRail();
+  return { exports, nodes: flatten(tree), getGeoCalled: () => geoCalled };
 }
+
+const review = (id, placeId, location, authorScore) => ({ id, placeId, location, authorScore, postType: 'REVIEW', author: 'A', text: 'Ok', theme: 'blue', time: 'now', likes: 1, comments: [] });
+const byTestId = (nodes, id) => nodes.find(n => n.props?.['data-testid'] === id);
 
 test('deriveSpatialSpots extracts real place-linked posts and hydrated places without fake landmarks or geolocation', () => {
   const { exports, getGeoCalled } = loadSpatialMapRail();
@@ -79,9 +72,7 @@ test('deriveSpatialSpots extracts real place-linked posts and hydrated places wi
   assert.equal(merged[0].name, 'Cà phê Góc Sân');
   assert.equal(merged[0].reviewCount, 2);
   assert.equal(merged[0].score, 4.5);
-  assert.equal(merged[0].isLandmark, false, 'feed-derived spot is a real backend place');
-  assert.equal(merged[0].latitude, null, 'feed-derived spot never fabricates unrelated landmark coordinates');
-  assert.equal(merged[0].longitude, null);
+  assert.equal(merged[0].area, '', 'never fabricates an area the feed did not supply');
 });
 
 test('SpatialMapRail renders honest empty state without synthetic landmarks and links real backend places cleanly', () => {
@@ -92,7 +83,7 @@ test('SpatialMapRail renders honest empty state without synthetic landmarks and 
     ],
   });
   assert.equal(emptyState.getGeoCalled(), 0);
-  assert.ok(emptyState.nodes.some(n => n.props?.['data-testid'] === 'spatial-map-empty'), 'renders honest empty state when DB has no places');
+  assert.ok(emptyState.nodes.some(n => n.props?.['data-testid'] === 'rail-places-empty'), 'renders honest empty state when DB has no places');
   assert.ok(!emptyState.nodes.some(n => typeof n.props?.href === 'string' && n.props.href.startsWith('/places/saigon-')), 'never links synthetic landmark to 404 /places/saigon-*');
   const stackedSpans = emptyState.nodes.filter(n => typeof n.props?.className === 'string' && n.props.className.includes('name-line'));
   assert.equal(stackedSpans.length, 0, 'never splits Vietnamese person names into vertical name-line spans');
@@ -105,40 +96,55 @@ test('SpatialMapRail renders honest empty state without synthetic landmarks and 
     ],
   });
   assert.ok(withRealPlace.nodes.some(n => n.props?.href === '/places/place-1'), 'links real feed place to /places/place-1');
-  assert.ok(!withRealPlace.nodes.some(n => n.props?.['data-testid'] === 'spatial-directions-link'), 'omits fabricated directions when feed DTO has no coordinates');
 });
 
-test('SpatialMapRail respects hydrated PlaceDetail businessStatus and posting guard', () => {
-  const closedPlace = {
-    id: 'place-closed',
-    name: 'Quán Đã Đóng',
-    primaryCategoryId: 'restaurant-food',
-    secondaryCategoryIds: [],
-    businessStatus: 'PERMANENTLY_CLOSED',
-    recordStatus: 'ACTIVE',
-    location: { address: '12 Lê Lợi', latitude: 10.77, longitude: 106.70 },
-  };
-  const closedRail = loadSpatialMapRail({
-    posts: [{ id: 'p1', placeId: 'place-closed', author: 'A', text: 'Từng ngon', theme: 'blue', time: 'now', likes: 1, comments: [] }],
-    placesById: { 'place-closed': closedPlace },
-  });
-  const closedBtn = closedRail.nodes.find(n => n.props?.['data-testid'] === 'spatial-write-review-btn');
-  assert.equal(closedBtn?.props?.disabled, true, 'disables CTA for PERMANENTLY_CLOSED place');
-  closedBtn.props.onClick();
-  assert.equal(closedRail.getOpenedPlace(), null, 'never opens composer for closed place');
-  assert.ok(JSON.stringify(closedRail.nodes).includes('Đóng cửa vĩnh viễn'), 'displays real closed businessStatus');
+test('#267: rail has no embedded map or action box and orders categories, assistant, places, people', () => {
+  const source = readFileSync(new URL('../src/components/spatial-map-rail.tsx', import.meta.url), 'utf8');
+  assert.doesNotMatch(source, /mini-spots-map|leaflet/i);
 
-  const tempPlace = { ...closedPlace, id: 'place-temp', name: 'Quán Tạm Nghỉ', businessStatus: 'TEMPORARILY_CLOSED' };
-  const tempRail = loadSpatialMapRail({
-    posts: [{ id: 'p2', placeId: 'place-temp', author: 'A', text: 'Check', theme: 'blue', time: 'now', likes: 1, comments: [] }],
-    placesById: { 'place-temp': tempPlace },
-    locale: 'en',
-  });
-  const tempBtn = tempRail.nodes.find(n => n.props?.['data-testid'] === 'spatial-write-review-btn');
-  assert.equal(tempBtn?.props?.disabled, false);
-  tempBtn.props.onClick();
-  assert.deepEqual(tempRail.getOpenedPlace(), tempPlace, 'passes real hydrated PlaceDetail to openComposerForPlace');
-  assert.ok(JSON.stringify(tempRail.nodes).includes('Temporarily closed'));
+  for (const [locale, seeAll] of [['vi', 'Xem tất cả'], ['en', 'See all']]) {
+    const { nodes } = loadSpatialMapRail({
+      posts: [review('p1', 'place-1', 'Cà phê Góc Sân', 5)],
+      people: Array.from({ length: 8 }, (_, i) => ({ id: `s${i}`, name: `Người ${i}`, avatar: '' })),
+      locale,
+    });
+    for (const removed of ['spatial-directions-link', 'spatial-write-review-btn', 'spatial-pin-place-1']) {
+      assert.equal(byTestId(nodes, removed), undefined, `${removed} removed`);
+    }
+    const explore = byTestId(nodes, 'spatial-explore-places-link');
+    assert.equal(explore.props.href, '/places');
+    assert.equal(explore.props.children, seeAll);
+    assert.equal(byTestId(nodes, 'rail-assistant-link').props.href, '/assistant');
+    assert.equal(byTestId(nodes, 'rail-place-place-1').props.href, '/places/place-1');
+    const hrefs = nodes.map(n => n.props?.href).filter(Boolean);
+    const order = ['/places?category=cafe', '/assistant', '/places/place-1', '/friends/suggestions'].map(href => hrefs.indexOf(href));
+    assert.ok(order.every((at, i) => at >= 0 && (i === 0 || at > order[i - 1])), `section order ${order}`);
+    assert.equal(nodes.filter(n => n.props?.['data-user']).length, 5, 'caps people suggestions at 5');
+  }
+});
+
+test('#267: featured places cap at 4, rank by score, show area, and skip closed or retired records', () => {
+  const place = (name, rating, extra = {}) => ({ name, rating, businessStatus: 'ACTIVE', recordStatus: 'ACTIVE', location: { address: '1 Nguyễn Huệ' }, ...extra });
+  const placesById = {
+    low: place('Low', 3.1),
+    unrated: place('Unrated', null),
+    top: place('Top', 4.94, { area: { id: 'quan-1', name: 'Quận 1' } }),
+    mid: place('Mid', 4),
+    resting: place('Resting', 4.5, { businessStatus: 'TEMPORARILY_CLOSED' }),
+    closed: place('Closed', 5, { businessStatus: 'PERMANENTLY_CLOSED' }),
+    moved: place('Moved', 5, { businessStatus: 'RELOCATED' }),
+    merged: place('Merged', 5, { recordStatus: 'MERGED' }),
+  };
+  const { exports } = loadSpatialMapRail();
+  // Closed place is also linked from a post: it must stay excluded through that path too.
+  const spots = exports.deriveSpatialSpots([review('p1', 'closed', 'Closed', 5)], 'vi', placesById);
+  assert.deepEqual(Array.from(spots, s => s.id), ['top', 'resting', 'mid', 'low']);
+  assert.equal(spots[0].area, 'Quận 1');
+  assert.equal(spots[0].score, 4.9);
+  assert.equal(spots[1].area, '1 Nguyễn Huệ', 'falls back to the address when the place has no area');
+  const unnamed = exports.deriveSpatialSpots([review('p2', 'place-x', '', undefined)], 'en');
+  assert.equal(unnamed[0].name, 'Pinned place', 'never shows a raw place ID');
+  assert.equal(unnamed[0].score, null);
 });
 
 test('C-09: SpatialMapRail prefers authoritative place.rating over feed post average and excludes friends/following from suggestions', () => {

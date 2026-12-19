@@ -251,9 +251,9 @@ function useSocialState() {
     };
   }, []);
   const setToast = useCallback((message: string, always = false) => { if (always || preferences.notifications) writeToast(message); }, [preferences.notifications, writeToast]);
-  const perform = useCallback(async <T,>(operation: () => Promise<T>) => {
+  const perform = useCallback(async <T,>(operation: () => Promise<T>, quiet = false) => {
     try { return await operation(); } catch (failure) {
-      if (!(failure instanceof SessionChangedError)) {
+      if (!quiet && !(failure instanceof SessionChangedError)) {
         writeToast(safeUiErrorMessage(failure, "Thao tác thất bại. Vui lòng thử lại.", "Action failed. Please try again.", localeRef.current));
       }
       throw failure;
@@ -1468,11 +1468,12 @@ function useSocialState() {
       return kept.length === cached.length ? current : { ...current, [targetId]: kept };
     });
   }, [updateSaved]);
-  const removeFriend = useCallback((id: string) => perform(async () => {
+  // `quiet`: the caller shows the failure itself (confirm dialog), so skip the provider toast.
+  const removeFriend = useCallback((id: string, quiet = false) => perform(async () => {
     await api.request(`/api/users/friends/${encodeURIComponent(id)}`, { method: "DELETE" });
     setFriends(current => current.filter(user => user !== id)); setRelation(id, NO_RELATION); purgeRelationship(id, "unfriend");
     void refreshData().catch(() => { /* the purge already removed what Backend revoked */ });
-  }), [perform, setRelation, purgeRelationship, refreshData]);
+  }, quiet), [perform, setRelation, purgeRelationship, refreshData]);
   const blockUser = useCallback((id: string) => perform(async () => {
     await api.request(`/api/users/${encodeURIComponent(id)}/block`, { method: "POST" });
     try {

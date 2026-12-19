@@ -186,6 +186,18 @@ async def run(browser):
         '(() => { const nav = document.querySelector("#navMenu"); const link = document.querySelector(\'#navMenu a[data-tab="admin-dashboard"]\'); if (!nav || !link) return false; const nr = nav.getBoundingClientRect(); const lr = link.getBoundingClientRect(); return nav.scrollWidth <= nav.clientWidth && lr.right <= nr.right + 1 && lr.left >= nr.left - 1 && lr.width > 0; })()',
         "desktop #navMenu wraps cleanly without clipping Admin Dashboard pill at 1440px",
     )
+    await check(
+        browser,
+        """(() => {
+            const link = document.querySelector('#navMenu a[data-tab="admin-dashboard"]');
+            const bar = getComputedStyle(link, '::before');
+            const create = document.querySelector('.left-rail-create').getBoundingClientRect();
+            return link.getBoundingClientRect().height >= 44 && link.getAttribute('aria-current') === 'page'
+                && bar.width === '3px' && bar.backgroundColor !== 'rgba(0, 0, 0, 0)'
+                && link.getBoundingClientRect().bottom <= create.top;
+        })()""",
+        "active Admin link is 44px+, shows the accent indicator and does not overlap the rail footer",
+    )
     await poll(
         browser,
         'document.querySelector(\'[data-testid="kpi-pending-reports"] strong\')?.innerText.trim() === "4"',
