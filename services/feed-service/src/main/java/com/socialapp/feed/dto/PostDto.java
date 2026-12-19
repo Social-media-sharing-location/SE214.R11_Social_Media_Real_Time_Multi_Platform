@@ -36,9 +36,8 @@ public record PostDto(
         @JsonInclude(JsonInclude.Include.NON_NULL) PermissionsDto permissions,
         @JsonInclude(JsonInclude.Include.NON_NULL) ReviewDto review,
         @JsonInclude(JsonInclude.Include.NON_NULL) List<FanpageReplyDto> fanpageReplies,
-        // #209: set only for posts the feed recommends or boosts.
-        @JsonInclude(JsonInclude.Include.NON_NULL) Integer authorScore,
-        @JsonInclude(JsonInclude.Include.NON_NULL) FeedRecommendations.Reason recommendationReason
+        // Set by the feed, never by post-service.
+        @JsonInclude(JsonInclude.Include.NON_NULL) FeedReason feedReason
 ) {
 
     @JsonIgnoreProperties(ignoreUnknown = true)
@@ -104,7 +103,7 @@ public record PostDto(
     ) {
         this(id, authorId, content, mediaUrls, privacy, taggedUserIds, groupId, pageId, sharedPostId,
                 commentCount, reactionCount, pinned, shareCount, createdAt,
-                null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
+                null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
     }
 
     public PostDto(
@@ -127,13 +126,18 @@ public record PostDto(
     ) {
         this(id, authorId, content, mediaUrls, privacy, taggedUserIds, groupId, pageId, sharedPostId,
                 commentCount, reactionCount, pinned, shareCount, createdAt,
-                null, postType, null, placeId, null, null, null, null, null, null, null, null, null, null, null, null);
+                null, postType, null, placeId, null, null, null, null, null, null, null, null, null, null, null);
     }
 
-    public PostDto withRecommendation(FeedRecommendations.Item item) {
+    /** When readers could first see the post. A review that waited for its place to be approved is published later. */
+    public Instant postedAt() {
+        return publishedAt != null ? publishedAt : createdAt;
+    }
+
+    public PostDto withFeedReason(FeedReason reason) {
         return new PostDto(id, authorId, content, mediaUrls, privacy, taggedUserIds, groupId, pageId, sharedPostId,
                 commentCount, reactionCount, pinned, shareCount, createdAt, postId, postType, visibility, placeId,
                 placeProposalId, publishStatus, publishedAt, version, editCount, accessMode, author, permissions, review,
-                fanpageReplies, item.authorScore(), item.reason());
+                fanpageReplies, reason);
     }
 }

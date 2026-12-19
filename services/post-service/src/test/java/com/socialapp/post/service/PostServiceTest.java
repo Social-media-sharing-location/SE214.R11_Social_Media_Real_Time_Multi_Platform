@@ -73,6 +73,11 @@ class PostServiceTest {
         org.springframework.test.util.ReflectionTestUtils.setField(postService, "typedRelationships", typedRelationships);
     }
 
+    private void friends(String author, String viewer) {
+        when(typedRelationships.get(author, viewer))
+                .thenReturn(new com.socialapp.post.client.PostRelationshipClient.Relationship(false, true));
+    }
+
     @AfterEach
     void clearUser() {
         CurrentUserContext.clearForTests();
@@ -184,7 +189,6 @@ class PostServiceTest {
         friendsPost.setPrivacy(Privacy.FRIENDS);
         when(postRepository.findById("typed-friends")).thenReturn(Optional.of(friendsPost));
         when(postRepository.isInteractionClosed("typed-friends")).thenReturn(true);
-        when(userServiceClient.getFriendIds("author")).thenReturn(List.of("friend", "blocked-friend"));
         var relationships = mock(com.socialapp.post.client.PostRelationshipClient.class);
         org.springframework.test.util.ReflectionTestUtils.setField(postService, "typedRelationships", relationships);
         when(relationships.get("author", "friend"))
@@ -522,7 +526,6 @@ class PostServiceTest {
         when(postRepository.findById("post-1")).thenReturn(Optional.of(post));
         when(postRepository.save(any(Post.class))).thenAnswer(inv -> inv.getArgument(0));
         when(postRepository.findByIdIn(List.of("post-1"))).thenReturn(List.of(post));
-        when(userServiceClient.getFriendIds("author-1")).thenReturn(List.of("friend-1"));
         when(relationships.get("author-1", "friend-1"))
                 .thenReturn(new com.socialapp.post.client.PostRelationshipClient.Relationship(false, true));
         when(relationships.get("author-1", "stranger"))
@@ -638,6 +641,19 @@ class PostServiceTest {
     }
 
     @Test
+    void friendsPostsInABatchAskForEachAuthorOnceAndNeverLoadAFriendList() {
+        List<Post> posts = List.of(existingPost("p1", "author-1"), existingPost("p2", "author-1"));
+        posts.forEach(post -> post.setPrivacy(Privacy.FRIENDS));
+        when(postRepository.findByIdIn(List.of("p1", "p2"))).thenReturn(posts);
+        friends("author-1", "friend-1");
+
+        assertThat(postService.getVisiblePostsByIds(List.of("p1", "p2"), "friend-1")).isEqualTo(posts);
+
+        verify(typedRelationships, times(1)).get("author-1", "friend-1");
+        verify(userServiceClient, never()).getFriendIds(any());
+    }
+
+    @Test
     void recentVisibleByAuthor_followOnlyViewerNeverQueriesFriendsPosts() {
         Post publicPost = existingPost("public-1", "author-1");
         when(userServiceClient.getFriendIds("author-1")).thenReturn(List.of("friend-1"));
@@ -656,6 +672,7 @@ class PostServiceTest {
         friendsPost.setPrivacy(Privacy.FRIENDS);
         Post publicPost = existingPost("public-1", "author-1");
         when(userServiceClient.getFriendIds("author-1")).thenReturn(List.of("friend-1"));
+        friends("author-1", "friend-1");
         when(postRepository.findByAuthorIdAndPrivacyIn(eq("author-1"), any(), any(Pageable.class)))
                 .thenReturn(new SliceImpl<>(List.of(friendsPost, publicPost)));
 
@@ -850,7 +867,7 @@ class PostServiceTest {
         Post friendsPost = existingPost("post-1", "author-1");
         friendsPost.setPrivacy(Privacy.FRIENDS);
         when(postRepository.findByAuthorId("author-1", pageable)).thenReturn(new PageImpl<>(List.of(friendsPost)));
-        when(userServiceClient.getFriendIds("author-1")).thenReturn(List.of("friend-1", "friend-2"));
+        friends("author-1", "friend-1");
 
         Page<Post> result = postService.getPostsByAuthor("author-1", pageable);
 
@@ -864,7 +881,6 @@ class PostServiceTest {
         Post friendsPost = existingPost("post-1", "author-1");
         friendsPost.setPrivacy(Privacy.FRIENDS);
         when(postRepository.findByAuthorId("author-1", pageable)).thenReturn(new PageImpl<>(List.of(friendsPost)));
-        when(userServiceClient.getFriendIds("author-1")).thenReturn(List.of("friend-1"));
 
         Page<Post> result = postService.getPostsByAuthor("author-1", pageable);
 
@@ -1012,7 +1028,7 @@ class PostServiceTest {
     void mediaAccessFollowsCurrentPostPrivacyAndOwnerBinding() {
         var post=Post.builder().authorId("alice").privacy(Privacy.FRIENDS).build();
         when(postRepository.findOwnedMediaPosts("/api/media/x/content/x.png","alice")).thenReturn(List.of(post));
-        when(userServiceClient.getFriendIds("alice")).thenReturn(List.of("friend"));
+        friends("alice", "friend");
         assertThat(authenticatedMediaRead("friend")).isTrue();
         assertThat(authenticatedMediaRead("stranger")).isFalse();
         post.setPrivacy(Privacy.PRIVATE);
@@ -1025,7 +1041,6 @@ class PostServiceTest {
         String url = "/api/media/r-1/content/media.jpg";
         var review = Post.builder().id("review").authorId("alice").privacy(Privacy.FRIENDS).mediaUrls(List.of(url)).build();
         when(postRepository.findOwnedMediaPosts(url, "alice")).thenReturn(List.of(review));
-        when(userServiceClient.getFriendIds("alice")).thenReturn(List.of("friend", "blocked-friend"));
         var relationships = mock(com.socialapp.post.client.PostRelationshipClient.class);
         org.springframework.test.util.ReflectionTestUtils.setField(postService, "typedRelationships", relationships);
         when(relationships.get("alice", "friend"))

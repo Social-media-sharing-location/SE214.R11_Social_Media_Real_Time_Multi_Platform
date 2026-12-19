@@ -689,6 +689,14 @@ class G3GateAcceptancePostgresTest {
                     .andExpect(jsonPath("$.accessible").value(true));
         }
 
+        // The feed's public source offers other people's PUBLIC reviews only, and none from a closed place.
+        assertThat(recentPublicReviews(STRANGER)).containsExactly(publicReview);
+        assertThat(recentPublicReviews(FRIEND)).containsExactly(publicReview);
+        assertThat(recentPublicReviews("author-pub")).isEmpty();
+        jdbc.update("update places set business_status='PERMANENTLY_CLOSED' where id=?", PLACE_P);
+        assertThat(recentPublicReviews(STRANGER)).isEmpty();
+        jdbc.update("update places set business_status='ACTIVE' where id=?", PLACE_P);
+
         // 4. Community Rating privacy across Stranger/Follow-only/Blocked/Friend.
         rateAs(STRANGER, friendsReview, 5, "ac3-rate-str").andExpect(status().isUnprocessableEntity())
                 .andExpect(jsonPath("$.code").value("REVIEW_NOT_RATEABLE"));
@@ -814,6 +822,12 @@ class G3GateAcceptancePostgresTest {
         }
         payload.put("review", review);
         return mapper.writeValueAsString(payload);
+    }
+
+    private List<String> recentPublicReviews(String viewer) throws Exception {
+        String body = mvc.perform(get("/internal/posts/recent-public-reviews").param("viewerId", viewer))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        return List.of(mapper.readValue(body, String[].class));
     }
 
     private String createReview(String author, String placeId, String visibility, int authorScore,

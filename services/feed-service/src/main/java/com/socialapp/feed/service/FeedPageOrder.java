@@ -2,7 +2,7 @@ package com.socialapp.feed.service;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.socialapp.feed.dto.FeedRecommendations.Item;
+import com.socialapp.feed.dto.FeedReason;
 import com.socialapp.feed.dto.PostDto;
 import org.springframework.dao.DataAccessException;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -20,7 +20,8 @@ import java.util.function.Function;
 public class FeedPageOrder {
     private static final Duration TTL = Duration.ofMinutes(10);
 
-    record Order(String id, List<String> ids, Map<String, Item> recommendations) {}
+    /** {@code sources} names the ids that came from outside the viewer's network. */
+    record Order(String id, List<String> ids, Map<String, FeedReason> sources) {}
 
     private final StringRedisTemplate redis;
     private final ObjectMapper json;
@@ -36,19 +37,18 @@ public class FeedPageOrder {
             return null;
         }
         Order order = json.readValue(raw, Order.class);
-        if (order == null || order.id() == null || order.ids() == null || order.recommendations() == null
+        if (order == null || order.id() == null || order.ids() == null || order.sources() == null
                 || order.ids().contains(null) || new HashSet<>(order.ids()).size() != order.ids().size()
-                || !order.ids().containsAll(order.recommendations().keySet())
-                || order.recommendations().values().stream().anyMatch(item -> !FeedRecommendationCache.validItem(item))) {
+                || order.sources().containsValue(null)) {
             throw new IllegalArgumentException("Invalid feed order");
         }
         return order;
     }
 
-    Order begin(String viewerId, int size, List<PostDto> ranked, Map<String, Item> recommendations)
+    Order begin(String viewerId, int size, List<PostDto> ranked, Map<String, FeedReason> sources)
             throws JsonProcessingException {
         var order = new Order(UUID.randomUUID().toString(), ranked.stream().map(PostDto::id).toList(),
-                recommendations);
+                sources);
         redis.opsForValue().set(key(viewerId, size), json.writeValueAsString(order), TTL);
         return order;
     }

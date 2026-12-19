@@ -4,10 +4,9 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.socialapp.common.exception.BadRequestException;
 import com.socialapp.feed.client.PostClient;
 import com.socialapp.feed.client.UserClient;
-import com.socialapp.feed.dto.FeedRecommendations.Item;
-import com.socialapp.feed.dto.FeedRecommendations.Reason;
+import com.socialapp.feed.dto.FeedReason;
 import com.socialapp.feed.dto.PostDto;
-import org.springframework.beans.factory.annotation.Value;
+import lombok.RequiredArgsConstructor;
 import org.springframework.dao.DataAccessException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
@@ -15,126 +14,139 @@ import org.springframework.stereotype.Service;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Collections;
-import java.util.Comparator;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.function.Function;
-import java.util.stream.Collectors;
 
 /**
- * Reads pull a bounded, recency-ordered candidate window out of Redis, then
- * re-rank it by a Hacker-News-style gravity score: engagement (reactions +
- * heavier-weighted comments) pushes a post up, but the boost decays as the
- * post ages, so a post that went viral yesterday doesn't permanently bury
- * everything posted since. Fanout (see FeedFanoutService) still writes pure
- * recency into the ZSET — ranking only happens at read time, which keeps
- * writes cheap and means the ranking formula can change without touching any
- * stored data.
+ * Reads one page of the home feed.
+ * <ol>
+ *   <li>Collect candidate ids: the viewer's network, posts friends liked, recent PUBLIC reviews.</li>
+ *   <li>Load them through post-service, which drops every post the viewer may not read.</li>
+ *   <li>Label them ({@link FeedReason}) and rank them in one list ({@link FeedRanker}).</li>
+ *   <li>Keep that order for the following pages ({@link FeedPageOrder}).</li>
+ * </ol>
+ * Candidate ids are only hints. post-service checks privacy and blocks on every read, and {@link #label} decides what
+ * may enter the feed from outside the viewer's network (BR-09).
  * <p>
- * PostClient carries its own Resilience4j circuit breaker + fallback (see
- * application.yml and PostClientFallbackFactory) — if post-service is down,
- * fetchPosts() below simply gets an empty list back instead of throwing, so a
- * feed request degrades to "temporarily empty" rather than failing outright.
+ * If post-service is down its fallback returns no posts, so the feed is temporarily empty instead of failing.
  */
 @Service
+@RequiredArgsConstructor
 public class FeedQueryService {
 
     private static final String FEED_KEY_PREFIX = "feed:";
     private static final String SEEN_KEY_PREFIX = "feed:seen:";
-    /** Seen-post markers don't need to live forever — this is long enough to cover the 7-day flop window below with room to spare. */
     private static final Duration SEEN_TTL = Duration.ofDays(14);
 
-    /** How far back into each user's feed a read is willing to re-rank. */
+    /** How many of the newest network posts a read is willing to rank. Also the size of one post-service batch. */
     private static final int CANDIDATE_POOL_SIZE = 200;
+    private static final int DISCOVER_LIMIT = 30;
     private static final int MAX_PAGE_SIZE = 100;
     private static final int MAX_MARK_SEEN_IDS = 100;
-
-    private static final double REACTION_WEIGHT = 1.0;
-    private static final double COMMENT_WEIGHT = 2.0;
-    /** Hacker News uses 1.8; a social feed wants engagement to decay a bit slower. */
-    private static final double GRAVITY = 1.5;
-
-    /** A post you've already seen is de-prioritized, not hidden — it can still resurface if there's little else to show. */
-    private static final double SEEN_PENALTY = 0.3;
-    /** Never-seen posts older than this are dropped from the feed entirely ("flopped") rather than just decayed further. */
-    private static final Duration FLOP_AGE = Duration.ofDays(7);
+    private static final int GOOD_REVIEW_SCORE = 4;
 
     private final StringRedisTemplate redisTemplate;
     private final PostClient postClient;
-    private final FeedRecommendationCache recommendations;
-    private final FeedPageOrder pageOrder;
     private final UserClient userClient;
-    private final double tasteRatio;
-    private final double friendBoost;
-
-    public FeedQueryService(StringRedisTemplate redisTemplate, PostClient postClient,
-                            FeedRecommendationCache recommendations, FeedPageOrder pageOrder,
-                            @Value("${feed.recommendation.ratio:0.30}") double tasteRatio,
-                            @Value("${feed.recommendation.friend-boost:1.5}") double friendBoost,
-                            UserClient userClient) {
-        this.redisTemplate = redisTemplate;
-        this.postClient = postClient;
-        this.recommendations = recommendations;
-        this.pageOrder = pageOrder;
-        this.userClient = userClient;
-        this.tasteRatio = Math.max(0, Math.min(1, tasteRatio));
-        this.friendBoost = friendBoost;
-    }
+    private final FriendLikes friendLikes;
+    private final FeedRanker ranker;
+    private final FeedPageOrder pageOrder;
 
     public List<PostDto> getFeed(String userId, int page, int size) {
         if (page < 0 || size < 1 || size > MAX_PAGE_SIZE) {
             throw new BadRequestException("Invalid pagination parameters: page must be >= 0 and size must be between 1 and 100");
         }
+        Set<String> friends = currentFriends(userId);
         if (page > 0) {
             try {
                 FeedPageOrder.Order saved = pageOrder.get(userId, size);
                 if (saved != null) {
-                    boolean hasFriendItems = hasFriendItems(saved.recommendations());
-                    Set<String> friends = hasFriendItems ? currentFriends(userId) : Set.of();
-                    Set<String> followed = hasFriendItems ? followedIds(userId) : Set.of();
-                    return pageOrder.page(saved, page, size,
-                            ids -> hydratePage(ids, userId, saved.recommendations(), friends, followed));
+                    return pageOrder.page(saved, page, size, ids -> reload(ids, saved.sources(), userId, friends));
                 }
             } catch (DataAccessException | JsonProcessingException | IllegalArgumentException ignored) {
-                // Order storage is optional to the ordinary feed.
+                // The stored order is optional: rank again below.
             }
-            return slice(rankedOrdinaryFeed(userId, followedIds(userId)), page, size);
         }
-        Set<String> followed = followedIds(userId);
-        Map<String, Item> items = recommendations.get(userId).stream()
-                .filter(item -> item.reason() == Reason.FRIEND_RATED || tasteRatio > 0 && !followed.contains(item.postId()))
-                .collect(Collectors.toMap(Item::postId, Function.identity()));
-        if (!items.isEmpty()) {
+        Set<String> network = networkIds(userId);
+        Map<String, FeedReason> sources = outsideSources(userId, network, friends);
+        List<PostDto> ranked = rank(userId, network, sources, friends);
+        if (page == 0) {
+            // Later pages continue the order this page serves, even after posts are seen or liked.
             try {
-                return startPersonalizedFeed(userId, size, followed, items);
-            } catch (DataAccessException | JsonProcessingException | IllegalArgumentException ignored) {
-                // Recommendation cache and ordering are optional to the ordinary feed.
+                pageOrder.begin(userId, size, ranked, sources);
+            } catch (DataAccessException | JsonProcessingException ignored) {
+                pageOrder.clear(userId, size);
             }
         }
-        // Later pages continue the order page zero actually served, even on a cold cache.
-        List<PostDto> ranked = rankedOrdinaryFeed(userId, followed);
-        try {
-            pageOrder.begin(userId, size, ranked, Map.of());
-        } catch (DataAccessException | JsonProcessingException ignored) {
-            pageOrder.clear(userId, size);
-        }
-        return slice(ranked, 0, size);
+        return slice(ranked, page, size);
     }
 
-    private Set<String> followedIds(String userId) {
-        Set<String> pool = redisTemplate.opsForZSet().reverseRange(FEED_KEY_PREFIX + userId, 0, CANDIDATE_POOL_SIZE - 1);
-        return pool == null ? Set.of() : pool;
+    /** Candidates from outside the network, by source. A post friends liked stays FRIEND_LIKED when it is also recent. */
+    private Map<String, FeedReason> outsideSources(String userId, Set<String> network, Set<String> friends) {
+        Map<String, FeedReason> sources = new LinkedHashMap<>();
+        friendLikes.likedBy(friends).forEach(id -> sources.put(id, FeedReason.FRIEND_LIKED));
+        recentPublicReviewIds(userId).forEach(id -> sources.putIfAbsent(id, FeedReason.DISCOVER));
+        sources.keySet().removeAll(network);
+        return sources;
     }
 
-    private List<PostDto> rankedOrdinaryFeed(String userId, Set<String> followed) {
-        if (followed.isEmpty()) {
-            return List.of();
+    private List<PostDto> rank(String userId, Set<String> network, Map<String, FeedReason> sources, Set<String> friends) {
+        var ids = new ArrayList<>(network);
+        ids.addAll(sources.keySet());
+        return ranker.rank(load(ids, sources, userId, friends).values(), seenIds(userId), Instant.now());
+    }
+
+    /** Posts of a later page. Their order is fixed, but access, friendship and friends' likes are checked again. */
+    private Map<String, PostDto> reload(List<String> ids, Map<String, FeedReason> sources, String userId,
+                                        Set<String> friends) {
+        if (ids.stream().noneMatch(id -> sources.get(id) == FeedReason.FRIEND_LIKED)) {
+            return load(ids, sources, userId, friends);
         }
-        return rankFollowed(fetchPosts(new ArrayList<>(followed), userId), seenIds(userId), Instant.now());
+        Set<String> liked = friendLikes.likedBy(friends);
+        List<String> current = ids.stream()
+                .filter(id -> sources.get(id) != FeedReason.FRIEND_LIKED || liked.contains(id))
+                .toList();
+        return load(current, sources, userId, friends);
+    }
+
+    private Map<String, PostDto> load(List<String> ids, Map<String, FeedReason> sources, String userId,
+                                      Set<String> friends) {
+        Map<String, PostDto> posts = new LinkedHashMap<>();
+        for (int from = 0; from < ids.size(); from += CANDIDATE_POOL_SIZE) {
+            List<String> batch = ids.subList(from, Math.min(from + CANDIDATE_POOL_SIZE, ids.size()));
+            for (PostDto post : fetchPosts(batch, userId)) {
+                PostDto labelled = label(post, sources.get(post.id()), userId, friends);
+                if (labelled != null) {
+                    posts.putIfAbsent(post.id(), labelled);
+                }
+            }
+        }
+        return posts;
+    }
+
+    /**
+     * The post with its reason, or null when its source may not bring it into this viewer's feed.
+     *
+     * @param source null for a post from the viewer's network
+     */
+    private PostDto label(PostDto post, FeedReason source, String viewerId, Set<String> friends) {
+        // BR-09: only PUBLIC posts may enter the feed from outside the viewer's network.
+        if (source != null && (viewerId.equals(post.authorId()) || !"PUBLIC".equals(post.privacy()))) {
+            return null;
+        }
+        boolean personal = post.pageId() == null || post.pageId().isBlank();
+        if (personal && post.authorId() != null && friends.contains(post.authorId())) {
+            return isGoodReview(post) ? post.withFeedReason(FeedReason.FRIEND_RATED) : post;
+        }
+        return source == null ? post : post.withFeedReason(source);
+    }
+
+    /** Uses the review's current score, so an edited review gains or loses the boost at once. */
+    private boolean isGoodReview(PostDto post) {
+        return "REVIEW".equals(post.postType()) && post.review() != null && post.review().authorScore() != null
+                && post.review().authorScore() >= GOOD_REVIEW_SCORE;
     }
 
     private List<PostDto> slice(List<PostDto> ranked, int page, int size) {
@@ -143,74 +155,21 @@ public class FeedQueryService {
         return ranked.subList(from, to);
     }
 
-    private List<PostDto> startPersonalizedFeed(String userId, int size, Set<String> followed,
-                                                Map<String, Item> items) throws JsonProcessingException {
-        Set<String> ids = new LinkedHashSet<>(followed);
-        ids.addAll(items.keySet());
-        Map<String, PostDto> visible = fetchVisible(new ArrayList<>(ids), userId);
-        Set<String> friends = hasFriendItems(items) ? currentFriends(userId) : Set.of();
-        var feedPosts = new ArrayList<PostDto>();
-        var tastePosts = new ArrayList<PostDto>();
-        Map<String, Item> recommended = new LinkedHashMap<>();
-        for (PostDto post : visible.values()) {
-            Item item = items.get(post.id());
-            if (canRecommend(post, item, userId, friends)) {
-                PostDto annotated = post.withRecommendation(item);
-                (item.reason() == Reason.FRIEND_RATED ? feedPosts : tastePosts).add(annotated);
-                recommended.put(post.id(), item);
-            } else if (followed.contains(post.id())) {
-                feedPosts.add(post);
-            }
-        }
-        Set<String> seen = seenIds(userId);
-        Instant now = Instant.now();
-        tastePosts.sort(rankOrder(seen, now));
-        List<PostDto> mixed = FeedRecommendationMixer.mix(rankFollowed(feedPosts, seen, now), tastePosts, tasteRatio);
-        pageOrder.begin(userId, size, mixed, recommended);
-        return slice(mixed, 0, size);
+    /** Posts by the viewer, friends, followed users and followed Fanpages, newest first. */
+    private Set<String> networkIds(String userId) {
+        Set<String> ids = redisTemplate.opsForZSet().reverseRange(FEED_KEY_PREFIX + userId, 0, CANDIDATE_POOL_SIZE - 1);
+        return ids == null ? Set.of() : ids;
     }
 
-    private Map<String, PostDto> hydratePage(List<String> ids, String userId, Map<String, Item> recommendations,
-                                          Set<String> friends, Set<String> followed) {
-        // BR-09: hydrate through post-service again to enforce current privacy and blocks.
-        Map<String, PostDto> visible = fetchVisible(ids, userId);
-        for (String id : ids) {
-            Item item = recommendations.get(id);
-            if (item != null) {
-                visible.computeIfPresent(id, (ignored, post) -> {
-                    if (canRecommend(post, item, userId, friends)) {
-                        return post.withRecommendation(item);
-                    }
-                    return item.reason() == Reason.FRIEND_RATED && followed.contains(id) ? post : null;
-                });
-            }
-        }
-        return visible;
-    }
-
-    private boolean hasFriendItems(Map<String, Item> items) {
-        return items.values().stream().anyMatch(item -> item.reason() == Reason.FRIEND_RATED);
+    private List<String> recentPublicReviewIds(String userId) {
+        List<String> ids = postClient.getRecentPublicReviewIds(userId, DISCOVER_LIMIT);
+        return ids == null ? List.of() : ids;
     }
 
     private Set<String> currentFriends(String viewerId) {
-        try {
-            var friends = userClient.getFriendIds(viewerId);
-            return friends == null ? Set.of() : Set.copyOf(friends);
-        } catch (RuntimeException ignored) {
-            // BR-09: without a current friend list, omit friend recommendations.
-            return Set.of();
-        }
-    }
-
-    private boolean canRecommend(PostDto post, Item item, String viewerId, Set<String> friends) {
-        if (item == null || post.authorId() == null || post.authorId().isBlank() || viewerId.equals(post.authorId())) {
-            return false;
-        }
-        if (item.reason() == Reason.TASTE) {
-            return tasteRatio > 0 && "PUBLIC".equals(post.privacy());
-        }
-        return friends.contains(post.authorId())
-                && ("PUBLIC".equals(post.privacy()) || "FRIENDS".equals(post.privacy()));
+        // BR-09: when user-service cannot answer, its fallback gives no friends, so no post gets a friend label.
+        List<String> friends = userClient.getFriendIds(viewerId);
+        return friends == null ? Set.of() : Set.copyOf(friends);
     }
 
     private Set<String> seenIds(String userId) {
@@ -218,20 +177,9 @@ public class FeedQueryService {
         return seen == null ? Set.of() : seen;
     }
 
-    private List<PostDto> rankFollowed(List<PostDto> fetched, Set<String> seen, Instant now) {
-        // #208: only apply the 7-day unseen flop filter when at least one post in the pool is fresh;
-        // otherwise keep all fetched posts ranked so stale feeds and pagination never collapse after markSeen.
-        boolean hasFresh = fetched.stream()
-                .anyMatch(post -> post.createdAt() == null
-                        || Duration.between(post.createdAt(), now).compareTo(FLOP_AGE) < 0);
-        return fetched.stream()
-                .filter(post -> post.recommendationReason() != null || !hasFresh || !isFlopped(post, seen, now))
-                .sorted(rankOrder(seen, now))
-                .toList();
-    }
-
-    private Comparator<PostDto> rankOrder(Set<String> seen, Instant now) {
-        return Comparator.comparingDouble((PostDto post) -> rankScore(post, seen, now)).reversed();
+    private List<PostDto> fetchPosts(List<String> postIds, String viewerId) {
+        var response = postClient.getBatch(String.join(",", postIds), viewerId);
+        return response == null || response.data() == null ? List.of() : response.data();
     }
 
     /** Records that [userId] has had these posts rendered in their feed — drops null/blank IDs and caps at 100 (#230). */
@@ -251,54 +199,5 @@ public class FeedQueryService {
         String key = SEEN_KEY_PREFIX + userId;
         redisTemplate.opsForSet().add(key, validIds.toArray(new String[0]));
         redisTemplate.expire(key, SEEN_TTL);
-    }
-
-    private boolean isFlopped(PostDto post, Set<String> seen, Instant now) {
-        if (post.createdAt() == null || seen.contains(post.id())) {
-            return false;
-        }
-        return Duration.between(post.createdAt(), now).compareTo(FLOP_AGE) >= 0;
-    }
-
-    private double rankScore(PostDto post, Set<String> seen, Instant now) {
-        double ageHours = post.createdAt() == null
-                ? 0
-                : Duration.between(post.createdAt(), now).toMinutes() / 60.0;
-
-        // Pure time decay — with zero engagement this alone reduces to a plain
-        // recency ordering, so a feed of never-reacted-to posts still reads
-        // newest-first exactly like before this feature existed.
-        double recencyScore = 1.0 / Math.pow(ageHours + 2, GRAVITY);
-
-        // Multiplicative boost from engagement, comments weighted heavier than
-        // reactions since leaving a comment is a stronger signal than a tap.
-        double engagement = REACTION_WEIGHT * post.reactionCount() + COMMENT_WEIGHT * post.commentCount();
-        double engagementBoost = Math.log(1 + engagement);
-
-        double score = recencyScore * (1 + engagementBoost);
-        if (post.recommendationReason() == Reason.FRIEND_RATED) {
-            score *= friendBoost;
-        }
-        return seen.contains(post.id()) ? score * SEEN_PENALTY : score;
-    }
-
-    private Map<String, PostDto> fetchVisible(List<String> ids, String viewerId) {
-        Map<String, PostDto> visible = new LinkedHashMap<>();
-        for (int from = 0; from < ids.size(); from += CANDIDATE_POOL_SIZE) {
-            // Keep the batch URL within the same bounds as the existing 200-ID feed read.
-            List<String> batch = ids.subList(from, Math.min(from + CANDIDATE_POOL_SIZE, ids.size()));
-            for (PostDto post : fetchPosts(batch, viewerId)) {
-                visible.putIfAbsent(post.id(), post);
-            }
-        }
-        return visible;
-    }
-
-    private List<PostDto> fetchPosts(List<String> postIds, String viewerId) {
-        var response = postClient.getBatch(String.join(",", postIds), viewerId);
-        if (response == null || response.data() == null) {
-            return Collections.emptyList();
-        }
-        return response.data();
     }
 }

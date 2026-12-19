@@ -91,17 +91,13 @@ class TasteProfileService:
         with ai_deadline(self._ai_budget_seconds):
             return self.snapshot(user_id).response
 
-    def snapshot(self, user_id: str, *, refresh_analysis: bool = True) -> TasteSnapshot:
+    def snapshot(self, user_id: str) -> TasteSnapshot:
         # Bước 1: reviews and platform statistics from post-service.
         taste_input = self._fetch_taste_input(user_id)
 
         # Bước 2: AI analysis per review (reuse / re-analyse edited / skip when AI is not configured).
         attributes = attributes_by_category(taste_input)
-        analyzed = (
-            self._analysis.ensure_analyzed(taste_input.reviews, attributes)
-            if refresh_analysis
-            else self._analysis.stored_analyses(taste_input.reviews)
-        )
+        analyzed = self._analysis.ensure_analyzed(taste_input.reviews, attributes)
 
         # Bước 3: compute the profile from ratings, AI mentions and embeddings.
         signals = [_to_signal(review, analyzed.get(review.review_id)) for review in taste_input.reviews]
@@ -110,8 +106,7 @@ class TasteProfileService:
         # Bước 4: apply the user's corrections, keep the semantic vector for later stories, build the response.
         hidden = self._hidden_keys(user_id)
         visible = [aspect for aspect in profile.aspects if aspect.key not in hidden]
-        if refresh_analysis:
-            self._store_semantic_vector(user_id, profile.semantic_vector, len(taste_input.reviews))
+        self._store_semantic_vector(user_id, profile.semantic_vector, len(taste_input.reviews))
         response = self._to_response(taste_input, len(analyzed), profile, visible)
         reviewed = frozenset(review.place_id for review in taste_input.reviews)
         return TasteSnapshot(response, profile.semantic_vector, attributes, reviewed, profile.profile_confidence)

@@ -105,23 +105,24 @@ const sampleShare = {
   publishStatus: 'PUBLISHED', version: 1, location: 'Cà phê Góc Sân',
 };
 
-test('feed recommendation labels are localized and an unresolved author ID stays out of visible text', () => {
+test('feed reason labels are localized and an unresolved author ID stays out of visible text', () => {
   const authorId = '72f613ab-4431-46f3-9913-49fcc38eaaed';
-  const dto = { id: sampleReview.id, authorId, authorScore: 5, recommendationReason: 'TASTE' };
+  const dto = { id: sampleReview.id, authorId, review: { authorScore: 5 }, feedReason: 'DISCOVER' };
   const post = adapters.toPost(dto, [], 'viewer-1');
-  const label = nodes => nodes.find(n => n.props?.['data-testid'] === 'feed-recommendation-reason')?.props?.children;
-  for (const [locale, taste, friend] of [
-    ['vi', 'Hợp gu của bạn', 'Bạn bè đánh giá 5★'],
-    ['en', 'Matches your taste', 'Rated 5★ by a friend'],
+  const label = nodes => nodes.find(n => n.props?.['data-testid'] === 'feed-reason')?.props?.children;
+  for (const [locale, discover, friend, liked] of [
+    ['vi', 'Từ cộng đồng', 'Bạn bè đánh giá 5★', 'Bạn bè đã thích'],
+    ['en', 'From the community', 'Rated 5★ by a friend', 'Liked by a friend'],
   ]) {
     const { nodes } = renderPostCard({ post, locale, inFeed: true });
-    assert.equal(label(nodes), taste);
-    assert.equal(label(renderPostCard({ post: { ...post, recommendationReason: 'FRIEND_RATED' }, locale, inFeed: true }).nodes), friend);
+    assert.equal(label(nodes), discover);
+    assert.equal(label(renderPostCard({ post: { ...post, feedReason: 'FRIEND_RATED' }, locale, inFeed: true }).nodes), friend);
+    assert.equal(label(renderPostCard({ post: { ...post, feedReason: 'FRIEND_LIKED' }, locale, inFeed: true }).nodes), liked);
     assert.ok(nodes.some(n => n.props?.className?.includes?.('author-name') && n.props.children !== authorId));
   }
   assert.equal(label(renderPostCard({ post }).nodes), undefined);
-  assert.equal(label(renderPostCard({ post: { ...post, recommendationReason: 'UNKNOWN' }, inFeed: true }).nodes), undefined);
-  assert.equal(label(renderPostCard({ post: { ...post, recommendationReason: undefined }, inFeed: true }).nodes), undefined);
+  assert.equal(label(renderPostCard({ post: { ...post, feedReason: 'UNKNOWN' }, inFeed: true }).nodes), undefined);
+  assert.equal(label(renderPostCard({ post: { ...post, feedReason: undefined }, inFeed: true }).nodes), undefined);
 
   const people = [adapters.toPerson({ id: authorId, fullName: 'Lan', avatarUrl: '/lan.png' })];
   const { nodes } = renderPostCard({ post: adapters.toPost(dto, people, 'viewer-1'), people, inFeed: true });

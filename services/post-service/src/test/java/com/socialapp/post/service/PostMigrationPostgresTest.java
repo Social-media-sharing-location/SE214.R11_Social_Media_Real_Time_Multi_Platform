@@ -98,11 +98,13 @@ class PostMigrationPostgresTest {
                 session.persist(Post.builder().id("forged-public").authorId("mallory").privacy(Privacy.PUBLIC).mediaUrls(List.of(url)).build());
                 tx.commit();session.clear();
                 var repository=new JpaRepositoryFactory(session).getRepository(PostRepository.class);
-                var users=mock(UserServiceClient.class);when(users.getFriendIds("alice")).thenReturn(List.of("friend"));
+                var users=mock(UserServiceClient.class);
                 var service=new PostService(repository, null, users, null);
                 var relationships = mock(com.socialapp.post.client.PostRelationshipClient.class);
                 when(relationships.get(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString()))
                         .thenReturn(new com.socialapp.post.client.PostRelationshipClient.Relationship(false, false));
+                when(relationships.get("alice", "friend"))
+                        .thenReturn(new com.socialapp.post.client.PostRelationshipClient.Relationship(false, true));
                 org.springframework.test.util.ReflectionTestUtils.setField(service, "typedRelationships", relationships);
                 assertThat(service.canReadMedia(url,"alice","stranger")).isFalse();
                 assertThat(service.canReadMedia(url,"alice","")).isFalse();
@@ -146,11 +148,13 @@ class PostMigrationPostgresTest {
                         .mediaUrls(List.of(legacy,"https://storage.test/other.png")).build());
                 tx.commit();session.clear();
                 var repository=new JpaRepositoryFactory(session).getRepository(PostRepository.class);
-                var users=mock(UserServiceClient.class);when(users.getFriendIds("alice")).thenReturn(List.of("friend"));
+                var users=mock(UserServiceClient.class);
                 var service=new PostService(repository, null, users, null);
                 var relationships = mock(com.socialapp.post.client.PostRelationshipClient.class);
                 when(relationships.get(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString()))
                         .thenReturn(new com.socialapp.post.client.PostRelationshipClient.Relationship(false, false));
+                when(relationships.get("alice", "friend"))
+                        .thenReturn(new com.socialapp.post.client.PostRelationshipClient.Relationship(false, true));
                 org.springframework.test.util.ReflectionTestUtils.setField(service, "typedRelationships", relationships);
                 tx=session.beginTransaction();
                 assertThat(service.rewriteMediaReference(legacy,url)).isEqualTo(2);
@@ -190,11 +194,12 @@ class PostMigrationPostgresTest {
                 var repository = new JpaRepositoryFactory(session).getRepository(PostRepository.class);
                 assertThat(repository.isPlaceLinked("PUBLIC")).isFalse();
                 var users = mock(UserServiceClient.class);
-                when(users.getFriendIds("author")).thenReturn(List.of("friend"));
                 var service = new PostService(repository, null, users, null);
                 var relationships = mock(com.socialapp.post.client.PostRelationshipClient.class);
                 when(relationships.get(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString()))
                         .thenReturn(new com.socialapp.post.client.PostRelationshipClient.Relationship(false, false));
+                when(relationships.get("author", "friend"))
+                        .thenReturn(new com.socialapp.post.client.PostRelationshipClient.Relationship(false, true));
                 org.springframework.test.util.ReflectionTestUtils.setField(service, "typedRelationships", relationships);
                 assertThat(repository.count()).isEqualTo(4);
                 for (var privacy : Privacy.values()) {

@@ -50,7 +50,7 @@ class FeedQueryServiceTest {
     @Mock
     private PostClient postClient;
     @Mock
-    private FeedRecommendationCache recommendations;
+    private FriendLikes friendLikes;
     @Mock
     private FeedPageOrder pageOrder;
     @Mock
@@ -63,8 +63,8 @@ class FeedQueryServiceTest {
         lenient().when(redisTemplate.opsForZSet()).thenReturn(zSetOperations);
         lenient().when(redisTemplate.opsForSet()).thenReturn(setOperations);
         lenient().when(setOperations.members(anyString())).thenReturn(Set.of());
-        feedQueryService = new FeedQueryService(redisTemplate, postClient, recommendations, pageOrder, 0.30, 1.5,
-                userClient);
+        feedQueryService = new FeedQueryService(redisTemplate, postClient, userClient, friendLikes,
+                new FeedRanker(1.5, 0.8, 0.5), pageOrder);
     }
 
     private void mockPool(List<String> postIds) {
@@ -218,10 +218,10 @@ class FeedQueryServiceTest {
         assertThat(result).isEmpty();
     }
 
-    // ---------- seen tracking / 7-day flop ----------
+    // ---------- seen tracking / old posts ----------
 
     @Test
-    void getFeed_unseenPostOlderThanSevenDays_isFlopped() {
+    void getFeed_unseenPostOlderThanSevenDays_staysBelowFreshPosts() {
         Instant now = Instant.now();
         PostDto stale = post("stale", now.minus(8, ChronoUnit.DAYS), 0, 0);
         PostDto fresh = post("fresh", now.minus(1, ChronoUnit.HOURS), 0, 0);
@@ -231,7 +231,7 @@ class FeedQueryServiceTest {
 
         List<PostDto> result = feedQueryService.getFeed("user1", 0, 10);
 
-        assertThat(result).extracting(PostDto::id).containsExactly("fresh");
+        assertThat(result).extracting(PostDto::id).containsExactly("fresh", "stale");
     }
 
     @Test
@@ -266,7 +266,7 @@ class FeedQueryServiceTest {
     }
 
     @Test
-    void getFeed_seenPostOlderThanSevenDays_isNotFloppedJustDeprioritized() {
+    void getFeed_seenPostOlderThanSevenDays_isKept() {
         Instant now = Instant.now();
         PostDto staleButSeen = post("stale", now.minus(8, ChronoUnit.DAYS), 0, 0);
         mockPool(List.of("stale"));

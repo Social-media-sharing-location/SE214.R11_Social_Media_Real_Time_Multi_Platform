@@ -31,7 +31,7 @@ export type PostDto = {
   permissions?: PostPermissionsDto;
   review?: PostReviewDto;
   authorScore?: number | null;
-  recommendationReason?: string | null;
+  feedReason?: string | null;
   fanpageReplies?: unknown[];
 };
 export type CommentDto = { id: string; authorId: string; content: string; parentCommentId?: string; createdAt: string };

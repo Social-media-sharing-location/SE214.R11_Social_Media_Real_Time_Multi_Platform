@@ -15,6 +15,8 @@ public final class KafkaTopics {
     public static final String COMMENT_CREATED = "comment-created-events";
     public static final String COMMENT_DELETED = "comment-deleted-events";
     public static final String REACTION = "reaction-events";
+    /** A user changed the type of an existing reaction. Apart from REACTION, whose events count as +1 or -1. */
+    public static final String REACTION_CHANGED = "reaction-changed-events";
     public static final String PAGE = "page-events";
     public static final String MESSAGE = "message-events";
     public static final String CONTENT_REMOVED = "content-removed-events";

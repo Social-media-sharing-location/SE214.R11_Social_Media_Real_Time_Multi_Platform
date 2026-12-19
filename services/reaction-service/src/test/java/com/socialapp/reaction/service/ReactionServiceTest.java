@@ -121,8 +121,13 @@ class ReactionServiceTest {
         verify(reactionRepository).save(captor.capture());
         assertThat(captor.getValue().getId()).isEqualTo("reaction-1");
 
-        // Changing LIKE -> LOVE keeps one reaction: no event, so the post total is not +1 again.
-        verify(kafkaTemplate, never()).send(any(String.class), any(), any());
+        // Changing LIKE -> LOVE keeps one reaction: the post total must not get +1 again, so only the
+        // separate topic hears about it.
+        verify(kafkaTemplate, never()).send(eq(KafkaTopics.REACTION), any(), any());
+        ArgumentCaptor<ReactionEvent> changed = ArgumentCaptor.forClass(ReactionEvent.class);
+        verify(kafkaTemplate).send(eq(KafkaTopics.REACTION_CHANGED), eq("post-1"), changed.capture());
+        assertThat(changed.getValue().reactionType()).isEqualTo("LOVE");
+        assertThat(changed.getValue().removed()).isFalse();
     }
 
     @Test
@@ -142,7 +147,7 @@ class ReactionServiceTest {
     }
 
     @Test
-    void upsert_concurrentFirstReaction_losingRequestBecomesTypeChangeWithoutEvent() {
+    void upsert_concurrentFirstReaction_losingRequestBecomesTypeChangeWithoutPlusOne() {
         CurrentUserContext.setForTests("user-1", List.of("USER"));
         Reaction winner = existingReaction("reaction-1", "user-1", ReactionType.LIKE);
         when(reactionRepository.findByTargetTypeAndTargetIdAndUserId(TargetType.POST, "post-1", "user-1"))
@@ -156,7 +161,7 @@ class ReactionServiceTest {
 
         assertThat(result.getId()).isEqualTo("reaction-1");
         assertThat(result.getType()).isEqualTo(ReactionType.HAHA);
-        verify(kafkaTemplate, never()).send(any(String.class), any(), any());
+        verify(kafkaTemplate, never()).send(eq(KafkaTopics.REACTION), any(), any());
     }
 
     @Test

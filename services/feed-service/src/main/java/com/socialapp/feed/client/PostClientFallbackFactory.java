@@ -29,6 +29,12 @@ public class PostClientFallbackFactory implements FallbackFactory<PostClient> {
             }
 
             @Override
+            public List<String> getRecentPublicReviewIds(String viewerId, int limit) {
+                log.warn("post-service unavailable while reading public reviews: {}", cause.getMessage());
+                return List.of();
+            }
+
+            @Override
             public ApiResponse<List<PostDto>> getRecentByAuthor(String authorId, String viewerId, int limit) {
                 log.warn("post-service unavailable while back-filling posts of {}: {}", authorId, cause.getMessage());
                 return ApiResponse.success(List.of());
