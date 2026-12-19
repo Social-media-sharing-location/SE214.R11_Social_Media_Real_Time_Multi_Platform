@@ -1,4 +1,5 @@
 import type { Locale } from "./i18n.ts";
+import { transportErrorMessage } from "./ui-error.ts";
 
 export const CHAT_REQUEST_STATUSES = ["PENDING", "ACCEPTED", "REJECTED"] as const;
 export type ChatRequestStatus = (typeof CHAT_REQUEST_STATUSES)[number];
@@ -284,6 +285,9 @@ export function mapChatRequestError(
 ): string {
   const { status, code, message } = readError(error);
   const en = locale === "en";
+  // 503 keeps its own copy below: it says the draft is preserved.
+  const transport = status === 503 ? null : transportErrorMessage(error, locale);
+  if (transport) return transport;
 
   if (isFanpageRevokedError({ status, code }, conversationId)) {
     return en

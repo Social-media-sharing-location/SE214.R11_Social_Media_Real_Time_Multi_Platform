@@ -41,7 +41,7 @@ import { DeepReviewSection } from "@/components/deep-review-section";
 import { ReviewAiAssist } from "@/components/review-ai-assist";
 import { emojiGroups, normalize } from "@/lib/data";
 import { DEFAULT_LOCALE, resolveLocaleTools, translate, type CopyKey, type Locale } from "@/lib/i18n";
-import { sanitizeUiError } from "@/lib/ui-error";
+import { userSafeError } from "@/lib/ui-error";
 import type { Attachment } from "@/lib/types";
 import { assetUrl } from "@/lib/adapters";
 import { isPlaceInteractionClosed } from "@/lib/place-contract";
@@ -677,15 +677,14 @@ export function Composer({
       }
       const rawError = mapTypedPostError(cause, "create", locale);
       const localizedError =
-        typeof sanitizeUiError === "function"
-          ? sanitizeUiError(
+        typeof userSafeError === "function"
+          ? userSafeError(
               rawError,
               locale === "en" ? "Could not publish post. Please try again." : "Không thể đăng bài viết. Vui lòng thử lại.",
               locale,
             )
           : rawError;
       setSubmitError(localizedError);
-      setToast(localizedError, true);
     } finally {
       publishingRef.current = false;
       setPublishing(false);

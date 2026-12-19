@@ -12,8 +12,9 @@ import {
 } from "@/components/ui/dialog";
 import { useSocial } from "@/components/social-provider";
 import { DEFAULT_LOCALE, resolveLocaleTools, type Locale } from "@/lib/i18n";
-import { sanitizeUiError } from "@/lib/ui-error";
+import { userSafeError } from "@/lib/ui-error";
 import {
+  isRequestAlreadyHandled,
   mapRelationshipError,
   relationshipBadgeText,
   type FriendshipRelationStatus,
@@ -142,6 +143,7 @@ export function RelationshipActions({ person }: { person: Person }) {
   } = social;
   const [pending, setPending] = useState("");
   const [error, setError] = useState("");
+  const [stale, setStale] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [confirmationKind, setConfirmationKind] = useState<Confirmation>("block");
   const [reportOpen, setReportOpen] = useState(false);
@@ -165,13 +167,14 @@ export function RelationshipActions({ person }: { person: Person }) {
     if (pending) return;
     setPending(key);
     setError("");
+    setStale(false);
     try {
       await action();
       setConfirmOpen(false);
       // The server just changed what this profile may show (AT-08), so re-read it rather than guess.
       void loadProfile(person.id).catch(() => { /* the badge already reflects the confirmed action */ });
     }
-    catch (cause) { setError(mapRelationshipError(cause, context, locale)); }
+    catch (cause) { setError(mapRelationshipError(cause, context, locale)); setStale(isRequestAlreadyHandled(cause)); }
     finally { setPending(""); }
   }
 
@@ -193,7 +196,7 @@ export function RelationshipActions({ person }: { person: Person }) {
       setReportReason("HARASSMENT");
       setToast?.(isEn ? "Report submitted. Thank you." : "Đã gửi báo cáo. Cảm ơn bạn.");
     } catch (cause) {
-      setReportError(sanitizeUiError(cause, isEn ? "Could not send report. Please try again." : "Không gửi được báo cáo. Vui lòng thử lại.", locale));
+      setReportError(userSafeError(cause, isEn ? "Could not send report. Please try again." : "Không gửi được báo cáo. Vui lòng thử lại.", locale));
     } finally {
       setReportSubmitting(false);
     }
@@ -325,7 +328,19 @@ export function RelationshipActions({ person }: { person: Person }) {
         )}
       </div>
       {/* A rejection while the dialog is open must land inside it: the page copy sits behind the overlay. */}
-      {error && !confirmOpen && <p className="relationship-error" role="alert">{error}</p>}
+      {error && !confirmOpen && (
+        <div className="relationship-error" role="alert">
+          <p className="m-0">{error}</p>
+          {stale && (
+            <Button type="button" variant="outline" size="sm" data-action="refresh-relationship" onClick={() => {
+              setError(""); setStale(false);
+              void loadProfile(person.id).catch(() => { /* the badge keeps its last confirmed state */ });
+            }}>
+              {isEn ? "Refresh" : "Cập nhật"}
+            </Button>
+          )}
+        </div>
+      )}
       {!isBlocked && (
         <Dialog open={confirmOpen} onOpenChange={(open) => { if (!open) setConfirmOpen(false); }}>
           <DialogContent
@@ -369,7 +384,7 @@ export function RelationshipActions({ person }: { person: Person }) {
                 data-action={confirmUnfriend ? "confirm-unfriend" : "confirm-block"}
                 disabled={!!pending}
                 onClick={() => void run(confirmUnfriend ? "unfriend" : "block", confirmUnfriend ? "friend" : "block",
-                  () => confirmUnfriend ? removeFriend(person.id) : blockUser(person.id))}
+                  () => confirmUnfriend ? removeFriend(person.id, true) : blockUser(person.id))}
               >
                 {confirmUnfriend ? (isEn ? "Unfriend" : "Hủy kết bạn") : (isEn ? "Block user" : "Chặn người dùng")}
               </Button>

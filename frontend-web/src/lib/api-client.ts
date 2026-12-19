@@ -288,7 +288,7 @@ export class ApiClient {
       if (epoch !== this.epoch) throw new SessionChangedError();
       if (signal.aborted) throw signal.reason;
       if (error instanceof ApiError || error instanceof SessionChangedError) throw error;
-      throw new ApiError("Không kết nối được backend để tải media.", 0);
+      throw new ApiError("Không có kết nối mạng để tải tệp.", 0, "NETWORK_OFFLINE");
     }
   }
   async request<T>(path: string, options: RequestOptions = {}): Promise<T> {
@@ -448,11 +448,11 @@ export class ApiClient {
       if (epoch !== this.epoch) throw new SessionChangedError();
       if (init.signal?.aborted) throw init.signal.reason;
       if (error instanceof Error && error.name === "AbortError") throw error;
-      throw new ApiError("Không kết nối được backend. Kiểm tra kết nối hoặc thử lại.", 0);
+      throw new ApiError("Không có kết nối mạng. Kiểm tra kết nối hoặc thử lại.", 0, "NETWORK_OFFLINE");
     }
     if (startupProxyFailure) {
       await response.body?.cancel();
-      throw new ApiError("Backend đang khởi động hoặc tạm chưa sẵn sàng. Vui lòng thử lại sau.", response.status);
+      throw new ApiError("Máy chủ đang khởi động hoặc tạm chưa sẵn sàng. Vui lòng thử lại sau.", response.status);
     }
     if (epoch !== this.epoch) throw new SessionChangedError();
     if (response.status === 401 && !anonymous && retryAuth && this.session) {

@@ -44,14 +44,14 @@ import type { CommentDto, ConversationDto, FollowStatusDto, FriendshipDto, Frien
 import { NO_RELATION, mapRelationshipError, parseFollowStatus, parseFriendshipStatus, revokedPostIds, type FriendshipRelation } from "@/lib/social-relationship-contract";
 import { parseSavedItemList, type ToggleSaveResult } from "@/lib/saved-contract";
 import { DEFAULT_LOCALE, loadStoredLocale, normalizeLocale, saveStoredLocale, type Locale } from "@/lib/i18n";
-import { sanitizeUiError } from "@/lib/ui-error";
+import { userSafeError } from "@/lib/ui-error";
 import { AppShellSkeleton } from "@/components/ui/skeleton";
 import type { Attachment, ComposerDraft, Conversation, Message, Person, Post, Preview } from "@/lib/types";
 
 function safeUiErrorMessage(cause: unknown, fallbackVi: string, fallbackEn: string, locale: Locale): string {
   const fallback = locale === "en" ? fallbackEn : fallbackVi;
-  if (typeof sanitizeUiError === "function") {
-    return sanitizeUiError(cause, fallback, locale);
+  if (typeof userSafeError === "function") {
+    return userSafeError(cause, fallback, locale);
   }
   return cause instanceof Error && cause.message ? cause.message : fallback;
 }
@@ -370,6 +370,7 @@ function useSocialState() {
     };
   }, []);
   const setToast = useCallback((message: string, always = false) => { if (always || preferences.notifications) writeToast(message); }, [preferences.notifications, writeToast]);
+  // quiet: the caller shows the failure itself (inline error area or its own toast), so no provider toast.
   const perform = useCallback(async <T,>(operation: () => Promise<T>, quiet = false) => {
     try { return await operation(); } catch (failure) {
       if (!quiet && !(failure instanceof SessionChangedError)) {
@@ -480,7 +481,7 @@ function useSocialState() {
     } : post));
     return { page, last };
     };
-    if (!preview) return perform(run);
+    if (!preview) return perform(run, true);
     return run().finally(() => {
       if (pendingPreviews.current.get(postId) === preview) pendingPreviews.current.delete(postId);
     });
@@ -1379,7 +1380,7 @@ function useSocialState() {
     const cached = uploadedFiles.current.get(file) || new Map<string, Attachment>();
     cached.set(purpose, attachment); uploadedFiles.current.set(file, cached);
     return attachment;
-  }), [perform]);
+  }, true), [perform]);
   const prependSelfProfilePost = useCallback((post: Post) => {
     const selfId = api.getSession()?.accountId;
     if (!selfId || post.authorId !== selfId) return;
@@ -1437,7 +1438,7 @@ function useSocialState() {
       }
     }
     return created;
-  }), [perform, bumpPlaceRevision, refreshPlaceSummary, hydratePosts, prependSelfProfilePost, setToast]);
+  }, true), [perform, bumpPlaceRevision, refreshPlaceSummary, hydratePosts, prependSelfProfilePost, setToast]);
   const upgradePostVisibility = useCallback((postId: string, expectedVersion: number, idempotencyKey: string) => perform(async () => {
     const updated = await api.request<{ version?: number } | undefined>(`/api/posts/${encodeURIComponent(postId)}/visibility`, {
       method: "PATCH", headers: { "Idempotency-Key": idempotencyKey }, body: { visibility: "PUBLIC", expectedVersion },
@@ -1454,7 +1455,7 @@ function useSocialState() {
   }, []);
   const editPost = useCallback((id: string, text: string) => perform(async () => {
     const dto = await api.request<PostDto>(`/api/posts/${encodeURIComponent(id)}`, { method: "PUT", body: { content: text.trim() } }); await hydratePosts([dto]); return true;
-  }), [perform, hydratePosts]);
+  }, true), [perform, hydratePosts]);
   const editSharePost = useCallback(async (id: string, body: SharePatchBody, idempotencyKey: string): Promise<SharePatchResponse> => {
     const placeId = postCache.current.posts.find(post => post.id === id)?.placeId;
     try {
@@ -1559,7 +1560,7 @@ function useSocialState() {
       bumpPlaceRevision(placeId);
       void refreshPlaceSummary(placeId).catch(() => null);
     }
-  }), [perform, updateSaved, bumpPlaceRevision, refreshPlaceSummary]);
+  }, true), [perform, updateSaved, bumpPlaceRevision, refreshPlaceSummary]);
   const addComment = useCallback((postId: string, text: string, parentId?: string) => perform(async () => {
     // The backend resolves the post owner and checks access itself; a REVIEW reader never needs the reviewer's ID.
     const dto = await api.request<CommentDto>("/api/comments", { method: "POST", body: { targetType: "POST", targetId: postId, content: text.trim(), parentCommentId: parentId } });
@@ -1583,14 +1584,14 @@ function useSocialState() {
         writeToast(localeRef.current === "en" ? "Comment saved. Could not refresh the list right now." : "Đã lưu bình luận. Chưa tải lại được danh sách ngay lúc này.");
       }
     });
-  }), [perform, loadComments, writeToast]);
+  }, true), [perform, loadComments, writeToast]);
   const editComment = useCallback((postId: string, commentId: string, text: string) => perform(async () => {
     const dto = await api.request<CommentDto>(`/api/comments/${encodeURIComponent(commentId)}`, { method: "PUT", body: { content: text.trim() } });
     pendingPreviews.current.delete(postId);
     const comment = toComment(dto, [...profileCache.current.values()]);
     setPosts(current => current.map(item => item.id === postId ? { ...item, comments: item.comments.map(existing => existing.id === commentId ? comment : existing) } : item));
     return true;
-  }), [perform]);
+  }, true), [perform]);
   const deleteComment = useCallback((postId: string, commentId: string) => perform(async () => {
     await api.request(`/api/comments/${encodeURIComponent(commentId)}`, { method: "DELETE" });
     pendingPreviews.current.delete(postId);
@@ -1616,7 +1617,7 @@ function useSocialState() {
         : post.comments.filter(comment => !comment.parentId).length;
       return { ...post, comments: nextComments, commentCount: Math.max(0, baseCount - decrement) };
     }));
-  }), [perform]);
+  }, true), [perform]);
   const reactToPost = useCallback((id: string, reaction: string) => perform(async () => {
     const version = api.getVersion();
     const target = query({ targetType: "POST", targetId: id });
@@ -1716,7 +1717,7 @@ function useSocialState() {
         description: details,
       },
     });
-  }), [perform]);
+  }, true), [perform]);
   const reportPost = useCallback((id: string, reason: string, details: string) => reportTarget("POST", id, reason, details), [reportTarget]);
   const updateProfile = useCallback((input: ProfileUpdateInput) => perform(async () => {
     // Review Focus #1: never let `dob: ""` / `gender: ""` reach Spring's `LocalDate` / `Gender` binding.
@@ -1724,7 +1725,7 @@ function useSocialState() {
     if (!built.ok) throw new ApiError(built.error, 0);
     const dto = await api.request<ProfileDto>("/api/users/me", { method: "PUT", body: built.payload }); profileCache.current.set(dto.id, toPerson(dto)); syncPeople();
     setPosts(current => current.map(post => ({ ...post, author: post.pageId ? "Fanpage" : (profileCache.current.get(post.authorId || "")?.name || post.author), comments: post.comments.map(comment => ({ ...comment, author: profileCache.current.get(comment.authorId || "")?.name || comment.author })) })));
-  }), [perform, syncPeople]);
+  }, true), [perform, syncPeople]);
   /** `POST /api/media/upload (purpose=AVATAR)` then `PUT /api/users/me/avatar`. */
   const updateAvatar = useCallback((file: File) => perform(async () => {
     const rejection = validateProfileImageFile(file, "AVATAR", localeRef.current);
@@ -1732,7 +1733,7 @@ function useSocialState() {
     const attachment = await uploadMedia(file, "AVATAR");
     const dto = await api.request<ProfileDto>("/api/users/me/avatar", { method: "PUT", body: { mediaUrl: attachment.url } });
     profileCache.current.set(dto.id, toPerson(dto)); syncPeople();
-  }), [perform, syncPeople, uploadMedia]);
+  }, true), [perform, syncPeople, uploadMedia]);
   /** `POST /api/media/upload (purpose=COVER)` then `PUT /api/users/me/cover`. */
   const updateCover = useCallback((file: File) => perform(async () => {
     const rejection = validateProfileImageFile(file, "COVER", localeRef.current);
@@ -1740,7 +1741,7 @@ function useSocialState() {
     const attachment = await uploadMedia(file, "COVER");
     const dto = await api.request<ProfileDto>("/api/users/me/cover", { method: "PUT", body: { mediaUrl: attachment.url } });
     profileCache.current.set(dto.id, toPerson(dto)); syncPeople();
-  }), [perform, syncPeople, uploadMedia]);
+  }, true), [perform, syncPeople, uploadMedia]);
   const toggleFollow = useCallback((id: string) => perform(async () => {
     const version = api.getVersion();
     const wasFollowing = followingRef.current.includes(id);
@@ -1763,7 +1764,7 @@ function useSocialState() {
       }
       throw failure;
     }
-  }), [perform]);
+  }, true), [perform]);
   /**
    * Review Focus #2: accept/decline/cancel all address the same row. `FriendshipService.decline`
    * (`FriendshipService.java:91-113`) serves both addressee decline and requester cancel, so the
@@ -1781,22 +1782,22 @@ function useSocialState() {
     await api.request(`/api/users/friend-requests/${encodeURIComponent(friendshipId)}/accept`, { method: "PUT" });
     setFriends(current => [...new Set([...current, id])]); setFollowing(current => [...new Set([...current, id])]); setRequests(current => current.filter(user => user !== id)); requestCache.current.delete(id); setRelation(id, { status: "FRIENDS", friendshipId });
     clearChatLock([id], "CHAT_REQUEST_REQUIRED");
-  }), [perform, friendshipIdOf, setRelation, clearChatLock]);
+  }, true), [perform, friendshipIdOf, setRelation, clearChatLock]);
   const declineFriend = useCallback((id: string) => perform(async () => {
     const friendshipId = await friendshipIdOf(id);
     await api.request(`/api/users/friend-requests/${encodeURIComponent(friendshipId)}/decline`, { method: "PUT" });
     setRequests(current => current.filter(user => user !== id)); requestCache.current.delete(id); setRelation(id, NO_RELATION);
-  }), [perform, friendshipIdOf, setRelation]);
+  }, true), [perform, friendshipIdOf, setRelation]);
   const cancelFriendRequest = useCallback((id: string) => perform(async () => {
     const friendshipId = await friendshipIdOf(id);
     await api.request(`/api/users/friend-requests/${encodeURIComponent(friendshipId)}/decline`, { method: "PUT" });
     setRequests(current => current.filter(user => user !== id)); requestCache.current.delete(id); setRelation(id, NO_RELATION);
-  }), [perform, friendshipIdOf, setRelation]);
+  }, true), [perform, friendshipIdOf, setRelation]);
   const requestFriend = useCallback((id: string) => perform(async () => {
     const dto = await api.request<FriendshipDto>(`/api/users/${encodeURIComponent(id)}/friend-request`, { method: "POST" });
     setRelation(id, { status: "PENDING_SENT", friendshipId: dto?.id || null });
     writeToast(localeRef.current === "en" ? "Friend request sent." : "Đã gửi lời mời kết bạn.");
-  }), [perform, setRelation, writeToast]);
+  }, true), [perform, setRelation, writeToast]);
   // AC2: a revoked relationship must drop what Backend just hid, not merely stop painting it.
   // The ids are read from the latest committed cache and the writes are functional, so a
   // hydratePosts/loadProfile commit that lands while the request is in flight survives.
@@ -1841,7 +1842,7 @@ function useSocialState() {
         ? "User blocked. Earlier messages and comments are preserved."
         : "Đã chặn người dùng. Tin nhắn và bình luận trước đó vẫn được giữ lại.",
     );
-  }), [perform, setRelation, purgeRelationship, refreshData, writeToast]);
+  }, true), [perform, setRelation, purgeRelationship, refreshData, writeToast]);
   const unblockUser = useCallback((id: string) => perform(async () => {
     await api.request(`/api/users/${encodeURIComponent(id)}/block`, { method: "DELETE" });
     blockedRef.current.delete(id);
@@ -2438,10 +2439,10 @@ function useSocialState() {
       removeOptimisticMessage(targetKey, clientMessageId, fpTarget?.fanpageId, isCustomer);
       throw failure;
     }
-  }), [perform, ensureProfiles, removeOptimisticMessage]);
+  }, true), [perform, ensureProfiles, removeOptimisticMessage]);
   const sharePost = useCallback((id: string, recipients: string[], from: { x: number; y: number }) => perform(async () => {
     const link = `${window.location.origin}/post/${encodeURIComponent(id)}`; for (const recipient of [...new Set(recipients)]) await sendMessage(recipient, link); setShareFlight({ id: ++shareCounter.current, from }); return true;
-  }), [perform, sendMessage]);
+  }, true), [perform, sendMessage]);
   const readNotifications = useCallback((ids: string[]) => perform(async () => { await Promise.all(ids.map(id => api.request(`/api/notifications/${encodeURIComponent(id)}/read`, { method: "PUT" }))); setNotifications(current => current.map(item => ids.includes(item.id) ? { ...item, unread: false } : item)); }), [perform]);
   useEffect(() => {
     void Promise.resolve().then(() => {

@@ -9,6 +9,7 @@
  */
 
 import type { Locale } from "./i18n.ts";
+import { transportErrorMessage } from "./ui-error.ts";
 
 export const PROFILE_GENDERS = ["MALE", "FEMALE", "OTHER"] as const;
 export type ProfileGender = (typeof PROFILE_GENDERS)[number];
@@ -205,6 +206,8 @@ function statusOf(error: unknown): number {
 /** Client copy only: the raw backend message never reaches the screen. */
 export function mapProfileError(error: unknown, context: ProfileErrorContext, locale: Locale = "vi"): string {
   const isEn = locale === "en";
+  const transport = transportErrorMessage(error, locale);
+  if (transport) return transport;
   const status = statusOf(error);
   if (context === "post-access") {
     if (status === 403 || status === 404) return isEn ? POST_ACCESS_DENIED_MESSAGE_EN : POST_ACCESS_DENIED_MESSAGE;

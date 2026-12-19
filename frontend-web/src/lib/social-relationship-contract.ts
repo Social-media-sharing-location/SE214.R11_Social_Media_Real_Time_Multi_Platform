@@ -1,6 +1,6 @@
 import type { Locale } from "./i18n.ts";
 import type { Post } from "./types.ts";
-import { sanitizeUiError } from "./ui-error.ts";
+import { userSafeError, transportErrorMessage } from "./ui-error.ts";
 
 /**
  * Client mirror of `FriendshipService.relationshipStatus` (user-service
@@ -216,6 +216,11 @@ const messageOf = (error: unknown): string => {
   return isRecord(error) && typeof error.message === "string" ? error.message : "";
 };
 
+/** 409 from accept/decline when the request is no longer pending (already accepted, declined or cancelled). */
+export function isRequestAlreadyHandled(error: unknown): boolean {
+  return statusOf(error) === 409 && /not pending/i.test(messageOf(error));
+}
+
 /**
  * AC3 / AT-37 — Backend block rejections (`403`/`409` from user-service and
  * SE214-64) land as clear localized copy. Never wipes local history: the
@@ -227,19 +232,26 @@ export function mapRelationshipError(
   locale: Locale = "vi",
 ): string {
   const isEn = locale === "en";
+  const transport = transportErrorMessage(error, locale);
+  if (transport) return transport;
   const code = codeOf(error).trim().toUpperCase();
   const message = messageOf(error).trim();
   const status = statusOf(error);
+  if (context === "friend" && isRequestAlreadyHandled(error)) {
+    return isEn
+      ? "This friend request has already been handled. Refresh the list to see the latest status."
+      : "Lời mời kết bạn này đã được xử lý trước đó. Hãy cập nhật danh sách để xem trạng thái mới nhất.";
+  }
   if (BLOCK_ERROR_CODES.has(code) || /block|blocked|chặn/i.test(message)) {
     return isEn ? BLOCKED_COPY_EN[context] : BLOCKED_COPY[context];
   }
   if (status === 403) return isEn ? FORBIDDEN_COPY_EN[context] : FORBIDDEN_COPY[context];
   const conflictFallback = isEn ? CONFLICT_COPY_EN[context] : CONFLICT_COPY[context];
   if (status === 409) {
-    return message ? sanitizeUiError({ status, message }, conflictFallback, locale) : conflictFallback;
+    return message ? userSafeError({ status, message }, conflictFallback, locale) : conflictFallback;
   }
   const genericFallback = isEn
     ? "Action could not be completed. Please try again."
     : "Thao tác không thực hiện được. Hãy thử lại.";
-  return message ? sanitizeUiError({ status, message }, genericFallback, locale) : genericFallback;
+  return message ? userSafeError({ status, message }, genericFallback, locale) : genericFallback;
 }

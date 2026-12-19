@@ -5,6 +5,7 @@ import os
 import urllib.request
 
 from test_next import BASE_URL, click, input_text, poll, escape
+from connected_ui_helpers import expect_single_safe_error, offline, settle_toasts, switch_locale
 
 FIXTURE = os.environ.get("FIXTURE_URL", "http://127.0.0.1:3399")
 
@@ -44,11 +45,29 @@ async def menu(browser, post_id, label):
 async def run(browser):
     await browser.send("Page.navigate", {"url": BASE_URL + "/login"})
     await poll(browser, "document.querySelector('#login-email')", "login form loads", 30)
-    await input_text(browser, "#login-email", "son@example.test")
-    await input_text(browser, "#login-password", "Passw0rd!test")
+
+    async def reload_login(lang):
+        previous = await browser.evaluate("performance.timeOrigin")
+        await browser.evaluate(f"localStorage.setItem('vibesocial.locale', '{lang}')")
+        await browser.send("Page.reload")
+        await poll(browser, f"performance.timeOrigin !== {json.dumps(previous)} && "
+                   f"document.readyState === 'complete' && document.documentElement?.lang === '{lang}' && "
+                   "document.querySelector('#login-email') && document.querySelector('#login-password')",
+                   f"login page in {lang}", timeout=30)
+        await input_text(browser, "#login-email", "son@example.test")
+        await input_text(browser, "#login-password", "Passw0rd!test")
+
+    # #271: no connection at login reads as such, once, in the chosen language, with no technical words.
+    for lang, pattern in (("vi", "kết nối mạng"), ("en", "No connection")):
+        await reload_login(lang)
+        async with offline(browser):
+            await click(browser, ".login-submit")
+            await expect_single_safe_error(browser, f"offline login ({lang})", pattern)
+    await reload_login("vi")
     fail("/api/auth/login")
     await click(browser, ".login-submit")
     await poll(browser, "document.querySelector('#login-error')", "HTTP login error is shown")
+    await expect_single_safe_error(browser, "login 500 (vi)", "tạm gián đoạn")
     assert await browser.evaluate("document.querySelector('#login-password').value === 'Passw0rd!test' && location.pathname === '/login'")
     await click(browser, ".login-submit")
     await poll(browser, "document.querySelector('#postpost-1')", "server feed after login", 30)
@@ -120,7 +139,8 @@ async def run(browser):
     await input_text(browser, "#shareTextInput", "Fixture post draft")
     fail("/api/posts")
     await click(browser, "#sendPostBtn")
-    await poll(browser, "document.querySelector('.toast')?.textContent.includes('Fixture: POST /api/posts failed') && !document.querySelector('#sendPostBtn').disabled", "post error is visible")
+    await poll(browser, "document.querySelector('#composerSubmitError')?.textContent.trim() && !document.querySelector('#sendPostBtn').disabled", "post error is visible")
+    await expect_single_safe_error(browser, "post 500 (vi)", "tạm gián đoạn")
     assert await browser.evaluate("document.querySelector('#shareTextInput').value === 'Fixture post draft'")
     await click(browser, "#sendPostBtn")
     await poll(browser, "document.querySelector('#shareTextInput').value === '' && [...document.querySelectorAll('[data-post-text]')].some(el => el.textContent.trim() === 'Fixture post draft')", "retry publishes draft")
@@ -148,9 +168,18 @@ async def run(browser):
     fail("/api/comments")
     await click(browser, ".comment-send-btn")
     await poll(browser, "document.querySelector('[role=dialog] [role=alert]')", "comment error is visible")
+    await expect_single_safe_error(browser, "comment 500 (vi)", "tạm gián đoạn")
     assert await browser.evaluate("document.querySelector('.comment-input').value === 'Fixture comment draft'")
     await click(browser, "[role=dialog] [role=alert] button")
     await poll(browser, "document.querySelector('.comment-input').value === '' && [...document.querySelectorAll('.comment-text')].some(el => el.textContent === 'Fixture comment draft')", "Retry button resends the failed comment")
+    # #271: sending a comment with no connection shows one clear message and keeps the draft for retry.
+    await input_text(browser, ".comment-input", "Offline comment draft")
+    async with offline(browser):
+        await click(browser, ".comment-send-btn")
+        await expect_single_safe_error(browser, "offline comment (vi)", "kết nối mạng")
+    assert await browser.evaluate("document.querySelector('.comment-input').value === 'Offline comment draft'"), "offline send keeps the draft"
+    await click(browser, "[role=dialog] [role=alert] button")
+    await poll(browser, "document.querySelector('.comment-input').value === '' && [...document.querySelectorAll('.comment-text')].some(el => el.textContent === 'Offline comment draft')", "retry after reconnecting sends the comment")
     state = control("/__test/state")
     assert len([i for i in state["requests"] if i["method"] == "POST" and i["path"] == "/api/comments" and i["body"]["content"] == "Fixture comment draft" and i["status"] == 201]) == 1, "retry commits exactly once"
     await input_text(browser, ".comment-input", "Committed comment despite refresh failure")
@@ -170,6 +199,25 @@ async def run(browser):
     assert not await browser.evaluate("Boolean(document.querySelector('[role=dialog] [role=alert]'))"), "a committed comment must not be reported as a failed save"
     await escape(browser)
     print("PASS comment HTTP failure/retry, committed-write refresh failure and author-only delete control", flush=True)
+
+    await switch_locale(browser, "en")
+    await click(browser, '#postpost-1 [data-testid="post-comment-trigger"]')
+    await poll(browser, "document.querySelector('.comment-input') && !document.querySelector('.comment-input').disabled", "comments load (en)")
+    await input_text(browser, ".comment-input", "Offline comment in English")
+    async with offline(browser):
+        await click(browser, ".comment-send-btn")
+        await expect_single_safe_error(browser, "offline comment (en)", "No connection")
+    await click(browser, "[role=dialog] [role=alert] button")
+    await poll(browser, "document.querySelector('.comment-input').value === ''", "retry sends the English comment")
+    await input_text(browser, ".comment-input", "Comment 500 in English")
+    fail("/api/comments")
+    await click(browser, ".comment-send-btn")
+    await expect_single_safe_error(browser, "comment 500 (en)", "temporarily unavailable")
+    await click(browser, "[role=dialog] [role=alert] button")
+    await poll(browser, "document.querySelector('.comment-input').value === ''", "retry sends the second English comment")
+    await escape(browser)
+    await switch_locale(browser, "vi")
+    await poll(browser, "document.documentElement.lang === 'vi' && document.querySelector('#postpost-1 [data-testid=post-react]')", "feed is back in Vietnamese", 30)
 
     before = int(await browser.evaluate("document.querySelector('#postpost-1 [data-testid=post-react]').dataset.likes"))
     await click(browser, "#postpost-1 [data-testid=post-react]")
@@ -203,13 +251,19 @@ async def run(browser):
     await menu(browser, "post-2", "Edit Post")
     edit_selector = '[data-testid="edit-post-textarea"], [aria-label="Chỉnh sửa nội dung bài viết"], [aria-label="Edit post text"]'
     await input_text(browser, edit_selector, "Fixture edited post")
+    await settle_toasts(browser)
     fail("/api/posts/post-2", "PUT")
     await click(browser, '[data-testid="save-post-edit"]')
     await poll(browser, "document.querySelector('[role=dialog] [role=alert]')", "edit error is visible")
+    await expect_single_safe_error(browser, "edit post 500 (vi)", "tạm gián đoạn")
     assert await browser.evaluate(f"document.querySelector({json.dumps(edit_selector)}).value === 'Fixture edited post'")
     await click(browser, '[data-testid="save-post-edit"]')
     await poll(browser, "!document.querySelector('[role=dialog]') && document.querySelector('#postpost-2 [data-post-text]').textContent === 'Fixture edited post'", "edit succeeds after retry")
     await menu(browser, "post-2", "Delete Post")
+    await settle_toasts(browser)
+    fail("/api/posts/post-2", "DELETE")
+    await click(browser, '[data-testid="delete-post-confirm"]')
+    await expect_single_safe_error(browser, "delete post 500 (vi)", "tạm gián đoạn")
     await click(browser, '[data-testid="delete-post-confirm"]')
     await poll(browser, "!document.querySelector('#postpost-2')", "server delete removes post")
 

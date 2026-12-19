@@ -212,7 +212,8 @@ test('AC1 / Review Focus #2: REVIEW sends authorScore with attributes; retry reu
 
   await h.send();
   assert.equal(attempt, 1);
-  assert.ok(h.alerts().some(text => text.includes('Fixture: POST /api/posts failed')));
+  assert.ok(h.alerts().some(text => /tạm gián đoạn/.test(text)), 'a 500 reads as a temporary service failure');
+  assert.ok(!h.alerts().some(text => text.includes('Fixture')), 'raw server text stays hidden');
   assert.equal(h.draft.text, 'Quán ngon, yên tĩnh', 'failed submit keeps the draft');
 
   await h.send();
@@ -366,7 +367,8 @@ test('Important #7 / Minor #10: IDEMPOTENCY_KEY_REUSED rotates the key and the t
   h.type('Quán đóng cửa rồi');
   h.selectTarget({ kind: 'place', place: ACTIVE_PLACE });
   await h.send();
-  assert.ok(h.toasts.some(text => /đã đóng cửa/i.test(text)), h.toasts.join(' | '));
+  assert.ok(h.alerts().some(text => /đã đóng cửa/i.test(text)), h.alerts().join(' | '));
+  assert.ok(!h.toasts.some(text => /đã đóng cửa/i.test(text)), 'the inline error is not repeated as a toast');
 });
 
 test('Minor #9: the deep review section is not rendered before a Place is chosen', async () => {

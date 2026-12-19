@@ -1,5 +1,6 @@
 import type { ApiError } from "./api-client.ts";
 import { translate, type Locale } from "./i18n.ts";
+import { userSafeError, transportErrorMessage } from "./ui-error.ts";
 import { isPlaceInteractionClosed, type PlaceBusinessStatus, type PlaceDetail, type PlaceRecordStatus } from "./place-contract.ts";
 import { parseProposalView, type ProposalView } from "./proposal-contract.ts";
 
@@ -641,6 +642,9 @@ export function mapTypedPostError(
   locale: Locale = "vi",
 ): string {
   const lang: Locale = locale === "en" ? "en" : "vi";
+  // 501 is not a failure here: it means the visibility upgrade is unsupported (mapped below).
+  const transport = (error as ApiError | null)?.status === 501 ? null : transportErrorMessage(error, lang);
+  if (transport) return transport;
   if (error instanceof Error) {
     const code = (error as ApiError).code;
     if (code === "PLACE_CLOSED") return PLACE_CLOSED_BY_CONTEXT[context][lang];
@@ -654,7 +658,8 @@ export function mapTypedPostError(
     if (status === 404) return ERROR_MESSAGES.RESOURCE_NOT_FOUND[lang];
     if (status === 403) return ERROR_MESSAGES.PERMISSION_DENIED[lang];
     if (status === 409) return ERROR_MESSAGES.CONCURRENT_MODIFICATION[lang];
-    if (typeof error.message === "string" && error.message.trim()) return error.message;
+    const generic = lang === "en" ? "Could not send request. Please try again." : "Không gửi được yêu cầu. Vui lòng thử lại.";
+    if (typeof error.message === "string" && error.message.trim()) return userSafeError(error, generic, lang);
   }
   return lang === "en" ? "Could not send request. Please try again." : "Không gửi được yêu cầu. Vui lòng thử lại.";
 }

@@ -32,7 +32,7 @@ import { assetUrl } from "@/lib/adapters";
 const useSafeMemo: typeof useMemo =
   typeof useMemo === "function" ? useMemo : ((factory) => factory());
 import { DEFAULT_LOCALE, resolveLocaleTools, translate, type CopyKey, type Locale } from "@/lib/i18n";
-import { sanitizeUiError } from "@/lib/ui-error";
+import { userSafeError } from "@/lib/ui-error";
 import { SecureImage, SecureVideo } from "./secure-media";
 import { ReviewCommunityRating } from "./review-community-rating";
 import { FanpageRepliesList } from "./fanpage-review-replies";
@@ -285,7 +285,7 @@ function PostCardImpl({
           void social.refreshPlaceSummary(post.placeId).catch(() => null);
         }
         setActionError(closedMsg);
-        setToast(closedMsg, true);
+        if (!dialogOpen) setToast(closedMsg, true);
         return false;
       }
       const rawMessage = context
@@ -294,11 +294,12 @@ function PostCardImpl({
           ? cause.message
           : defaultActionFallback;
       const message =
-        typeof sanitizeUiError === "function"
-          ? sanitizeUiError(rawMessage, defaultActionFallback, locale)
+        typeof userSafeError === "function"
+          ? userSafeError(context ? rawMessage : cause, defaultActionFallback, locale)
           : rawMessage;
       setActionError(message);
-      setToast(message, true);
+      // The open dialog shows the error itself; a toast on top would repeat it and cover its buttons.
+      if (!dialogOpen) setToast(message, true);
       return false;
     } finally {
       setActionBusy(key, false);

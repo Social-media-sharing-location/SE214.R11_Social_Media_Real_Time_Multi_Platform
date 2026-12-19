@@ -50,7 +50,7 @@ import {
 } from "@/lib/chat-request-contract";
 import { listManagedOfficialFanpages } from "@/lib/chat-request-api";
 import type { FanpageDto } from "@/lib/fanpage-contract";
-import { mapRelationshipError, type RelationshipActionContext } from "@/lib/social-relationship-contract";
+import { isRequestAlreadyHandled, mapRelationshipError, type RelationshipActionContext } from "@/lib/social-relationship-contract";
 import {
   PROFILE_GENDERS,
   buildProfileUpdatePayload,
@@ -67,7 +67,7 @@ import type { LoadRegion } from "@/lib/load-state";
 import { LoadError } from "./load-error";
 import type { PlaceSummary } from "@/lib/recommendation-contract";
 import { DEFAULT_LOCALE, normalizeLocale, resolveLocaleTools, translate, type CopyKey, type Locale } from "@/lib/i18n";
-import { sanitizeUiError } from "@/lib/ui-error";
+import { userSafeError } from "@/lib/ui-error";
 import type { Person, Post } from "@/lib/types";
 
 function safeLocale(social: unknown): {
@@ -99,6 +99,8 @@ function useAsyncAction(
 ) {
   const [pending, setPending] = useState("");
   const [error, setError] = useState("");
+  // The request was already handled elsewhere: the list is out of date and the user can refresh it.
+  const [stale, setStale] = useState(false);
   const formatErrorRef = useRef(formatError);
   const localeRef = useRef(locale);
   useEffect(() => {
@@ -109,39 +111,48 @@ function useAsyncAction(
   const run = useCallback(async (key: string, action: () => Promise<unknown>, override?: RelationshipActionContext) => {
     setPending(key);
     setError("");
+    setStale(false);
     const forError = override ?? context;
     try { await action(); }
     catch (cause) {
       const activeLocale = localeRef.current;
+      setStale(isRequestAlreadyHandled(cause));
       const fallback = activeLocale === "en" ? "Please try again." : "Vui lòng thử lại.";
       const formatter = formatErrorRef.current;
+      // Mappers return finished copy; otherwise sanitize the error itself so its status still counts.
       const raw = formatter
         ? formatter(cause, forError)
         : forError
           ? mapRelationshipError(cause, forError, activeLocale)
-          : cause instanceof Error
-            ? cause.message
-            : fallback;
+          : cause;
       setError(
-        typeof sanitizeUiError === "function"
-          ? sanitizeUiError(raw, fallback, activeLocale)
-          : raw || fallback,
+        typeof userSafeError === "function"
+          ? userSafeError(raw, fallback, activeLocale)
+          : raw instanceof Error ? raw.message || fallback : String(raw || fallback),
       );
     }
     finally { setPending(""); }
   }, [context]);
-  return { pending, error, run };
+  const dismiss = useCallback(() => { setError(""); setStale(false); }, []);
+  return { pending, error, stale, dismiss, run };
 }
 
-function ActionFeedback({ error }: { pending: string; error: string; isEn?: boolean }) {
+function ActionFeedback({ error, stale, isEn, onRefresh }: {
+  pending: string; error: string; isEn?: boolean; stale?: boolean; onRefresh?: () => void;
+}) {
   if (error) {
     return (
-      <p
+      <div
         role="alert"
-        className="mt-2 rounded-xl border border-destructive/25 bg-destructive/10 px-3 py-1.5 text-xs font-medium text-destructive"
+        className="mt-2 flex flex-wrap items-center gap-2 rounded-xl border border-destructive/25 bg-destructive/10 px-3 py-1.5 text-xs font-medium text-destructive"
       >
-        {error}
-      </p>
+        <p className="m-0">{error}</p>
+        {stale && onRefresh && (
+          <Button type="button" variant="outline" size="sm" data-action="refresh-requests" onClick={onRefresh}>
+            {isEn ? "Refresh list" : "Cập nhật danh sách"}
+          </Button>
+        )}
+      </div>
     );
   }
   return null;
@@ -1615,7 +1626,11 @@ export function FriendsScreen({ filter = "all" }: { filter?: string }) {
             ]}
           />
           <Search label={t("friends.searchPlaceholder")} value={query} onChange={setQuery} />
-          <ActionFeedback {...action} isEn={isEn} />
+          <ActionFeedback
+            {...action}
+            isEn={isEn}
+            onRefresh={() => { action.dismiss(); void retryRegion?.("requests"); }}
+          />
           {selected === "following" && (
             <p className="muted">
               {isEn ? "Following accounts" : "Tài khoản bạn đang theo dõi."}
@@ -2368,7 +2383,7 @@ export function EditProfileScreen() {
   const { locale, t } = safeLocale(social);
   const isEn = locale === "en";
   const { self, updateProfile, updateAvatar, updateCover } = social;
-  const action = useAsyncAction(undefined, undefined, locale);
+  const action = useAsyncAction(undefined, (cause) => mapProfileError(cause, "save", locale), locale);
   const { run } = action;
   const [status, setStatus] = useState<"idle" | "dirty" | "saved">("idle");
   const displayStatus =
