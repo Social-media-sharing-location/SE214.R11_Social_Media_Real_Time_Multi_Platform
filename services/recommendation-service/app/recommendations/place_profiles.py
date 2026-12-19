@@ -84,28 +84,6 @@ class PlaceProfiles:
             any((review.content or "").strip() and review.review_id not in analyses for review in reviews),
         )
 
-    def public_profiles(self, places: list[PlaceInput], blocked_ids: set[str]) -> dict[str, PlaceProfile]:
-        # BR-09: a viewer with blocked accounts gets profiles from identified, unblocked PUBLIC reviews only.
-        # Reuse current analysis and structured answers so a read cannot start a catalog-wide AI refresh.
-        reviews = {place.place_id: public_reviews(place, blocked_ids) for place in places}
-        analyses = self._analysis.stored_analyses(
-            [place.taste_review(review) for place in places for review in reviews[place.place_id]]
-        )
-        return {place_id: _aggregate(rows, analyses) for place_id, rows in reviews.items()}
-
-    def stored_profiles(self, places: list[PlaceInput], blocked_ids: set[str]) -> dict[str, PlaceProfile]:
-        # Feed reads use current stored profiles and never refresh missing or stale signals.
-        cached = self._store.profiles({place.place_id for place in places})
-        current = [
-            place
-            for place in places
-            if place.place_id in cached and cached[place.place_id].fingerprint == _fingerprint(place)
-        ]
-        if blocked_ids:
-            # BR-09: the shared profile can include blocked or anonymous authors.
-            return self.public_profiles(current, blocked_ids)
-        return {place.place_id: cached[place.place_id].profile for place in current}
-
     def card_reviews(
         self, places: list[PlaceInput], blocked_ids: set[str], allowed_friends_reviews: set[str]
     ) -> dict[str, list[CardReview]]:

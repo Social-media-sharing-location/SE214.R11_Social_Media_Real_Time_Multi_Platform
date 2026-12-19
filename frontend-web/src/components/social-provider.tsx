@@ -100,9 +100,7 @@ function mergeHydratedPost(existing: Post | undefined, incoming: Post, fromFeed:
         }
       : {}),
     // Profile and saved-post reads can refresh content without replacing the current feed signal.
-    ...(!fromFeed && existing.recommendationReason
-      ? { recommendationReason: existing.recommendationReason, authorScore: existing.authorScore }
-      : {}),
+    ...(!fromFeed && existing.feedReason ? { feedReason: existing.feedReason } : {}),
     ...incoming,
     comments: existing.comments || [],
   };

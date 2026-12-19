@@ -665,6 +665,11 @@ public class PostService {
         return List.copyOf(visible.values());
     }
 
+    /** Newest PUBLIC reviews by other people. The feed reads them back through the viewer-checked batch. */
+    public List<String> getRecentPublicReviewIds(String viewerId, int limit) {
+        return postRepository.findRecentPublicReviewIds(viewerId, Math.max(1, Math.min(limit, 50)));
+    }
+
     /** Privacies that can possibly be readable by this viewer; canView still decides per post. */
     private Set<Privacy> candidatePrivacies(String authorId, String viewer) {
         if (viewer == null) {
@@ -734,16 +739,15 @@ public class PostService {
         if (post.getPrivacy() == Privacy.PRIVATE) {
             return false;
         }
-        if (viewerId != null) {
-            var relationship = relationshipLookup.apply(post.getAuthorId());
-            if (relationship == null || relationship.blocked()) {
-                return false;
-            }
+        var relationship = viewerId == null ? null : relationshipLookup.apply(post.getAuthorId());
+        if (viewerId != null && (relationship == null || relationship.blocked())) {
+            return false;
         }
         return switch (post.getPrivacy()) {
             case PUBLIC -> true;
             case PRIVATE -> false;
-            case FRIENDS -> viewerId != null && userServiceClient.getFriendIds(post.getAuthorId()).contains(viewerId);
+            // The relationship above already answers this; the author's whole friend list is not needed.
+            case FRIENDS -> relationship != null && relationship.friends();
             case CUSTOM -> viewerId != null && post.getCustomAudienceUserIds().contains(viewerId);
         };
     }

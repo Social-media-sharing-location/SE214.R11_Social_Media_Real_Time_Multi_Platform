@@ -13,7 +13,8 @@ import com.socialapp.feed.dto.PostDto;
 import com.socialapp.feed.service.FeedFanoutService;
 import com.socialapp.feed.service.FeedPageOrder;
 import com.socialapp.feed.service.FeedQueryService;
-import com.socialapp.feed.service.FeedRecommendationCache;
+import com.socialapp.feed.service.FeedRanker;
+import com.socialapp.feed.service.FriendLikes;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -74,8 +75,8 @@ class G3FeedPrivacyAcceptanceTest {
         when(setOps.members(anyString())).thenReturn(Set.of());
 
         fanoutService = new FeedFanoutService(redisTemplate, mock(FanpageClient.class), userClient, postClient);
-        FeedQueryService queryService = new FeedQueryService(redisTemplate, postClient,
-                mock(FeedRecommendationCache.class), mock(FeedPageOrder.class), 0.30, 1.5, userClient);
+        FeedQueryService queryService = new FeedQueryService(redisTemplate, postClient, userClient,
+                mock(FriendLikes.class), new FeedRanker(1.5, 0.8, 0.5), mock(FeedPageOrder.class));
         mvc = MockMvcBuilders.standaloneSetup(new FeedController(queryService))
                 .setControllerAdvice(new GlobalExceptionHandler())
                 .addFilters(new HeaderAuthFilter())

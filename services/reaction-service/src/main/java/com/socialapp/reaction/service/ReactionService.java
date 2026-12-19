@@ -68,21 +68,26 @@ public class ReactionService {
         }
 
         // Only a new reaction changes the total, so only it is announced (+1 downstream).
-        publishEvent(saved, false);
+        publishEvent(KafkaTopics.REACTION, saved, false);
         return saved;
     }
 
     /**
-     * Changing the type (or re-sending the same one) keeps the user's single reaction,
-     * so no event is published: consumers treat every non-removed event as +1.
+     * Changing the type (or re-sending the same one) keeps the user's single reaction, so nothing is
+     * published on REACTION: its consumers treat every non-removed event as +1.
      */
     private Reaction changeType(Reaction reaction, ReactionType type, String targetOwnerId) {
         if (reaction.getType() == type && targetOwnerId.equals(reaction.getTargetOwnerId())) {
             return reaction;
         }
+        boolean typeChanged = reaction.getType() != type;
         reaction.setType(type);
         reaction.setTargetOwnerId(targetOwnerId);
-        return reactionRepository.save(reaction);
+        Reaction saved = reactionRepository.save(reaction);
+        if (typeChanged) {
+            publishEvent(KafkaTopics.REACTION_CHANGED, saved, false);
+        }
+        return saved;
     }
 
     public void delete(TargetType targetType, String targetId) {
@@ -95,7 +100,7 @@ public class ReactionService {
         Reaction reaction = existing.get();
         // Two concurrent removals both find the row; only the one that deletes it reports -1.
         if (reactionRepository.deleteOne(reaction.getId()) == 1) {
-            publishEvent(reaction, true);
+            publishEvent(KafkaTopics.REACTION, reaction, true);
         }
     }
 
@@ -123,7 +128,7 @@ public class ReactionService {
         }
     }
 
-    private void publishEvent(Reaction reaction, boolean removed) {
+    private void publishEvent(String topic, Reaction reaction, boolean removed) {
         ReactionEvent event = new ReactionEvent(
                 reaction.getId(),
                 reaction.getTargetType().name(),
@@ -133,6 +138,6 @@ public class ReactionService {
                 reaction.getType().name(),
                 removed,
                 Instant.now());
-        kafkaTemplate.send(KafkaTopics.REACTION, reaction.getTargetId(), event);
+        kafkaTemplate.send(topic, reaction.getTargetId(), event);
     }
 }

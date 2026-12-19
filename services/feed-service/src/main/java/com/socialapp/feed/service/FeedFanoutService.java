@@ -1,6 +1,7 @@
 package com.socialapp.feed.service;
 
 import com.socialapp.common.event.FollowEvent;
+import com.socialapp.common.event.FriendRequestEvent;
 import com.socialapp.common.event.PostCreatedEvent;
 import com.socialapp.feed.client.FanpageClient;
 import com.socialapp.feed.client.PostClient;
@@ -13,6 +14,7 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -33,8 +35,8 @@ public class FeedFanoutService {
     private static final String FEED_KEY_PREFIX = "feed:";
     private static final int MAX_FEED_SIZE = 500;
     private static final int MEMBER_PAGE_SIZE = 1000;
-    /** How many of the followee's newest readable posts a new follow pre-fills. */
-    static final int FOLLOW_BACKFILL_LIMIT = 20;
+    /** How many of the other person's newest readable posts a new follow or friendship pre-fills. */
+    static final int BACKFILL_LIMIT = 20;
 
     private final StringRedisTemplate redisTemplate;
     private final FanpageClient fanpageClient;
@@ -84,27 +86,37 @@ public class FeedFanoutService {
         }
     }
 
-    /**
-     * A new follow pre-fills the follower's feed with the followee's newest posts that
-     * post-service lets this follower read. Posts keep their creation time as score,
-     * and posts already in the feed keep their position.
-     */
     public void backfillFollow(FollowEvent event) {
-        if (event.followerId() == null || event.followeeId() == null
-                || event.followerId().equals(event.followeeId())) {
+        backfill(event.followerId(), event.followeeId());
+    }
+
+    public void backfillFriendship(FriendRequestEvent event) {
+        if ("ACCEPTED".equals(event.status())) {
+            backfill(event.requesterId(), event.targetUserId());
+            backfill(event.targetUserId(), event.requesterId());
+        }
+    }
+
+    /**
+     * Pre-fills the viewer's feed with the author's newest posts that post-service lets this
+     * viewer read. Posts keep their own time as score, and posts already in the feed keep
+     * their position.
+     */
+    private void backfill(String viewerId, String authorId) {
+        if (viewerId == null || authorId == null || viewerId.equals(authorId)) {
             return;
         }
-        var response = postClient.getRecentByAuthor(event.followeeId(), event.followerId(), FOLLOW_BACKFILL_LIMIT);
+        var response = postClient.getRecentByAuthor(authorId, viewerId, BACKFILL_LIMIT);
         if (response == null || response.data() == null || response.data().isEmpty()) {
             return;
         }
-        String key = FEED_KEY_PREFIX + event.followerId();
+        String key = FEED_KEY_PREFIX + viewerId;
         for (PostDto post : response.data()) {
             if (post.id() == null) {
                 continue;
             }
-            Instant created = post.createdAt() != null ? post.createdAt() : Instant.now();
-            redisTemplate.opsForZSet().addIfAbsent(key, post.id(), created.toEpochMilli());
+            Instant posted = post.postedAt() != null ? post.postedAt() : Instant.now();
+            redisTemplate.opsForZSet().addIfAbsent(key, post.id(), posted.toEpochMilli());
         }
         redisTemplate.opsForZSet().removeRange(key, 0, -(MAX_FEED_SIZE + 1));
     }
@@ -116,6 +128,10 @@ public class FeedFanoutService {
     public void evictUnfollow(FollowEvent event) {
         if (event == null || event.followerId() == null || event.followeeId() == null
                 || event.followerId().equals(event.followeeId())) {
+            return;
+        }
+        if (fetchFriendIds(event.followerId()).contains(event.followeeId())) {
+            // Still friends: the friendship alone keeps these posts in the feed.
             return;
         }
         String key = FEED_KEY_PREFIX + event.followerId();
@@ -149,11 +165,17 @@ public class FeedFanoutService {
     }
 
     private List<String> fetchPageFollowerIds(String pageId) {
-        var response = fanpageClient.getFollowers(pageId, MEMBER_PAGE_SIZE);
-        if (response == null || response.data() == null || response.data().content() == null) {
-            return Collections.emptyList();
+        var followerIds = new ArrayList<String>();
+        for (int page = 0; ; page++) {
+            var response = fanpageClient.getFollowers(pageId, page, MEMBER_PAGE_SIZE);
+            if (response == null || response.data() == null || response.data().content() == null) {
+                return followerIds;
+            }
+            response.data().content().stream().map(PageFollowerDto::userId).forEach(followerIds::add);
+            if (response.data().last() || response.data().content().isEmpty()) {
+                return followerIds;
+            }
         }
-        return response.data().content().stream().map(PageFollowerDto::userId).toList();
     }
 
     private List<String> fetchFriendIds(String userId) {

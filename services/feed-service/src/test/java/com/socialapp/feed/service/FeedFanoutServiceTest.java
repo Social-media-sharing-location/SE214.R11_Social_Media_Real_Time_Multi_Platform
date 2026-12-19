@@ -4,6 +4,7 @@ import com.socialapp.common.dto.ApiResponse;
 import com.socialapp.common.dto.PageResponse;
 import com.socialapp.common.event.PostCreatedEvent;
 import com.socialapp.common.event.FollowEvent;
+import com.socialapp.common.event.FriendRequestEvent;
 import com.socialapp.feed.client.FanpageClient;
 import com.socialapp.feed.client.PostClient;
 import com.socialapp.feed.dto.PostDto;
@@ -96,7 +97,7 @@ class FeedFanoutServiceTest {
     @Test
     void fanout_pagePost_pushesToEveryFollowerAndAlwaysToAuthor() {
         PostCreatedEvent event = pageEvent("post1", "author1", "page1");
-        when(fanpageClient.getFollowers(eq("page1"), anyInt()))
+        when(fanpageClient.getFollowers(eq("page1"), anyInt(), anyInt()))
                 .thenReturn(followersResponse(List.of("follower1", "follower2")));
 
         feedFanoutService.fanout(event);
@@ -110,7 +111,7 @@ class FeedFanoutServiceTest {
     @Test
     void fanout_pagePost_authorNotAFollower_stillReceivesPost() {
         PostCreatedEvent event = pageEvent("post1", "author1", "page1");
-        when(fanpageClient.getFollowers(eq("page1"), anyInt()))
+        when(fanpageClient.getFollowers(eq("page1"), anyInt(), anyInt()))
                 .thenReturn(followersResponse(List.of("follower1")));
 
         feedFanoutService.fanout(event);
@@ -122,12 +123,29 @@ class FeedFanoutServiceTest {
     @Test
     void fanout_pagePost_emptyFollowerList_stillPushesToAuthorOnly() {
         PostCreatedEvent event = pageEvent("post1", "author1", "page1");
-        when(fanpageClient.getFollowers(eq("page1"), anyInt())).thenReturn(followersResponse(Collections.emptyList()));
+        when(fanpageClient.getFollowers(eq("page1"), anyInt(), anyInt())).thenReturn(followersResponse(Collections.emptyList()));
 
         feedFanoutService.fanout(event);
 
         verify(zSetOperations).add(eq("feed:author1"), eq("post1"), anyDouble());
         verify(zSetOperations, never()).add(eq("feed:follower1"), any(), anyDouble());
+    }
+
+    @Test
+    void fanout_pagePost_readsEveryPageOfFollowers() {
+        when(fanpageClient.getFollowers("page1", 0, 1000)).thenReturn(followersPage("follower1", false));
+        when(fanpageClient.getFollowers("page1", 1, 1000)).thenReturn(followersPage("follower2", false));
+        when(fanpageClient.getFollowers("page1", 2, 1000)).thenReturn(followersPage("follower3", true));
+
+        feedFanoutService.fanout(pageEvent("post1", "author1", "page1"));
+
+        for (String user : List.of("follower1", "follower2", "follower3", "author1")) {
+            verify(zSetOperations).add(eq("feed:" + user), eq("post1"), anyDouble());
+        }
+    }
+
+    private static ApiResponse<PageResponse<PageFollowerDto>> followersPage(String userId, boolean last) {
+        return ApiResponse.success(new PageResponse<>(List.of(new PageFollowerDto(userId)), 0, 1000, 2500, 3, last));
     }
 
     // ---------- personal posts ----------
@@ -234,7 +252,7 @@ class FeedFanoutServiceTest {
     @Test
     void backfillFollow_addsOnlyPostsPostServiceAllowsAtTheirCreationTime() {
         Instant created = Instant.parse("2026-11-20T10:00:00Z");
-        when(postClient.getRecentByAuthor("author1", "follower1", FeedFanoutService.FOLLOW_BACKFILL_LIMIT))
+        when(postClient.getRecentByAuthor("author1", "follower1", FeedFanoutService.BACKFILL_LIMIT))
                 .thenReturn(ApiResponse.success(List.of(post("public-1", created))));
 
         feedFanoutService.backfillFollow(new FollowEvent("follower1", "author1", Instant.now()));
@@ -258,6 +276,22 @@ class FeedFanoutServiceTest {
         feedFanoutService.backfillFollow(new FollowEvent(null, "user1", Instant.now()));
 
         verifyNoInteractions(postClient, zSetOperations);
+    }
+
+    @Test
+    void backfillFriendship_fillsBothFeedsOnlyOnceAccepted() {
+        Instant created = Instant.parse("2026-11-20T10:00:00Z");
+        feedFanoutService.backfillFriendship(new FriendRequestEvent("a", "b", "PENDING", Instant.now()));
+        verifyNoInteractions(postClient);
+
+        when(postClient.getRecentByAuthor("b", "a", FeedFanoutService.BACKFILL_LIMIT))
+                .thenReturn(ApiResponse.success(List.of(post("from-b", created))));
+        when(postClient.getRecentByAuthor("a", "b", FeedFanoutService.BACKFILL_LIMIT))
+                .thenReturn(ApiResponse.success(List.of(post("from-a", created))));
+        feedFanoutService.backfillFriendship(new FriendRequestEvent("a", "b", "ACCEPTED", Instant.now()));
+
+        verify(zSetOperations).addIfAbsent("feed:a", "from-b", (double) created.toEpochMilli());
+        verify(zSetOperations).addIfAbsent("feed:b", "from-a", (double) created.toEpochMilli());
     }
 
     @Test
@@ -288,6 +322,15 @@ class FeedFanoutServiceTest {
         feedFanoutService.evictUnfollow(new FollowEvent("follower1", "author1", now));
 
         verify(zSetOperations).remove("feed:follower1", (Object[]) new String[]{"p-followee"});
+    }
+
+    @Test
+    void evictUnfollow_keepsThePostsOfSomeoneWhoIsStillAFriend() {
+        when(userClient.getFriendIds("follower1")).thenReturn(List.of("author1"));
+
+        feedFanoutService.evictUnfollow(new FollowEvent("follower1", "author1", Instant.now()));
+
+        verifyNoInteractions(postClient, zSetOperations);
     }
 
     @Test

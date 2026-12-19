@@ -10,7 +10,8 @@ import com.socialapp.feed.client.UserClient;
 import com.socialapp.feed.dto.PostDto;
 import com.socialapp.feed.service.FeedPageOrder;
 import com.socialapp.feed.service.FeedQueryService;
-import com.socialapp.feed.service.FeedRecommendationCache;
+import com.socialapp.feed.service.FeedRanker;
+import com.socialapp.feed.service.FriendLikes;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -59,9 +60,8 @@ class FeedControllerAndClientTest {
         when(redisTemplate.opsForSet()).thenReturn(setOps);
         when(setOps.members(anyString())).thenReturn(Set.of());
 
-        // No recommendations here: this test covers the ordinary feed contract.
-        FeedQueryService service = new FeedQueryService(redisTemplate, postClient, mock(FeedRecommendationCache.class),
-                mock(FeedPageOrder.class), 0.30, 1.5, mock(UserClient.class));
+        FeedQueryService service = new FeedQueryService(redisTemplate, postClient, mock(UserClient.class),
+                mock(FriendLikes.class), new FeedRanker(1.5, 0.8, 0.5), mock(FeedPageOrder.class));
         mvc = MockMvcBuilders.standaloneSetup(new FeedController(service))
                 .setControllerAdvice(new GlobalExceptionHandler())
                 .setMessageConverters(new MappingJackson2HttpMessageConverter(mapper))
@@ -166,7 +166,7 @@ class FeedControllerAndClientTest {
         assertThat(userFriends).isNotNull();
         assertThat(userFriends.value()).containsExactly("/internal/users/{id}/friend-ids");
 
-        GetMapping pageFollowers = FanpageClient.class.getMethod("getFollowers", String.class, int.class)
+        GetMapping pageFollowers = FanpageClient.class.getMethod("getFollowers", String.class, int.class, int.class)
                 .getAnnotation(GetMapping.class);
         assertThat(pageFollowers).isNotNull();
         assertThat(pageFollowers.value()).containsExactly("/internal/pages/{id}/followers");

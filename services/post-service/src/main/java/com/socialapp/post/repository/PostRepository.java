@@ -60,6 +60,14 @@ public interface PostRepository extends JpaRepository<Post, String> {
 
     List<Post> findByIdIn(List<String> ids);
 
+    // BR-09: only PUBLIC reviews may reach the feed of someone who is not the author's friend.
+    @Query(value = "select p.id from {h-schema}posts p join {h-schema}places l on l.id = p.place_id "
+            + "where p.post_type = 'REVIEW' and p.publish_status = 'PUBLISHED' and p.privacy = 'PUBLIC' "
+            + "and p.author_id <> :viewerId and l.record_status = 'ACTIVE' "
+            + "and l.business_status not in ('PERMANENTLY_CLOSED','RELOCATED') "
+            + "order by p.published_at desc, p.id desc limit :limit", nativeQuery = true)
+    List<String> findRecentPublicReviewIds(@Param("viewerId") String viewerId, @Param("limit") int limit);
+
     @org.springframework.data.jpa.repository.Modifying
     @org.springframework.transaction.annotation.Transactional
     @Query(value = "update {h-schema}post_media_urls set media_url = :to where media_url = :from", nativeQuery = true)
