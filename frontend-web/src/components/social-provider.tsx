@@ -334,10 +334,12 @@ function useSocialState() {
   }, [hydrateSavedIds, updateSaved]);
   // Loads ONE page: top-level comments (newest first) or the replies of `parentId` (oldest first).
   // Merges by id into post.comments and never touches post.commentCount (the server owns it, a partial list must not overwrite it).
-  const loadComments = useCallback((postId: string, options?: { parentId?: string; page?: number }) => perform(async () => {
-    const version = api.getVersion(), page = options?.page ?? 0, parentId = options?.parentId;
+  // `silent` (feed preview) skips the failure toast and `size` shrinks the page; the caller owns error handling.
+  const loadComments = useCallback((postId: string, options?: { parentId?: string; page?: number; silent?: boolean; size?: number }) => {
+    const run = async () => {
+    const version = api.getVersion(), page = options?.page ?? 0, parentId = options?.parentId, size = options?.size ?? COMMENT_PAGE_SIZE;
     const path = parentId ? `/api/comments/${encodeURIComponent(parentId)}/replies?` : `/api/comments?${query({ targetType: "POST", targetId: postId })}&`;
-    const data = await api.request<PageDto<CommentDto>>(`${path}page=${page}&size=${COMMENT_PAGE_SIZE}`);
+    const data = await api.request<PageDto<CommentDto>>(`${path}page=${page}&size=${size}`);
     const items = Array.isArray(data?.content) ? data.content : [];
     const profiles = await ensureProfiles(items.map(comment => comment.authorId));
     if (version !== api.getVersion()) throw new SessionChangedError();
@@ -345,9 +347,11 @@ function useSocialState() {
     // A top-level page carries the authoritative total (top-level comments only). Reply pages and partial lists never touch it.
     const total = !parentId && typeof data?.totalElements === "number" ? data.totalElements : undefined;
     setPosts(current => current.map(post => post.id === postId ? { ...post, comments: unique([...post.comments, ...incoming]), ...(total !== undefined ? { commentCount: total } : {}) } : post));
-    const last = data?.last ?? (data?.totalPages !== undefined ? page + 1 >= data.totalPages : items.length < COMMENT_PAGE_SIZE);
+    const last = data?.last ?? (data?.totalPages !== undefined ? page + 1 >= data.totalPages : items.length < size);
     return { page, last };
-  }), [perform, ensureProfiles]);
+    };
+    return options?.silent ? run() : perform(run);
+  }, [perform, ensureProfiles]);
   const loadPost = useCallback(async (id: string): Promise<Post | null> => {
     try {
       const hydrated = await hydratePosts([await api.request<PostDto>(`/api/posts/${encodeURIComponent(id)}`)]);

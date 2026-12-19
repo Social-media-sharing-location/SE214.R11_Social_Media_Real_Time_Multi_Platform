@@ -21,6 +21,8 @@ export type ReviewCommunityRatingProps = {
   placeId?: string;
   placeName?: string;
   own?: boolean;
+  placeScore?: number | null;
+  placeReviewCount?: number;
   authenticated: boolean;
   canRate: boolean;
   placeClosed?: boolean;
@@ -53,6 +55,8 @@ export function ReviewCommunityRating({
   placeId,
   placeName,
   own = false,
+  placeScore = null,
+  placeReviewCount,
   authenticated,
   canRate,
   placeClosed = false,
@@ -233,7 +237,7 @@ export function ReviewCommunityRating({
   let statusHint = "";
   if (placeClosed) statusHint = t("rating.closedDisabled");
   else if (normalizedFanpageId && fanpageModeHint) statusHint = fanpageModeHint;
-  else if (own) statusHint = t("rating.ownDisabled");
+  else if (own) statusHint = "";
   else if (!authenticated) statusHint = t("rating.guestPrompt");
   else if (!canRate) statusHint = t("rating.anonymousDisabled");
 
@@ -247,17 +251,60 @@ export function ReviewCommunityRating({
       onKeyDown={stopPortalEvent}
       onFocus={stopPortalEvent}
     >
-      <div className="flex flex-wrap items-center justify-between gap-2.5">
-        <div className="flex flex-wrap items-center gap-2.5 tabular-nums">
-          {effectiveReviewScore !== null && (
-            <span
-              className="inline-flex items-center gap-1.5 rounded-full border border-[rgba(240,194,116,0.28)] bg-[var(--score-amber-soft)] px-2.5 py-1 font-semibold text-[var(--score-amber)] backdrop-blur-sm"
-              data-testid="rating-effective-score"
-            >
+      <dl className="review-score-grid m-0" data-testid="review-score-grid">
+        {effectiveAuthorScore !== null && (
+          <div className="review-score-tile" data-testid="rating-author-score">
+            <dt>{t("rating.authorLabel")}</dt>
+            <dd>
               <Star className="size-3.5 fill-current" aria-hidden="true" />
-              <span>{formatDecimal(effectiveReviewScore)}/5</span>
-            </span>
-          )}
+              {formatDecimal(effectiveAuthorScore)}/5
+            </dd>
+          </div>
+        )}
+        {summary && (
+          <div className="review-score-tile" data-testid="rating-community-score">
+            <dt>{t("rating.communityLabel", { count: summary.communityCount })}</dt>
+            <dd>
+              {summary.communityAverage !== null ? (
+                <>
+                  <Star className="size-3.5 fill-current" aria-hidden="true" />
+                  {formatDecimal(summary.communityAverage)}/5
+                </>
+              ) : (
+                <span className="review-score-none">{t("rating.noScore")}</span>
+              )}
+            </dd>
+          </div>
+        )}
+        {summary && summary.communityCount > 0 && effectiveReviewScore !== null && (
+          <div className="review-score-tile" data-testid="rating-effective-score">
+            <dt>{t("rating.effectiveLabel")}</dt>
+            <dd>
+              <Star className="size-3.5 fill-current" aria-hidden="true" />
+              {formatDecimal(effectiveReviewScore)}/5
+            </dd>
+          </div>
+        )}
+        <div className="review-score-tile" data-testid="rating-place-score">
+          <dt>
+            {typeof placeReviewCount === "number" && placeReviewCount > 0
+              ? t("rating.placeLabelCount", { count: placeReviewCount })
+              : t("rating.placeLabel")}
+          </dt>
+          <dd>
+            {typeof placeScore === "number" ? (
+              <>
+                <Star className="size-3.5 fill-current" aria-hidden="true" />
+                {formatDecimal(placeScore)}/5
+              </>
+            ) : (
+              <span className="review-score-none">{t("rating.noScore")}</span>
+            )}
+          </dd>
+        </div>
+      </dl>
+      <div className="mt-2 flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5 tabular-nums">
           {interactive ? (
             <span className="text-[11.5px] font-medium text-[var(--text-sub)]" data-testid="rating-my-status">
               {myScore !== null ? t("rating.yourRating", { score: myScore }) : t("rating.ratePrompt")}

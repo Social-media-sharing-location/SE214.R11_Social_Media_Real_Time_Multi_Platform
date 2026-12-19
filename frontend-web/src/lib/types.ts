@@ -87,6 +87,7 @@ export type Post = {
   accessMode?: string;
   sharedPostId?: string;
   commentCount?: number;
+  shareCount?: number;
   id: string;
   author: string;
   text: string;
