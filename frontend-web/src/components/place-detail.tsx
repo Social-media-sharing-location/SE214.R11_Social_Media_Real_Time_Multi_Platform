@@ -145,6 +145,7 @@ function renderPlacePostCard(
       placeId?: string,
     ) => Promise<ReviewRatingSummary>;
     onRated: () => void;
+    placeName?: string;
     onReplyCreated?: (reviewId: string, reply: FanpageReviewReply) => void;
     onPlaceClosed?: () => void;
   },
@@ -165,6 +166,7 @@ function renderPlacePostCard(
     onReportPost,
     submitRating,
     onRated,
+    placeName,
     onReplyCreated,
     onPlaceClosed,
   } = options;
@@ -319,6 +321,7 @@ function renderPlacePostCard(
             reviewId={post.postId}
             authorScore={post.review.authorScore}
             placeId={post.placeId}
+            placeName={placeName}
             own={Boolean(currentAccountId && post.author.id === currentAccountId)}
             authenticated={authenticated}
             canRate={isFanpageMode ? false : post.permissions.canRate}
@@ -1438,6 +1441,7 @@ export function PlaceDetail({
                     : undefined,
                 submitRating: social.submitCommunityRating,
                 onRated: () => setRatingReload(c => c + 1),
+                placeName: place.name,
                 onReplyCreated: (reviewId: string, reply: FanpageReviewReply) => {
                   setPostsState(prev => {
                     if (!prev || prev.key !== postsKey || prev.status !== "ready") return prev;
