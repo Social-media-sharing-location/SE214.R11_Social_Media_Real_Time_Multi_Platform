@@ -864,6 +864,7 @@ test('#274: renders aggregated placeScore/placeReviewCount when provided and omi
   assert.equal(h.byTestId('rating-place-score'), undefined, 'place score tile is hidden when showPlaceScore is false');
 });
 
+
 function textOfNode(node) {
   const parts = [];
   const walk = value => {
