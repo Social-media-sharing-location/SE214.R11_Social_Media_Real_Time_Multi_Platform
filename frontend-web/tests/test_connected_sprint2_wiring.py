@@ -69,6 +69,13 @@ def seed_place(place):
     assert status == 200, (place["id"], status)
 
 
+def rating_puts():
+    return [r for r in state()["requests"] if r["method"] == "PUT" and r["path"].endswith("/community-rating")]
+
+
+DIALOG = '[data-testid="rating-confirm-dialog"]'
+
+
 async def login(browser, email):
     await browser.evaluate("if (location.origin && location.origin.startsWith('http')) sessionStorage.clear()")
     await navigate(browser, "/login", "#login-email")
@@ -166,14 +173,42 @@ async def run(browser):
 
     await login(browser, "friend@example.test")
     await navigate(browser, f"/places/{ACTIVE_PLACE['id']}", '[data-community-rate-score="3"]')
+    puts_before = len(rating_puts())
+    # SE214 #275: choosing/changing stars, cancel and Esc never write.
     await click(browser, '[data-community-rate-score="3"]')
+    await poll(browser, f"document.querySelector('{DIALOG}') !== null && document.querySelector('{DIALOG}').textContent.includes('Cà phê')", "confirm dialog shows place name")
+    await click(browser, '[data-community-dialog-score="4"]')
+    await poll(browser, f"document.querySelector('[data-testid=\"rating-confirm-selected\"]')?.textContent.includes('4/5')", "dialog shows changed selection")
+    await click(browser, '[data-testid="rating-confirm-cancel"]')
+    await poll(browser, f"document.querySelector('{DIALOG}') === null && document.activeElement?.getAttribute('data-community-rate-score') === '3'", "cancel closes dialog and returns focus to the star trigger")
+    await click(browser, '[data-community-rate-score="3"]')
+    await poll(browser, f"document.querySelector('{DIALOG}') !== null", "dialog reopens")
+    await escape(browser)
+    await poll(browser, f"document.querySelector('{DIALOG}') === null", "Esc closes dialog")
+    assert len(rating_puts()) == puts_before, "cancel/Esc must not send PUT"
+    await poll(browser, "document.querySelector('[data-community-rate-score=\"3\"]')?.getAttribute('aria-pressed') === 'false'", "displayed score unchanged after cancel")
+    print("PASS SE214-275: choose/cancel/Esc send no PUT", flush=True)
+
+    await click(browser, '[data-community-rate-score="3"]')
+    await click(browser, '[data-testid="rating-confirm-submit"]')
     await poll(
         browser,
         "document.querySelector('[data-community-rate-score=\"3\"]')?.getAttribute('aria-pressed') === 'true' && document.querySelector('[data-testid=\"review-community-rating\"]')?.getAttribute('data-community-count') === '1'",
         "user-2 rates 3 stars and n=1",
         timeout=15,
     )
+    assert len(rating_puts()) == puts_before + 1
+    # 429 keeps the saved score, shows one readable error in the dialog and allows retry.
     await click(browser, '[data-community-rate-score="5"]')
+    req("/__test/fail-next", {"path": f"/api/reviews/{review_id}/community-rating", "method": "PUT", "status": 429})
+    await click(browser, '[data-testid="rating-confirm-submit"]')
+    await poll(browser, f"document.querySelectorAll('{DIALOG} [role=\"alert\"]').length === 1 && document.querySelector('{DIALOG} [role=\"alert\"]').textContent.includes('nhanh')", "429 shows friendly error inside dialog", timeout=15)
+    await poll(browser, "document.querySelector('[data-community-rate-score=\"3\"]')?.getAttribute('aria-pressed') === 'true'", "saved score kept after failure")
+    # Double click on Confirm sends exactly one PUT.
+    puts_before = len(rating_puts())
+    await browser.evaluate("(() => { const b = document.querySelector('[data-testid=\"rating-confirm-submit\"]'); b.click(); b.click(); })()")
+    await poll(browser, f"document.querySelector('{DIALOG}') === null", "dialog closes after successful retry", timeout=15)
+    assert len(rating_puts()) == puts_before + 1, "double click sends one PUT"
     await poll(
         browser,
         "document.querySelector('[data-community-rate-score=\"5\"]')?.getAttribute('aria-pressed') === 'true' && document.querySelector('[data-testid=\"review-community-rating\"]')?.getAttribute('data-community-count') === '1' && document.querySelector('[data-testid=\"rating-effective-score\"]')?.textContent.includes('4.0')",

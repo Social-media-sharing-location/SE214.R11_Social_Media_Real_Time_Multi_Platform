@@ -1277,6 +1277,7 @@ function PostCardImpl({
             reviewId={post.id}
             authorScore={post.authorScore}
             placeId={post.placeId}
+            placeName={place?.name || post.location?.trim() || undefined}
             own={own}
             authenticated={Boolean(social.session || social.self?.id)}
             canRate={canRate}
