@@ -2164,3 +2164,78 @@ test('#269 top-level pages correct a stale commentCount from totalElements; add 
   await new Promise(resolve => setTimeout(resolve, 20));
   assert.equal(count(), 7, 'optimistic +1 followed by the refresh ends at the server total');
 });
+
+test('#269 & #51 reloading a comment page or reply branch removes deleted comments (including empty page) while preserving other branches and keeping data on failure', async () => {
+  const h = harness();
+  let topLevel = [
+    { id: 'c-1', authorId: 'other', content: 'First', createdAt: '2026-12-18T01:00:00Z' },
+    { id: 'c-2', authorId: 'other', content: 'Second', createdAt: '2026-12-18T02:00:00Z' },
+  ];
+  let repliesByParent = {
+    'c-1': [{ id: 'r-1', authorId: 'other', content: 'Reply 1', parentCommentId: 'c-1', createdAt: '2026-12-18T03:00:00Z' }],
+    'c-2': [{ id: 'r-2', authorId: 'other', content: 'Reply 2', parentCommentId: 'c-2', createdAt: '2026-12-18T03:05:00Z' }],
+  };
+  let failTop = false;
+  let failReply = false;
+
+  h.setRequest((path, options, previous) => {
+    if (path === '/api/posts/post-del') {
+      return { id: 'post-del', authorId: 'other', content: 'x', privacy: 'PUBLIC', commentCount: 2, reactionCount: 0, createdAt: '2026-12-18T00:00:00Z' };
+    }
+    if (path.startsWith('/api/reactions/me')) return undefined;
+    if (path.includes('/replies')) {
+      if (failReply) throw new Error('replies unavailable');
+      const match = path.match(/\/api\/comments\/([^/]+)\/replies/);
+      const pid = match ? decodeURIComponent(match[1]) : '';
+      const list = repliesByParent[pid] ?? [];
+      return { content: list, totalElements: list.length, totalPages: list.length ? 1 : 0, last: true };
+    }
+    if (path.startsWith('/api/comments?')) {
+      if (failTop) throw new Error('top unavailable');
+      return { content: topLevel, totalElements: topLevel.length, totalPages: topLevel.length ? 1 : 0, last: true };
+    }
+    return previous(path, options);
+  });
+
+  await h.render().loadPost('post-del');
+  await tick();
+  await h.render().loadComments('post-del');
+  await h.render().loadComments('post-del', { parentId: 'c-1' });
+  await h.render().loadComments('post-del', { parentId: 'c-2' });
+  await tick();
+  const ids = () => Array.from(h.render().posts.find(p => p.id === 'post-del').comments, c => c.id).sort();
+  assert.deepEqual(ids(), ['c-1', 'c-2', 'r-1', 'r-2']);
+
+  // B deletes c-1: reloading top-level page removes c-1 and its reply r-1, while preserving c-2 and r-2
+  topLevel = [topLevel[1]];
+  await h.render().loadComments('post-del');
+  await tick();
+  assert.deepEqual(ids(), ['c-2', 'r-2'], 'deleted top-level comment and its replies are pruned while surviving branch stays');
+  assert.equal(h.render().posts.find(p => p.id === 'post-del').commentCount, 1);
+
+  // Failed reply reload keeps existing loaded reply r-2 intact
+  failReply = true;
+  await assert.rejects(h.render().loadComments('post-del', { parentId: 'c-2' }));
+  assert.deepEqual(ids(), ['c-2', 'r-2'], 'failed branch request preserves loaded replies');
+
+  // B deletes r-2: successful empty reply reload removes r-2 without touching c-2
+  failReply = false;
+  repliesByParent['c-2'] = [];
+  await h.render().loadComments('post-del', { parentId: 'c-2' });
+  await tick();
+  assert.deepEqual(ids(), ['c-2'], 'empty reply branch reconciles deleted reply while keeping top-level comment');
+
+  // Failed top-level reload keeps c-2 intact
+  failTop = true;
+  await assert.rejects(h.render().loadComments('post-del'));
+  assert.deepEqual(ids(), ['c-2'], 'failed top-level request preserves loaded comment');
+
+  // B deletes the last comment c-2: successful empty top-level page (totalElements=0) clears state completely
+  failTop = false;
+  topLevel = [];
+  await h.render().loadComments('post-del');
+  await tick();
+  const finalPost = h.render().posts.find(p => p.id === 'post-del');
+  assert.deepEqual(Array.from(finalPost.comments, c => c.id), [], 'empty top-level response removes the last deleted comment');
+  assert.equal(finalPost.commentCount, 0);
+});
