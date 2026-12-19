@@ -306,3 +306,39 @@ test('#270 Messages: opening a thread calls openConversation without depending o
   await tick();
   assert.deepEqual(opened, ['user-2', 'user-2'], 'Retry calls openConversation again');
 });
+
+test('#270 Messages: Fanpage inbox uses its own load state and retry action independently from personal conversations', async () => {
+  const loadedFanpages = [];
+  const sOk = social({
+    regionStatus: states({ conversations: 'error', 'fanpage-inbox:fp-1': 'ready' }),
+    loadStates: { conversations: { loaded: false, failed: true, retrying: false } },
+    fanpageProfiles: { 'fp-1': { id: 'fp-1', name: 'Quán Góc Sân' } },
+    fanpageConversations: {
+      'fp-1': { 'dm-page:fp-1:user-2': { id: 'dm-page:fp-1:user-2', participantId: 'user-2', fanpageId: 'fp-1', unread: 0, messages: [] } },
+    },
+    loadFanpageInbox: async fpId => { loadedFanpages.push(fpId); },
+  });
+  const okView = load('screens.tsx', sOk);
+  okView.render(exports => exports.MessagesScreen({ initialFanpageId: 'fp-1' }));
+  assert.equal(
+    okView.find(node => node.props?.testId === 'conversations-load-error'),
+    undefined,
+    'ready Fanpage inbox must not show personal conversations error',
+  );
+
+  const sErr = social({
+    regionStatus: states({ conversations: 'ready', 'fanpage-inbox:fp-1': 'error' }),
+    loadStates: { 'fanpage-inbox:fp-1': { loaded: false, failed: true, retrying: false } },
+    fanpageProfiles: { 'fp-1': { id: 'fp-1', name: 'Quán Góc Sân' } },
+    fanpageConversations: {},
+    loadFanpageInbox: async fpId => { loadedFanpages.push(fpId); },
+  });
+  const errView = load('screens.tsx', sErr);
+  errView.render(exports => exports.MessagesScreen({ initialFanpageId: 'fp-1' }));
+  const errBox = errView.find(node => node.props?.testId === 'conversations-load-error');
+  assert.ok(errBox, 'failed Fanpage inbox shows load error');
+  errBox.props.onRetry();
+  await tick();
+  assert.deepEqual(loadedFanpages, ['fp-1'], 'Fanpage inbox Retry calls loadFanpageInbox(fp-1)');
+  assert.deepEqual(sErr.retried, [], 'Fanpage inbox Retry must not call personal retryRegion("conversations")');
+});

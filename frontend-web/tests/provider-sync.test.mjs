@@ -2381,3 +2381,86 @@ test('#269 posting reply #21 keeps the confirmed reply when ASC page-0 refresh r
   assert.ok(topIds.includes('t-1') && topIds.includes('t-5'), 'previously loaded page-1 top-level comments remain visible');
   assert.equal(afterTop.commentCount, 26);
 });
+
+test('#270: background loadConversations does not clear a failed openConversation history error before Retry', async () => {
+  const h = harness({ pathname: '/messages/friend' });
+  let failOpen = true;
+  h.setRequest((path, options, previous) => {
+    if (path === '/api/chat/conversations' && options?.method === 'POST') {
+      if (failOpen) throw new ApiError('open failed', 500);
+      return { id: 'chat', type: 'PRIVATE', participantIds: ['self', 'friend'] };
+    }
+    if (path === '/api/chat/conversations') {
+      return [{ id: 'chat', type: 'PRIVATE', participantIds: ['self', 'friend'], lastMessagePreview: 'Hi' }];
+    }
+    if (path.includes('/chat/messages')) {
+      return { content: [message('m-1', { content: 'Hi' })], last: true };
+    }
+    if (path.endsWith('/read')) return null;
+    return previous(path, options);
+  });
+
+  await assert.rejects(h.render().openConversation('friend'));
+  await tick();
+  assert.equal(h.render().regionStatus('chat:friend'), 'error');
+
+  // Background conversation-list refresh succeeds, but openConversation's error remains retryable until Retry runs
+  await h.render().__test.loadConversations();
+  await tick();
+  assert.equal(h.render().regionStatus('conversations'), 'ready');
+  assert.equal(h.render().regionStatus('chat:friend'), 'error');
+
+  failOpen = false;
+  await h.render().openConversation('friend');
+  await tick();
+  assert.equal(h.render().regionStatus('chat:friend'), 'ready');
+});
+
+test('#270: retrying conversations reconciles an empty server list while preserving threads updated in-flight, and POST /read failure preserves unread count', async () => {
+  const h = harness({ pathname: '/messages/friend' });
+  let mode = 'loaded';
+  let failRead = true;
+  h.setRequest((path, options, previous) => {
+    if (path === '/api/chat/conversations') {
+      if (mode === 'fail') throw new ApiError('conversations down', 500);
+      if (mode === 'empty') return [];
+      return [{ id: 'chat', type: 'PRIVATE', participantIds: ['self', 'friend'], unreadCount: 2, lastMessagePreview: 'Hi' }];
+    }
+    if (path.includes('/chat/messages')) {
+      return { content: [message('m-1', { senderId: 'friend', content: 'Hi' })], last: true };
+    }
+    if (path.endsWith('/read')) {
+      if (failRead) throw new ApiError('read ack failed', 500);
+      return null;
+    }
+    return previous(path, options);
+  });
+
+  // 1. Initial load: GET /messages succeeds while POST /read fails -> history renders and unread stays 2
+  await h.render().__test.loadConversations();
+  await tick();
+  assert.equal(h.render().regionStatus('conversations'), 'ready');
+  assert.equal(h.render().conversations.friend.messages.length, 1);
+  assert.equal(h.render().conversations.friend.unread, 2, 'unread stays 2 when POST /read fails');
+
+  // 2. Next refresh fails 500 -> keeps previously loaded conversation
+  mode = 'fail';
+  await assert.rejects(h.render().__test.loadConversations());
+  await tick();
+  assert.equal(h.render().regionStatus('conversations'), 'error');
+  assert.ok(h.render().conversations.friend, 'failed refresh preserves prior conversation');
+
+  // 3. Retry succeeds with empty list [] -> ready AND old conversation is cleared
+  mode = 'empty';
+  await h.render().retryRegion('conversations');
+  await tick();
+  assert.equal(h.render().regionStatus('conversations'), 'ready');
+  assert.deepEqual(Object.keys(h.render().conversations), [], 'empty recovery clears stale conversations');
+
+  // 4. When POST /read succeeds, unread becomes 0
+  mode = 'loaded';
+  failRead = false;
+  await h.render().retryRegion('conversations');
+  await tick();
+  assert.equal(h.render().conversations.friend.unread, 0, 'confirmed POST /read clears unread');
+});
