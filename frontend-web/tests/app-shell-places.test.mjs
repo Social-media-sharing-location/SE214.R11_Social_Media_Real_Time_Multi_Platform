@@ -8,7 +8,7 @@ import * as placeContract from '../src/lib/place-contract.ts';
 import * as placePostContract from '../src/lib/place-post-contract.ts';
 
 const jsx = (type, props) => ({ type, props });
-const flatten = tree => Array.isArray(tree) ? tree.flatMap(flatten) : tree && typeof tree === 'object' ? [tree, ...flatten(tree.props?.children)] : [];
+const flatten = tree => Array.isArray(tree) ? tree.flatMap(flatten) : tree && typeof tree === 'object' ? [tree, ...flatten(tree.props?.extra), ...flatten(tree.props?.children)] : [];
 
 function renderShell({ pathname, session = null, ready = true, selfId = '', locale = 'vi', people = [], conversations = {}, incomingChatRequests = undefined, loading = false, error = '' }) {
   const redirects = [];
@@ -192,7 +192,7 @@ test('SE214-36: SpatialMapRail exposes /places discovery CTA link in vi and en',
         },
       },
     );
-    const nodes = flatten(exports.SpatialMapRail({ activePlaceId: null, onSelectPlace() {} }));
+    const nodes = flatten(exports.SpatialMapRail());
     const exploreLink = nodes.find(n => n.props?.['data-testid'] === 'spatial-explore-places-link');
     assert.equal(exploreLink?.props?.href, '/places');
     assert.ok(JSON.stringify(exploreLink).includes(expected));
@@ -335,4 +335,22 @@ test('C-17 / A-03 / A-12 / #228: guest unknown route renders 404 without /login 
   const mobileNav = auth.nodes.find(n => n.props?.['data-testid'] === 'mobile-bottom-nav');
   assert.ok(mobileNav, 'mobile bottom nav present');
   assert.equal(mobileNav.props?.style?.backgroundColor, 'var(--surface-solid)', 'mobile nav uses opaque surface');
+});
+
+test('#267: desktop left rail keeps #navMenu links and adds profile and create actions outside it', () => {
+  const { nodes } = renderShell({
+    pathname: '/places',
+    session: { accountId: 'u1', accessToken: 'tok' },
+    ready: true,
+    selfId: 'u1',
+  });
+  const navMenu = flatten(nodes.find(n => n.props?.id === 'navMenu'));
+  const links = navMenu.filter(n => String(n.props?.className ?? '').includes('nav-item'));
+  assert.deepEqual(links.map(n => n.props.href), ['/', '/places', '/assistant', '/friends', '/pages', '/proposals']);
+  assert.deepEqual(links.map(n => n.props['data-tab']), ['feed', 'places', 'assistant', 'friends', 'pages', 'proposals']);
+  const footer = flatten(nodes.find(n => n.props?.['data-testid'] === 'left-rail-footer'));
+  assert.ok(footer.some(n => n.props?.href === '/profile'));
+  const create = footer.find(n => n.props?.className === 'left-rail-create');
+  assert.equal(typeof create?.props?.onClick, 'function');
+  assert.ok(JSON.stringify(create).includes('Đăng bài'));
 });

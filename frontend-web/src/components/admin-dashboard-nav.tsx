@@ -22,7 +22,7 @@ export function AdminDashboardNavItem({
       aria-current={active ? "page" : undefined}
       data-tab="admin-dashboard"
     >
-      <BarChart3 size={17} strokeWidth={active ? 2.1 : 1.75} className="shrink-0" style={active ? { color: "var(--accent-ink)" } : undefined} aria-hidden="true" />
+      <BarChart3 size={20} strokeWidth={active ? 2.1 : 1.75} className="shrink-0" style={active ? { color: "var(--accent-ink)" } : undefined} aria-hidden="true" />
       <span className="nav-label">{label}</span>
     </Link>
   );
