@@ -35,6 +35,12 @@ export function createRecommendationApi(client: RequestClient) {
     await client.request<void>(`/api/recommendations/saved/${encodeURIComponent(placeId)}`, { method: "DELETE" });
   }
 
+  async function setSavedPlace(placeId: string, saved: boolean): Promise<void> {
+    await client.request<void>(`/api/recommendations/saved/${encodeURIComponent(placeId)}`, {
+      method: saved ? "PUT" : "DELETE",
+    });
+  }
+
   async function logRecommendationEvents(
     modelVersion: string, events: RecommendationEvent[], requestId?: string,
   ): Promise<void> {
@@ -46,8 +52,8 @@ export function createRecommendationApi(client: RequestClient) {
     });
   }
 
-  return { getRecommendations, getSavedPlaces, removeSavedPlace, logRecommendationEvents };
+  return { getRecommendations, getSavedPlaces, removeSavedPlace, setSavedPlace, logRecommendationEvents };
 }
 
-export const { getRecommendations, getSavedPlaces, removeSavedPlace, logRecommendationEvents } =
+export const { getRecommendations, getSavedPlaces, removeSavedPlace, setSavedPlace, logRecommendationEvents } =
   createRecommendationApi(api);
