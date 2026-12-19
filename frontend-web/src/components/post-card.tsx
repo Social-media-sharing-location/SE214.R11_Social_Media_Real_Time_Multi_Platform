@@ -37,7 +37,8 @@ import { SecureImage, SecureVideo } from "./secure-media";
 import { ReviewCommunityRating } from "./review-community-rating";
 import { FanpageRepliesList } from "./fanpage-review-replies";
 import { DeepReviewSection } from "./deep-review-section";
-import { isPlaceInteractionClosed, type ReviewRatingSummary } from "@/lib/place-contract";
+import { ExpandableText, PlacePhotoFallback, PostEngagement } from "./post-card-engagement";
+import { isPlaceInteractionClosed } from "@/lib/place-contract";
 import {
   MAX_POST_MEDIA,
   MAX_TYPED_POST_EDITS,
@@ -122,49 +123,6 @@ function resolveAvatarSrc(rawAvatar: string | undefined | null, displayName: str
   if (isBlankPlaceholderAvatar(rawAvatar)) return monogramDataUrl(displayName);
   const resolved = typeof assetUrl === "function" ? assetUrl(rawAvatar ?? undefined) : rawAvatar ?? "";
   return isBlankPlaceholderAvatar(resolved) ? monogramDataUrl(displayName) : resolved;
-}
-
-function renderReviewScoreRing(score: number) {
-  const clamped = Math.max(0, Math.min(5, score));
-  const radius = 17;
-  const circumference = 2 * Math.PI * radius;
-  const offset = circumference * (1 - clamped / 5);
-  return (
-    <div
-      data-testid="review-score-ring"
-      className="relative inline-flex items-center justify-center w-11 h-11 shrink-0"
-      aria-label={`${clamped}/5`}
-    >
-      <svg width="44" height="44" viewBox="0 0 44 44" aria-hidden="true" className="-rotate-90">
-        <circle
-          cx="22"
-          cy="22"
-          r={radius}
-          fill="none"
-          stroke="var(--surface-tray)"
-          strokeWidth="2.5"
-        />
-        <circle
-          cx="22"
-          cy="22"
-          r={radius}
-          fill="none"
-          stroke="var(--score-amber)"
-          strokeWidth="2.5"
-          strokeLinecap="round"
-          strokeDasharray={circumference}
-          strokeDashoffset={offset}
-        />
-      </svg>
-      <span
-        data-testid="post-review-score"
-        className="font-editorial absolute text-[13px] font-semibold tabular-nums"
-        style={{ color: "var(--score-amber)" }}
-      >
-        {clamped.toFixed(1)}
-      </span>
-    </div>
-  );
 }
 
 function PostVideo({
@@ -275,7 +233,6 @@ function PostCardImpl({
     isSaved,
     placeClosed: placeInteractionClosed,
   });
-  const [liveRatingSummary, setLiveRatingSummary] = useState<ReviewRatingSummary | null>(null);
   const [busyActions, setBusyActions] = useState<Record<string, boolean>>({});
   const busyRef = useRef<Record<string, boolean>>({});
   const isBusy = (key: string) => Boolean(busyActions[key]);
@@ -675,6 +632,17 @@ function PostCardImpl({
     document.addEventListener("pointerdown", close);
     return () => document.removeEventListener("pointerdown", close);
   }, [picker]);
+
+  function openComments(replyToId?: string) {
+    openDialog("comments");
+    if (replyToId) {
+      setEditingComment(null);
+      setReplyTo(replyToId);
+    }
+    // Reopening restarts paging from page 0; comments already loaded stay in the list (merged by id).
+    updateBranch("root", { loaded: false, error: false, next: 0, last: false });
+    void loadBranch("root");
+  }
 
   async function react(key: string) {
     if (!canReact) return;
@@ -1129,8 +1097,6 @@ function PostCardImpl({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            {isReview && typeof (liveRatingSummary?.reviewScore ?? post.authorScore) === "number" &&
-              renderReviewScoreRing((liveRatingSummary?.reviewScore ?? post.authorScore) as number)}
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button
@@ -1231,56 +1197,15 @@ function PostCardImpl({
           </div>
         )}
 
-        {/* Bound Place Location Check-in Strip */}
-        {post.placeId && (
-          <Link
-            className="group flex items-center gap-2.5 rounded-2xl px-3.5 py-2.5 no-underline border backdrop-blur-md transition-[border-color,background-color] duration-200 min-w-0 hover:border-[var(--border-accent)] hover:bg-[var(--surface-tray)]"
-            style={{
-              backgroundColor: "var(--surface-translucent)",
-              borderColor: "var(--border-subtle)",
-              color: "var(--text-main)",
-            }}
-            data-testid="post-place-link"
-            href={`/places/${encodeURIComponent(post.placeId)}`}
-          >
-            <span
-              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[var(--border-subtle)]"
-              style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent-warm, var(--accent))" }}
-              aria-hidden="true"
-            >
-              <MapPin size={14} />
-            </span>
-            <span className="min-w-0 flex-1 flex flex-col">
-              <span className="truncate text-[13.5px] font-semibold leading-tight group-hover:underline">
-                {post.location?.trim() || place?.name || (locale === "en" ? "View place" : "Xem địa điểm")}
-              </span>
-              {place?.location?.address && (
-                <span className="truncate text-[11.5px] leading-tight mt-0.5" style={{ color: "var(--text-sub)" }}>
-                  {place.location.address}
-                </span>
-              )}
-            </span>
-            <span
-              className="shrink-0 text-[11px] font-semibold opacity-80 group-hover:opacity-100 group-hover:translate-x-0.5 transition-[opacity,transform] duration-150"
-              style={{ color: "var(--accent-ink)" }}
-              aria-hidden="true"
-            >
-              {locale === "en" ? "View →" : "Xem →"}
-            </span>
-          </Link>
-        )}
-
         {/* Body Copy */}
         {post.text && (
-          <div className="min-w-0">
-            <p
-              data-post-text
-              className="m-0 text-[15.5px] leading-[1.68] break-words [overflow-wrap:anywhere] whitespace-pre-wrap"
-              style={{ color: "var(--text-main)" }}
-            >
-              {post.text}
-            </p>
-          </div>
+          <ExpandableText
+            text={post.text}
+            lines={6}
+            locale={locale}
+            className="m-0 text-[15.5px] leading-[1.68] break-words [overflow-wrap:anywhere] whitespace-pre-wrap"
+            textProps={{ "data-post-text": true }}
+          />
         )}
 
         {post.sharedPostId && (
@@ -1359,6 +1284,54 @@ function PostCardImpl({
           ),
         )}
 
+        {post.placeId && imageMedia.length === 0 && !post.media?.some((media) => media.type === "video") && (
+          <PlacePhotoFallback
+            placeName={place?.name}
+            coverImageUrl={place?.coverImageUrl}
+            authenticated={isAuthenticated}
+            locale={locale}
+          />
+        )}
+
+        {/* Bound Place Location Check-in Strip */}
+        {post.placeId && (
+          <Link
+            className="group flex items-center gap-2.5 rounded-2xl px-3.5 py-2.5 no-underline border backdrop-blur-md transition-[border-color,background-color] duration-200 min-w-0 hover:border-[var(--border-accent)] hover:bg-[var(--surface-tray)]"
+            style={{
+              backgroundColor: "var(--surface-translucent)",
+              borderColor: "var(--border-subtle)",
+              color: "var(--text-main)",
+            }}
+            data-testid="post-place-link"
+            href={`/places/${encodeURIComponent(post.placeId)}`}
+          >
+            <span
+              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[var(--border-subtle)]"
+              style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent-warm, var(--accent))" }}
+              aria-hidden="true"
+            >
+              <MapPin size={14} />
+            </span>
+            <span className="min-w-0 flex-1 flex flex-col">
+              <span className="truncate text-[13.5px] font-semibold leading-tight group-hover:underline">
+                {post.location?.trim() || place?.name || (locale === "en" ? "View place" : "Xem địa điểm")}
+              </span>
+              {place?.location?.address && (
+                <span className="truncate text-[11.5px] leading-tight mt-0.5" style={{ color: "var(--text-sub)" }}>
+                  {place.location.address}
+                </span>
+              )}
+            </span>
+            <span
+              className="shrink-0 text-[11px] font-semibold opacity-80 group-hover:opacity-100 group-hover:translate-x-0.5 transition-[opacity,transform] duration-150"
+              style={{ color: "var(--accent-ink)" }}
+              aria-hidden="true"
+            >
+              {locale === "en" ? "View →" : "Xem →"}
+            </span>
+          </Link>
+        )}
+
         {post.location?.trim() && !post.placeId && (
           <p className="post-location text-xs m-0" style={{ color: "var(--text-sub)" }}>
             📍 {post.location.trim()}
@@ -1373,12 +1346,13 @@ function PostCardImpl({
             placeId={post.placeId}
             placeName={place?.name || post.location?.trim() || undefined}
             own={own}
+            placeScore={typeof place?.rating === "number" ? place.rating : null}
+            placeReviewCount={place?.reviewCount}
             authenticated={Boolean(social.session || social.self?.id)}
             canRate={canRate}
             placeClosed={placeInteractionClosed}
             locale={locale}
             refreshRevision={social.reviewRatingRevisions?.[post.id] ?? 0}
-            onSummaryChange={setLiveRatingSummary}
             submitRating={social.submitCommunityRating}
           />
         )}
@@ -1390,9 +1364,18 @@ function PostCardImpl({
             <FanpageRepliesList replies={post.fanpageReplies} locale={locale} />
           )}
 
+        <PostEngagement
+          post={post}
+          locale={locale}
+          canComment={canComment}
+          authenticated={isAuthenticated}
+          onOpenComments={openComments}
+          onSubmitComment={(text) => runAction("comment", () => addComment(post.id, text), "interact")}
+        />
+
         {/* Footer Actions */}
         <div
-          className="post-actions-footer mt-auto pt-2.5 border-t flex items-center justify-between sm:justify-start gap-1 sm:gap-2 flex-nowrap"
+          className="post-actions-footer mt-auto pt-2.5 border-t flex items-center justify-between sm:justify-start gap-1 sm:gap-2 flex-wrap"
           style={{ borderColor: "var(--border-subtle)" }}
         >
           <div
@@ -1466,10 +1449,7 @@ function PostCardImpl({
                   {selected?.[1] || <Heart className="action-svg heart-svg shrink-0" size={15} />}
                 </motion.span>
               </AnimatePresence>
-              <span className="btn-text tabular-nums">
-                {t("post.react")}
-                {post.likes > 0 ? ` (${post.likes})` : ""}
-              </span>
+              <span className="btn-text">{t("post.react")}</span>
             </Button>
             <AnimatePresence>
               {canReact && picker && !dismissed && (
@@ -1533,18 +1513,10 @@ function PostCardImpl({
             data-testid="post-comment-trigger"
             aria-expanded={dialogOpen && dialogKind === "comments"}
             aria-label={t("post.comment")}
-            onClick={() => {
-              openDialog("comments");
-              // Reopening restarts paging from page 0; comments already loaded stay in the list (merged by id).
-              updateBranch("root", { loaded: false, error: false, next: 0, last: false });
-              void loadBranch("root");
-            }}
+            onClick={() => openComments()}
           >
             <MessageCircle className="action-svg shrink-0" size={15} />
-            <span className="btn-text tabular-nums">
-              {t("post.comment")}
-              {(post.commentCount ?? post.comments.length) ? ` (${post.commentCount ?? post.comments.length})` : ""}
-            </span>
+            <span className="btn-text">{t("post.comment")}</span>
           </Button>
 
           <Popover

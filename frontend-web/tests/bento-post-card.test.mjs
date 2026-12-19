@@ -137,13 +137,15 @@ test('REVIEW post renders SVG score ring gauge without legacy pastel theme class
   const article = nodes.find(n => n.type === 'article' && n.props?.id === 'postpost-rev-1');
   assert.ok(article, 'article rendered with #post<id>');
   assert.doesNotMatch(String(article.props.className ?? ''), /post-theme-blue|post-theme-yellow/);
-  const ring = nodes.find(n => n.props?.['data-testid'] === 'review-score-ring');
-  assert.ok(ring, 'REVIEW card renders circular SVG review-score-ring');
+  // #274: the header ring is gone; scores live in the labelled review-community-rating section.
+  assert.equal(nodes.find(n => n.props?.['data-testid'] === 'review-score-ring'), undefined);
+  assert.ok(nodes.some(n => n.type === 'review-community-rating'), 'REVIEW card renders the labelled score section');
 });
 
-test('SHARE post omits review-score-ring and renders SHARE Bento variant', () => {
+test('SHARE post has no rating area and renders SHARE Bento variant', () => {
   const { nodes } = renderPostCard({ post: sampleShare });
   assert.equal(nodes.find(n => n.props?.['data-testid'] === 'review-score-ring'), undefined);
+  assert.equal(nodes.some(n => n.type === 'review-community-rating'), false);
   assert.ok(nodes.some(n => n.props?.['data-post-variant'] === 'SHARE'));
 });
 
@@ -376,4 +378,34 @@ test('#269 a failed send keeps the draft and reply target; Retry resends the sam
   nodes = view.render();
   assert.equal(nodes.find(n => n.type === 'ui:Input').props.value, '');
   assert.equal(button(nodes, 'Thử lại'), undefined, 'no Retry once the send succeeded');
+});
+
+test('#274 reading order is author, caption, photo, place, then interactions; no photo falls back to the place', () => {
+  const withPhoto = { ...sampleReview, own: false, authorId: 'user-1', media: [{ url: 'https://cdn.example.test/a.jpg', type: 'image', name: 'a.jpg' }] };
+  const placesById = { 'place-1': { id: 'place-1', name: 'Quán', coverImageUrl: 'https://cdn.example.test/cover.jpg' } };
+  const { nodes } = renderPostCard({ post: withPhoto, placesById });
+  const index = predicate => nodes.findIndex(predicate);
+  const author = index(n => String(n.props?.className ?? '').includes('author-name'));
+  const caption = index(n => n.type === 'ExpandableText');
+  const photo = index(n => String(n.props?.className ?? '').includes('post-photo-row'));
+  const place = index(n => n.props?.['data-testid'] === 'post-place-link');
+  const rating = index(n => n.type === 'review-community-rating');
+  const engagement = index(n => n.type === 'PostEngagement');
+  const actions = index(n => String(n.props?.className ?? '').includes('post-actions-footer'));
+  assert.ok(author >= 0 && author < caption && caption < photo && photo < place && place < rating && rating < engagement && engagement < actions, JSON.stringify({ author, caption, photo, place, rating, engagement, actions }));
+  assert.equal(nodes.some(n => n.type === 'PlacePhotoFallback'), false, 'author photos come first');
+  const noPhoto = renderPostCard({ post: { ...withPhoto, media: [] }, placesById }).nodes;
+  const fallback = noPhoto.find(n => n.type === 'PlacePhotoFallback');
+  assert.equal(fallback.props.coverImageUrl, 'https://cdn.example.test/cover.jpg');
+  const legacy = renderPostCard({ post: { ...withPhoto, media: [], placeId: undefined, postType: undefined } }).nodes;
+  assert.equal(legacy.some(n => n.type === 'PlacePhotoFallback'), false, 'legacy posts without a place get no invented place visual');
+});
+
+test('#274 the card no longer prints counts inside the React/Comment buttons and wraps instead of overflowing', () => {
+  const { nodes } = renderPostCard({ post: { ...sampleReview, likes: 7, commentCount: 9 } });
+  const footer = nodes.find(n => String(n.props?.className ?? '').includes('post-actions-footer'));
+  assert.match(footer.props.className, /flex-wrap/);
+  const texts = nodes.filter(n => n.props?.className === 'btn-text').map(n => JSON.stringify(n.props.children));
+  assert.ok(texts.length >= 3);
+  assert.ok(texts.every(text => !/\d/.test(text)), texts.join('|'));
 });

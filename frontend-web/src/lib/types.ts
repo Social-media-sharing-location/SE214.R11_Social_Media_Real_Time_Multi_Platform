@@ -87,6 +87,7 @@ export type Post = {
   accessMode?: string;
   sharedPostId?: string;
   commentCount?: number;
+  shareCount?: number;
   id: string;
   author: string;
   text: string;
@@ -94,6 +95,7 @@ export type Post = {
   time: string;
   likes: number;
   reaction?: string;
+  reactionSummary?: { counts: Record<string, number>; total: number; reaction?: string };
   comments: PostComment[];
   media?: Attachment[];
   location?: string;
