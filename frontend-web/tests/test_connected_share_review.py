@@ -263,7 +263,7 @@ async def run(browser):
 
     await browser.evaluate("sessionStorage.clear()")
     await browser.send("Page.navigate", {"url": BASE_URL + "/places/place-1"})
-    await poll(browser, "location.pathname === '/places/place-1' && document.body.textContent.includes('Người dùng ẩn danh')", "guest reads the FRIENDS review read-only on the Place page", timeout=30)
+    await poll(browser, "location.pathname === '/places/place-1' && document.body?.textContent.includes('Người dùng ẩn danh')", "guest reads the FRIENDS review read-only on the Place page", timeout=30)
     await check(browser, "!document.querySelector('#placeWritePostBtn')", "guests get no write CTA on the Place page")
     assert not await browser.evaluate("document.body.textContent.includes('Thiên Sơn') && document.querySelector('[href=\"/profile/user-1\"]') !== null"), "anonymous review must not expose the author"
     print("PASS AC3: FRIENDS review is anonymous read-only on /places and absent from Feed/Profile", flush=True)
