@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { test } from 'node:test';
 import { createFixture } from './backend-fixture.mjs';
@@ -735,4 +736,17 @@ test('adapters.toMessage preserves readBy for STOMP read-receipt display (C-12)'
   );
   assert.equal(msg.own, true);
   assert.deepEqual(msg.readBy, ['u1', 'u2']);
+});
+
+test('PR #256 review regression: ReportReason options only use backend enum values and media viewer guards BR-17', () => {
+  const relSource = readFileSync(new URL('../src/components/relationship-actions.tsx', import.meta.url), 'utf8');
+  const placeDetailSource = readFileSync(new URL('../src/components/place-detail.tsx', import.meta.url), 'utf8');
+  const postCardSource = readFileSync(new URL('../src/components/post-card.tsx', import.meta.url), 'utf8');
+  const viewersSource = readFileSync(new URL('../src/components/viewers.tsx', import.meta.url), 'utf8');
+
+  assert.equal(relSource.includes('INAPPROPRIATE_CONTENT'), false, 'relationship-actions must not send unsupported ReportReason enum');
+  assert.equal(placeDetailSource.includes('INAPPROPRIATE_CONTENT'), false, 'place-detail must not send unsupported ReportReason enum');
+  assert.ok(postCardSource.includes('fanpageId ? { pageId: fanpageId }'), 'post-card withPostSource must pass pageId instead of manager person');
+  assert.ok(viewersSource.includes('sourcePageId'), 'viewers must branch on sourcePageId to prevent BR-17 manager profile leak');
+  assert.ok(viewersSource.includes('data-testid="media-source-fanpage"'), 'viewers must link to /pages/{pageId} for Fanpage media');
 });

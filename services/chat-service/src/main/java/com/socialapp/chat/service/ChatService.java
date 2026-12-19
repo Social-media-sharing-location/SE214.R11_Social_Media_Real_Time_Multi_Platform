@@ -13,6 +13,7 @@ import com.socialapp.common.exception.ResourceNotFoundException;
 import com.socialapp.common.exception.ServiceUnavailableException;
 import com.socialapp.common.exception.UnauthorizedException;
 import com.socialapp.common.security.CurrentUserContext;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.domain.Page;
@@ -31,6 +32,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
+@Slf4j
 @Service
 public class ChatService {
 
@@ -250,7 +252,12 @@ public class ChatService {
             ChatReadReceiptEvent receipt = new ChatReadReceiptEvent(conversationId, reader, readAt, newlyReadIds);
             for (String targetId : access.deliveryTargets(conversation)) {
                 if (!targetId.equals(userId)) {
-                    messagingTemplate.convertAndSendToUser(targetId, READ_RECEIPTS_DESTINATION, receipt);
+                    try {
+                        messagingTemplate.convertAndSendToUser(targetId, READ_RECEIPTS_DESTINATION, receipt);
+                    } catch (RuntimeException ex) {
+                        log.warn("Failed to push STOMP read receipt for conversation {} to {}: {}",
+                                conversationId, targetId, ex.getMessage());
+                    }
                 }
             }
         }

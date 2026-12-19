@@ -639,7 +639,7 @@ function PostCardImpl({
       ...media,
       layoutId,
       postId: post.id,
-      ...(person ? { author: person } : {}),
+      ...(fanpageId ? { pageId: fanpageId } : (person ? { author: person } : {})),
     };
   }
 

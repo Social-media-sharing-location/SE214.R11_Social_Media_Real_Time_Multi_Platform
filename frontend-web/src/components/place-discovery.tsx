@@ -11,6 +11,7 @@ import {
   buildGoogleMapsDirectionsUrl,
   businessStatusLabel,
   categoryDisplayName,
+  parsePlaceDetail,
   parsePlacePage,
   priceLevelLabel,
   resolveVisiblePlaceCoverImageUrl,
@@ -412,6 +413,8 @@ export function PlaceDiscovery({
   const [resultState, setResultState] = useState<ResultState | null>(null);
   const [savedOnly, setSavedOnly] = useState(false);
   const [savedPlaces, setSavedPlaces] = useState<PlaceSummary[]>([]);
+  const [hydratedSavedById, setHydratedSavedById] = useState<Record<string, PlaceDetail>>({});
+  const hydratedSavedAttemptedRef = useRef<Set<string>>(new Set());
   const [savingPlaceId, setSavingPlaceId] = useState<string | null>(null);
   const [failedCoverUrls, setFailedCoverUrls] = useState<ReadonlySet<string>>(() => new Set());
   const markCoverFailed = (url: string) => {
@@ -461,6 +464,50 @@ export function PlaceDiscovery({
   const effectiveSavedPlaces = authenticated ? savedPlaces : [];
   const effectiveSavedOnly = authenticated && savedOnly;
   const savedPlaceIds = new Set(effectiveSavedPlaces.map(item => item.placeId));
+  const savedIdsKey = effectiveSavedPlaces.map(item => item.placeId).sort().join(",");
+
+  useEffect(() => {
+    if (!effectiveSavedOnly || !savedIdsKey || resultState?.status !== "ready") return;
+    const attempted = hydratedSavedAttemptedRef.current;
+    const loadedIds = new Set(resultState.data.content.map(item => item.id));
+    const missingIds = savedIdsKey
+      .split(",")
+      .filter(id => id && !loadedIds.has(id) && !attempted.has(id));
+    if (missingIds.length === 0) return;
+    const batch = missingIds.slice(0, 30);
+    batch.forEach(id => attempted.add(id));
+    let active = true;
+    let settled = false;
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    const call =
+      fetcherRef.current ??
+      ((path: string, options?: { signal?: AbortSignal; anonymous?: boolean }) => api.request<unknown>(path, options));
+    void Promise.allSettled(
+      batch.map(async id => {
+        const raw = await call(`/api/places/${encodeURIComponent(id)}`, controller ? { signal: controller.signal } : undefined);
+        return parsePlaceDetail(raw);
+      }),
+    ).then(results => {
+      settled = true;
+      if (!active) return;
+      const additions: Record<string, PlaceDetail> = {};
+      for (const entry of results) {
+        if (entry.status === "fulfilled" && entry.value) {
+          additions[entry.value.id] = entry.value;
+        }
+      }
+      if (Object.keys(additions).length > 0) {
+        setHydratedSavedById(curr => ({ ...curr, ...additions }));
+      }
+    });
+    return () => {
+      active = false;
+      if (!settled) {
+        batch.forEach(id => attempted.delete(id));
+      }
+      controller?.abort();
+    };
+  }, [effectiveSavedOnly, savedIdsKey, resultState]);
 
   function handleToggleSavePlace(place: PlaceDetail) {
     if (!authenticated || savingPlaceId === place.id || typeof setSavedPlace !== "function") return;
@@ -1433,8 +1480,41 @@ export function PlaceDiscovery({
       )}
 
       {readyData && (() => {
+        const matchesActivePlaceFilters = (place: PlaceDetail) => {
+          if (categoryId !== "all" && place.primaryCategoryId !== categoryId && !place.secondaryCategoryIds.includes(categoryId)) {
+            return false;
+          }
+          if (minRating !== null && (typeof place.rating !== "number" || place.rating < minRating)) {
+            return false;
+          }
+          if (selectedPriceLevels.length > 0 && (!place.priceLevel || !selectedPriceLevels.includes(place.priceLevel))) {
+            return false;
+          }
+          if (selectedAreaIds.length > 0 && (!place.area?.id || !selectedAreaIds.includes(place.area.id))) {
+            return false;
+          }
+          if (appliedQuery.trim()) {
+            const needle = appliedQuery.trim().toLowerCase();
+            const hay = `${place.name} ${place.location.address}`.toLowerCase();
+            if (!hay.includes(needle)) return false;
+          }
+          return true;
+        };
         const visiblePlaces = effectiveSavedOnly
-          ? readyData.content.filter(place => savedPlaceIds.has(place.id))
+          ? (() => {
+              const byId = new Map<string, PlaceDetail>();
+              for (const place of readyData.content) {
+                if (savedPlaceIds.has(place.id)) byId.set(place.id, place);
+              }
+              for (const saved of effectiveSavedPlaces) {
+                if (byId.has(saved.placeId)) continue;
+                const hydrated = hydratedSavedById[saved.placeId];
+                if (hydrated && matchesActivePlaceFilters(hydrated)) {
+                  byId.set(hydrated.id, hydrated);
+                }
+              }
+              return [...byId.values()];
+            })()
           : readyData.content;
         if (effectiveSavedOnly && visiblePlaces.length === 0) {
           return (
@@ -1485,7 +1565,7 @@ export function PlaceDiscovery({
         );
       })()}
 
-      {readyData && readyData.totalPages > 1 && (
+      {!effectiveSavedOnly && readyData && readyData.totalPages > 1 && (
         <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
           <Button
             type="button"

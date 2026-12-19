@@ -1519,9 +1519,10 @@ export function PlaceDetail({
                   <option value="SPAM">{isEn ? "Spam" : "Spam / quảng cáo"}</option>
                   <option value="HARASSMENT">{isEn ? "Harassment" : "Quấy rối"}</option>
                   <option value="HATE_SPEECH">{isEn ? "Hate speech" : "Ngôn từ thù ghét"}</option>
+                  <option value="NUDITY">{isEn ? "Nudity" : "Nội dung nhạy cảm"}</option>
+                  <option value="VIOLENCE">{isEn ? "Violence" : "Bạo lực"}</option>
                   <option value="MISINFORMATION">{isEn ? "Misinformation" : "Thông tin sai lệch"}</option>
-                  <option value="INAPPROPRIATE_CONTENT">{isEn ? "Inappropriate content" : "Nội dung không phù hợp"}</option>
-                  <option value="OTHER">{isEn ? "Other" : "Lý do khác"}</option>
+                  <option value="OTHER">{isEn ? "Inappropriate content / Other" : "Nội dung không phù hợp / Lý do khác"}</option>
                 </select>
               </label>
               <label className="flex flex-col gap-1 text-xs font-semibold">

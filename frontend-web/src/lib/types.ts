@@ -51,6 +51,7 @@ export type Attachment = {
   name: string;
   mediaId?: string;
   postId?: string;
+  pageId?: string;
   author?: Person;
 };
 export type PostComment = {

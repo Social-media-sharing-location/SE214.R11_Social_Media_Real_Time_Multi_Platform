@@ -26,9 +26,10 @@ const USER_REPORT_REASONS = [
   { value: "HARASSMENT", vi: "Quấy rối / công kích", en: "Harassment" },
   { value: "SPAM", vi: "Spam / lừa đảo", en: "Spam / scam" },
   { value: "HATE_SPEECH", vi: "Ngôn từ thù ghét", en: "Hate speech" },
+  { value: "NUDITY", vi: "Nội dung nhạy cảm", en: "Nudity" },
+  { value: "VIOLENCE", vi: "Bạo lực", en: "Violence" },
   { value: "MISINFORMATION", vi: "Giả mạo / thông tin sai lệch", en: "Impersonation / misinformation" },
-  { value: "INAPPROPRIATE_CONTENT", vi: "Nội dung không phù hợp", en: "Inappropriate content" },
-  { value: "OTHER", vi: "Lý do khác", en: "Other" },
+  { value: "OTHER", vi: "Nội dung không phù hợp / Lý do khác", en: "Inappropriate content / Other" },
 ] as const;
 
 function safeLocaleOf(social: unknown): Locale {

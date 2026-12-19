@@ -487,4 +487,28 @@ class ChatServiceTest {
                 any(com.socialapp.chat.dto.ChatReadReceiptEvent.class));
         verify(stomp, never()).convertAndSendToUser(eq("alice"), anyString(), any());
     }
+
+    @Test
+    void markRead_whenStompBroadcastThrows_stillSucceedsWithout500() {
+        org.springframework.messaging.simp.SimpMessagingTemplate stomp =
+                org.mockito.Mockito.mock(org.springframework.messaging.simp.SimpMessagingTemplate.class);
+        org.mockito.Mockito.doThrow(new RuntimeException("broker down"))
+                .when(stomp).convertAndSendToUser(anyString(), anyString(), any());
+        ChatService serviceWithStomp = new ChatService(conversationRepository, messageRepository, redisTemplate, access, stomp);
+        Conversation conv = conversation("dm:alice:bob", ConversationType.PRIVATE, List.of("alice", "bob"));
+        Message unread = Message.builder()
+                .id("m-2").conversationId("dm:alice:bob").senderId("bob")
+                .content("hello").sentAt(Instant.now()).build();
+        when(conversationRepository.findById("dm:alice:bob")).thenReturn(Optional.of(conv));
+        when(access.isReadReceiptsEnabled("alice")).thenReturn(true);
+        when(access.deliveryTargets(conv)).thenReturn(List.of("alice", "bob"));
+        when(messageRepository.findByConversationId("dm:alice:bob")).thenReturn(List.of(unread));
+        when(messageRepository.save(any(Message.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        serviceWithStomp.markRead("dm:alice:bob", "alice");
+
+        verify(messageRepository).save(unread);
+        verify(conversationRepository).save(conv);
+        assertThat(unread.getReadBy()).contains("alice");
+    }
 }
