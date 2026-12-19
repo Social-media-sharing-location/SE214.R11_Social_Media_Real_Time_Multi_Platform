@@ -7,6 +7,7 @@ import { normalizePostDto, privacyToApi, toComment, toMessage, toPerson, toPost 
 import { buildProfileUpdatePayload, validateProfileImageFile, type ProfileUpdateInput } from "@/lib/profile-contract";
 import { StompConnection, type StompConnectionState } from "@/lib/realtime";
 import { notificationHref } from "@/lib/notification-link";
+import { regionStatus as loadStatusOf, type LoadRegion, type LoadStates } from "@/lib/load-state";
 import { decodeRoute } from "@/lib/route";
 import { createChatRequestApi } from "@/lib/chat-request-api";
 import type { FanpageDto } from "@/lib/fanpage-contract";
@@ -122,6 +123,23 @@ async function pages<T extends { id: string }>(path: string): Promise<T[]> {
 function useSocialState() {
   const session = useSyncExternalStore(subscribeSession, sessionSnapshot, serverSessionSnapshot);
   const [ready, setReady] = useState(false), [loading, setLoading] = useState(false), [error, setError] = useState("");
+  const [loadStates, setLoadStates] = useState<LoadStates>({});
+  // Records one load outcome per region; a failure keeps `loaded` (and the data) from an earlier success.
+  // Signed-out visitors never load these regions, so they read as "ready" (nothing to wait for).
+  const regionStatus = useCallback((key: string) => session ? loadStatusOf(loadStates, key) : "ready", [loadStates, session]);
+  const markLoad = useCallback((version: number, updates: Record<string, "ok" | "fail" | "retrying">) => {
+    if (version !== api.getVersion()) return;
+    setLoadStates(current => {
+      const next = { ...current };
+      for (const [key, outcome] of Object.entries(updates)) {
+        const before = current[key];
+        next[key] = outcome === "retrying"
+          ? { loaded: before?.loaded ?? false, failed: before?.failed ?? false, retrying: true }
+          : { loaded: outcome === "ok" || !!before?.loaded, failed: outcome === "fail", retrying: false };
+      }
+      return next;
+    });
+  }, []);
   const [people, setPeople] = useState<Person[]>([emptySelf]), [posts, setPosts] = useState<Post[]>([]);
   const [feedIds, setFeedIds] = useState<string[]>([]), [hasMoreFeed, setHasMoreFeed] = useState(false);
   const feedPage = useRef(0), feedPending = useRef(false);
@@ -510,11 +528,15 @@ function useSocialState() {
       } catch (failure) { if (failure instanceof SessionChangedError) throw failure; }
     });
   }, [perform, syncPeople, hydratePosts, setRelation]);
-  const searchPeople = useCallback((text: string) => perform(async () => {
-    if (!text.trim()) return;
-    const result = await api.request<PageDto<ProfileDto>>(`/api/users/search?${query({ q: text.trim(), page: 0, size: 50 })}`);
-    result.content.forEach(profile => profileCache.current.set(profile.id, toPerson(profile))); syncPeople();
-  }), [perform, syncPeople]);
+  // quiet: the caller shows the failure inline, so no toast (otherwise it would be announced twice).
+  const searchPeople = useCallback((text: string, options?: { quiet?: boolean }) => {
+    const search = async () => {
+      if (!text.trim()) return;
+      const result = await api.request<PageDto<ProfileDto>>(`/api/users/search?${query({ q: text.trim(), page: 0, size: 50 })}`);
+      result.content.forEach(profile => profileCache.current.set(profile.id, toPerson(profile))); syncPeople();
+    };
+    return options?.quiet ? search() : perform(search);
+  }, [perform, syncPeople]);
   const isReadingThread = useCallback((threadKey: string) => {
     if (typeof window === "undefined") return false;
     const path = window.location.pathname;
@@ -602,8 +624,17 @@ function useSocialState() {
       };
     }));
   }, [ensureProfiles, ensureFanpageProfile]);
-  const refreshNotifications = useCallback(async () => { await renderNotifications(await pages<NotificationDto>("/api/notifications/me")); }, [renderNotifications]);
-  const loadConversations = useCallback(async () => {
+  const refreshNotifications = useCallback(async () => {
+    const version = api.getVersion();
+    try {
+      await renderNotifications(await pages<NotificationDto>("/api/notifications/me"));
+      markLoad(version, { notifications: "ok" });
+    } catch (failure) {
+      if (!(failure instanceof SessionChangedError)) markLoad(version, { notifications: "fail" });
+      throw failure;
+    }
+  }, [renderNotifications, markLoad]);
+  const loadConversationsBody = useCallback(async () => {
     const selfId = api.getSession()?.accountId || "", data = await api.request<ConversationDto[]>("/api/chat/conversations"), chats = data.filter(item => item.type === "PRIVATE");
     const userIds: string[] = [];
     const fanpageIds = new Set<string>();
@@ -697,6 +728,16 @@ function useSocialState() {
       return next;
     });
   }, [ensureProfiles, ensureFanpageProfile, isReadingThread]);
+  const loadConversations = useCallback(async () => {
+    const version = api.getVersion();
+    try {
+      await loadConversationsBody();
+      markLoad(version, { conversations: "ok" });
+    } catch (failure) {
+      if (!(failure instanceof SessionChangedError)) markLoad(version, { conversations: "fail" });
+      throw failure;
+    }
+  }, [loadConversationsBody, markLoad]);
   const refreshChatRequests = useCallback(async () => {
     if (!api.getSession()) return;
     const [incoming, outgoing] = await Promise.all([
@@ -819,20 +860,29 @@ function useSocialState() {
         const value = <T,>(entry: PromiseSettledResult<T>, fallback: T): T => entry.status === "fulfilled" ? entry.value : fallback;
         const self = toPerson(result[0].value); profileCache.current.set(self.id, self);
         const friendProfiles = value(result[2], []), incoming = value(result[3], []), blockedProfiles = value(result[6], []);
+        const friendsLoaded = result[2].status === "fulfilled", incomingLoaded = result[3].status === "fulfilled", blockedLoaded = result[6].status === "fulfilled";
+        // A failed region keeps what the account already had instead of showing it as empty.
+        markLoad(version, {
+          friends: friendsLoaded ? "ok" : "fail",
+          requests: incomingLoaded ? "ok" : "fail",
+          suggestions: result[4].status === "fulfilled" ? "ok" : "fail",
+        });
         const followingLoaded = result[7].status === "fulfilled";
         const followingProfiles = value(result[7], []);
         const sentLoaded = result[8].status === "fulfilled";
         const outgoingRequests = value(result[8], []);
         // AT-37: a block outranks every other relation, so nothing derived may keep the blocked ids.
-        const blockedSet = new Set(blockedProfiles.map(profile => profile.id));
+        const blockedSet = new Set(blockedLoaded ? blockedProfiles.map(profile => profile.id) : blockedRef.current);
         [...friendProfiles, ...blockedProfiles, ...followingProfiles, ...value(result[4], []).map(item => item.profile)].forEach(profile => profileCache.current.set(profile.id, toPerson(profile)));
         const activeFriends = friendProfiles.filter(profile => !blockedSet.has(profile.id));
         const activeIncoming = incoming.filter(item => !blockedSet.has(item.requesterId));
         const activeFollowing = followingProfiles.filter(profile => profile.id !== self.id && !blockedSet.has(profile.id));
         const activeOutgoing = outgoingRequests.filter(item => !blockedSet.has(item.addresseeId));
-        requestCache.current = new Map(activeIncoming.map(item => [item.requesterId, item]));
-        setFriends(activeFriends.map(profile => profile.id));
-        setRequests(activeIncoming.map(item => item.requesterId));
+        if (incomingLoaded) requestCache.current = new Map(activeIncoming.map(item => [item.requesterId, item]));
+        if (friendsLoaded) setFriends(activeFriends.map(profile => profile.id));
+        else setFriends(current => current.filter(id => !blockedSet.has(id)));
+        if (incomingLoaded) setRequests(activeIncoming.map(item => item.requesterId));
+        else setRequests(current => current.filter(id => !blockedSet.has(id)));
         await ensureProfiles([...activeIncoming.map(item => item.requesterId), ...activeOutgoing.map(item => item.addresseeId)]);
         blockedRef.current = blockedSet;
         setBlocked([...blockedSet]);
@@ -847,7 +897,7 @@ function useSocialState() {
           const next: Record<string, FriendshipRelation> = {};
           for (const [id, relation] of Object.entries(current)) {
             if (blockedSet.has(id)) continue;
-            if ((!sentLoaded && relation.status === "PENDING_SENT") || relation.status === "NONE") next[id] = relation;
+            if ((!sentLoaded && relation.status === "PENDING_SENT") || (!friendsLoaded && relation.status === "FRIENDS") || (!incomingLoaded && relation.status === "PENDING_RECEIVED") || relation.status === "NONE") next[id] = relation;
           }
           for (const id of blockedSet) next[id] = NO_RELATION;
           // A block outranks the friendship it removed, even if a stale list still carries the id.
@@ -856,7 +906,10 @@ function useSocialState() {
           for (const request of activeOutgoing) next[request.addresseeId] = { status: "PENDING_SENT", friendshipId: request.id };
           return next;
         });
-        const feed = value(result[1], []); const hydrated = await hydratePosts(feed, true); setFeedIds(hydrated.map(post => post.id)); feedPage.current = 0; setHasMoreFeed(feed.length === 20);
+        if (result[1].status === "fulfilled") {
+          try { const feed = result[1].value; const hydrated = await hydratePosts(feed, true); setFeedIds(hydrated.map(post => post.id)); feedPage.current = 0; setHasMoreFeed(feed.length === 20); markLoad(version, { feed: "ok" }); }
+          catch (failure) { if (failure instanceof SessionChangedError) throw failure; markLoad(version, { feed: "fail" }); }
+        } else markLoad(version, { feed: "fail" });
         if (result[5].status === "fulfilled") {
           const seq = ++savedLoadSeqRef.current;
           const reconciledSaved = await hydrateSavedIds(result[5].value, version);
@@ -907,13 +960,7 @@ function useSocialState() {
         setFollowing(current => { const kept = current.filter(id => !blockedSet.has(id)); return kept.length === current.length ? current : kept; });
         if (version !== api.getVersion()) throw new SessionChangedError();
         const failures = [...result.slice(1, 7), ...extra].filter(entry => entry.status === "rejected");
-        if (result[1].status === "rejected" && mountedRef.current) {
-          setError(
-            localeRef.current === "en"
-              ? "Could not load the feed right now. Please try again."
-              : "Không thể tải bảng tin lúc này. Vui lòng thử lại.",
-          );
-        }
+        // The feed failure is shown by the feed itself (loadStates.feed), not as a second global error.
         if (failures.length || followFailed) {
           // Schedule at most one short background retry for transient boot blips without hiding feed errors.
           const retryDelaysMs = [2_500];
@@ -940,7 +987,7 @@ function useSocialState() {
       }
       finally { if (version === api.getVersion()) setLoading(false); if (refreshPending.current?.version === version) refreshPending.current = null; }
     })(); refreshPending.current = { version, promise }; return promise;
-  }, [ensureProfiles, hydratePosts, hydrateSavedIds, updateSaved, refreshNotifications, loadConversations, refreshChatRequests]);
+  }, [ensureProfiles, hydratePosts, hydrateSavedIds, updateSaved, refreshNotifications, loadConversations, refreshChatRequests, markLoad]);
   const refreshSocialConnections = useCallback(async () => {
     if (!api.getSession()) return;
     const version = api.getVersion();
@@ -949,6 +996,7 @@ function useSocialState() {
       pages<FriendshipDto>("/api/users/me/friend-requests"),
     ]);
     if (version !== api.getVersion()) return;
+    markLoad(version, { friends: friendsRes.status === "fulfilled" ? "ok" : "fail", requests: reqsRes.status === "fulfilled" ? "ok" : "fail" });
     const blockedSet = blockedRef.current;
     if (friendsRes.status === "fulfilled") {
       const activeFriends = friendsRes.value.filter(profile => !blockedSet.has(profile.id));
@@ -977,7 +1025,7 @@ function useSocialState() {
         return next;
       });
     }
-  }, [ensureProfiles, syncPeople]);
+  }, [ensureProfiles, syncPeople, markLoad]);
   const markFeedSeen = useCallback((postIds: readonly string[]) => {
     if (!api.getSession() || !postIds.length) return;
     let added = false;
@@ -1011,6 +1059,32 @@ function useSocialState() {
       const hydrated = await hydratePosts(data, true); setFeedIds(current => [...new Set([...current, ...hydrated.map(post => post.id)])]); feedPage.current = next; setHasMoreFeed(data.length === 20);
     } finally { feedPending.current = false; }
   }), [perform, hydratePosts]);
+  const retryingRegions = useRef(new Set<string>());
+  // Reloads one region only; filters, keywords and the selected conversation live in the screens and stay untouched.
+  const retryRegion = useCallback(async (region: LoadRegion) => {
+    if (!api.getSession() || retryingRegions.current.has(region)) return;
+    const version = api.getVersion();
+    retryingRegions.current.add(region);
+    markLoad(version, { [region]: "retrying" });
+    try {
+      if (region === "feed") {
+        const feed = await api.request<PostDto[]>("/api/feed/me?page=0&size=20");
+        const hydrated = await hydratePosts(feed, true);
+        if (version !== api.getVersion()) return;
+        setFeedIds(hydrated.map(post => post.id)); feedPage.current = 0; setHasMoreFeed(feed.length === 20);
+        markLoad(version, { feed: "ok" });
+      } else if (region === "notifications") await refreshNotifications();
+      else if (region === "conversations") await loadConversations();
+      else if (region === "suggestions") {
+        const items = await api.request<{ profile: ProfileDto }[]>("/api/users/me/suggestions?limit=20");
+        if (version !== api.getVersion()) return;
+        items.forEach(item => profileCache.current.set(item.profile.id, toPerson(item.profile))); syncPeople();
+        markLoad(version, { suggestions: "ok" });
+      } else await refreshSocialConnections();
+    } catch (failure) {
+      if (!(failure instanceof SessionChangedError)) markLoad(version, { [region]: "fail" });
+    } finally { retryingRegions.current.delete(region); }
+  }, [markLoad, hydratePosts, refreshNotifications, loadConversations, refreshSocialConnections, syncPeople]);
   const uploadMedia = useCallback((file: File, purpose: string) => perform(async (): Promise<Attachment> => {
     const previous = uploadedFiles.current.get(file)?.get(purpose);
     if (previous) return previous;
@@ -1507,7 +1581,7 @@ function useSocialState() {
     void refreshData().catch(() => { /* the blocked list already dropped the row */ });
     writeToast(localeRef.current === "en" ? "User unblocked." : "Đã bỏ chặn người dùng.");
   }), [perform, refreshData, writeToast]);
-  const openConversation = useCallback((targetKey: string) => perform(async () => {
+  const openConversationBody = useCallback(async (targetKey: string) => {
     const selfId = api.getSession()?.accountId || "";
     const fpTarget = parseFanpageConversationId(targetKey);
     if (fpTarget) {
@@ -1608,7 +1682,19 @@ function useSocialState() {
       }
       throw failure;
     }
-  }), [perform, ensureProfiles, ensureFanpageProfile, clearChatLock, refreshChatRequests, writeToast]);
+  }, [ensureProfiles, ensureFanpageProfile, clearChatLock, refreshChatRequests, writeToast]);
+  // The history failure is shown inside that conversation (loadStates["chat:<key>"]), so no toast here.
+  const openConversation = useCallback(async (targetKey: string) => {
+    const version = api.getVersion(), key = `chat:${targetKey}`;
+    markLoad(version, { [key]: "retrying" });
+    try {
+      await openConversationBody(targetKey);
+      markLoad(version, { [key]: "ok" });
+    } catch (failure) {
+      if (!(failure instanceof SessionChangedError)) markLoad(version, { [key]: "fail" });
+      throw failure;
+    }
+  }, [openConversationBody, markLoad]);
   const removeOptimisticMessage = useCallback((targetKey: string, clientMessageId: string, fanpageId?: string, isCustomer = true) => {
     if (fanpageId && !isCustomer) {
       setFanpageConversations(current => {
@@ -2091,7 +2177,7 @@ function useSocialState() {
       knownMessageIds.current.clear();
       uploadedFiles.current = new WeakMap();
       setPeople([emptySelf]); setPosts([]); setFeedIds([]); setConversations({}); setPlacesById({}); setPlaceRevisions({}); setReviewRatingRevisions({});
-      setFriends([]); setRequests([]); setFollowing([]); updateSaved([]); setSavedSynced(false); setNotifications([]); setError(""); setLoading(false);
+      setFriends([]); setRequests([]); setFollowing([]); updateSaved([]); setSavedSynced(false); setNotifications([]); setError(""); setLoading(false); setLoadStates({}); retryingRegions.current.clear();
       setIncomingChatRequests([]); setOutgoingChatRequests([]); setFanpageOutgoingChatRequests({}); setThreadLocks({}); setFanpageProfiles({}); setFanpageConversations({}); setChatConnectionState("disconnected");
       // Review Focus #5: Account A's blocks and relations must never survive into Account B.
       setBlocked([]); setFriendshipStatuses({}); setProfilePostIds({});
@@ -2346,7 +2432,7 @@ function useSocialState() {
       ? "Drafts & preferences stay in this browser; account and social data stay synced automatically."
       : "Bản nháp và tùy chọn được lưu trên trình duyệt; dữ liệu tài khoản được đồng bộ tự động.";
   return useMemo(() => ({
-    session, ready, loading: resolvedLoading, error, refreshData, login, register, logout,
+    session, ready, loading: resolvedLoading, error, loadStates, regionStatus, retryRegion, refreshData, login, register, logout,
     people, self: selfPerson,
     posts: enrichedPosts, feedPosts, placesById, placeRevisions, reviewRatingRevisions, hasMoreFeed, loadMoreFeed, conversations, friends, requests, following, saved, savedSynced, refreshSaved,
     blocked, friendshipStatuses, profilePostIds,
@@ -2362,7 +2448,7 @@ function useSocialState() {
     openConversation, sendMessage, sharePost, readNotifications,
     uploadMedia, trackObjectURL, releaseObjectURL,
   }), [
-    session, ready, resolvedLoading, error, refreshData, login, register, logout,
+    session, ready, resolvedLoading, error, loadStates, regionStatus, retryRegion, refreshData, login, register, logout,
     people, selfPerson,
     enrichedPosts, feedPosts, placesById, placeRevisions, reviewRatingRevisions, hasMoreFeed, loadMoreFeed, conversations, friends, requests, following, saved, savedSynced, refreshSaved,
     blocked, friendshipStatuses, profilePostIds,

@@ -357,7 +357,10 @@ export function AppShell({ children }: { children: ReactNode }) {
     refreshData,
     openComposer,
     composerSignal,
+    retryRegion,
   } = social;
+  const conversationsStatus = social.regionStatus?.("conversations") ?? "ready";
+  const notificationsStatus = social.regionStatus?.("notifications") ?? "ready";
 
   const pathname = usePathname(),
     router = useRouter(),
@@ -1018,7 +1021,16 @@ export function AppShell({ children }: { children: ReactNode }) {
                       })
                     ) : (
                       <div className="top-popover-empty">
-                        {locale === "en" ? "No conversations yet." : "Chưa có cuộc trò chuyện nào."}
+                        {conversationsStatus === "ready"
+                          ? (locale === "en" ? "No conversations yet." : "Chưa có cuộc trò chuyện nào.")
+                          : conversationsStatus === "loading"
+                            ? t("load.loading")
+                            : (
+                              <>
+                                <span role="alert">{t("load.failed.conversations")}</span>{" "}
+                                <button type="button" className="underline" data-testid="popover-conversations-retry" onClick={() => void retryRegion?.("conversations")}>{t("shell.retry")}</button>
+                              </>
+                            )}
                       </div>
                     )}
                   </div>
@@ -1116,7 +1128,16 @@ export function AppShell({ children }: { children: ReactNode }) {
                       })
                     ) : (
                       <div className="top-popover-empty">
-                        {t("notifications.empty")}
+                        {notificationsStatus === "ready"
+                          ? t("notifications.empty")
+                          : notificationsStatus === "loading"
+                            ? t("load.loading")
+                            : (
+                              <>
+                                <span role="alert">{t("load.failed.notifications")}</span>{" "}
+                                <button type="button" className="underline" data-testid="popover-notifications-retry" onClick={() => void retryRegion?.("notifications")}>{t("shell.retry")}</button>
+                              </>
+                            )}
                       </div>
                     )}
                   </div>
