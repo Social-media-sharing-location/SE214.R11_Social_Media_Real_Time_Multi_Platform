@@ -48,6 +48,7 @@ function relationshipHarness({ friendshipStatuses = {}, friends = [], following 
       : name === 'react/jsx-runtime' ? { jsx, jsxs: jsx, Fragment: 'fragment' }
       : name.includes('social-relationship-contract') ? contract
       : name.includes('lib/i18n') ? i18n
+      : name.includes('api-client') ? { SessionChangedError: class SessionChangedError extends Error {} }
       : name.includes('social-provider') ? { useSocial: () => social }
       : name.includes('ui/button') ? { Button: 'button' }
       : name.includes('ui/dialog') ? { Dialog: 'dialog', DialogContent: 'dialog-content', DialogHeader: 'dialog-header', DialogTitle: 'dialog-title', DialogDescription: 'dialog-description' }
@@ -68,7 +69,7 @@ function relationshipHarness({ friendshipStatuses = {}, friends = [], following 
   };
   const person = { id: 'user-2', name: 'Bạn Kiểm Thử', avatar: 'share_avatar_circle.png', bio: '', location: '' };
   const h = {
-    calls, refreshes,
+    calls, refreshes, exports,
     render() {
       cursor = 0;
       nodes = flatten(exports.RelationshipActions({ person }));
@@ -233,4 +234,25 @@ test('B-02: closing Unfriend confirmation preserves Unfriend title instead of fl
   const titleNode = h.nodes.find(node => node.type === 'dialog-title');
   assert.match(h.text(titleNode), /Hủy kết bạn/, 'closing Unfriend must not flash Block title');
   assert.doesNotMatch(h.text(titleNode), /Chặn người dùng/);
+});
+
+test('SE214-273: list unfriend dialog names the person, locks double click, keeps the friend on failure and allows retry', async () => {
+  const h = relationshipHarness({ fail: { action: 'removeFriend', status: 500 } });
+  const person = { id: 'user-2', name: 'Bạn Kiểm Thử' };
+  let closed = 0;
+  const render = () => { h.render(); return h.exports.UnfriendConfirmDialog({ person, open: true, trigger: null, onClose: () => { closed++; } }); };
+  const nodes = tree => { const out = []; const walk = n => Array.isArray(n) ? n.forEach(walk) : n && typeof n === 'object' && (out.push(n), walk(n.props?.children)); walk(tree); return out; };
+  const confirm = tree => nodes(tree).find(n => n.props?.['data-action'] === 'confirm-unfriend');
+  let tree = render();
+  assert.match(JSON.stringify(nodes(tree).find(n => n.type === 'dialog-title').props.children), /Bạn Kiểm Thử/);
+  const button = confirm(tree);
+  button.props.onClick(); button.props.onClick();
+  for (let i = 0; i < 12; i++) await Promise.resolve();
+  assert.equal(h.calls.length, 1, 'a synchronous double click sends one request');
+  tree = render();
+  assert.equal(closed, 0, 'failure keeps the dialog open');
+  assert.equal(nodes(tree).filter(n => n.props?.role === 'alert').length, 1, 'one error is shown');
+  confirm(tree).props.onClick();
+  for (let i = 0; i < 12; i++) await Promise.resolve();
+  assert.equal(h.calls.length, 2, 'retry is allowed after a failure');
 });

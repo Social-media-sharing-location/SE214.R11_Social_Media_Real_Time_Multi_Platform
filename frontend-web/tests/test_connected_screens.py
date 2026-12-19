@@ -9,7 +9,7 @@ import os
 import urllib.request
 from pathlib import Path
 
-from test_next import BASE_URL, check, click, input_text, poll, submit
+from test_next import BASE_URL, check, click, escape, input_text, poll, submit, viewport
 from connected_ui_helpers import set_theme, switch_locale
 
 FIXTURE_URL = os.environ.get("FIXTURE_URL", "http://127.0.0.1:3399").rstrip("/")
@@ -41,6 +41,48 @@ async def navigate(browser, route, selector):
     previous_document = await browser.evaluate("performance.timeOrigin")
     await browser.send("Page.navigate", {"url": BASE_URL + route})
     await poll(browser, f"performance.timeOrigin !== {json.dumps(previous_document)} && location.pathname === {json.dumps(route)} && document.querySelector({json.dumps(selector)}) !== null", "open " + route, timeout=30)
+
+
+LONG_NAME = "Nguyễn Thị Hoàng Kim Phương Thảo Nguyên Anh Thư Trần Lê Phạm Đặng Võ"
+LONG_ADDR = "Số 1234/56/78 Đường Nguyễn Văn Linh Nhị Thiên Đường Phường Tân Phong Quận 7 Thành phố Hồ Chí Minh Việt Nam"
+
+
+async def friends_layout(browser, route):
+    """SE214-273: long name and address in a friends tab at 1440 / 390 / 320 px."""
+    await navigate(browser, route, ".bento-core")
+    await poll(browser, "document.querySelector('.friend-row') || document.querySelector('.empty-state')", "friends tab settles")
+    if not await browser.evaluate("Boolean(document.querySelector('.friend-row'))"):
+        print(f"  SKIP {route}: fixture has no rows", flush=True)
+        return
+    await browser.evaluate(f"""(() => {{
+        for (const row of document.querySelectorAll('.friend-row')) {{
+            row.querySelector('.row-copy .text-link').textContent = {json.dumps(LONG_NAME)};
+            row.querySelector('.row-copy p').textContent = {json.dumps(LONG_ADDR)};
+        }}
+    }})()""")
+    for width in (1440, 390, 320):
+        await viewport(browser, width, 900)
+        ok = await browser.evaluate("""(() => {
+            const doc = document.documentElement;
+            if (doc.scrollWidth > window.innerWidth) return 'overflow';
+            for (const row of document.querySelectorAll('.friend-row')) {
+                const copy = row.querySelector('.row-copy').getBoundingClientRect();
+                const name = row.querySelector('.row-copy .text-link');
+                const lines = name.getBoundingClientRect().height / parseFloat(getComputedStyle(name).lineHeight || 20);
+                if (lines > 2.6 || copy.width < 120) return 'copy squeezed ' + copy.width + ' lines ' + lines;
+                const boxes = [...row.querySelectorAll('.row-actions :is(button, a)')].map(e => e.getBoundingClientRect());
+                if (boxes.some(b => b.height < 43.5)) return 'small target';
+                for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < boxes.length; j++) {
+                    const a = boxes[i], b = boxes[j];
+                    if (a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5) return 'buttons overlap';
+                }
+                if (boxes.some(b => b.right > window.innerWidth + 0.5)) return 'button off screen';
+            }
+            return 'ok';
+        })()""")
+        assert ok == "ok", f"{route} @ {width}: {ok}"
+        print(f"  PASS friends rows {route} @ {width}", flush=True)
+    await viewport(browser, 1440, 900)
 
 
 async def run(browser):
@@ -153,6 +195,8 @@ async def run(browser):
     await check(browser, "location.pathname === '/post/post-1' && document.querySelector('#postpost-1 [data-post-text]')?.textContent.trim() === 'Bài viết từ backend'", "shared message opens loaded post detail", timeout=30)
 
     await navigate(browser, "/friends/requests", '[data-action="accept"][data-value="user-3"]')
+    await friends_layout(browser, "/friends/requests")
+    await navigate(browser, "/friends/requests", '[data-action="accept"][data-value="user-3"]')
     await click(browser, '[data-action="accept"][data-value="user-3"]')
     await server_check(lambda state: any(r["path"] == "/api/users/friend-requests/friendship-1/accept" and r["method"] == "PUT" and 200 <= r["status"] < 300 for r in state["requests"]), "accept request uses server friendship ID")
 
@@ -196,5 +240,35 @@ async def run(browser):
     await poll(browser, 'document.querySelector(".place-target-dialog button[data-place-id]") !== null', "place picker lists matching places")
     await click(browser, ".place-target-dialog button[data-place-id]")
     await poll(browser, 'document.querySelector(".place-target-dialog") === null && document.querySelector(\'[data-testid="composer-modal"] .preview-open-btn\') !== null', "selected place attaches back into composer modal")
-
-
+    # SE214-273: unfriend from /friends asks first, sends one DELETE, and a failure is retryable.
+    await friends_layout(browser, "/friends")
+    def deletes(state):
+        return [r for r in state["requests"] if r["path"] == "/api/users/friends/user-2" and r["method"] == "DELETE"]
+    ROW = '[data-action="unfriend"][data-value="user-2"]'
+    DLG = '[data-testid="friends-unfriend-dialog"]'
+    await navigate(browser, "/friends", ROW)
+    await click(browser, ROW)
+    await poll(browser, f'document.querySelector({json.dumps(DLG)})?.textContent.includes("Bạn Kiểm Thử")', "unfriend confirmation names the person")
+    await click(browser, DLG + ' button.secondary-btn')
+    await poll(browser, f'!document.querySelector({json.dumps(DLG)}) && document.activeElement === document.querySelector({json.dumps(ROW)})', "cancel closes and returns focus to the row button")
+    await click(browser, ROW)
+    await poll(browser, f'document.querySelector({json.dumps(DLG)})', "confirmation reopens")
+    await escape(browser)
+    await poll(browser, f'!document.querySelector({json.dumps(DLG)})', "Esc closes the confirmation")
+    await check(browser, "true", "cancel and Esc send no DELETE")
+    assert not deletes(control("/__test/state")), "no DELETE after cancel/Esc"
+    # Failure keeps the friend, shows one error, and retry succeeds.
+    control("/__test/fail-next", {"path": "/api/users/friends/user-2", "method": "DELETE", "message": "Lỗi thử nghiệm"})
+    await click(browser, ROW)
+    await click(browser, DLG + ' [data-action="confirm-unfriend"]')
+    await poll(browser, f'document.querySelectorAll({json.dumps(DLG)} + " [role=alert]").length === 1', "failed unfriend shows one error in the dialog")
+    await check(browser, f'document.querySelector({json.dumps(ROW)}) !== null && document.querySelector({json.dumps(DLG)}) !== null', "failed unfriend keeps the friend and the dialog")
+    # Fast double click on confirm: one DELETE only.
+    await browser.evaluate(f'(() => {{ const b = document.querySelector({json.dumps(DLG + " [data-action=confirm-unfriend]")}); b.click(); b.click(); }})()')
+    await poll(browser, f'document.querySelector({json.dumps(ROW)}) === null && !document.querySelector({json.dumps(DLG)})', "retry succeeds, friend leaves the list")
+    state = await server_check(lambda st: len(deletes(st)) >= 2, "failed attempt and retry both reached the Backend")
+    assert len(deletes(state)) == 2, "double click sent exactly one DELETE for the retry"
+    await navigate(browser, "/profile/user-2", '[data-action="friend-request"]')
+    await check(browser, 'document.querySelector(\'[data-action="unfriend"]\') === null', "profile shows the new relationship")
+    for route in ("/friends/suggestions", "/friends/following", "/friends/blocked"):
+        await friends_layout(browser, route)
