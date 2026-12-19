@@ -2475,3 +2475,104 @@ test('#270: retrying conversations reconciles an empty server list while preserv
   await tick();
   assert.equal(h.render().conversations.friend.unread, 0, 'confirmed POST /read clears unread');
 });
+
+test('#270: stale conversation list response cannot wipe or fail a newer retry result', async () => {
+  const h = harness({ pathname: '/messages' });
+  let releaseFirst;
+  let callIndex = 0;
+  h.setRequest((path, options, previous) => {
+    if (path === '/api/chat/conversations' && !options?.method) {
+      callIndex += 1;
+      if (callIndex === 1) {
+        return new Promise(resolve => { releaseFirst = resolve; });
+      }
+      return [{ id: 'chat', type: 'PRIVATE', participantIds: ['self', 'friend'], lastMessagePreview: 'Recovered' }];
+    }
+    return previous(path, options);
+  });
+
+  const staleLoad = h.render().__test.loadConversations();
+  await tick();
+  await h.render().retryRegion('conversations');
+  await tick();
+  assert.ok(h.render().conversations.friend, 'newer retry populated the conversation');
+  assert.equal(h.render().regionStatus('conversations'), 'ready');
+
+  // Stale request A resolves late with [] -> must be ignored
+  releaseFirst([]);
+  await staleLoad;
+  await tick();
+  assert.ok(h.render().conversations.friend, 'stale empty response must not wipe newer recovered conversation');
+  assert.equal(h.render().regionStatus('conversations'), 'ready');
+});
+
+test('#270: background history GET recovery (500 -> 200) clears background chat error while keeping openConversation errors separate', async () => {
+  const h = harness({ pathname: '/messages/friend' });
+  let failHistory = true;
+  h.setRequest((path, options, previous) => {
+    if (path === '/api/chat/conversations' && !options?.method) {
+      return [{ id: 'chat', type: 'PRIVATE', participantIds: ['self', 'friend'], lastMessagePreview: 'Hi' }];
+    }
+    if (path.includes('/conversations/chat/messages')) {
+      if (failHistory) throw new ApiError('history down', 500);
+      return { content: [message('m-1', { senderId: 'friend', content: 'Recovered msg' })], last: true };
+    }
+    if (path.endsWith('/read')) return null;
+    return previous(path, options);
+  });
+
+  await h.render().__test.loadConversations();
+  await tick();
+  assert.equal(h.render().regionStatus('conversations'), 'ready');
+  assert.equal(h.render().regionStatus('chat:friend'), 'error');
+
+  failHistory = false;
+  await h.render().__test.loadConversations();
+  await tick();
+  assert.equal(h.render().regionStatus('conversations'), 'ready');
+  assert.equal(h.render().regionStatus('chat:friend'), 'ready', 'background GET 200 clears prior background GET 500 error');
+  assert.equal(h.render().conversations.friend.messages.length, 1);
+  assert.equal(h.render().conversations.friend.messages[0].text, 'Recovered msg');
+});
+
+test('#270: loadFanpageInbox isolates single-thread history 500 without failing the whole Fanpage list', async () => {
+  const h = harness({ pathname: '/messages?fanpage=fp-1' });
+  const convOk = 'dm-page:fp-1:cust-1';
+  const convBad = 'dm-page:fp-1:cust-2';
+  let failBadHistory = true;
+  h.setRequest((path, options, previous) => {
+    if (path === '/api/chat/requests?box=outgoing&fanpageId=fp-1') return [];
+    if (path === '/api/chat/conversations?fanpageId=fp-1') {
+      return [
+        { id: convOk, type: 'PRIVATE', fanpageId: 'fp-1', participantIds: ['fp-1', 'cust-1'], lastMessagePreview: 'OK preview' },
+        { id: convBad, type: 'PRIVATE', fanpageId: 'fp-1', participantIds: ['fp-1', 'cust-2'], lastMessagePreview: 'Bad preview' },
+      ];
+    }
+    if (path.includes(encodeURIComponent(convOk)) && path.includes('/messages')) {
+      return { content: [message('m-ok', { conversationId: convOk, senderId: 'cust-1', content: 'Hello from cust 1' })], last: true };
+    }
+    if (path.includes(encodeURIComponent(convBad)) && path.includes('/messages')) {
+      if (failBadHistory) throw new ApiError('thread history down', 500);
+      return { content: [message('m-bad', { conversationId: convBad, senderId: 'cust-2', content: 'Recovered from cust 2' })], last: true };
+    }
+    if (path.endsWith('/read')) return null;
+    return previous(path, options);
+  });
+
+  await h.render().loadFanpageInbox('fp-1');
+  await tick();
+  const state = h.render();
+  assert.equal(state.regionStatus('fanpage-inbox:fp-1'), 'ready', 'Fanpage list stays ready when only one thread history fails');
+  assert.equal(state.regionStatus(`chat:${convBad}`), 'error', 'failed thread is marked errored independently');
+  assert.equal(state.regionStatus(`chat:${convOk}`), 'ready', 'healthy thread is unaffected');
+  assert.equal(state.fanpageConversations['fp-1'][convOk].messages.length, 1);
+  assert.ok(state.fanpageConversations['fp-1'][convBad], 'failed thread metadata is preserved in the list');
+
+  failBadHistory = false;
+  await h.render().loadFanpageInbox('fp-1');
+  await tick();
+  const recovered = h.render();
+  assert.equal(recovered.regionStatus('fanpage-inbox:fp-1'), 'ready');
+  assert.equal(recovered.regionStatus(`chat:${convBad}`), 'ready', 'recovered thread clears its error');
+  assert.equal(recovered.fanpageConversations['fp-1'][convBad].messages.length, 1);
+});
