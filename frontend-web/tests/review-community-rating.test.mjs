@@ -747,6 +747,103 @@ test('#275: dialog becomes inert when permission or review changes', async () =>
   assert.equal(h.dialogOpen(), false);
 });
 
+test('#275: delayed rating-summary blocks confirm until previous score is known so re-picking saved 4/5 sends zero PUT', async () => {
+  const submitted = [];
+  let resolveSummary;
+  const h = ratingHarness({
+    request: path => {
+      if (path === '/api/reviews/rev-1/rating-summary') {
+        return new Promise(resolve => {
+          resolveSummary = () => resolve(rateableSummary);
+        });
+      }
+      return null;
+    },
+  });
+  const props = {
+    ...baseProps,
+    submitRating: async (...args) => {
+      submitted.push(args);
+      return { ...rateableSummary, myScore: args[1] };
+    },
+  };
+  h.render(props);
+  // Click star 4 while GET /rating-summary is still in flight
+  await h.clickStar(4);
+  assert.equal(h.dialogOpen(), true);
+  assert.ok(h.byTestId('rating-confirm-loading'), 'shows loading status while checking saved rating');
+  assert.equal(h.byTestId('rating-confirm-submit').props.disabled, true, 'Confirm stays disabled until GET settles');
+  await h.confirm();
+  assert.equal(submitted.length, 0, 'forced Confirm while GET pending must send zero PUT');
+  assert.equal(h.dialogOpen(), true, 'dialog stays open while waiting for GET');
+
+  // Now GET settles with saved myScore: 4
+  resolveSummary();
+  await h.renderAndFlush(props);
+  assert.equal(h.byTestId('rating-confirm-loading'), undefined);
+  assert.equal(h.byTestId('rating-confirm-submit').props.disabled, false);
+  assert.match(textOfNode(h.byTestId('rating-confirm-previous')), /4\/5/);
+  assert.match(h.allText(), /không có gì thay đổi|nothing will change/i);
+
+  // Confirming saved score 4 closes dialog without sending PUT
+  await h.confirm();
+  assert.equal(h.dialogOpen(), false);
+  assert.equal(submitted.length, 0, 'confirming saved 4/5 after delayed GET must send zero PUT');
+
+  // Changing to 5 and confirming sends exactly 1 PUT
+  await h.clickStar(5);
+  await h.confirm();
+  assert.equal(submitted.length, 1);
+  assert.equal(submitted[0][1], 5);
+});
+
+test('#275: failed rating-summary (500) blocks confirm, offers retry in dialog, and recovers saved score', async () => {
+  const submitted = [];
+  let getCount = 0;
+  const h = ratingHarness({
+    request: async path => {
+      if (path === '/api/reviews/rev-1/rating-summary') {
+        getCount++;
+        if (getCount === 1) throw new ApiError('upstream down', 500);
+        return rateableSummary;
+      }
+      return null;
+    },
+  });
+  const props = {
+    ...baseProps,
+    submitRating: async (...args) => {
+      submitted.push(args);
+      return { ...rateableSummary, myScore: args[1] };
+    },
+  };
+  await h.renderAndFlush(props);
+  assert.equal(getCount, 1);
+  assert.equal(h.alerts().length, 0, 'closed dialog does not spam feed alerts');
+
+  // Open dialog after GET failed: error + Retry visible, Confirm disabled
+  await h.clickStar(4);
+  assert.equal(h.dialogOpen(), true);
+  assert.ok(h.byTestId('rating-confirm-summary-error'), 'shows summary load error in dialog');
+  assert.equal(h.alerts().length, 1);
+  assert.equal(h.byTestId('rating-confirm-submit').props.disabled, true);
+  await h.confirm();
+  assert.equal(submitted.length, 0, 'Confirm blocked while summary load failed');
+
+  // Retry GET inside dialog
+  h.byTestId('rating-confirm-retry-summary').props.onClick();
+  await h.renderAndFlush(props);
+  assert.equal(getCount, 2, 'Retry triggers a fresh GET rating-summary');
+  assert.equal(h.byTestId('rating-confirm-summary-error'), undefined);
+  assert.equal(h.byTestId('rating-confirm-submit').props.disabled, false);
+  assert.match(textOfNode(h.byTestId('rating-confirm-previous')), /4\/5/);
+
+  // Confirming saved score 4 still sends zero PUT
+  await h.confirm();
+  assert.equal(h.dialogOpen(), false);
+  assert.equal(submitted.length, 0);
+});
+
 function textOfNode(node) {
   const parts = [];
   const walk = value => {
