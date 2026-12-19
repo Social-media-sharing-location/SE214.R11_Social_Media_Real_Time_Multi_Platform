@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { AlertTriangle, BadgeCheck, Bookmark, Building2, ExternalLink, Lock, MapPin, Star } from "lucide-react";
+import { AlertTriangle, BadgeCheck, Bookmark, Building2, ExternalLink, Flag, Lock, MapPin, Star } from "lucide-react";
 import { api, ApiError, SessionChangedError } from "@/lib/api-client";
 import { useSocial } from "@/components/social-provider";
 import { PlaceMap } from "@/components/place-map";
@@ -18,6 +18,13 @@ import {
 import { PlaceOfficialFanpageSection } from "@/components/place-official-fanpage";
 import { PlaceOfficialPromotionsSection } from "@/components/place-official-promotions";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { PlaceDetailSkeleton, PostCardSkeleton, Skeleton } from "@/components/ui/skeleton";
 import { DEFAULT_LOCALE, resolveLocaleTools, translate, type CopyKey, type Locale } from "@/lib/i18n";
 import { sanitizeUiError } from "@/lib/ui-error";
@@ -130,6 +137,7 @@ function renderPlacePostCard(
     failedImageUrls?: ReadonlySet<string>;
     onImageError?: (url: string) => void;
     onToggleSave?: (postId: string) => void;
+    onReportPost?: (postId: string) => void;
     submitRating?: (
       reviewId: string,
       score: number,
@@ -154,6 +162,7 @@ function renderPlacePostCard(
     failedImageUrls,
     onImageError,
     onToggleSave,
+    onReportPost,
     submitRating,
     onRated,
     onReplyCreated,
@@ -347,7 +356,8 @@ function renderPlacePostCard(
             post.author.id !== currentAccountId
           );
           const showSaveButton = !isFanpageMode && Boolean(onToggleSave);
-          if (!showPostLink && !showSaveButton) return null;
+          const showReportButton = !isFanpageMode && Boolean(onReportPost) && post.author.id !== currentAccountId;
+          if (!showPostLink && !showSaveButton && !showReportButton) return null;
           return (
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
               {showPostLink ? (
@@ -360,6 +370,22 @@ function renderPlacePostCard(
                 </Link>
               ) : (
                 <span />
+              )}
+              <div className="flex flex-wrap items-center gap-1.5">
+              {showReportButton && onReportPost && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  data-testid="place-post-report-btn"
+                  data-post-id={post.postId}
+                  onClick={() => onReportPost(post.postId)}
+                  className="h-7 rounded-full px-2.5 gap-1.5 text-xs font-semibold"
+                  style={{ color: "var(--text-sub)" }}
+                >
+                  <Flag size={13} aria-hidden="true" />
+                  <span>{isEn ? "Report" : "Báo cáo"}</span>
+                </Button>
               )}
               {showSaveButton && onToggleSave && (() => {
                 const isSaved = savedIds.includes(post.postId);
@@ -399,6 +425,7 @@ function renderPlacePostCard(
                   </Button>
                 );
               })()}
+              </div>
             </div>
           );
         })()}
@@ -446,6 +473,11 @@ export function PlaceDetail({
   const [ratingReload, setRatingReload] = useState(0);
   const [postsReload, setPostsReload] = useState(0);
   const [savingPostId, setSavingPostId] = useState<string | null>(null);
+  const [reportingPostId, setReportingPostId] = useState<string | null>(null);
+  const [reportReason, setReportReason] = useState("SPAM");
+  const [reportDetails, setReportDetails] = useState("");
+  const [reportError, setReportError] = useState("");
+  const [reportSubmitting, setReportSubmitting] = useState(false);
   const [failedImageUrls, setFailedImageUrls] = useState<ReadonlySet<string>>(() => new Set());
   const markImageFailed = (url: string) => {
     setFailedImageUrls(prev => {
@@ -1395,6 +1427,15 @@ export function PlaceDetail({
                           });
                       }
                     : undefined,
+                onReportPost:
+                  authenticated && !isFanpageMode && typeof social.reportPost === "function"
+                    ? (postId: string) => {
+                        setReportingPostId(postId);
+                        setReportReason("SPAM");
+                        setReportDetails("");
+                        setReportError("");
+                      }
+                    : undefined,
                 submitRating: social.submitCommunityRating,
                 onRated: () => setRatingReload(c => c + 1),
                 onReplyCreated: (reviewId: string, reply: FanpageReviewReply) => {
@@ -1445,6 +1486,109 @@ export function PlaceDetail({
           );
         })()}
       </section>
+
+      {reportingPostId && typeof social.reportPost === "function" && (
+        <Dialog
+          open={Boolean(reportingPostId)}
+          onOpenChange={(open) => {
+            if (!open && !reportSubmitting) {
+              setReportingPostId(null);
+              setReportError("");
+            }
+          }}
+        >
+          <DialogContent className="platform-dialog" data-testid="place-post-report-dialog">
+            <DialogHeader className="dialog-heading">
+              <DialogTitle>{isEn ? "Report post" : "Báo cáo bài viết"}</DialogTitle>
+            </DialogHeader>
+            <DialogDescription>
+              {isEn
+                ? "Select a reason so moderators can review this post."
+                : "Chọn lý do để quản trị viên kiểm tra bài viết này."}
+            </DialogDescription>
+            <div className="flex flex-col gap-3">
+              <label className="flex flex-col gap-1 text-xs font-semibold">
+                <span>{isEn ? "Reason" : "Lý do"}</span>
+                <select
+                  value={reportReason}
+                  data-testid="place-post-report-reason"
+                  disabled={reportSubmitting}
+                  onChange={(event) => setReportReason(event.target.value)}
+                  className="rounded-lg border px-2.5 py-2 text-xs bg-[var(--surface-solid)] text-foreground border-[var(--border-strong)]"
+                >
+                  <option value="SPAM">{isEn ? "Spam" : "Spam / quảng cáo"}</option>
+                  <option value="HARASSMENT">{isEn ? "Harassment" : "Quấy rối"}</option>
+                  <option value="HATE_SPEECH">{isEn ? "Hate speech" : "Ngôn từ thù ghét"}</option>
+                  <option value="NUDITY">{isEn ? "Nudity" : "Nội dung nhạy cảm"}</option>
+                  <option value="VIOLENCE">{isEn ? "Violence" : "Bạo lực"}</option>
+                  <option value="MISINFORMATION">{isEn ? "Misinformation" : "Thông tin sai lệch"}</option>
+                  <option value="OTHER">{isEn ? "Inappropriate content / Other" : "Nội dung không phù hợp / Lý do khác"}</option>
+                </select>
+              </label>
+              <label className="flex flex-col gap-1 text-xs font-semibold">
+                <span>{isEn ? "Details (optional)" : "Mô tả thêm (tùy chọn)"}</span>
+                <textarea
+                  rows={3}
+                  maxLength={500}
+                  value={reportDetails}
+                  data-testid="place-post-report-details"
+                  disabled={reportSubmitting}
+                  placeholder={isEn ? "Add helpful context..." : "Thêm chi tiết để hỗ trợ kiểm duyệt..."}
+                  onChange={(event) => setReportDetails(event.target.value)}
+                  className="rounded-lg border px-2.5 py-2 text-xs bg-[var(--surface-solid)] text-foreground border-[var(--border-strong)]"
+                />
+              </label>
+            </div>
+            {reportError && (
+              <p role="alert" className="m-0 text-xs font-medium" style={{ color: "var(--danger)" }}>
+                {reportError}
+              </p>
+            )}
+            <div className="dialog-actions">
+              <Button
+                type="button"
+                className="secondary-btn h-auto"
+                disabled={reportSubmitting}
+                onClick={() => {
+                  setReportingPostId(null);
+                  setReportError("");
+                }}
+              >
+                {isEn ? "Cancel" : "Hủy"}
+              </Button>
+              <Button
+                type="button"
+                className="danger-btn h-auto"
+                data-testid="place-post-report-submit"
+                disabled={reportSubmitting}
+                onClick={() => {
+                  if (!reportingPostId || reportSubmitting) return;
+                  setReportSubmitting(true);
+                  setReportError("");
+                  void Promise.resolve(social.reportPost(reportingPostId, reportReason, reportDetails.trim()))
+                    .then(() => {
+                      setReportingPostId(null);
+                      setReportDetails("");
+                      social.setToast?.(isEn ? "Report submitted. Thank you." : "Đã gửi báo cáo. Cảm ơn bạn.");
+                    })
+                    .catch(cause => {
+                      setReportError(
+                        sanitizeUiError(
+                          cause,
+                          isEn ? "Could not send report. Please try again." : "Không gửi được báo cáo. Vui lòng thử lại.",
+                          locale,
+                        ),
+                      );
+                    })
+                    .finally(() => setReportSubmitting(false));
+                }}
+              >
+                {reportSubmitting ? (isEn ? "Sending…" : "Đang gửi…") : (isEn ? "Submit report" : "Gửi báo cáo")}
+              </Button>
+            </div>
+          </DialogContent>
+        </Dialog>
+      )}
     </div>
   );
 }

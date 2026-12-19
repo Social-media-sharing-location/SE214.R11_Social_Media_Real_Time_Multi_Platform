@@ -58,7 +58,7 @@ function harness(options = {}) {
     disconnect() {}
   }
   const source = readFileSync(new URL('../src/components/social-provider.tsx', import.meta.url), 'utf8')
-    .replace('    session, ready, loading:', '    __test: { receiveMessage, receiveChatError, receiveChatRequest, refreshChatRequests, loadConversations, renderNotifications, refreshNotifications, setReady, chatSocket }, session, ready, loading:')
+    .replace('    session, ready, loading:', '    __test: { receiveMessage, receiveChatError, receiveChatRequest, receiveReadReceipt, refreshChatRequests, refreshData, loadConversations, renderNotifications, refreshNotifications, setReady, chatSocket }, session, ready, loading:')
     + '\nexport { useSocialState };';
   const exports = {};
   runInNewContext(ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText, {
@@ -222,7 +222,13 @@ test('Important #4: openComposerForPlace resets attributes across categories and
 const emptyPage = { content: [], page: 0, size: 50, totalElements: 0, totalPages: 0, last: true };
 /** Collection endpoints the provider always loads alongside the feed. */
 const collectionStub = path => {
-  if (path.startsWith('/api/users/me/friends') || path.startsWith('/api/users/me/friend-requests') || path.startsWith('/api/saved/mine')) return emptyPage;
+  if (
+    path.startsWith('/api/users/me/friends') ||
+    path.startsWith('/api/users/me/following') ||
+    path.startsWith('/api/users/me/blocked') ||
+    path.startsWith('/api/users/me/friend-requests') ||
+    path.startsWith('/api/saved/mine')
+  ) return emptyPage;
   if (path.startsWith('/api/users/me/suggestions')) return [];
   if (path.startsWith('/api/users/me')) return { id: 'self', fullName: 'Self' };
   return undefined;
@@ -1522,7 +1528,7 @@ test('SE214-45: chatSocket subscribes to all 3 user queues and /user/queue/error
   const subs = h.sockets[0].options.subscriptions;
   assert.deepEqual(
     Array.from(subs, s => s.destination),
-    ['/user/queue/messages', '/user/queue/errors', '/user/queue/chat-requests'],
+    ['/user/queue/messages', '/user/queue/errors', '/user/queue/chat-requests', '/user/queue/read-receipts'],
   );
 
   const sentFrames = [];
@@ -2030,4 +2036,57 @@ test('PR #248 Suggestion #9: toggleSave rollback uses functional updater and pre
   await tick();
   assert.equal(h.render().saved.includes('post-a'), false, 'failed post-a save rolled back');
   assert.equal(h.render().saved.includes('post-b'), true, 'concurrent post-b save preserved on post-a rollback');
+});
+
+test('C-12 / C-13 / C-15: receiveReadReceipt ignores id-less messages, updateProfile preserves Fanpage author (BR-17), and boot loads following + sent requests', async () => {
+  const h = harness();
+  h.setRequest((path, options, previous) => {
+    if (path.startsWith('/api/users/me/following')) {
+      return { content: [{ id: 'followed-user', fullName: 'Followed Person' }], totalElements: 1, totalPages: 1, last: true };
+    }
+    if (path.startsWith('/api/users/me/friend-requests/sent')) {
+      return { content: [{ id: 'req-1', requesterId: 'self', addresseeId: 'pending-user', status: 'PENDING' }], totalElements: 1, totalPages: 1, last: true };
+    }
+    if (path === '/api/users/me' && options?.method === 'PUT') {
+      return { id: 'self', fullName: 'Renamed Self' };
+    }
+    if (path.startsWith('/api/posts/post-fp-1')) {
+      return { id: 'post-fp-1', authorId: 'self', pageId: 'page-1', content: 'Fanpage update', privacy: 'PUBLIC', createdAt: '2026-12-18T00:00:00Z' };
+    }
+    if (path.startsWith('/api/posts/post-own-1')) {
+      return { id: 'post-own-1', authorId: 'self', content: 'Personal update', privacy: 'PUBLIC', createdAt: '2026-12-18T00:00:00Z' };
+    }
+    if (path.startsWith('/api/reactions/me')) return undefined;
+    if (path.startsWith('/api/feed') || path.startsWith('/api/users/me/suggestions')) {
+      return [];
+    }
+    if (path.startsWith('/api/posts') || path.startsWith('/api/users/me/friends') || path.startsWith('/api/users/me/friend-requests') || path.startsWith('/api/users/me/blocked') || path.startsWith('/api/notifications') || path.startsWith('/api/saved') || path.startsWith('/api/pages')) {
+      return { content: [], last: true };
+    }
+    return previous(path, options);
+  });
+
+  // Boot refreshData populates following and PENDING_SENT from official endpoints
+  await h.render().__test.refreshData();
+  await tick();
+  const booted = h.render();
+  assert.ok(booted.following.includes('followed-user'), 'boot loads /api/users/me/following');
+  assert.equal(booted.friendshipStatuses['pending-user']?.status, 'PENDING_SENT', 'boot loads /api/users/me/friend-requests/sent');
+
+  // receiveReadReceipt marks matching messageIds and ignores messages without id
+  await booted.__test.loadConversations();
+  await h.render().__test.receiveMessage(message('msg-1', { readBy: [] }));
+  await h.render().__test.receiveMessage({ conversationId: 'chat', senderId: 'self', content: 'optimistic no-id', sentAt: '2026-10-25T01:01:00Z' });
+  h.render().__test.receiveReadReceipt({ conversationId: 'chat', readerId: 'friend', messageIds: ['msg-1'] });
+  const msgs = h.render().conversations.friend.messages;
+  assert.deepEqual(Array.from(msgs.find(m => m.id === 'msg-1')?.readBy ?? []), ['friend']);
+  assert.equal(msgs.find(m => !m.id)?.readBy?.includes('friend') ?? false, false, 'id-less message is not falsely marked read');
+
+  // updateProfile updates personal post author while keeping Fanpage post author as "Fanpage" (BR-17)
+  await h.render().loadPost('post-fp-1');
+  await h.render().loadPost('post-own-1');
+  await h.render().updateProfile({ name: 'Renamed Self', bio: 'hi', location: 'TP.HCM', dob: '', gender: '' });
+  const postsAfter = h.render().posts;
+  assert.equal(postsAfter.find(p => p.id === 'post-fp-1')?.author, 'Fanpage', 'BR-17: Fanpage post keeps Fanpage author after manager rename');
+  assert.equal(postsAfter.find(p => p.id === 'post-own-1')?.author, 'Renamed Self', 'personal post reflects renamed author');
 });

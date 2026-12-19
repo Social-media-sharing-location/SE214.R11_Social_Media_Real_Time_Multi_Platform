@@ -27,6 +27,7 @@ export type Message = {
   senderId?: string;
   sentAt?: string;
   mediaUrl?: string;
+  readBy?: string[];
   text: string;
   own: boolean;
   pending?: boolean;
@@ -50,6 +51,7 @@ export type Attachment = {
   name: string;
   mediaId?: string;
   postId?: string;
+  pageId?: string;
   author?: Person;
 };
 export type PostComment = {

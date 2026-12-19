@@ -3,6 +3,7 @@ package com.socialapp.chat.service;
 import com.socialapp.chat.document.Conversation;
 import com.socialapp.chat.document.ConversationType;
 import com.socialapp.chat.document.Message;
+import com.socialapp.chat.dto.ChatReadReceiptEvent;
 import com.socialapp.chat.dto.ConversationSummaryDto;
 import com.socialapp.chat.repository.ConversationRepository;
 import com.socialapp.chat.repository.MessageRepository;
@@ -12,11 +13,13 @@ import com.socialapp.common.exception.ResourceNotFoundException;
 import com.socialapp.common.exception.ServiceUnavailableException;
 import com.socialapp.common.exception.UnauthorizedException;
 import com.socialapp.common.security.CurrentUserContext;
-import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.stereotype.Service;
 
 import java.time.Instant;
@@ -29,17 +32,41 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
+@Slf4j
 @Service
-@RequiredArgsConstructor
 public class ChatService {
 
     public static final int MAX_PRESENCE_BATCH_SIZE = 100;
     public static final String RECALLED_MESSAGE_PREVIEW = "Tin nhắn đã được thu hồi";
+    public static final String READ_RECEIPTS_DESTINATION = "/queue/read-receipts";
 
     private final ConversationRepository conversationRepository;
     private final MessageRepository messageRepository;
     private final StringRedisTemplate redisTemplate;
     private final DirectChatAccess access;
+    private final SimpMessagingTemplate messagingTemplate;
+
+    public ChatService(
+            ConversationRepository conversationRepository,
+            MessageRepository messageRepository,
+            StringRedisTemplate redisTemplate,
+            DirectChatAccess access) {
+        this(conversationRepository, messageRepository, redisTemplate, access, null);
+    }
+
+    @Autowired
+    public ChatService(
+            ConversationRepository conversationRepository,
+            MessageRepository messageRepository,
+            StringRedisTemplate redisTemplate,
+            DirectChatAccess access,
+            SimpMessagingTemplate messagingTemplate) {
+        this.conversationRepository = conversationRepository;
+        this.messageRepository = messageRepository;
+        this.redisTemplate = redisTemplate;
+        this.access = access;
+        this.messagingTemplate = messagingTemplate;
+    }
 
     /**
      * Opens (or reuses) a conversation for the caller. An existing 1-1 history conversation is
@@ -202,11 +229,17 @@ public class ChatService {
         Conversation conversation = getConversationOrThrow(conversationId);
         String reader = access.requireMember(conversation, userId);
         boolean publishReceipt = !reader.equals(userId) || access.isReadReceiptsEnabled(userId);
+        List<String> newlyReadIds = new ArrayList<>();
         if (publishReceipt) {
             List<Message> messages = messageRepository.findByConversationId(conversationId);
             for (Message message : messages) {
-                if (message.getReadBy().add(reader)) {
+                if (!reader.equals(message.getSenderId())
+                        && !message.isDeleted()
+                        && message.getReadBy().add(reader)) {
                     messageRepository.save(message);
+                    if (message.getId() != null) {
+                        newlyReadIds.add(message.getId());
+                    }
                 }
             }
         }
@@ -216,6 +249,19 @@ public class ChatService {
                 : now;
         if (conversation.recordLocalRead(reader, readAt)) {
             conversationRepository.save(conversation);
+        }
+        if (publishReceipt && !newlyReadIds.isEmpty() && messagingTemplate != null) {
+            ChatReadReceiptEvent receipt = new ChatReadReceiptEvent(conversationId, reader, readAt, newlyReadIds);
+            for (String targetId : access.deliveryTargets(conversation)) {
+                if (!targetId.equals(userId)) {
+                    try {
+                        messagingTemplate.convertAndSendToUser(targetId, READ_RECEIPTS_DESTINATION, receipt);
+                    } catch (RuntimeException ex) {
+                        log.warn("Failed to push STOMP read receipt for conversation {} to {}: {}",
+                                conversationId, targetId, ex.getMessage());
+                    }
+                }
+            }
         }
     }
 

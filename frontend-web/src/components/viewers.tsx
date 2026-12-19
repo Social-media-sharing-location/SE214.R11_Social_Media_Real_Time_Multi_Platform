@@ -82,7 +82,7 @@ function VideoPreview({
 }
 export function Viewers() {
   const social = useSocial();
-  const { preview, setPreview, previewFocus, posts, people } = social;
+  const { preview, setPreview, previewFocus, posts, people, fanpageProfiles } = social;
   const { locale } = resolveLocaleTools(social);
   const isEn = locale === "en";
   const [failed, setFailed] = useState<string | null>(null);
@@ -94,9 +94,16 @@ export function Viewers() {
   const sourcePost = activePreview?.postId
     ? posts.find((post) => post.id === activePreview.postId)
     : undefined;
-  const sourceAuthor = sourcePost
-    ? (activePreview?.author ?? people.find((person) => person.id === sourcePost.authorId))
-    : activePreview?.author;
+  // BR-17: never resolve or link the manager's personal profile for Fanpage-authored post media.
+  const sourcePageId = activePreview?.pageId || sourcePost?.pageId || "";
+  const sourceFanpageName = sourcePageId
+    ? (fanpageProfiles?.[sourcePageId]?.name || "Fanpage")
+    : "";
+  const sourceAuthor = sourcePageId
+    ? undefined
+    : sourcePost
+      ? (activePreview?.author ?? people.find((person) => person.id === sourcePost.authorId))
+      : activePreview?.author;
   const postImages =
     activePreview?.type === "image" && sourcePost
       ? (sourcePost.media ?? [])
@@ -115,7 +122,7 @@ export function Viewers() {
     setPreview({
       ...next.media,
       postId: sourcePost.id,
-      ...(sourceAuthor ? { author: sourceAuthor } : {}),
+      ...(sourcePageId ? { pageId: sourcePageId } : (sourceAuthor ? { author: sourceAuthor } : {})),
       layoutId: activePreview?.layoutId?.startsWith("grid-media-")
         ? `grid-media-${next.media.url}`
         : `post-${sourcePost.id}-${next.index}`,
@@ -229,7 +236,7 @@ export function Viewers() {
                 : "Trình duyệt không phát được định dạng video này. Hãy thử MP4 hoặc WebM."}
             </p>
           )}
-          {activePreview && (activePreview.postId || sourceAuthor) && (
+          {activePreview && (activePreview.postId || sourcePageId || sourceAuthor) && (
             <div className="media-source-links">
               {activePreview.postId && (
                 <Button asChild variant="outline">
@@ -242,7 +249,17 @@ export function Viewers() {
                   </Link>
                 </Button>
               )}
-              {sourceAuthor && (
+              {sourcePageId ? (
+                <Button asChild variant="outline">
+                  <Link
+                    href={`/pages/${encodeURIComponent(sourcePageId)}`}
+                    data-testid="media-source-fanpage"
+                    onNavigate={() => setPreview(null)}
+                  >
+                    {isEn ? `View ${sourceFanpageName}` : `Xem ${sourceFanpageName}`}
+                  </Link>
+                </Button>
+              ) : sourceAuthor ? (
                 <Button asChild variant="outline">
                   <Link
                     href={`/profile/${encodeURIComponent(sourceAuthor.id)}`}
@@ -251,7 +268,7 @@ export function Viewers() {
                     {isEn ? `View ${sourceAuthor.name}` : `Xem ${sourceAuthor.name}`}
                   </Link>
                 </Button>
-              )}
+              ) : null}
             </div>
           )}
         </DialogContent>

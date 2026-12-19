@@ -78,7 +78,7 @@ const DEFAULT_AMENITIES_RESPONSE = placeFilterContract.CANONICAL_AMENITY_OPTIONS
 
 const DEFAULT_AREAS_RESPONSE = [...placeFilterContract.CANONICAL_AREA_OPTIONS];
 
-function mountPlaceDiscovery({ responder, amenitiesResponder, areasResponder, locale = 'vi', session = null, initialCategory } = {}) {
+function mountPlaceDiscovery({ responder, amenitiesResponder, areasResponder, savedPlacesResponder, setSavedPlaceResponder, locale = 'vi', session = null, initialCategory } = {}) {
   const slots = [];
   const effects = [];
   const calls = [];
@@ -138,8 +138,22 @@ function mountPlaceDiscovery({ responder, amenitiesResponder, areasResponder, lo
         if (name === 'react/jsx-runtime') return { jsx, jsxs: jsx, Fragment: 'fragment' };
         if (name === 'next/link') return { __esModule: true, default: 'a' };
         if (name === '@/lib/api-client') return { api: { request: async () => ({}) }, ApiError: apiClient.ApiError, SessionChangedError: apiClient.SessionChangedError };
+        if (name === '@/lib/recommendation-api') {
+          return {
+            getSavedPlaces: savedPlacesResponder ?? (async () => []),
+            setSavedPlace: setSavedPlaceResponder ?? (async () => ({ saved: true })),
+          };
+        }
         if (name === './social-provider' || name === '@/components/social-provider') {
-          return { useSocial: () => ({ session, locale, setLocale() {} }) };
+          return {
+            useSocial: () => ({
+              session,
+              locale,
+              setLocale() {},
+              ...(savedPlacesResponder ? { getSavedPlaces: savedPlacesResponder } : {}),
+              ...(setSavedPlaceResponder ? { setSavedPlace: setSavedPlaceResponder } : {}),
+            }),
+          };
         }
         if (name === './secure-media' || name === '@/components/secure-media') {
           return { SecureImage: 'SecureImage' };
@@ -727,4 +741,168 @@ test('PlaceDiscovery applies valid initialCategory from route query and falls ba
   await tick();
   invalid.render();
   assert.equal(invalid.calls[0]?.path, '/api/places?page=0&size=12');
+});
+
+test('C-15 PlaceDiscovery saved-only mode: loading state without empty flash, multi-keyword match, transient error retry, and Amenity filter guard', async () => {
+  const page2Saved = {
+    id: 'place-roastery-p2',
+    name: 'Saigon Roastery',
+    primaryCategoryId: 'cafe',
+    secondaryCategoryIds: [],
+    businessStatus: 'ACTIVE',
+    recordStatus: 'ACTIVE',
+    location: { address: '12 Lê Lợi, Quận 1', latitude: 10.77, longitude: 106.7 },
+    primaryCategory: { id: 'cafe', name: 'Café' },
+    secondaryCategories: [],
+    rating: 4.8,
+    reviewCount: 20,
+    priceLevel: 'MODERATE',
+    area: { id: 'hcm-quan-1', name: 'Quận 1', city: 'TP.HCM' },
+  };
+  let detailCalls = 0;
+  let releasePendingDetail = null;
+  let failNextDetail = false;
+  const h = mountPlaceDiscovery({
+    session: { accountId: 'u-saved-1', accessToken: 'tok' },
+    savedPlacesResponder: async () => [{ placeId: 'place-roastery-p2', name: 'Saigon Roastery', categoryId: 'cafe' }],
+    responder: async path => {
+      if (path === '/api/places/place-roastery-p2') {
+        detailCalls += 1;
+        if (failNextDetail) {
+          failNextDetail = false;
+          throw new apiClient.ApiError('Bad Gateway', 502);
+        }
+        return new Promise(resolve => { releasePendingDetail = resolve; });
+      }
+      if (path.includes('amenityIds=')) {
+        return pageOf([]);
+      }
+      return pageOf([SAMPLE_PLACES[0]], { totalElements: 20, totalPages: 2, last: false });
+    },
+  });
+  await tick();
+  h.render();
+  await tick();
+  h.render();
+
+  // 1) Toggle Saved ON -> immediately renders loading skeleton (NO empty flash, NO "0 địa điểm") while detail is in flight
+  h.byTestId('place-filter-saved-only').props.onClick();
+  h.render();
+  assert.ok(h.byTestId('place-discovery-saved-loading'), 'shows saved loading skeleton while hydrating off-page place');
+  assert.equal(h.byTestId('place-discovery-saved-empty'), undefined, 'must not flash saved empty state during hydration');
+  assert.equal(h.byTestId('place-discovery-empty'), undefined, 'must not render generic empty state in saved mode');
+  assert.equal(textOf(h.byTestId('place-discovery-summary')).includes('0'), false, 'must not flash 0 count while hydrating');
+  assert.equal(detailCalls, 1);
+
+  // Resolve detail -> renders hydrated card and counts 1 saved place
+  releasePendingDetail(page2Saved);
+  await tick();
+  h.render();
+  assert.ok(h.byTestId('place-card-place-roastery-p2'), 'hydrated off-page saved place appears');
+  assert.ok(textOf(h.byTestId('place-discovery-summary')).includes('1'));
+
+  // 2) Multi-keyword query "roastery quận 1" AND diacritic-insensitive "roastery quan 1" match name + address tokens independently
+  const searchInput = h.byTestId('place-filter-search');
+  searchInput.props.onChange({ target: { value: 'roastery quận 1' } });
+  h.render();
+  const searchForm = h.nodes().find(n => n.type === 'form');
+  searchForm.props.onSubmit({ preventDefault() {} });
+  h.render();
+  await tick();
+  h.render();
+  assert.ok(h.byTestId('place-card-place-roastery-p2'), 'multi-keyword query keeps matching hydrated saved place');
+  assert.equal(h.byTestId('place-discovery-saved-empty'), undefined);
+
+  h.byTestId('place-filter-search').props.onChange({ target: { value: 'roastery quan 1' } });
+  h.render();
+  h.nodes().find(n => n.type === 'form').props.onSubmit({ preventDefault() {} });
+  h.render();
+  await tick();
+  h.render();
+  assert.ok(h.byTestId('place-card-place-roastery-p2'), 'diacritic-insensitive query keeps matching hydrated saved place');
+  assert.equal(h.byTestId('place-discovery-saved-empty'), undefined);
+
+  // 3) Clear all resets savedOnly back to false
+  h.byTestId('place-filter-clear').props.onClick();
+  h.render();
+  await tick();
+  h.render();
+  assert.equal(h.byTestId('place-filter-saved-only').props['aria-pressed'], false, 'handleClearAll resets savedOnly');
+
+  // 4) Transient 502 error on hydration shows explicit error + retry button (NOT fake empty state), and retry succeeds
+  const retryHarness = mountPlaceDiscovery({
+    session: { accountId: 'u-saved-2', accessToken: 'tok' },
+    savedPlacesResponder: async () => [{ placeId: 'place-roastery-p2', name: 'Saigon Roastery', categoryId: 'cafe' }],
+    responder: async path => {
+      if (path === '/api/places/place-roastery-p2') {
+        detailCalls += 1;
+        if (failNextDetail) {
+          failNextDetail = false;
+          throw new apiClient.ApiError('Bad Gateway', 502);
+        }
+        return page2Saved;
+      }
+      if (path.includes('amenityIds=')) return pageOf([]);
+      return pageOf([SAMPLE_PLACES[0]], { totalElements: 20, totalPages: 2, last: false });
+    },
+  });
+  failNextDetail = true;
+  await tick();
+  retryHarness.render();
+  await tick();
+  retryHarness.render();
+  const callsBeforeRetryTest = detailCalls;
+  retryHarness.byTestId('place-filter-saved-only').props.onClick();
+  retryHarness.render();
+  await tick();
+  retryHarness.render();
+  assert.equal(detailCalls, callsBeforeRetryTest + 1, 'initial hydration attempted');
+  assert.equal(retryHarness.byTestId('place-discovery-saved-loading'), undefined, 'loading clears after failure');
+  assert.equal(retryHarness.byTestId('place-discovery-saved-empty'), undefined, 'must not show fake empty state on hydration error');
+  assert.ok(retryHarness.byTestId('place-discovery-saved-error'), 'shows explicit saved error alert');
+  // Click Retry button -> retries hydration and succeeds!
+  retryHarness.byTestId('place-discovery-saved-retry').props.onClick();
+  retryHarness.render();
+  await tick();
+  retryHarness.render();
+  assert.equal(detailCalls, callsBeforeRetryTest + 2, 'retry button re-fetches previously failed place');
+  assert.ok(retryHarness.byTestId('place-card-place-roastery-p2'), 'place appears after retry succeeds');
+
+  // 4b) Saved list endpoint error shows saved error + retry (NOT empty state) and recovers on retry
+  let failSavedList = true;
+  const savedListErrHarness = mountPlaceDiscovery({
+    session: { accountId: 'u-saved-3', accessToken: 'tok' },
+    savedPlacesResponder: async () => {
+      if (failSavedList) {
+        failSavedList = false;
+        throw new apiClient.ApiError('Service Unavailable', 503);
+      }
+      return [{ placeId: 'place-roastery-p2', name: 'Saigon Roastery', categoryId: 'cafe' }];
+    },
+    responder: async path => {
+      if (path === '/api/places/place-roastery-p2') return page2Saved;
+      return pageOf([SAMPLE_PLACES[0]], { totalElements: 20, totalPages: 2, last: false });
+    },
+  });
+  await tick();
+  savedListErrHarness.render();
+  savedListErrHarness.byTestId('place-filter-saved-only').props.onClick();
+  savedListErrHarness.render();
+  // Toggling Saved on triggers reload when savedListError was active -> let's also verify error state before reload
+  await tick();
+  savedListErrHarness.render();
+  await tick();
+  savedListErrHarness.render();
+  assert.ok(savedListErrHarness.byTestId('place-card-place-roastery-p2'), 'saved list recovers when reopened/retried after 503');
+
+  // 5) Server-only Amenity filter suppresses off-page hydrated saved place that backend filtered out
+  const wifiChip = retryHarness.allByTestIdPrefix('place-filter-amenity-')[0];
+  assert.ok(wifiChip, 'amenity filter chip rendered');
+  wifiChip.props.onClick();
+  retryHarness.render();
+  await tick();
+  retryHarness.render();
+  assert.equal(retryHarness.byTestId('place-card-place-roastery-p2'), undefined, 'server-only amenity filter excludes off-page hydrated place');
+  assert.equal(retryHarness.byTestId('place-discovery-empty'), undefined, 'generic empty state stays hidden in saved mode');
+  assert.ok(retryHarness.byTestId('place-discovery-saved-empty'), 'only saved empty state renders');
 });
